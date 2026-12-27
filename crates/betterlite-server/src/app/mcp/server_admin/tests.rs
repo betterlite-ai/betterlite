@@ -58,7 +58,7 @@ pub(super) async fn send(
     app: &Router,
     method: &str,
     path: &str,
-    body: &'static str,
+    body: &str,
     expected: StatusCode,
 ) -> Bytes {
     let request = Request::builder()
@@ -66,7 +66,7 @@ pub(super) async fn send(
         .uri(path)
         .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body))
+        .body(Body::from(body.to_owned()))
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), expected, "{method} {path}");

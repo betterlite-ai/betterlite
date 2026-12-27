@@ -5,9 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use axum::Router;
-use axum::body::to_bytes;
 use axum::http::StatusCode;
-use axum::response::IntoResponse as _;
 use betterlite_db::mcp_stored_contracts::MAX_STORED_DEPTH;
 use rstest::rstest;
 
@@ -37,6 +35,7 @@ async fn key_auth_rejects_json_null_before_put_validation() {
 
 #[rstest]
 #[case::server_id("{}", r#""server_id""#)]
+#[case::http_spec_path(r#"{"transport":"http","spec_path":"doc"}"#, r#""server_id""#)]
 #[case::env_name(
     r#"{"server_id":"docs","env_vars":[{"name":"REGION"},{"value":"private"}]}"#,
     r#""env_vars",1,"name""#
@@ -52,6 +51,55 @@ async fn required_update_fields_are_named_at_their_full_path(
         r#"{{"detail":[{{"type":"missing","loc":["body",{path}],"msg":"Field required"}}]}}"#
     );
     assert_eq!(str::from_utf8(&reply).unwrap(), expected);
+}
+
+#[rstest]
+#[case::http(r#"{"transport":"http"}"#)]
+#[case::sse(r#"{"transport":"sse","credentials":"private"}"#)]
+#[case::protocol(
+    r#"{"server_id":"docs","transport":"http","mcp_info":{"protocol_version":"private"}}"#
+)]
+#[case::dcr(r#"{"auth_type":"private","dcr_bridge":true}"#)]
+#[case::discovery(r#"{"auth_type":"private","per_server_oauth_discovery":true}"#)]
+#[case::stdio(r#"{"transport":"stdio","command":"python","args":["private"]}"#)]
+#[tokio::test]
+async fn model_errors_precede_field_errors_without_echoing_input(#[case] body: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        str::from_utf8(&reply).unwrap(),
+        r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Invalid MCP server update"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn model_validation_uses_the_configured_stdio_policy() {
+    let mut settings = config();
+    settings.sections.mcp_env_values.stdio.enabled = true;
+    let app = router(state_for(&settings), Router::new(), Router::new());
+    let body = r#"{"transport":"stdio","command":"python","args":["private"]}"#;
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        str::from_utf8(&reply).unwrap(),
+        r#"{"detail":[{"type":"missing","loc":["body","server_id"],"msg":"Field required"}]}"#
+    );
+}
+
+#[rstest]
+#[case::unsupported_date(r#"{"server_id":"docs","mcp_info":{"protocol_version":"2026-07-28"}}"#)]
+#[case::wrong_type(r#"{"server_id":"docs","mcp_info":{"protocol_version":false}}"#)]
+#[tokio::test]
+async fn invalid_protocol_reports_both_literal_branches(#[case] body: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        str::from_utf8(&reply).unwrap(),
+        concat!(
+            r#"{"detail":[{"type":"literal_error","loc":["body","mcp_info","literal['2024-11-05','2025-03-26','2025-06-18','2025-11-25']"],"#,
+            r#""msg":"Unsupported MCP protocol version"},{"type":"literal_error","loc":["body","mcp_info","literal['auto']"],"#,
+            r#""msg":"Unsupported MCP protocol version"}]}"#
+        )
+    );
 }
 
 #[tokio::test]
@@ -144,6 +192,36 @@ async fn invalid_credentials_name_the_field_without_echoing_the_value() {
     "literal_error"
 )]
 #[case::wrong_dictionary(r#"{"server_id":"docs","env":false}"#, r#""env""#, "dict_type")]
+#[case::wrong_metadata(
+    r#"{"server_id":"docs","mcp_info":"private"}"#,
+    r#""mcp_info""#,
+    "dict_type"
+)]
+#[case::positive_boolean(
+    r#"{"server_id":"docs","allow_all_keys":2}"#,
+    r#""allow_all_keys""#,
+    "bool_parsing"
+)]
+#[case::negative_boolean(
+    r#"{"server_id":"docs","allow_all_keys":-1}"#,
+    r#""allow_all_keys""#,
+    "bool_parsing"
+)]
+#[case::whole_float_boolean(
+    r#"{"server_id":"docs","allow_all_keys":2.0}"#,
+    r#""allow_all_keys""#,
+    "bool_parsing"
+)]
+#[case::fractional_boolean(
+    r#"{"server_id":"docs","allow_all_keys":2.5}"#,
+    r#""allow_all_keys""#,
+    "bool_type"
+)]
+#[case::incompatible_boolean(
+    r#"{"server_id":"docs","allow_all_keys":{}}"#,
+    r#""allow_all_keys""#,
+    "bool_type"
+)]
 #[case::wrong_boolean(
     r#"{"server_id":"docs","allow_all_keys":null}"#,
     r#""allow_all_keys""#,
@@ -205,9 +283,8 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
     let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":"{prefix}{value}"}}"#);
     let error = validate_update_fields(body.as_bytes()).unwrap_err();
     assert_eq!(format!("{error:?}"), "Invalid MCP server update field");
-    let response = error.into_response();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let reply = to_bytes(response.into_body(), 512).await.unwrap();
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
     let expected = format!(
         r#"{{"detail":[{{"type":"{kind}","loc":["body","max_concurrent_requests"],"msg":"Invalid MCP server update field: max_concurrent_requests"}}]}}"#
     );
