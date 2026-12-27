@@ -252,9 +252,9 @@ fn upload_purpose<Logger, Client>(
     if let Some(name) = extra.and_then(|fields| fields.get("purpose")) {
         return Purpose::try_from(name.as_str());
     }
-    let name = upload.purpose.wire_name();
     let kind = files_purpose(upload.purpose);
-    Ok(Purpose { name, kind })
+    let name = upload.purpose.wire_name();
+    Ok(Purpose { kind, name })
 }
 
 // the CreateFileRequest purposes as OpenAIFilesPurpose, the storage record's field
