@@ -177,7 +177,11 @@ impl FallbacksAdapter {
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),
         };
+        let enabled = applied
+            .enable_weighted_failover
+            .unwrap_or_else(|| self.config.services.weighted_failover());
         let mut next = Successors {
+            weighted: enabled.then(|| Arc::clone(&self.config.services)),
             chains,
             router,
             snapshot,

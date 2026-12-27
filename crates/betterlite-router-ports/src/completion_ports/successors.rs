@@ -1,11 +1,15 @@
+mod weighted;
+
 use std::sync::Arc;
 
+use crate::proxy_router::indexes::RouterIndexes;
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
 use betterlite_router::fallback_attempts::engine::{ChainHop, FailedHop, FallbackSuccessors, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
@@ -14,25 +18,25 @@ use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
     FallbackFailure, FallbackSuccessor, FallbackTarget as PolicyTarget, MetadataBucket,
     OrderExternal, OrderFallbacks, OrdinaryFallbacks, SuccessorRequest, TargetSource,
-    WeightedFailover,
 };
 use betterlite_router::fallback_categories::decide::decide;
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request, get_pre_routing_selection,
 };
 use betterlite_router::router_core::headers::Response;
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::weighted_failover::FailoverInputs;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
 use super::chains::{ChainState, ParsedChains, resolve};
-use super::errors::{integer, object, text};
+use super::errors::{EXCLUDED_IDS, integer, object, text};
 use super::fallback_support::provider_failure;
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) struct Successors {
+    pub(super) weighted: Option<Arc<dyn RouteServices>>,
     pub(super) chains: Arc<ParsedChains>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
@@ -42,7 +46,6 @@ pub(super) struct Successors {
 enum Next {
     Stop,
     Run(Vec<FallbackTarget>),
-    WeightedFailover,
 }
 
 struct Resolved<'chain> {
@@ -112,28 +115,30 @@ impl Successors {
         }
     }
 
-    // _get_deployment_order of every deployment get_model_list returns for the order group
-    fn order_levels(
+    fn deployments(
         &self,
         group: &str,
         request: &JsonMap,
-    ) -> Result<Vec<Option<i64>>, FallbackError> {
+        indexes: &RouterIndexes,
+    ) -> Result<Vec<DeploymentSpec>, FallbackError> {
         let metadata = object(request, "metadata");
         let team_id = text(&metadata, "user_api_key_team_id");
-        let indexes = self.router.indexes_snapshot();
-        let queries = self.router.catalog_queries(&self.snapshot, &indexes);
-        let deployments = queries
+        let queries = self.router.catalog_queries(&self.snapshot, indexes);
+        queries
             .lookup
             .get_model_list(Some(group), team_id)
             .map_err(|error| {
                 FallbackError::Provider(Box::new(provider_failure(RouterError::from(
                     error.to_string(),
                 ))))
-            })?;
-        Ok(deployments.iter().map(OrderedDeployment::order).collect())
+            })
     }
 
-    fn next(&self, failed: &FailedHop<'_>, walk: &Walk<'_, '_>) -> Result<Next, FallbackError> {
+    async fn next(
+        &self,
+        failed: &mut FailedHop<'_>,
+        walk: &Walk<'_, '_>,
+    ) -> Result<Next, FallbackError> {
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let lookup = fallback_lookup_groups(&state, group);
@@ -141,7 +146,10 @@ impl Successors {
         let order_group = get_pre_routing_selection(&state)
             .or(group)
             .unwrap_or_default();
-        let levels = self.order_levels(order_group, failed.request)?;
+        let indexes = self.router.indexes_snapshot();
+        let deployments = self.deployments(order_group, failed.request, &indexes)?;
+        let levels: Vec<_> = deployments.iter().map(OrderedDeployment::order).collect();
+        let pool = weighted::Pool::load(self, failed, &indexes, &deployments).await;
         let class = failed.error.class();
         let request = SuccessorRequest {
             failure: failure_of(&class),
@@ -154,22 +162,29 @@ impl Successors {
                 current_target: failed.request.get("_target_order").and_then(integer),
                 external: resolved.external(),
             },
-            weighted_failover: weighted_failover_off(),
+            weighted_failover: pool.plan(group.unwrap_or_default(), self.weighted.is_some()),
             context_window: resolved.window.chain(),
             content_policy: resolved.policy.chain(),
             ordinary: resolved.ordinary(),
         };
-        self.targets_for(decide(&request), &resolved)
+        let decision = decide(&request);
+        failed.request.shift_remove(EXCLUDED_IDS);
+        self.targets_for(decision, &resolved, failed.request, pool.bucket)
     }
 
     fn targets_for(
         &self,
         decision: FallbackSuccessor,
         resolved: &Resolved<'_>,
+        request: &mut JsonMap,
+        bucket: MetadataBucket,
     ) -> Result<Next, FallbackError> {
         let targets = match decision {
             FallbackSuccessor::Stop(_) => return Ok(Next::Stop),
-            FallbackSuccessor::RunWeightedFailover { .. } => return Ok(Next::WeightedFailover),
+            FallbackSuccessor::RunWeightedFailover {
+                targets,
+                excluded_deployment_ids,
+            } => weighted::targets(request, bucket, targets, excluded_deployment_ids),
             FallbackSuccessor::RunClientFallbacks => self.chains.client_targets(),
             FallbackSuccessor::RunTargets { source, .. } => {
                 let chain = resolved.source(source).targets();
@@ -199,22 +214,6 @@ const fn failure_of(class: &ErrorClass) -> FallbackFailure {
         FallbackFailure::ContentPolicy
     } else {
         FallbackFailure::Ordinary
-    }
-}
-
-// enable_weighted_failover stays off: a failed hop reaches the walk without the deployment id the planner excludes
-const fn weighted_failover_off() -> WeightedFailover<'static> {
-    WeightedFailover {
-        enabled: false,
-        inputs: FailoverInputs {
-            strategy: "",
-            failed_deployment_id: None,
-            model_group: "",
-            deployment_ids: &[],
-            cooldown_ids: &[],
-        },
-        metadata_key: MetadataBucket::Metadata,
-        prior_excluded_ids: &[],
     }
 }
 
@@ -256,20 +255,15 @@ impl FallbackSuccessors for Successors {
         &mut self,
         source: &mut S,
         walk: &mut Walk<'_, '_>,
-        failed: FailedHop<'_>,
+        mut failed: FailedHop<'_>,
         random: &mut R,
     ) -> Result<Response, FallbackError>
     where
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let targets = match self.next(&failed, walk)? {
+        let targets = match self.next(&mut failed, walk).await? {
             Next::Stop => return Err(failed.error),
-            Next::WeightedFailover => {
-                return Err(FallbackError::Unsupported {
-                    feature: "weighted failover",
-                });
-            }
             Next::Run(targets) => targets,
         };
         stamp_attempted(failed.request, walk, failed.group.as_deref());

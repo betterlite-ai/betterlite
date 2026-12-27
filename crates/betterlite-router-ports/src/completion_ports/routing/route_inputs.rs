@@ -16,6 +16,7 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
 use super::RoutingAdapter;
+use crate::completion_ports::errors::{EXCLUDED_IDS, RETRY_SKIPPED};
 use crate::completion_ports::routing_helpers;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -32,6 +33,7 @@ pub(super) struct RouteInputs<'route> {
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
     pub(super) tags: TagInputs,
+    pub(super) excluded: Vec<String>,
     pub(super) skipped: Vec<String>,
     pub(super) scoped: Option<Group>,
     pub(super) shape: RouteShape<'route>,
@@ -46,7 +48,7 @@ impl RouteInputs<'_> {
             environment: None,
             specific_deployment: self.shape.specific_deployment,
             affinity: self.shape.affinity,
-            excluded_deployment_ids: &[],
+            excluded_deployment_ids: &self.excluded,
             retry_skipped_deployment_ids: &self.skipped,
             scoped_weights: self.scoped.as_ref(),
         }
@@ -74,7 +76,8 @@ pub(super) async fn prepared_route<'route>(
         snapshot,
         facts,
         tags,
-        skipped: routing_helpers::skipped_ids(selection.3),
+        excluded: routing_helpers::skipped_ids(selection.3, EXCLUDED_IDS),
+        skipped: routing_helpers::skipped_ids(selection.3, RETRY_SKIPPED),
         scoped: routing_helpers::scoped_weights(&indexes, selection),
         shape,
     };

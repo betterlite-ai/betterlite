@@ -22,7 +22,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
-use super::errors::{RETRY_SKIPPED, integer, list, text};
+use super::errors::{integer, list, text};
 use super::routing::RoutingConfig;
 use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
@@ -160,8 +160,8 @@ pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> Requ
     }
 }
 
-pub(super) fn skipped_ids(request: &RequestMap) -> Vec<String> {
-    if let Some(Json::List(items)) = request.get(RETRY_SKIPPED) {
+pub(super) fn skipped_ids(request: &RequestMap, key: &str) -> Vec<String> {
+    if let Some(Json::List(items)) = request.get(key) {
         items
             .iter()
             .filter_map(|item| {

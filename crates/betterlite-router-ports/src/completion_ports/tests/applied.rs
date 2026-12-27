@@ -2,8 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::RoutingStrategy;
 use betterlite_models::decisions::Json;
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{FallbackRuns as _, Routing as _};
@@ -13,10 +16,12 @@ use betterlite_sdk::router_completion::types::{
 use serde_json::Number;
 
 use super::support::{
-    Absent, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
+    Absent, Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments,
 };
+use crate::completion_ports::errors::object;
 use crate::completion_ports::fallbacks::FallbacksAdapter;
+use crate::completion_ports::routing::RoutingAdapter;
 use crate::proxy_router::router::ProxyRouter;
 
 // what update_settings would publish for these pairs, swapped into the router the way the database sync does
@@ -148,4 +153,141 @@ async fn applied_flags_route_only_the_matching_prefixed_tag() {
     assert_eq!(chosen.model_info.get("id"), Some(&text("dep-a")));
     install_applied(&router, &[("enable_tag_filtering", "false")]);
     routing.select(&selection).await.unwrap();
+}
+
+// A provider failure stamped with the deployment id, followed by a real selection on the retry.
+struct FailedPrimary {
+    routing: RoutingAdapter,
+    calls: Mutex<Vec<RequestMap>>,
+}
+
+#[async_trait]
+impl AsyncAttempt for FailedPrimary {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.calls).push(request.clone());
+        if !request.contains_key("_excluded_deployment_ids") {
+            let mut error = RouterError::from(server_error());
+            error.failed_deployment_id = Some(String::from("dep-a"));
+            return Err(error);
+        }
+        let messages = request.get("messages").unwrap();
+        let selection = Selection("chat", messages, None, &request, None, None);
+        let picked = self.routing.select(&selection).await?;
+        assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
+        Ok(AsyncAnswer::Response(Box::new(text("ok"))))
+    }
+}
+
+async fn weighted_attempts(walk: &FallbacksAdapter, run: FallbackRun) -> Vec<RequestMap> {
+    let attempt = Arc::new(FailedPrimary {
+        routing: super::adapter(walk.source.current().unwrap()),
+        calls: Mutex::default(),
+    });
+    let handed: Arc<dyn AsyncAttempt> = Arc::<FailedPrimary>::clone(&attempt);
+    let response = walk.run(Box::new(run), handed).await;
+    let calls = lock(&attempt.calls).clone();
+    assert_eq!(response.is_ok(), calls.len() == 2);
+    calls
+}
+
+#[tokio::test]
+async fn applied_flags_weighted_failover_excludes_the_failed_deployment() {
+    let router = two_deployments();
+    let walk = cooled_walk(Arc::clone(&router), Arc::new(Services));
+    install_applied(&router, &[("num_retries", "0")]);
+    assert_eq!(weighted_attempts(&walk, bare_run()).await.len(), 1);
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
+    );
+    let calls = weighted_attempts(&walk, bare_run()).await;
+    assert_eq!(calls.len(), 2);
+    let retry = calls.last().unwrap();
+    let excluded = Json::List(vec![text("dep-a")]);
+    assert_eq!(retry.get("model"), Some(&text("chat")));
+    assert_eq!(retry.get("_excluded_deployment_ids"), Some(&excluded));
+    let metadata = object(retry, "metadata");
+    assert_eq!(metadata.get("_failover_excluded_ids"), Some(&excluded));
+    let cooled = cooled_walk(router, Arc::new(Cooling(Vec::new())));
+    assert_eq!(weighted_attempts(&cooled, bare_run()).await.len(), 1);
+}
+
+struct WeightedStartup;
+
+impl RouteServices for WeightedStartup {
+    fn weighted_failover(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn applied_flags_weighted_startup_and_prior_exclusions() {
+    let router = two_deployments();
+    let walk = cooled_walk(Arc::clone(&router), Arc::new(WeightedStartup));
+    install_applied(&router, &[("num_retries", "0")]);
+    let mut run = bare_run();
+    run.request.insert(
+        String::from("litellm_metadata"),
+        serde_json::from_str(r#"{"_failover_excluded_ids":["earlier"]}"#).unwrap(),
+    );
+    let calls = weighted_attempts(&walk, run).await;
+    assert_eq!(calls.len(), 2);
+    let retry = calls.last().unwrap();
+    let excluded = Json::List(vec![text("earlier"), text("dep-a")]);
+    assert_eq!(retry.get("_excluded_deployment_ids"), Some(&excluded));
+    let metadata = object(retry, "litellm_metadata");
+    assert_eq!(metadata.get("_failover_excluded_ids"), Some(&excluded));
+    let mut exhausted = bare_run();
+    exhausted.request.insert(
+        String::from("litellm_metadata"),
+        serde_json::from_str(r#"{"_failover_excluded_ids":["dep-b"]}"#).unwrap(),
+    );
+    assert_eq!(weighted_attempts(&walk, exhausted).await.len(), 1);
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "false")],
+    );
+    assert_eq!(weighted_attempts(&walk, bare_run()).await.len(), 1);
+}
+
+#[tokio::test]
+async fn applied_flags_weighted_requires_simple_shuffle_for_the_group() {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+    ];
+    let mut base = parts(entries.clone());
+    base.settings.routing_strategy = Some(RoutingStrategy::LeastBusy);
+    let global = Arc::new(ProxyRouter::build(base).unwrap());
+    install_applied(&global, &[("num_retries", "0")]);
+    let walk = cooled_walk(global, Arc::new(WeightedStartup));
+    assert_eq!(weighted_attempts(&walk, bare_run()).await.len(), 1);
+    let mut settings = parts(entries);
+    settings.settings.routing_strategy = Some(RoutingStrategy::LeastBusy);
+    settings.routing_groups = Some(Box::new(RoutingGroupsSettings {
+        groups: vec![super::routes::group("team", &["chat"], "simple-shuffle")],
+    }));
+    let grouped = Arc::new(ProxyRouter::build(settings).unwrap());
+    install_applied(&grouped, &[("num_retries", "0")]);
+    let grouped_walk = cooled_walk(grouped, Arc::new(WeightedStartup));
+    assert_eq!(weighted_attempts(&grouped_walk, bare_run()).await.len(), 2);
+}
+
+#[tokio::test]
+async fn applied_flags_selection_honors_all_excluded_ids() {
+    let routing = super::adapter(two_deployments());
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("_excluded_deployment_ids"),
+        Json::List(vec![text("dep-b"), text("dep-a")]),
+    );
+    let selection = Selection(
+        "chat",
+        request.get("messages").unwrap(),
+        None,
+        &request,
+        None,
+        None,
+    );
+    routing.select(&selection).await.unwrap_err();
 }

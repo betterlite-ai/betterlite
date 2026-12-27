@@ -9,6 +9,7 @@ use crate::routing_groups::priority::{group_row, prioritized};
 use crate::strategy_dispatch::args::SelectorArgs;
 use crate::strategy_dispatch::groups::{GroupStrategy, RoutingGroupRoute, RoutingGroups};
 use crate::strategy_dispatch::service::StrategyDispatch;
+use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // Router._routing_groups plus the names that shadow a same-named group.
 #[derive(Clone, Debug, Default)]
@@ -80,6 +81,28 @@ impl RoutingGroupIndex {
         let resolved = self.aliases.get(name).map_or(name, String::as_str);
         self.callable_group(resolved)
             .is_some_and(|group| matches!(group.routing_strategy, GroupStrategy::Priority))
+    }
+
+    // _get_routing_context uses a callable name first, then the strategy group that owns the member.
+    #[must_use]
+    pub fn strategy_for(&self, name: &str) -> Option<RoutingStrategy> {
+        let resolved = self.aliases.get(name).map_or(name, String::as_str);
+        if let Some(group) = self.callable_group(resolved) {
+            return Some(match group.routing_strategy {
+                GroupStrategy::Priority => RoutingStrategy::SimpleShuffle,
+                GroupStrategy::Routing(strategy) => strategy,
+            });
+        }
+        self.groups.values().find_map(|group| {
+            let GroupStrategy::Routing(strategy) = group.routing_strategy else {
+                return None;
+            };
+            group
+                .models
+                .iter()
+                .any(|model| model == resolved)
+                .then_some(strategy)
+        })
     }
 
     // _replace_routing_groups: each group's own selector with the args its owner decoded, then B019's routes over the same names and members.
