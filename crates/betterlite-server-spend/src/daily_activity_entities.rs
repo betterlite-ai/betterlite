@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod customer;
 pub mod metadata;
 pub mod organization;
@@ -20,6 +21,7 @@ use betterlite_server_management::customer_read::error::StoreError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
 use betterlite_server_management::tag_reads::error::TagReadError;
 
+use self::agent::{AgentReportError, AgentScopes, resolve_agent};
 use self::customer::resolve_customer;
 use self::organization::resolve_organization;
 use self::query::{
@@ -37,13 +39,14 @@ use crate::daily_activity_scopes::team::resolve_team;
 use crate::daily_activity_scopes::user::resolve_user;
 
 // Everything a resolver reads, bundled from the request: the caller key, prisma_client.db and the user lookup.
-pub struct EntityScopeContext<'caller> {
+pub struct EntityScopeContext<'caller, Agents> {
+    pub agents: &'caller Agents,
     pub auth: &'caller UserAPIKeyAuth,
     pub lookup: &'caller UserLookup,
     pub database: Option<RoutedStores>,
 }
 
-impl EntityScopeContext<'_> {
+impl<Agents> EntityScopeContext<'_, Agents> {
     // the owner functions report NoDbConnected themselves, so a booted-without-a-database proxy still answers
     #[must_use]
     pub fn store(&self) -> Arc<PostgresStore> {
@@ -74,8 +77,8 @@ pub enum EntityScopeError {
     Organization(#[from] OrganizationActivityError),
     #[error(transparent)]
     Customer(#[from] StoreError),
-    #[error("{entity} analytics is not built yet")]
-    NotBuilt { entity: &'static str },
+    #[error(transparent)]
+    Agent(#[from] AgentReportError),
 }
 
 // every ScopeDenied lands in Denied, so a route matches one variant for both user and customer denials
@@ -114,11 +117,14 @@ pub fn parse_entity_query(params: EntityQueryParams) -> EntityQuery {
     }
 }
 
-pub async fn resolve_entity_scope(
+pub async fn resolve_entity_scope<Agents>(
     entity: Entity,
-    context: &EntityScopeContext<'_>,
+    context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
-) -> Result<ResolvedScope, EntityScopeError> {
+) -> Result<ResolvedScope, EntityScopeError>
+where
+    Agents: AgentScopes,
+{
     match entity {
         Entity::User => resolve_user(context.auth, query).map_err(EntityScopeError::from),
         // _resolve_team's collaborators: the user lookup and prisma_client.db
@@ -131,6 +137,6 @@ pub async fn resolve_entity_scope(
         Entity::Tag => resolve_tag(context, query).await,
         Entity::Organization => resolve_organization(context, query).await,
         Entity::Customer => resolve_customer(context, query).await,
-        Entity::Agent => Err(EntityScopeError::NotBuilt { entity: "agent" }),
+        Entity::Agent => resolve_agent(context, query).await,
     }
 }
