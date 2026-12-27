@@ -1,4 +1,5 @@
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
@@ -9,7 +10,10 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use serde::Deserialize;
 
+use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
+use crate::bedrock_dispatch::frames::projection::ReportedCost;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
@@ -21,7 +25,6 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest,
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
-use betterlite_models::controls::json_value::JsonValue;
 
 pub mod call;
 pub mod compose;
@@ -91,11 +94,13 @@ impl Adapter for OpenAi {
                 if let Some(limit) = recovery::output_limit(chat, &response)? {
                     return Ok(limit);
                 }
-                let decoded: ChatResponse = parse(response, "chat")?;
-                let completion = decoded.for_client(chat.client_model.as_deref());
-                Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-                    completion,
-                ))))
+                let checked = success(response)?;
+                completion(&checked.body, chat.client_model.as_deref())
+                    .map(OperationResult::Chat)
+                    .map_err(|source| OperationError::Decode {
+                        operation: "chat",
+                        source,
+                    })
             }
             (PreparedKind::Stream(_), Upstream::Streaming(response)) => {
                 Ok(OperationResult::Stream(Box::new(response)))
@@ -124,6 +129,56 @@ impl Adapter for OpenAi {
             ) => Err(unsupported()),
         }
     }
+}
+
+#[derive(Deserialize)]
+struct ReplyExtras {
+    choices: Vec<ChoiceExtras>,
+    usage: Option<UsageExtras>,
+}
+
+#[derive(Deserialize)]
+struct UsageExtras {
+    cost: Option<ReportedCost>,
+}
+
+#[derive(Deserialize)]
+struct ChoiceExtras {
+    message: MessageExtras,
+}
+
+#[derive(Deserialize)]
+struct MessageExtras {
+    provider_specific_fields: Option<IndexMap<String, JsonValue>>,
+}
+
+fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
+    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
+    let extras: ReplyExtras = serde_json::from_slice(body)?;
+    if let Some(cost) = extras.usage.and_then(|usage| usage.cost) {
+        let value = serde_json::to_value(cost)?;
+        reply.usage.passthrough.insert(String::from("cost"), value);
+    }
+    if extras
+        .choices
+        .iter()
+        .all(|row| row.message.provider_specific_fields.is_none())
+    {
+        return Ok(ChatCompletion::OpenAi(Box::new(reply)));
+    }
+    // Only the extended chat shape can carry provider fields alongside the normalized refusal.
+    let mut extended: AiohttpChatResponse = serde_json::from_value(serde_json::to_value(&reply)?)?;
+    extended.usage = reply.usage;
+    extended.service_tier = reply.service_tier;
+    for (choice, extra) in extended.choices.iter_mut().zip(extras.choices) {
+        let fields = choice.message.extra.get_mut("provider_specific_fields");
+        let original = extra.message.provider_specific_fields;
+        if let (Some(JsonValue::Object(normalized)), Some(mut given)) = (fields, original) {
+            given.extend(normalized.drain(..));
+            *normalized = given;
+        }
+    }
+    Ok(ChatCompletion::AiohttpOpenAi(Box::new(extended)))
 }
 
 fn unsupported() -> OperationError {
@@ -232,3 +287,25 @@ fn embedding_request(
 }
 
 mod recovery;
+
+#[cfg(test)]
+mod reply_tests {
+    use super::completion;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::amount("0.00250000000000000001")]
+    #[case::text(r#""0.003""#)]
+    #[case::breakdown(r#"{"total_cost":0.125}"#)]
+    fn search_and_reported_cost(#[case] cost: &str) {
+        let body = r#"{"id":"one","object":"chat.completion","created":1,"model":"up","service_tier":"default","choices":[{"index":0,"message":{"role":"assistant","content":"fig","refusal":null,"provider_specific_fields":{"search_results":[{"file_id":"fig"}]}},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":PRICE}}"#.replace("PRICE", cost);
+        let answer = completion(body.as_bytes(), Some("client")).unwrap();
+        let text = serde_json::to_string(&answer).unwrap();
+        assert!(text.contains(r#""model":"client""#));
+        assert!(text.contains(r#""service_tier":"default""#));
+        assert!(text.contains(r#""search_results":[{"file_id":"fig"}]"#));
+        assert!(text.contains(r#""refusal":null"#));
+        assert!(text.contains(r#""total_tokens":3"#));
+        assert!(text.contains(&format!(r#""cost":{cost}"#)));
+    }
+}
