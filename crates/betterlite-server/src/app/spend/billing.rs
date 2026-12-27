@@ -1,23 +1,23 @@
 use std::sync::Arc;
-use std::thread;
 
 use async_trait::async_trait;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use tokio::sync::Semaphore;
-use tokio_util::task::TaskTracker;
 
+use super::secrets::off_runtime;
 use crate::spend::capture_rate::credentials::{
     BillingCredentialError, BillingCredentials, SecretBillingCredentials,
 };
 use crate::spend::capture_rate::store::{CapturedSpendSource, PostgresCapturedSpend};
 use crate::spend::capture_route::handler::CaptureRateHandle;
+use crate::spend::runtime::SpendRuntimeSlot;
 use crate::state::ServerState;
 
 #[derive(Clone)]
 struct LiveBilling {
     secrets: LiveSecrets,
-    tasks: TaskTracker,
+    runtime: SpendRuntimeSlot,
     slots: Arc<Semaphore>,
 }
 
@@ -33,21 +33,17 @@ impl BillingCredentials for LiveBilling {
     }
 
     async fn resolve(&self) -> Result<Option<SecretString>, BillingCredentialError> {
-        let permit = Arc::clone(&self.slots).acquire_owned().await?;
+        let runtime = self
+            .runtime
+            .get()
+            .ok_or(BillingCredentialError::Unavailable)?;
         let billing = self.clone();
-        // Tokio's blocking pool still enters the runtime, which Vault's blocking transport rejects.
-        self.tasks
-            .spawn_blocking(move || {
-                let worker = thread::Builder::new()
-                    .name("billing-credential".to_owned())
-                    .spawn(move || billing.admin_key())?;
-                let result = worker
-                    .join()
-                    .map_err(|_panic| BillingCredentialError::Panicked)?;
-                drop(permit);
-                result
-            })
-            .await?
+        off_runtime(&runtime.tasks, &self.slots, move || billing.admin_key())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "billing credential lookup failed");
+                BillingCredentialError::Unavailable
+            })?
     }
 }
 
@@ -63,7 +59,7 @@ pub(super) fn capture_handle(state: &ServerState) -> CaptureRateHandle {
         http_get: Arc::new(shared.http.clone()),
         credentials: Arc::new(LiveBilling {
             secrets: shared.live_secrets.clone(),
-            tasks: state.auth_key_lookup.tasks.clone(),
+            runtime: Arc::clone(&shared.spend_runtime),
             slots: Arc::new(Semaphore::new(4)),
         }),
     }

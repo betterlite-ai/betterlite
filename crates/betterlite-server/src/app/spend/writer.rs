@@ -16,7 +16,7 @@ use crate::spend::runtime::SpendRuntime;
 
 pub(super) struct SpendWriter {
     pub runtime: Arc<SpendRuntime>,
-    pub policy: EventPolicy,
+    pub policy: Arc<dyn EventPolicy>,
     pub end_user: EndUserCostTrackingSettings,
     pub turn_off_message_logging: bool,
     pub missing_session_id: Option<MissingSessionId>,

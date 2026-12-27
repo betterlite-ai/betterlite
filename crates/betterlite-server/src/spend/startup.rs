@@ -79,7 +79,7 @@ pub struct SpendSettings<'settings> {
     pub registry: &'settings mut CallbackRegistry,
     pub environment: &'settings BTreeMap<String, String>,
     pub spend_updates: SpendUpdates,
-    pub policy: EventPolicy,
+    pub policy: Arc<dyn EventPolicy>,
     pub end_user: EndUserCostTrackingSettings,
     pub tasks: TaskTracker,
     pub clock: Arc<dyn Clock>,
@@ -172,7 +172,7 @@ fn callback_settings(
     let polling = load_spend_callback_settings(picker.environment)?;
     Ok(CallbackSettings {
         spend_updates: picker.spend_updates,
-        policy: picker.policy.clone(),
+        policy: Arc::clone(&picker.policy),
         polling,
         end_user: picker.end_user,
     })
@@ -251,4 +251,4 @@ fn register_shadow_eval(
     );
 }
 
-mod tests;
+pub(crate) mod tests;

@@ -1,26 +1,17 @@
 use std::collections::BTreeMap;
-use std::io;
 
 use async_trait::async_trait;
 use betterlite_provider::billing::OPENAI_ADMIN_KEY_ENV_VAR;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::SecretString;
-use tokio::sync::AcquireError;
-use tokio::task::JoinError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BillingCredentialError {
     #[error(transparent)]
     Lookup(#[from] SecretLookupError),
-    #[error("the billing credential worker pool is closed")]
-    Closed(#[from] AcquireError),
-    #[error("the billing credential worker could not start")]
-    Start(#[from] io::Error),
-    #[error("the billing credential worker panicked")]
-    Panicked,
-    #[error("the billing credential task did not finish")]
-    Join(#[from] JoinError),
+    #[error("the spend runtime cannot resolve billing credentials")]
+    Unavailable,
 }
 
 // get_secret_str of the source: the configured secret manager first, then the environment.

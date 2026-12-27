@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
@@ -14,8 +14,11 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_cache::configuration::cache::Cache;
 use betterlite_config::collector::TracebackPolicy;
-use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_config::sections::settings::{DbRow, JsonValue};
+use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
+use betterlite_config::types::Config;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::shadow_tables::rows::{
@@ -28,6 +31,11 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_inference::shadow_calls::{ShadowRouter, ShadowRouterProvider};
 use betterlite_server_inference::shadow_eval_job_loading::attempt::SpendCounter as _;
 use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
@@ -39,7 +47,9 @@ use betterlite_server_inference::shadow_evaluation::pipeline::{
 };
 use chrono::Utc;
 use rust_decimal::Decimal;
-use tokio::sync::watch;
+use secrecy::SecretString;
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -58,6 +68,129 @@ use crate::spend::estimates::ports::SystemClock;
 use crate::spend::settlement::ports::{CounterBatchScope, ReservationSettlement};
 use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
+use crate::state::shared::Shared;
+
+// Offline server state starts with empty live settings. Seed the same sources
+// the lifespan populates from the file and process before registering callbacks.
+pub(crate) fn seed_storage(shared: &Shared, config: &Config) {
+    shared
+        .live_secrets
+        .environment
+        .try_lock()
+        .unwrap()
+        .clone_from(&shared.environment);
+    if config.sections.spend_storage.store_prompts_in_spend_logs {
+        let mut live = shared.config_sync.live_config.try_lock().unwrap();
+        live.general_settings.load_yaml(BTreeMap::from([(
+            "store_prompts_in_spend_logs".to_owned(),
+            JsonValue::Bool(true),
+        )]));
+    }
+}
+
+pub(crate) fn install_vault(shared: &Shared, reader: Arc<dyn SyncSecretReader>) {
+    let manager = ManagerState {
+        client: SecretManagerClient::Vault(reader),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    };
+    *shared.live_secrets.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+}
+
+pub(crate) struct ColdVault {
+    pub name: &'static str,
+    pub value: Option<&'static str>,
+}
+
+impl SyncSecretReader for ColdVault {
+    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+        assert_eq!(name, self.name);
+        Handle::try_current().unwrap_err();
+        self.value.map(SecretString::from)
+    }
+}
+
+pub(crate) struct WaitingVault {
+    pub started: Notify,
+    pub release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl SyncSecretReader for WaitingVault {
+    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+        self.started.notify_one();
+        let receiver = self.release.lock().unwrap().take().unwrap();
+        receiver.blocking_recv().unwrap();
+        assert_eq!(name, "OPENAI_ADMIN_KEY");
+        Some(SecretString::from("late"))
+    }
+}
+
+pub(crate) enum PromptSource {
+    Environment,
+    Database,
+    Managed,
+    MissingSecret,
+    Yaml,
+}
+
+impl PromptSource {
+    pub(crate) async fn change(&self, shared: &Shared, enabled: bool) {
+        match self {
+            Self::Database | Self::Yaml => {
+                let key = "store_prompts_in_spend_logs".to_owned();
+                let mut live = shared.config_sync.live_config.lock().await;
+                let database = if matches!(self, Self::Yaml) {
+                    let text = if enabled { "TRUE" } else { "False" };
+                    live.general_settings.load_yaml(BTreeMap::from([(
+                        key.clone(),
+                        JsonValue::String(text.to_owned()),
+                    )]));
+                    !enabled
+                } else {
+                    enabled
+                };
+                live.general_settings.apply_db_row(
+                    DbRow::GeneralSettings,
+                    BTreeMap::from([(key, JsonValue::Bool(database))]),
+                );
+            }
+            Self::Environment | Self::Managed | Self::MissingSecret => {
+                self.change_secret(shared, enabled).await;
+            }
+        }
+    }
+
+    async fn change_secret(&self, shared: &Shared, enabled: bool) {
+        let managed = matches!(self, Self::Managed);
+        let fallback = if managed { !enabled } else { enabled };
+        shared
+            .live_secrets
+            .environment
+            .lock()
+            .await
+            .insert(ENV_STORE_PROMPTS.to_owned(), fallback.to_string());
+        if !matches!(self, Self::Environment) {
+            let text = if enabled { "true" } else { "false" };
+            install_vault(
+                shared,
+                Arc::new(ColdVault {
+                    name: ENV_STORE_PROMPTS,
+                    value: managed.then_some(text),
+                }),
+            );
+        }
+    }
+}
+
+#[async_trait]
+impl EventPolicy for SpendSanitizePolicy {
+    async fn snapshot(&self) -> (SpendSanitizePolicy, Option<Arc<Cache>>) {
+        (*self, None)
+    }
+}
 
 struct FakeWrite;
 
@@ -281,14 +414,10 @@ async fn run_with_shadow(
             registry: &mut harness.registry,
             environment,
             spend_updates: SpendUpdates::Allowed,
-            policy: EventPolicy {
-                configured: SpendSanitizePolicy {
-                    store_bodies: false,
-                    max_string_length: 1024,
-                },
-                environment: Arc::default(),
-                cache: Arc::default(),
-            },
+            policy: Arc::new(SpendSanitizePolicy {
+                store_bodies: false,
+                max_string_length: 1024,
+            }),
             end_user: EndUserCostTrackingSettings::default(),
             tasks: harness.tasks.clone(),
             clock: Arc::new(SystemClock),

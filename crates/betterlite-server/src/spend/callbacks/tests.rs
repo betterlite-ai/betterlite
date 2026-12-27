@@ -15,7 +15,7 @@ use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_config::collector::TracebackPolicy;
-use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
+use betterlite_config::spend_storage::SpendUpdates;
 use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::response::InteractionsApiResponse;
@@ -26,6 +26,7 @@ use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::NaiveDateTime;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 use tokio::sync::watch;
@@ -35,11 +36,12 @@ use super::event::SuccessCall;
 use super::logger::{run_spend_event, serialize_event};
 use super::ports::{
     CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpend, CallbackSpendWrite,
-    EventPolicy, SpendCacheUpdates,
+    SpendCacheUpdates,
 };
 use super::response::CallbackResponse;
 use super::tracker::{CostTracker, track_success};
 use crate::alerting::budget_alerts::CustomerSpend;
+use crate::app::spend::policy::event_policy;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::routes::tests::{empty_config, state_for};
 use crate::spend::estimates::ports::SystemClock;
@@ -47,6 +49,7 @@ use crate::spend::failure::enrich::{FailureIdentityLookup, IdentityLookupError, 
 use crate::spend::settlement::ports::{
     CounterBatchScope, ReservationSettlement, SpendCounterIncrement,
 };
+use crate::spend::startup::tests::PromptSource;
 use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::UpdateInput;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
@@ -358,14 +361,10 @@ fn harness_with(
 fn settings() -> CallbackSettings {
     CallbackSettings {
         spend_updates: SpendUpdates::Allowed,
-        policy: EventPolicy {
-            configured: SpendSanitizePolicy {
-                store_bodies: false,
-                max_string_length: 1024,
-            },
-            environment: Arc::default(),
-            cache: Arc::default(),
-        },
+        policy: Arc::new(SpendSanitizePolicy {
+            store_bodies: false,
+            max_string_length: 1024,
+        }),
         polling: PollSettings {
             initial_interval: Duration::from_secs(5),
             max_interval: Duration::from_secs(60),
@@ -858,17 +857,7 @@ fn json_helpers_read_only_the_declared_shapes() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn collector_follows_prompt_and_cache_settings_between_events() {
-    let state = state_for(&empty_config());
-    let shared = &state.shared;
-    let mut options = settings();
-    options.policy.cache = Arc::clone(&shared.response_cache);
-    let live = Arc::clone(&options.policy.environment);
-    live.lock()
-        .await
-        .insert(ENV_STORE_PROMPTS.to_owned(), "true".to_owned());
-    let harness = harness_with(true, options, None, None);
+fn collector_prompt_call() -> SuccessCall {
     let kwargs = serde_json::from_str(
         r#"{
         "litellm_params":{"preset_cache_key":"cached","proxy_server_request":{"body":"prompt"}},
@@ -876,12 +865,30 @@ async fn collector_follows_prompt_and_cache_settings_between_events() {
     }"#,
     )
     .unwrap();
-    let success = SuccessCall {
+    SuccessCall {
         kwargs,
         response: CallbackResponse::Absent,
         start_time: moment(),
         end_time: moment(),
-    };
+    }
+}
+
+#[rstest]
+#[case::environment(PromptSource::Environment)]
+#[case::database(PromptSource::Database)]
+#[case::managed(PromptSource::Managed)]
+#[case::missing_secret(PromptSource::MissingSecret)]
+#[case::yaml(PromptSource::Yaml)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collector_follows_prompt_and_cache_settings_between_events(#[case] source: PromptSource) {
+    let state = state_for(&empty_config());
+    let shared = &state.shared;
+    let mut options = settings();
+    let tasks = TaskTracker::new();
+    options.policy = event_policy(&state, &tasks);
+    let harness = harness_with(true, options, None, None);
+    source.change(shared, true).await;
+    let success = collector_prompt_call();
     let first = serialize_event(&harness.tracker, &success).await.unwrap();
     let visible = decode_spend_event(&first).unwrap();
     assert_eq!(
@@ -892,9 +899,7 @@ async fn collector_follows_prompt_and_cache_settings_between_events() {
     let logged = visible.standard_logging_object.unwrap();
     assert!(logged.contains_key("messages"));
     assert!(logged.contains_key("response"));
-    live.lock()
-        .await
-        .insert(ENV_STORE_PROMPTS.to_owned(), "false".to_owned());
+    source.change(shared, false).await;
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     shared.cache_reinit.init_cache(&params).unwrap();
     let second = serialize_event(&harness.tracker, &success).await.unwrap();
@@ -907,6 +912,8 @@ async fn collector_follows_prompt_and_cache_settings_between_events() {
     let redacted = hidden.standard_logging_object.unwrap();
     assert!(!redacted.contains_key("messages"));
     assert!(!redacted.contains_key("response"));
+    tasks.close();
+    tasks.wait().await;
     harness.tasks.close();
     harness.tasks.wait().await;
 }

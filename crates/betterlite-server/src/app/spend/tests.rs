@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -29,20 +30,16 @@ use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::routing_budget_state::spend_redis::set_local_spend;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -68,6 +65,9 @@ use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
+use crate::spend::startup::tests::{
+    ColdVault, PromptSource, WaitingVault, install_vault, seed_storage,
+};
 use crate::spend_cache_update::cache::SpendCache;
 use crate::state::ServerState;
 
@@ -221,38 +221,60 @@ fn reports_leave_unmounted_paths_unrecognized(#[case] path: &str) {
     admit(path, "GET").unwrap_err();
 }
 
-struct ColdVault;
-
-impl SyncSecretReader for ColdVault {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        assert_eq!(name, "OPENAI_ADMIN_KEY");
-        Handle::try_current().unwrap_err();
-        Some(SecretString::from("from-vault"))
-    }
+#[tokio::test]
+async fn reports_cancelled_billing_lookup_drains_with_spend() {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
+    let runtime = state.shared.spend_runtime.get().unwrap();
+    let credentials = capture_handle(&state).credentials;
+    let (release, receiver) = oneshot::channel();
+    let reader = Arc::new(WaitingVault {
+        started: Notify::new(),
+        release: Mutex::new(Some(receiver)),
+    });
+    install_vault(&state.shared, Arc::<WaitingVault>::clone(&reader));
+    let accounting = runtime.tasks.len();
+    let mut requests = JoinSet::new();
+    let request = requests.spawn(async move { credentials.resolve().await });
+    timeout(Duration::from_secs(5), reader.started.notified())
+        .await
+        .unwrap();
+    request.abort();
+    assert!(
+        requests
+            .join_next()
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled()
+    );
+    assert!(runtime.tasks.len() > accounting);
+    runtime.sender.lock().unwrap().take();
+    runtime.shutdown_signal.cancel();
+    runtime.tasks.close();
+    assert!(runtime.tasks.wait().now_or_never().is_none());
+    release.send(()).unwrap();
+    runtime.tasks.wait().await;
 }
 
 #[tokio::test]
 async fn reports_capture_uses_the_shared_billing_secret() {
-    let state = state_for(&empty_config());
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let credentials = capture_handle(&state).credentials;
-    let live = &state.shared.live_secrets;
     assert!(credentials.resolve().await.unwrap().is_none());
-    let manager = ManagerState {
-        client: SecretManagerClient::Vault(Arc::new(ColdVault)),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::HashicorpVault),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-        writer: None,
-    };
-    *live.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+    install_vault(
+        &state.shared,
+        Arc::new(ColdVault {
+            name: "OPENAI_ADMIN_KEY",
+            value: Some("from-vault"),
+        }),
+    );
     let key = credentials.resolve().await.unwrap().unwrap();
     assert_eq!(key.expose_secret(), "from-vault");
 }
 
 #[tokio::test]
 async fn reports_capture_follows_key_rotation() {
-    let state = state_for(&empty_config());
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let live = &state.shared.live_secrets.environment;
     live.lock()
         .await
@@ -346,12 +368,7 @@ fn with_runtime(
     let stores =
         connected.then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
     let (executor, shared) = executor_and_shared(config, environment, stores);
-    shared
-        .live_secrets
-        .environment
-        .try_lock()
-        .unwrap()
-        .clone_from(&shared.environment);
+    seed_storage(&shared, config);
     let settings =
         SpendRuntimeSettings::from_policy(&config.sections.spend_storage, &shared.environment)
             .unwrap();
@@ -484,6 +501,8 @@ async fn reports_start_without_installed_runtime_keeps_registry_empty() {
     let state = state_over(&empty_config(), Some(stores));
     start(&state).await;
     assert!(state.shared.spend_producer.get().is_none());
+    let credentials = capture_handle(&state).credentials;
+    credentials.resolve().await.unwrap_err();
     let registry = state.shared.callbacks.read().unwrap();
     assert!(
         !registry
@@ -562,12 +581,9 @@ async fn reports_writer_reloads_prompt_limits_and_generates_fresh_sessions() {
         first.get("response"),
         Some(&SpendLogValue::Text("answer".to_owned()))
     );
-    shared
-        .live_secrets
-        .environment
-        .lock()
-        .await
-        .insert(ENV_MAX_PROMPT_LENGTH.to_owned(), "4".to_owned());
+    let limit = ENV_MAX_PROMPT_LENGTH.to_owned();
+    let variables = &shared.live_secrets.environment;
+    variables.lock().await.insert(limit, "4".to_owned());
     assert!(writer.write(&spend).await);
     let second = runtime.logs.dequeue(1).pop().unwrap();
     assert!(
@@ -577,6 +593,11 @@ async fn reports_writer_reloads_prompt_limits_and_generates_fresh_sessions() {
         first.get("session_id").unwrap(),
         second.get("session_id").unwrap()
     );
+    let settings = &shared.config_sync.live_config;
+    let mut live = settings.lock().await;
+    live.general_settings.load_yaml(BTreeMap::new());
+    drop(live);
+    assert!(!inputs.picker.policy.snapshot().await.0.store_bodies);
 }
 
 #[tokio::test]
@@ -875,12 +896,18 @@ async fn reports_new_fallback_debits_only_its_current_groups() {
     assert_eq!(counter(cache, second).await, Some(Decimal::TWO));
 }
 
+#[rstest]
+#[case::environment(PromptSource::Environment)]
+#[case::database(PromptSource::Database)]
+#[case::managed(PromptSource::Managed)]
+#[case::missing_secret(PromptSource::MissingSecret)]
+#[case::yaml(PromptSource::Yaml)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reports_writer_follows_storage_and_cache_reloads() {
-    let environment = BTreeMap::from([(ENV_STORE_PROMPTS.to_owned(), "true".to_owned())]);
-    let state = with_runtime(&empty_config(), environment, true);
+async fn reports_writer_follows_storage_and_cache_reloads(#[case] source: PromptSource) {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let shared = &state.shared;
     let logger = registered_spend(&state).await;
+    source.change(shared, true).await;
     let queue = &shared.spend_runtime.get().unwrap().logs;
     let mut log = payload();
     log.metadata.user_api_key_user_id = Some("u1".to_owned());
@@ -901,12 +928,7 @@ async fn reports_writer_follows_storage_and_cache_reloads() {
         Some(&SpendLogValue::Text("answer".to_owned()))
     );
 
-    shared
-        .live_secrets
-        .environment
-        .lock()
-        .await
-        .insert(ENV_STORE_PROMPTS.to_owned(), "false".to_owned());
+    source.change(shared, false).await;
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     shared.cache_reinit.init_cache(&params).unwrap();
     logger.async_log_success_event(success).await.unwrap();

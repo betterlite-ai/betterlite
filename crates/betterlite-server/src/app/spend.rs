@@ -6,7 +6,9 @@ mod activity;
 mod alerts;
 mod billing;
 mod estimates;
+pub(crate) mod policy;
 mod reports;
+mod secrets;
 mod tests;
 mod writer;
 
@@ -21,7 +23,6 @@ use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::ExposeSecret as _;
@@ -30,11 +31,11 @@ use uuid::Uuid;
 use self::accounts::{ServedModels, SpendAccounts, accounts, auth_cache};
 use self::activity::{activity_routes, guarded_analytics};
 use self::estimates::estimates;
+use self::policy::event_policy;
 use self::reports::{handles, report_users};
 use self::writer::SpendWriter;
 use crate::app::callbacks::alerting::spend::SpendSender;
 use crate::routes::with_request_timeout;
-use crate::spend::callbacks::ports::EventPolicy;
 use crate::spend::estimates::ports::SystemClock;
 use crate::spend::runtime::SpendRuntime;
 use crate::spend::spend_routes;
@@ -102,14 +103,7 @@ fn startup_inputs<'settings>(
         registry,
         environment: &shared.environment,
         spend_updates: policy.spend_updates,
-        policy: EventPolicy {
-            configured: SpendSanitizePolicy {
-                store_bodies: policy.store_prompts_in_spend_logs,
-                max_string_length: policy.max_string_length_prompt_in_db,
-            },
-            environment: Arc::clone(&shared.live_secrets.environment),
-            cache: Arc::clone(&shared.response_cache),
-        },
+        policy: event_policy(state, &runtime.tasks),
         end_user: EndUserCostTrackingSettings {
             disable_end_user_cost_tracking: policy.disable_end_user_cost_tracking,
             enable_prometheus_only: policy.enable_prometheus_only,
@@ -138,7 +132,7 @@ fn tracker(
     let shared = &state.shared;
     let write = SpendWriter {
         runtime: Arc::clone(runtime),
-        policy: picker.policy.clone(),
+        policy: Arc::clone(&picker.policy),
         end_user: picker.end_user,
         missing_session_id: state.config.sections.spend_storage.missing_session_id,
         turn_off_message_logging: state
