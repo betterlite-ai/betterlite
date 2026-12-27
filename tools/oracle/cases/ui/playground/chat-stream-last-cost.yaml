@@ -1,0 +1,48 @@
+name: ui-playground-chat-stream-last-cost
+config: |
+  model_list:
+    - model_name: playground-model
+      litellm_params: {model: openai/brief, api_base: "{{upstream}}", api_key: oracle-brief}
+  router_settings:
+    num_retries: 0
+env: {}
+database: {seed: {}}
+request:
+  method: POST
+  path: /chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: playground-model
+    litellm_trace_id: playground-trace-revised-cost
+    messages: [{role: user, content: Name a dwarf planet.}]
+    stream: true
+    stream_options: {include_usage: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      # A correction to zero supersedes the first report. The later null carries no new price.
+      - >-
+        {"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Plu"},"finish_reason":null}],
+        "usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9,"cost":0.001}}
+      - >-
+        {"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"to."},"finish_reason":null}],
+        "usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10,"cost":0.0}}
+      - '{"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - >-
+        {"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief",
+        "choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":null}}
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/created, why: &timestamp LiteLLM timestamps the stream on receipt}
+    - {pointer: /1/created, why: *timestamp}
+    - {pointer: /2/created, why: *timestamp}
+    - {pointer: /3/created, why: *timestamp}
+    - {pointer: /4/created, why: *timestamp}
