@@ -17,6 +17,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::semantic_embedding_inputs::{
     ConfiguredTokenLimits, MetadataMap, ModelListEntry,
 };
+use betterlite_router::semantic_embeddings::error::{EmbeddingReplyError, SemanticEmbeddingError};
 use betterlite_router::semantic_embeddings::redis::redis_embedding;
 use betterlite_router::semantic_embeddings::{
     EmbeddedReply, EmbeddingCalls, EmbeddingFailure, EmbeddingMode, EmbeddingRequest,
@@ -175,6 +176,54 @@ pub(super) fn metadata_map(
         .transpose()
 }
 
+#[derive(Debug, Error)]
+enum VectorError {
+    #[error(transparent)]
+    Metadata(#[from] serde_json::Error),
+    #[error(transparent)]
+    Service(#[from] Box<SemanticEmbeddingError<CallError>>),
+    #[error(transparent)]
+    Reply(#[from] EmbeddingReplyError),
+}
+
+#[derive(Clone, Copy)]
+enum EmbeddingPath {
+    Redis,
+    Qdrant,
+}
+
+impl EmbeddingPath {
+    async fn vector(
+        self,
+        embedder: &RouterEmbedder,
+        prompt: &str,
+        metadata: Option<&Object>,
+    ) -> Result<Vec<f64>, VectorError> {
+        let fields = metadata_map(metadata)?;
+        let service = embedder.service();
+        let mode = EmbeddingMode::Async;
+        match self {
+            Self::Redis => Ok(redis_embedding(&service, prompt, fields.as_ref(), mode)
+                .await
+                .map_err(Box::new)?),
+            // Only Redis wraps missing vectors and call failures in a second error.
+            Self::Qdrant => {
+                let request = service
+                    .prepare(prompt, fields.as_ref())
+                    .await
+                    .map_err(Box::new)?;
+                let reply = service.call(&request, mode).await.map_err(Box::new)?;
+                let row = reply
+                    .data
+                    .into_iter()
+                    .next()
+                    .ok_or(EmbeddingReplyError::NoVector)?;
+                Ok(row.embedding)
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl SemanticEmbedder for RouterEmbedder {
     async fn embed(
@@ -182,19 +231,12 @@ impl SemanticEmbedder for RouterEmbedder {
         prompt: &str,
         metadata: Option<&Object>,
     ) -> Result<Vec<f32>, SemanticEmbedError> {
-        let fields = metadata_map(metadata).map_err(|error| SemanticEmbedError::Failed {
-            message: error.to_string(),
-        })?;
-        let vector = redis_embedding(
-            &self.service(),
-            prompt,
-            fields.as_ref(),
-            EmbeddingMode::Async,
-        )
-        .await
-        .map_err(|error| SemanticEmbedError::Failed {
-            message: error.to_string(),
-        })?;
+        let vector = EmbeddingPath::Redis
+            .vector(self, prompt, metadata)
+            .await
+            .map_err(|error| SemanticEmbedError::Failed {
+                message: error.to_string(),
+            })?;
         vector
             .iter()
             .map(|number| {
@@ -216,29 +258,11 @@ impl QdrantPort for QdrantEmbedder {
         prompt: &str,
         metadata: Option<&Object>,
     ) -> Result<Vec<f64>, QdrantEmbedError> {
-        let service = self.0.service();
-        let fields = metadata_map(metadata).map_err(|error| QdrantEmbedError::Failed {
-            message: error.to_string(),
-        })?;
-        let request = service
-            .prepare(prompt, fields.as_ref())
+        EmbeddingPath::Qdrant
+            .vector(&self.0, prompt, metadata)
             .await
             .map_err(|error| QdrantEmbedError::Failed {
                 message: error.to_string(),
-            })?;
-        let reply = service
-            .call(&request, EmbeddingMode::Async)
-            .await
-            .map_err(|error| QdrantEmbedError::Failed {
-                message: error.to_string(),
-            })?;
-        reply
-            .data
-            .into_iter()
-            .next()
-            .map(|row| row.embedding)
-            .ok_or_else(|| QdrantEmbedError::Failed {
-                message: "the embedding response carries no vector".to_owned(),
             })
     }
 }

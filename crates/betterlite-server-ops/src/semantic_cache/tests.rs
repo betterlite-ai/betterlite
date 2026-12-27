@@ -281,6 +281,9 @@ async fn provider() -> (String, JoinSet<()>) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let route = post(|body: String| async move {
         let request: BTreeMap<String, String> = serde_json::from_str(&body).unwrap();
+        if request["input"] == "empty reply" {
+            return Json(json!({"data":[]}));
+        }
         let vector = match (request["model"].as_str(), request["input"].as_str()) {
             ("actual", "hello there") => 1_i32,
             (DEFAULT_MODEL, "hello there world") => 2_i32,
@@ -296,6 +299,26 @@ async fn provider() -> (String, JoinSet<()>) {
             .unwrap();
     });
     (base, tasks)
+}
+
+#[tokio::test]
+async fn embedder_missing_vector_keeps_each_error() {
+    let (base, _server) = provider().await;
+    let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
+    let SemanticBackend::Redis(redis, _) = build(REDIS, &inputs) else {
+        panic!("expected Redis");
+    };
+    let SemanticBackend::Qdrant(qdrant, _) = build(QDRANT, &inputs) else {
+        panic!("expected Qdrant");
+    };
+    let prompt = "empty reply";
+    let redis_error = redis.embedder.embed(prompt, None).await.unwrap_err();
+    let qdrant_error = qdrant.embedder.embed(prompt, None).await.unwrap_err();
+    assert_eq!(redis_error.to_string(), "the embedding call failed");
+    assert_eq!(
+        qdrant_error.to_string(),
+        "the embedding response carries no vector"
+    );
 }
 
 #[tokio::test]
