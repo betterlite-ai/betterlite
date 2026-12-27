@@ -4,6 +4,7 @@ import inspect
 import io
 import json
 import threading
+from base64 import b64encode
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from http import HTTPStatus
@@ -553,13 +554,21 @@ def test_calls_file_passthrough(purpose: str) -> None:
 
 
 def test_calls_vertex_upload() -> None:
+    key = "private-vertex-key"
+    payload = b"private-batch-row"
     with FileCallServer() as server:
-        router = router_for(server.url, "vertex_ai/gemini-2.0-flash")
-        with pytest.raises(Exception, match=r"no executor is registered .*vertex_ai\.acreate_file"):
-            asyncio.run(router.acreate_file(
-                "public", file=("batch.jsonl", b"raw"), purpose="batch", passthrough=True,
-            ))
+        router = router_for(server.url, "vertex_ai/gemini-2.0-flash", key)
+        upload = router.acreate_file(
+            "public", file=("batch.jsonl", payload), purpose="batch", passthrough=True,
+        )
+        unavailable = r"no executor is registered .*vertex_ai\.acreate_file"
+        with pytest.raises(Exception, match=unavailable) as raised:
+            asyncio.run(upload)
         assert not server.calls
+    message = str(raised.value)
+    assert key not in message
+    assert payload.decode() not in message
+    assert b64encode(payload).decode() not in message
 
 
 def test_calls_vector_create() -> None:
