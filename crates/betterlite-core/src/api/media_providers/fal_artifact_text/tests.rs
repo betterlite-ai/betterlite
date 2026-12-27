@@ -63,6 +63,7 @@ fn designation_finals(#[case] codec: &str, #[case] single: &[u8], #[case] double
 #[case::late_final("iso2022_jp", b"\x1b(xtestAok", "\u{fffd}ok")]
 #[case::revision_prefix("iso2022_jp", b"\x1b(.\x1b$B!!", "\u{3000}")]
 #[case::revision_skip("iso2022_jp", b"\x1b&@XY!", "\u{fffd}!")]
+#[case::revision_at("iso2022_jp", b"\x1b(@X", "\u{fffd}X")]
 #[case::partial_g1("iso2022_jp", b"\x1b$)", "\u{fffd}")]
 #[case::partial_max("iso2022_jp", b"\x1b(abcdef", "\u{fffd}")]
 #[case::last_final("iso2022_jp", b"\x1b(1111111111111Bz", "\u{fffd}z")]
