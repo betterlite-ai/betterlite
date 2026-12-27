@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::router_weights::Group;
 use betterlite_models::decisions::Json;
-use betterlite_prompts::arguments::json::Object;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_prompts::message_content::Message;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::types::Authority;
@@ -72,7 +73,7 @@ pub(super) async fn prepared_route<'route>(
     let (prompt_messages, prompt_kwargs) = if shape.synchronous {
         (None, None)
     } else {
-        let parsed_messages = typed_messages(selection.1)?;
+        let parsed_messages = typed_messages(selection.1, selection.3)?;
         let messages = if router.routing_groups.is_priority_group(selection.0) {
             None
         } else {
@@ -121,26 +122,81 @@ pub(super) fn route_context<'route>(
     }
 }
 
-fn typed_messages(messages: &Json) -> Result<Option<Vec<Message>>, RouterError> {
+fn typed_messages(
+    messages: &Json,
+    request: &RequestMap,
+) -> Result<Option<Vec<Message>>, RouterError> {
     let Json::List(items) = messages else {
         return Ok(None);
     };
-    // a list carrying no message object is an embedding input or another non-message selection value
-    if !items.iter().any(|item| matches!(item, Json::Object(_))) {
+    // chat requests carry a messages arg; synthetic prompts pass message objects alone, while embedding inputs are plain values
+    let message_context = request.contains_key("messages")
+        || items.iter().any(|item| matches!(item, Json::Object(_)));
+    if !message_context {
         return Ok(None);
     }
     let mut converted = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let message = serde_json::to_value(item)
-            .and_then(serde_json::from_value::<Message>)
-            .map_err(|error| {
-                RouterError::from(format!(
-                    "the request field messages has an invalid message at index {index}: {error}"
-                ))
-            })?;
-        converted.push(message);
+        converted.push(typed_message(item, index)?);
     }
     Ok(Some(converted))
+}
+
+fn typed_message(item: &Json, index: usize) -> Result<Message, RouterError> {
+    let mut shaped = item.clone();
+    let preserved = match &mut shaped {
+        Json::Object(fields) => normalize_system_content(fields),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+    };
+    let mut message: Message = serde_json::to_value(&shaped)
+        .and_then(serde_json::from_value)
+        .map_err(|error| invalid_message(index, &error))?;
+    if let Some(content) = preserved {
+        // prompt affinity reads provider fields after content, so the raw string-list content survives its JSON conversion
+        let raw: PromptJson = serde_json::to_value(content)
+            .and_then(serde_json::from_value)
+            .map_err(|error| invalid_message(index, &error))?;
+        message
+            .provider_specific_fields
+            .insert(String::from("content"), raw);
+    }
+    Ok(message)
+}
+
+// system and developer messages declare str | list content, whose string entries the typed Message parts cannot hold
+fn normalize_system_content(fields: &mut JsonObject) -> Option<Json> {
+    let system_role = matches!(
+        fields.get("role"),
+        Some(Json::Text(role)) if role == "system" || role == "developer"
+    );
+    if !system_role {
+        return None;
+    }
+    let Json::List(items) = fields.get_mut("content")? else {
+        return None;
+    };
+    let raw = Json::List(items.to_vec());
+    let mut changed = false;
+    for item in items.iter_mut() {
+        let Json::Text(part_text) = item else {
+            continue;
+        };
+        let mut part = JsonObject::new();
+        part.insert(String::from("type"), Json::Text(String::from("text")));
+        part.insert(String::from("text"), Json::Text(part_text.clone()));
+        *item = Json::Object(part);
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    Some(raw)
+}
+
+fn invalid_message(index: usize, error: &serde_json::Error) -> RouterError {
+    RouterError::from(format!(
+        "the request field messages has an invalid message at index {index}: {error}"
+    ))
 }
 
 // the request map in the prompt crate's JSON type, which the route stages read their kwargs in
