@@ -991,9 +991,9 @@ def test_calls_batch_groups() -> None:
         ))
         (reply,) = flat
         match reply:
-            case list():
-                pytest.fail("expected one answer for a single message list")
             case ModelResponse():
                 assert reply.choices[0].message.content == "first"
             case Exception():
                 pytest.fail(f"batch completion raised {reply!r}")
+            case object():
+                pytest.fail("expected a ModelResponse for a single message list")
