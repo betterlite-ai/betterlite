@@ -85,35 +85,19 @@ pub(super) fn openai(
         body,
     })
 }
-#[derive(Clone, Copy)]
-pub(super) enum UpstreamMode {
-    Raw,
-    Wrapped,
-}
-
 pub(super) fn upstream(
     response: &UpstreamResponse,
     model: &str,
     redactor: &Redactor,
-    mode: UpstreamMode,
 ) -> GenericError {
-    match mode {
-        UpstreamMode::Wrapped => {
-            let message = str::from_utf8(&response.body).unwrap_or("invalid UTF-8");
-            GenericError::from(openai(
-                model,
-                "openai",
-                Some(response.status),
-                redactor.redact_internal_details(message),
-                None,
-            ))
-        }
-        UpstreamMode::Raw => {
-            let details = StatusError::from_response(response.status, &response.body);
-            provider_status(details, model, redactor, None)
-                .with_response_headers(ResponseHeaders::from(&response.headers))
-        }
-    }
+    let message = str::from_utf8(&response.body).unwrap_or("invalid UTF-8");
+    GenericError::from(openai(
+        model,
+        "openai",
+        Some(response.status),
+        redactor.redact_internal_details(message),
+        None,
+    ))
 }
 pub(super) fn transport(error: TransportError) -> GenericError {
     if matches!(

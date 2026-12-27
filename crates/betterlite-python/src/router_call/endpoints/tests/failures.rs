@@ -168,15 +168,36 @@ fn endpoint_video_status_error() {
         panic!("expected a status error");
     };
     let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "InternalServerError");
+    assert_eq!(payload.status_code, Some(500));
     let Some(Json::Object(fields)) = payload.body else {
-        panic!("expected provider status fields");
+        panic!("expected internal server error fields");
     };
     assert_eq!(
         fields.get("type"),
-        Some(&Json::Text("bad_input".to_owned()))
+        Some(&Json::Text("internal_server_error".to_owned()))
     );
-    assert_eq!(fields.get("param"), Some(&Json::Text("input".to_owned())));
-    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
+    assert!(!fields.contains_key("param"));
+    assert!(!fields.contains_key("code"));
+}
+
+#[test]
+fn endpoint_video_status_object() {
+    let (result, line, _) = resource(
+        "avideo_status",
+        r#"{"model":"openai/sora-2","video_id":"vid-1"}"#,
+        r#"{"id":"vid-1","object":"video","status":"queued"}"#,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("GET /v1/videos/vid-1 "));
+    let GenericOutcome::Json(Json::Object(video)) = result.unwrap() else {
+        panic!("expected a video object");
+    };
+    let Some(Json::Text(id)) = video.get("id") else {
+        panic!("missing video id")
+    };
+    assert_eq!(decode_video_id_with_provider(id).video_id, "vid-1");
+    assert_eq!(video.get("status"), Some(&Json::Text("queued".to_owned())));
 }
 
 #[test]

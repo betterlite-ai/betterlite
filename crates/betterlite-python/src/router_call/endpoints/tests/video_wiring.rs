@@ -58,3 +58,31 @@ fn endpoint_video_empty_provider_id_default() {
     assert_eq!(decoded.video_id, "vid-1");
     assert_eq!(decoded.custom_llm_provider.as_deref(), Some("openai"));
 }
+
+#[rstest]
+#[case::page(r#"{"data":[]}"#, "200 OK")]
+#[case::error(r#"{"error":{"message":"denied"}}"#, "400 Bad Request")]
+fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
+    let (result, line, _) = resource(
+        "avideo_list",
+        r#"{"model":"openai/sora-2","model_info":{"id":"east"},"litellm_metadata":{"model_group":"public"}}"#,
+        body,
+        status,
+    );
+    assert!(line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(Json::Object(page)) = result.unwrap() else {
+        panic!("expected a video list response");
+    };
+    let Some(Json::Object(hidden)) = page.get("_hidden_params") else {
+        panic!("missing route")
+    };
+    assert_eq!(hidden.get("model_id"), Some(&Json::Text("east".to_owned())));
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        panic!("missing headers")
+    };
+    assert_eq!(
+        headers.get("x-litellm-model-group"),
+        Some(&Json::Text("public".to_owned()))
+    );
+    assert_eq!(page.contains_key("data"), status == "200 OK");
+}

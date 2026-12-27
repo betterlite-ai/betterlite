@@ -155,7 +155,8 @@ def json_answer(
     if model is None:
         match JSON.validate_json(value):
             case dict() as plain:
-                plain.pop("_hidden_params", None)
+                if kind not in {"avideo_list", "video_list"}:
+                    plain.pop("_hidden_params", None)
                 return plain
             case list() | bool() | float() | str() | int() | None as passthrough:
                 return passthrough

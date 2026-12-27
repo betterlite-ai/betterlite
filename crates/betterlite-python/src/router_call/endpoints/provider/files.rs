@@ -112,15 +112,7 @@ fn upload_client(
 pub(super) async fn upload(state: &SessionState, mut args: RequestMap) -> Answer {
     let extra_headers = take_text_map(&mut args, "extra_headers")?;
     let data: Upload = convert(&args)?;
-    if data.passthrough
-        && (data.custom_llm_provider.as_deref() != Some("vertex_ai")
-            || data.purpose != CreatePurpose::Batch)
-    {
-        return Err(status(
-            Some(400),
-            String::from("passthrough requires a vertex_ai batch"),
-        ));
-    }
+    data.check_provider()?;
     let parsed_timeout = data.timeout.map(Duration::try_from_secs_f64).transpose();
     let timeout = parsed_timeout.map_err(EndpointError::Invalid)?;
     let client = upload_client(&data, state, timeout)?;
@@ -148,6 +140,22 @@ pub(super) async fn upload(state: &SessionState, mut args: RequestMap) -> Answer
     Ok(GenericOutcome::Json(convert(&result)?))
 }
 impl Upload {
+    fn check_provider(&self) -> Result<(), GenericError> {
+        let vertex = self.custom_llm_provider.as_deref() == Some("vertex_ai");
+        if self.passthrough && (!vertex || self.purpose != CreatePurpose::Batch) {
+            return Err(status(
+                Some(400),
+                String::from("passthrough requires a vertex_ai batch"),
+            ));
+        }
+        if vertex {
+            return Err(GenericError::UnknownCallType(
+                "vertex_ai.acreate_file".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn request(
         self,
         timeout: Option<Duration>,
@@ -238,12 +246,7 @@ async fn send_edit(
         .await
         .map_err(error::transport)?;
     if response.status >= 400 {
-        return Err(error::upstream(
-            &response,
-            model,
-            &state.redactor,
-            error::UpstreamMode::Wrapped,
-        ));
+        return Err(error::upstream(&response, model, &state.redactor));
     }
     Ok(response)
 }

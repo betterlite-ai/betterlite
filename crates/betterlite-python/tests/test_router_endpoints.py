@@ -62,6 +62,7 @@ from betterlite.exceptions import (
     APIError,
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
     NotFoundError,
     RateLimitError,
     Timeout,
@@ -79,6 +80,7 @@ from betterlite.types.utils import (
     ModelResponse,
     TextCompletionResponse,
 )
+from betterlite.types.videos.main import VideoObject
 
 
 class RouterFactory(Protocol):
@@ -96,7 +98,7 @@ def router_for(
     base: str | None, model: str, key: str = GOOD_KEY, *, group: str = "public",
 ) -> RouterEndpoints:
     params: dict[str, JsonValue] = {
-        "model": f"openai/{model}", "api_key": key,
+        "model": model if "/" in model else f"openai/{model}", "api_key": key,
     }
     if base is not None:
         params["api_base"] = base
@@ -550,6 +552,16 @@ def test_calls_file_passthrough(purpose: str) -> None:
         assert not server.calls
 
 
+def test_calls_vertex_upload() -> None:
+    with FileCallServer() as server:
+        router = router_for(server.url, "vertex_ai/gemini-2.0-flash")
+        with pytest.raises(Exception, match=r"no executor is registered .*vertex_ai\.acreate_file"):
+            asyncio.run(router.acreate_file(
+                "public", file=("batch.jsonl", b"raw"), purpose="batch", passthrough=True,
+            ))
+        assert not server.calls
+
+
 def test_calls_vector_create() -> None:
     with VectorServer() as server:
         router = router_for(server.url, GOOD_MODEL)
@@ -575,7 +587,10 @@ class ProviderError(BaseHTTPRequestHandler):
         if "no-code" not in parts:
             error["code"] = "denied"
         payload: dict[str, dict[str, str]] = {"error": error}
-        content = json.dumps(payload).encode()
+        content = (
+            b'{"object":"video","id":"vid-1","status":"queued"}'
+            if parts[2] == "video" else json.dumps(payload).encode()
+        )
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(content)))
@@ -723,7 +738,36 @@ def test_calls_video_get_errors() -> None:
         content = asyncio.run(router.avideo_content(model="public", video_id="vid-1"))
         listed = asyncio.run(router.avideo_list(model="public"))
     assert content == json.dumps(expected).encode()
-    assert listed == expected
+    page = JSON_OBJECT.validate_python(listed)
+    hidden = JSON_OBJECT.validate_python(page.pop("_hidden_params"))
+    assert page == expected
+    assert "data" not in page
+    assert hidden["model_id"] == "east"
+    headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
+    assert headers["x-litellm-model-group"] == "public"
+    assert headers["x-litellm-attempted-retries"] == 0
+    assert headers["x-litellm-attempted-fallbacks"] == 0
+
+
+def test_calls_video_status() -> None:
+    with (
+        rejecting_provider(400, "sora-2", kind="bad_input") as router,
+        pytest.raises(InternalServerError) as raised,
+    ):
+        asyncio.run(router.avideo_status(model="public", video_id="vid-1"))
+    error = raised.value
+    assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert error.type == "internal_server_error"
+    assert error.param is None
+    assert error.code is None
+    with rejecting_provider(400, "sora-2", kind="video") as valid:
+        result = asyncio.run(valid.avideo_status(model="public", video_id="vid-1"))
+    match result:
+        case VideoObject():
+            assert result.id.startswith("video_")
+            assert result.status == "queued"
+        case object():
+            pytest.fail("expected the video status object")
 
 
 def check_bodyless(error: BadRequestError, status: HTTPStatus) -> None:

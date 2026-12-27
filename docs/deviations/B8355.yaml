@@ -36,7 +36,13 @@ deviations:
   - what: File uploads use the read phase of a structured timeout as the total deadline, defaulting to 600 seconds when absent.
     why: The pooled client validates all phases but keeps its configured connect timeout and has no separate per-request write or pool timeout.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L203-L216
+  - what: Vertex AI file uploads, including batch passthrough, report that no vertex_ai.acreate_file executor is registered.
+    why: This router has no Google Cloud Storage upload executor. An OpenAI multipart request would send the file to the wrong service.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/files/transformation.py#L1071-L1077
 kept_bugs:
+  - what: Video status validates the GET body even on HTTP errors. A valid VideoObject succeeds and an invalid error envelope yields a handled 500.
+    why: LiteLLM callers rely on the transformed video status and its validation error class.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L8783-L8797
   - what: Video content returns the provider's raw bytes even for an HTTP error.
     why: Callers can inspect the body returned by LiteLLM's GET handler.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L7536-L7546

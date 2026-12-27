@@ -296,3 +296,17 @@ fn endpoint_dispatch_destination(#[case] args: &str, #[case] allowed: bool) {
         assert!(error.to_string().contains("configured destination"));
     }
 }
+
+#[test]
+fn endpoint_vertex_upload() {
+    let args = arguments(
+        r#"{"file":"YQ==","purpose":"batch","passthrough":true,"custom_llm_provider":"vertex_ai"}"#,
+    );
+    let error = failure("acreate_file", args);
+    assert!(
+        matches!(&error, GenericError::UnknownCallType(operation) if operation == "vertex_ai.acreate_file")
+    );
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.kind, "ValueError");
+    assert!(payload.message.contains("vertex_ai.acreate_file"));
+}
