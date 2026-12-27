@@ -27,7 +27,10 @@ const ENABLE_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
 #[case::empty(&[(ENABLE_ENV, "")], false)]
 #[case::mixed_case(&[(ENABLE_ENV, "tRuE")], true)]
 #[case::number(&[(ENABLE_ENV, "1")], false)]
+#[case::yes(&[(ENABLE_ENV, "yes")], false)]
+#[case::on(&[(ENABLE_ENV, "ON")], false)]
 #[case::padded(&[(ENABLE_ENV, "true ")], false)]
+#[case::unrecognized(&[(ENABLE_ENV, "unknown")], false)]
 fn enable_default_uses_only_the_word_true(
     #[case] variables: &[(&str, &str)],
     #[case] expected: bool,

@@ -70,9 +70,14 @@ impl Section for Raw {
             enabled: match self.litellm_settings.enabled {
                 Some(CacheFlag::Boolean(enabled)) => enabled,
                 Some(CacheFlag::Other(_)) => false,
+                // This flag accepts the canonical spelling in any case, without aliases or padding.
                 None => lookup
                     .lookup(ENABLE_ENV)
-                    .is_some_and(|text| text.eq_ignore_ascii_case("true")),
+                    .and_then(|text| {
+                        let parsed = betterlite_env::flag(ENABLE_ENV, &text).ok()?;
+                        parsed.filter(|flag| text.eq_ignore_ascii_case(&flag.to_string()))
+                    })
+                    .unwrap_or(false),
             },
             ttl: configured.as_deref().and_then(ttl_from_setting),
         })
