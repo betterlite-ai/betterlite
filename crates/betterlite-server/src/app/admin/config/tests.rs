@@ -1,10 +1,11 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -29,6 +30,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio::time::{Instant, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -272,7 +274,7 @@ async fn oneshot_callbacks_read_live_router_settings() {
     );
     assert_eq!(
         reply.router_settings.get("model_group_retry_policy"),
-        Some(&JsonValue::Null)
+        Some(&serde_json::from_str::<JsonValue>("{}").unwrap())
     );
     let router = state.shared.router.get().unwrap();
     let values = BTreeMap::from([("num_retries".to_owned(), JsonValue::from(0_i64))]);
@@ -749,10 +751,7 @@ async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
         redis.source(settings, false, &BTreeMap::new()),
         Some("coordination_redis")
     );
-    assert_eq!(
-        redis.source(None, true, &BTreeMap::new()),
-        Some("cache_backend")
-    );
+    assert_eq!(redis.source(None, true, &BTreeMap::new()), None);
     assert_eq!(redis.current().await.unwrap(), None);
 }
 
@@ -869,4 +868,59 @@ async fn oneshot_team_budget_requires_the_team_handler_to_accept_the_update() {
     ports.signup.budgets.update(&team, &caller).await.unwrap();
     drop(app);
     assert!(ports.signup.budgets.update(&team, &caller).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oneshot_coordination_follows_the_response_cache() {
+    let state = state_for(&empty_config());
+    let redis = settings::build(&state).coordination.settings;
+    let env = BTreeMap::new();
+    assert_eq!(redis.source(None, false, &env), None);
+    let params = serde_json::from_str(r#"{"type":"redis","host":"127.0.0.1","port":1}"#).unwrap();
+    let reinit = &state.shared.cache_reinit;
+    assert!(reinit.init_cache_usage(&params).unwrap().is_some());
+    assert_eq!(redis.source(None, false, &env), Some("cache_backend"));
+    let local = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
+    assert!(reinit.init_cache_usage(&local).unwrap().is_none());
+    assert_eq!(redis.source(None, true, &env), None);
+}
+
+struct StalledOverlay;
+
+#[async_trait]
+impl ConfigOverlayPort for StalledOverlay {
+    async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
+        pending().await
+    }
+
+    async fn serve_pass_through_endpoints(
+        &self,
+        _db_endpoints: &[JsonValue],
+    ) -> Result<(), ConfigOverlayPortError> {
+        Err(ConfigOverlayPortError::PassThrough)
+    }
+}
+
+#[rstest]
+#[case::keyed("/get/internal_user_settings", Some(MASTER_KEY))]
+#[case::public("/get/ui_theme_settings", None)]
+#[case::callbacks("/get/config/callbacks", Some(MASTER_KEY))]
+#[tokio::test(start_paused = true)]
+async fn oneshot_stalled_settings_time_out(#[case] path: &str, #[case] key: Option<&str>) {
+    let started = started_service(true);
+    let mut startup = outputs_with(&started.service);
+    startup.config_sync.config_overlay = Arc::new(StalledOverlay);
+    let state = state_from(&config(MASTER), startup).await;
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let start = Instant::now();
+    let request = send(&app, Method::GET, path, key, "");
+    let (status, body) = timeout(Duration::from_secs(31), request).await.unwrap();
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert!(start.elapsed() >= Duration::from_secs(30));
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("request timed out")
+    );
+    started.service.shutdown().await;
 }

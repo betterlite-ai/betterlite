@@ -27,6 +27,7 @@ use betterlite_server_ops::coordination_redis_settings::{
 };
 
 use super::super::ConfigCacheInvalidator;
+use crate::shared_ports::cache::ResponseCacheSlot;
 use crate::state::shared::Shared;
 
 pub(super) fn coordination(
@@ -35,6 +36,7 @@ pub(super) fn coordination(
 ) -> CoordinationRedisRoutesState {
     let environment = Arc::new(shared.environment.clone());
     let settings = Settings {
+        cache: Arc::clone(&shared.response_cache),
         config: Arc::clone(&shared.proxy_config),
         store: shared
             .db
@@ -52,10 +54,6 @@ pub(super) fn coordination(
         .map(|stores| -> Arc<dyn GeneralSettingsRows> {
             Arc::new(DatabaseGeneralSettings { stores })
         });
-    let cache_is_redis = shared
-        .response_cache
-        .get()
-        .is_some_and(|cache| matches!(cache.backend, Backend::Redis(_)));
     CoordinationRedisRoutesState {
         settings: Arc::new(settings),
         database,
@@ -68,12 +66,13 @@ pub(super) fn coordination(
         }),
         audit,
         config: Arc::clone(&shared.proxy_config),
-        cache_is_redis,
+        cache_is_redis: false,
         environment,
     }
 }
 
 struct Settings {
+    cache: Arc<ResponseCacheSlot>,
     config: Arc<ProxyConfigState>,
     store: Option<DatabaseGeneralSettingsStore>,
     secrets: Arc<SecretLookup>,
@@ -149,10 +148,14 @@ impl CoordinationSettings for Settings {
     fn source(
         &self,
         settings: Option<&JsonValue>,
-        cache_is_redis: bool,
+        _cache_is_redis: bool,
         environment: &BTreeMap<String, String>,
     ) -> Option<&'static str> {
-        let backend = if cache_is_redis {
+        let backend = if self
+            .cache
+            .get()
+            .is_some_and(|cache| matches!(cache.backend, Backend::Redis(_)))
+        {
             CacheBackendKind::Redis
         } else {
             CacheBackendKind::Other

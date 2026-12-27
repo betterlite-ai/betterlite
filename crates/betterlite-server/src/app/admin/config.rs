@@ -25,6 +25,7 @@ use crate::config_fields;
 use crate::config_fields::ports::ConfigFieldRows;
 use crate::config_fields::rows::{RedisParamChangePublisher, TableConfigFieldRows};
 use crate::proxy_logging::state::ProxyLogging;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -178,15 +179,15 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
             fields,
             Arc::clone(&shared.config_sync.config_overlay),
         ))
-        .merge(callback_config::routes(
+        .merge(with_request_timeout(callback_config::routes(
             callbacks::settings(state),
             Arc::clone(&shared.model_sync.deployment_sync),
-        ))
+        )))
         .merge(plugin_routes::router::router(plugins))
 }
 
 pub(crate) fn mount_settings_public(router: Router, state: &Arc<ServerState>) -> Router {
     let slot = &state.settings.routers;
     let pair = slot.get_or_init(|| settings::routes(state));
-    router.merge(pair.public.clone())
+    router.merge(with_request_timeout(pair.public.clone()))
 }

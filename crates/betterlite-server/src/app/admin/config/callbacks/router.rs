@@ -101,10 +101,7 @@ fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
         .iter()
         .map(|(name, policy)| (name, RetryPolicy::from(policy)))
         .collect::<BTreeMap<_, _>>();
-    values.insert(
-        "model_group_retry_policy".to_owned(),
-        encoded(&(!per_group.is_empty()).then_some(per_group)),
-    );
+    values.insert("model_group_retry_policy".to_owned(), encoded(&per_group));
     values.insert(
         "enable_weighted_failover".to_owned(),
         JsonValue::Bool(sections.weighted_failover.enabled),

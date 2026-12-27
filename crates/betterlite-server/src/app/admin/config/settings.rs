@@ -27,6 +27,7 @@ use serde::Serialize;
 use tower::ServiceExt as _;
 
 use self::audit::SettingsAudit;
+use crate::routes::with_request_timeout;
 use crate::shared_ports::audit::ConfigAuditLog;
 use crate::state::ServerState;
 
@@ -47,7 +48,7 @@ pub(super) fn mount_keyed(router: Router, state: &Arc<ServerState>) -> Router {
         .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&app);
     let pair = state.settings.routers.get_or_init(|| routes(state));
     let keyed = pair.keyed.clone().layer(Extension(app));
-    router.merge(keyed)
+    router.merge(with_request_timeout(keyed))
 }
 
 pub(super) fn routes(state: &Arc<ServerState>) -> SettingsRouters {
