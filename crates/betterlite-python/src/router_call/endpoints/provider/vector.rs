@@ -79,9 +79,8 @@ async fn send(
     parts: RequestParts,
 ) -> Answer {
     let operation = if create { "create" } else { "search" };
-    let resolved = resolve_provider(operation, custom).map_err(|error| {
-        raised_exception(&error, &state.redactor)
-            .map_or_else(|| internal(&error), GenericError::from)
+    let resolved = resolve_provider(operation, custom).map_err(|err| {
+        raised_exception(&err, &state.redactor).map_or_else(|| internal(&err), GenericError::from)
     })?;
     if resolved.tag != VectorStoresConfigTag::OpenAI {
         let failure = VectorStoreSearchError::Unsupported {

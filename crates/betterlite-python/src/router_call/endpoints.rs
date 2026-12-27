@@ -110,7 +110,6 @@ impl NativeRouterEndpoints {
 impl Endpoints {
     fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
         let parsed = Request::parse(name, text)?;
-        // Before retries can turn a missing executor into a generic provider error.
         if name != "abatch_completion" {
             self.factory.executors.executor(name)?;
         }

@@ -15,4 +15,7 @@ deviations:
   - what: extra_query reaches the query string on video and vector store calls, while LiteLLM forwards it only for some handlers such as video_list.
     why: extra_query is a declared option on every video call, so betterlite sends it rather than silently ignoring it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L255
+  - what: Vector store create and search keep the router provider's outbound send path instead of reusing vector_search SessionCore and the vector_store_search service.
+    why: SessionCore::build only accepts SessionWire JSON and rebuilds its own ProxiedSource client pool and credentials, so it cannot take the router Target or supplied SessionState.client or forward extra_query; adapting it needs out-of-scope vector_search and betterlite-core changes.
+    link: ""
 kept_bugs: []
