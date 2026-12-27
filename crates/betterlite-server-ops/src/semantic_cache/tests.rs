@@ -58,7 +58,8 @@ use tokio::time::timeout;
 use super::embedder::{CallError, embedding_base, metadata_map};
 use super::tokenizer::Worker;
 use super::{
-    EmbeddingRouter, SemanticBackend, SemanticDeps, build_response_cache, build_semantic_backend,
+    EmbeddingRouter, QdrantSemanticCache, RedisSemanticCache, SemanticBackend, SemanticDeps,
+    build_response_cache, build_semantic_backend,
 };
 use crate::cache_settings_update::manager::CacheParams;
 
@@ -284,6 +285,13 @@ async fn provider() -> (String, JoinSet<()>) {
         if request["input"] == "empty reply" {
             return Json(json!({"data":[]}));
         }
+        if request["input"] == "wide vector" {
+            return Json(json!({"data":[{"embedding":[0.5_f64, 1.0e40_f64]}]}));
+        }
+        if request["input"] == "float32 bounds" {
+            let bounds = [f64::from(f32::MIN), f64::from(f32::MAX)];
+            return Json(json!({"data":[{"embedding":bounds}]}));
+        }
         let vector = match (request["model"].as_str(), request["input"].as_str()) {
             ("actual", "hello there") => 1_i32,
             (DEFAULT_MODEL, "hello there world") => 2_i32,
@@ -301,16 +309,35 @@ async fn provider() -> (String, JoinSet<()>) {
     (base, tasks)
 }
 
+fn redis_and_qdrant(inputs: &SemanticDeps) -> (Arc<RedisSemanticCache>, Arc<QdrantSemanticCache>) {
+    let SemanticBackend::Redis(redis, _) = build(REDIS, inputs) else {
+        panic!("expected Redis");
+    };
+    let SemanticBackend::Qdrant(qdrant, _) = build(QDRANT, inputs) else {
+        panic!("expected Qdrant");
+    };
+    (redis, qdrant)
+}
+
+#[tokio::test]
+async fn embedder_redis_float32_range_preserves_qdrant_precision() {
+    let (base, _server) = provider().await;
+    let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
+    let (redis, qdrant) = redis_and_qdrant(&inputs);
+    let bounds = redis.embedder.embed("float32 bounds", None).await.unwrap();
+    assert_eq!(bounds, [f32::MIN, f32::MAX]);
+    let prompt = "wide vector";
+    let error = redis.embedder.embed(prompt, None).await.unwrap_err();
+    assert_eq!(error.to_string(), "embedding exceeds FLOAT32 range");
+    let vector = qdrant.embedder.embed(prompt, None).await.unwrap();
+    assert_eq!(vector, [0.5_f64, 1.0e40_f64]);
+}
+
 #[tokio::test]
 async fn embedder_missing_vector_keeps_each_error() {
     let (base, _server) = provider().await;
     let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
-    let SemanticBackend::Redis(redis, _) = build(REDIS, &inputs) else {
-        panic!("expected Redis");
-    };
-    let SemanticBackend::Qdrant(qdrant, _) = build(QDRANT, &inputs) else {
-        panic!("expected Qdrant");
-    };
+    let (redis, qdrant) = redis_and_qdrant(&inputs);
     let prompt = "empty reply";
     let redis_error = redis.embedder.embed(prompt, None).await.unwrap_err();
     let qdrant_error = qdrant.embedder.embed(prompt, None).await.unwrap_err();
@@ -327,12 +354,7 @@ async fn embedder_live_router() {
     let mut inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
     let models = Arc::new(Models::default());
     inputs.router = Arc::<Models>::clone(&models);
-    let SemanticBackend::Redis(cache, _) = build(REDIS, &inputs) else {
-        panic!("unexpected semantic cache result");
-    };
-    let SemanticBackend::Qdrant(qdrant, _) = build(QDRANT, &inputs) else {
-        panic!("unexpected semantic cache result");
-    };
+    let (cache, qdrant) = redis_and_qdrant(&inputs);
     let prompt = "hello there world";
     let direct = cache.embedder.embed(prompt, None).await.unwrap();
     let direct_qdrant = qdrant.embedder.embed(prompt, None).await.unwrap();

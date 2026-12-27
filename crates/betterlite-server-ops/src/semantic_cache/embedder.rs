@@ -224,6 +224,29 @@ impl EmbeddingPath {
     }
 }
 
+impl From<VectorError> for SemanticEmbedError {
+    fn from(error: VectorError) -> Self {
+        Self::Failed {
+            message: error.to_string(),
+        }
+    }
+}
+
+// Redis and Valkey store FLOAT32 vectors, so a finite provider value can overflow at this boundary.
+fn redis_vector(values: &[f64]) -> Result<Vec<f32>, SemanticEmbedError> {
+    values
+        .iter()
+        .map(|number| {
+            number
+                .to_f32()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| SemanticEmbedError::Failed {
+                    message: "embedding exceeds FLOAT32 range".to_owned(),
+                })
+        })
+        .collect()
+}
+
 #[async_trait]
 impl SemanticEmbedder for RouterEmbedder {
     async fn embed(
@@ -231,23 +254,7 @@ impl SemanticEmbedder for RouterEmbedder {
         prompt: &str,
         metadata: Option<&Object>,
     ) -> Result<Vec<f32>, SemanticEmbedError> {
-        let vector = EmbeddingPath::Redis
-            .vector(self, prompt, metadata)
-            .await
-            .map_err(|error| SemanticEmbedError::Failed {
-                message: error.to_string(),
-            })?;
-        vector
-            .iter()
-            .map(|number| {
-                number
-                    .to_f32()
-                    .filter(|value| value.is_finite())
-                    .ok_or_else(|| SemanticEmbedError::Failed {
-                        message: "embedding exceeds FLOAT32 range".to_owned(),
-                    })
-            })
-            .collect()
+        redis_vector(&EmbeddingPath::Redis.vector(self, prompt, metadata).await?)
     }
 }
 
