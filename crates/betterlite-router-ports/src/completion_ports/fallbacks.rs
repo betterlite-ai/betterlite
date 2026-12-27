@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -37,7 +39,7 @@ use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync,
 };
 use super::routing_helpers::stamped_attempts;
-use super::successors::{Successors, WalkInputs};
+use super::successors::Successors;
 use crate::call_ports::chains::chain_json;
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::router_source::RouterSource;
@@ -63,9 +65,9 @@ type BoxedRun = Box<FallbackRun>;
 type WalkResult<T> = Result<T, RouterError>;
 
 #[derive(Default)]
-pub(crate) struct AsyncWalkOptions<'walk> {
+pub(crate) struct AsyncWalkOptions {
     pub(crate) failure: Option<ErrorClass>,
-    pub(crate) errors: Option<&'walk Mutex<WalkErrors>>,
+    pub(crate) errors: Option<Arc<Mutex<WalkErrors>>>,
 }
 
 impl FallbacksAdapter {
@@ -73,7 +75,7 @@ impl FallbacksAdapter {
         &self,
         run: BoxedRun,
         attempt: Arc<dyn AsyncAttempt>,
-        options: AsyncWalkOptions<'_>,
+        options: AsyncWalkOptions,
     ) -> WalkResult<AsyncAnswer> {
         let resumed = options
             .failure
@@ -145,7 +147,7 @@ impl FallbacksAdapter {
         run: FallbackRun,
         kind: AttemptKind,
         resumed: Option<Resumed>,
-        errors: Option<&Mutex<WalkErrors>>,
+        errors: Option<Arc<Mutex<WalkErrors>>>,
     ) -> Result<Answer, RouterError> {
         let router = self.source.current()?;
         let snapshot = router.catalog_snapshot();
@@ -159,7 +161,7 @@ impl FallbacksAdapter {
         let retry = self.retry_settings(&applied, &policies, &plan);
         let mut engine = self.engine_run(&settings, &names, retry);
         engine.caller = run.caller.as_deref();
-        let source = Source {
+        let source = Arc::new(Source {
             kind,
             snapshot,
             stash: Mutex::new(None),
@@ -167,46 +169,48 @@ impl FallbacksAdapter {
             router,
             services: Arc::clone(&self.config.services),
             chains,
-        };
-        let response = execute_walk(&source, run.request, &engine, resumed, errors).await?;
+        });
+        let dispatch = Arc::clone(&source);
+        let response = execute_walk(dispatch, run.request, &engine, resumed, errors).await?;
         answer_from_response(response, &source.kind, &source.stash)
     }
 }
 
-async fn execute_walk(
-    source: &Source,
-    request: RequestMap,
-    engine: &EngineRun<'_>,
+fn execute_walk<'walk>(
+    source: Arc<Source>,
+    mut request: RequestMap,
+    engine: &'walk EngineRun<'_>,
     resumed: Option<Resumed>,
-    errors: Option<&Mutex<WalkErrors>>,
-) -> Result<Response, RouterError> {
-    let client_targets = source
-        .chains
-        .client_format
-        .then(|| source.chains.client_targets())
-        .unwrap_or_default();
-    let direct = Mutex::default();
-    let mut inputs = WalkInputs {
-        request: Arc::new(request),
-        client_targets: client_targets.iter().collect(),
-        groups: Vec::new(),
-    };
-    let mut next = Successors {
-        source,
-        errors: errors.unwrap_or(&direct),
-        client_targets: &inputs.client_targets,
-        groups: &mut inputs.groups,
-    };
-    let active = Arc::make_mut(&mut inputs.request);
-    let mut dispatch = WalkSource {
-        source,
-        retain_facts: errors.is_none(),
-    };
-    let walked = walk_hops(&mut dispatch, &mut next, active, engine, resumed);
-    walked.await.map_err(|mut error| {
-        let mut selected = direct.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(selected.restore_facts(&mut error));
-        error
+    errors: Option<Arc<Mutex<WalkErrors>>>,
+) -> Pin<Box<dyn Future<Output = Result<Response, RouterError>> + Send + 'walk>> {
+    Box::pin(async move {
+        let client_targets = source
+            .chains
+            .client_format
+            .then(|| source.chains.client_targets())
+            .unwrap_or_default();
+        let retain_facts = errors.is_none();
+        let store = errors.unwrap_or_default();
+        let targets = client_targets.iter().collect();
+        let mut groups = Vec::new();
+        let mut next = Successors {
+            source: &source,
+            errors: &store,
+            client_targets: &targets,
+            groups: &mut groups,
+        };
+        let mut dispatch = WalkSource {
+            source: &source,
+            retain_facts,
+        };
+        let walked = walk_hops(&mut dispatch, &mut next, &mut request, engine, resumed);
+        walked.await.map_err(|mut error| {
+            if retain_facts {
+                let mut selected = store.lock().unwrap_or_else(PoisonError::into_inner);
+                drop(selected.restore_facts(&mut error));
+            }
+            error
+        })
     })
 }
 

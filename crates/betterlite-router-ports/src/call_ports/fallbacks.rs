@@ -235,7 +235,7 @@ impl GenericFallbacksAdapter {
         let target = Arc::clone(&bridge);
         let options = AsyncWalkOptions {
             failure,
-            errors: Some(&errors),
+            errors: Some(errors),
         };
         match adapter.run_async(run, target, options).await {
             Ok(answer) => {

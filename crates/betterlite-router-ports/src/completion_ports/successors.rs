@@ -34,12 +34,6 @@ use crate::call_ports::fallbacks::WalkErrors;
 
 type Targets<'walk> = Arc<[&'walk FallbackTarget]>;
 
-pub(super) struct WalkInputs<'plan> {
-    pub(super) request: Arc<JsonMap>,
-    pub(super) client_targets: Targets<'plan>,
-    pub(super) groups: Vec<Targets<'plan>>,
-}
-
 pub(super) struct Successors<'walk, 'plan> {
     pub(super) source: &'plan Source,
     pub(super) errors: &'walk Mutex<WalkErrors>,
@@ -289,7 +283,8 @@ impl FallbackSuccessors for Successors<'_, '_> {
             Next::Ordered(targets, shared) => (targets, shared),
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let chain = targets.iter().chain(shared.iter().copied());
+        let chain: Box<dyn Iterator<Item = &FallbackTarget> + Send + '_> =
+            Box::new(targets.iter().chain(shared.iter().copied()));
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         WalkErrors::finish_chain(self.errors, result, original, was_retaining)
