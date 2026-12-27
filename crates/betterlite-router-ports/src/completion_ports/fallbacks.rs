@@ -58,6 +58,9 @@ pub struct FallbacksAdapter {
     pub config: Arc<FallbacksConfig>,
 }
 
+type BoxedRun = Box<FallbackRun>;
+type WalkResult<T> = Result<T, RouterError>;
+
 #[derive(Default)]
 pub(crate) struct AsyncWalkOptions<'walk> {
     pub(crate) failure: Option<ErrorClass>,
@@ -65,37 +68,19 @@ pub(crate) struct AsyncWalkOptions<'walk> {
 }
 
 impl FallbacksAdapter {
-    pub async fn run_after_failure(
-        &self,
-        run: Box<FallbackRun>,
-        attempt: Arc<dyn AsyncAttempt>,
-        failure: ErrorClass,
-    ) -> Result<AsyncAnswer, RouterError> {
-        self.run_async(
-            run,
-            attempt,
-            AsyncWalkOptions {
-                failure: Some(failure),
-                errors: None,
-            },
-        )
-        .await
-    }
-
     pub(crate) async fn run_async(
         &self,
-        run: Box<FallbackRun>,
+        run: BoxedRun,
         attempt: Arc<dyn AsyncAttempt>,
         options: AsyncWalkOptions<'_>,
-    ) -> Result<AsyncAnswer, RouterError> {
+    ) -> WalkResult<AsyncAnswer> {
         let resumed = options
             .failure
             .map(|class| Resumed::new(&run.request, class, self.config.max_fallbacks))
             .transpose()?;
-        into_async(
-            self.execute(*run, AttemptKind::Async(attempt), resumed, options.errors)
-                .await?,
-        )
+        self.execute(*run, AttemptKind::Async(attempt), resumed, options.errors)
+            .await
+            .and_then(into_async)
     }
 
     fn settings_for(&self, chains: &ParsedChains) -> Settings {
@@ -251,24 +236,14 @@ impl FallbackRuns for FallbacksAdapter {
         update_kwargs_before_fallbacks(request, model, &router.aliases, key).map_err(fallback_error)
     }
 
-    async fn run(
-        &self,
-        run: Box<FallbackRun>,
-        attempt: Arc<dyn AsyncAttempt>,
-    ) -> Result<AsyncAnswer, RouterError> {
-        self.run_async(run, attempt, AsyncWalkOptions::default())
-            .await
+    async fn run(&self, run: BoxedRun, call: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
+        self.run_async(run, call, AsyncWalkOptions::default()).await
     }
 
-    async fn run_sync(
-        &self,
-        run: Box<FallbackRun>,
-        attempt: Arc<dyn SyncAttempt>,
-    ) -> Result<SyncAnswer, RouterError> {
-        into_sync(
-            self.execute(*run, AttemptKind::Sync(attempt), None, None)
-                .await?,
-        )
+    async fn run_sync(&self, run: BoxedRun, call: Arc<dyn SyncAttempt>) -> WalkResult<SyncAnswer> {
+        self.execute(*run, AttemptKind::Sync(call), None, None)
+            .await
+            .and_then(into_sync)
     }
 
     // Router.fallbacks and context_window_fallbacks as update_settings left them; the walk itself reports a missing router
