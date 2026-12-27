@@ -48,43 +48,44 @@ struct Runner<'run, S, R> {
     random: &'run mut R,
 }
 
+#[derive(Clone, Copy)]
+enum Chain<'plan> {
+    Shared(&'plan [FallbackTarget]),
+    Weighted(&'plan [FallbackTarget]),
+}
+
 impl<S: HopSource + Send, R: Rng + Send> Runner<'_, S, R> {
-    async fn run_chain(
+    async fn execute(
         &mut self,
         walk: &mut Walk<'_, '_>,
         failed: FailedHop<'_>,
-        targets: &[FallbackTarget],
+        plan: Chain<'_>,
     ) -> Result<Response, FallbackError> {
-        stamp_attempted(failed.request, walk, failed.group.as_deref());
-        let chain: Vec<&FallbackTarget> = targets.iter().collect();
-        let hop = ChainHop {
-            failed,
-            chain: &chain,
-        };
-        run_async_fallback(self.source, self.successors, hop, walk, self.random).await
-    }
-
-    async fn weighted_retry(
-        &mut self,
-        walk: &mut Walk<'_, '_>,
-        retry: FailedHop<'_>,
-        targets: &[FallbackTarget],
-    ) -> Result<Response, FallbackError> {
-        // LiteLLM copies the weighted kwargs. Only an existing attempt set is shared with the caller.
-        let mut fresh = AttemptState {
-            tracked: walk.state.tracked,
-            attempted: AttemptedTargets::default(),
-        };
-        let state = if matches!(retry.request.get(ATTEMPTED_TARGETS), Some(Json::List(_))) {
-            &mut *walk.state
-        } else {
-            &mut fresh
+        // A weighted retry shares the caller's attempt set only when the request already carried it.
+        let mut fresh;
+        let (targets, state) = match plan {
+            Chain::Weighted(targets)
+                if !matches!(failed.request.get(ATTEMPTED_TARGETS), Some(Json::List(_))) =>
+            {
+                fresh = AttemptState {
+                    tracked: walk.state.tracked,
+                    attempted: AttemptedTargets::default(),
+                };
+                (targets, &mut fresh)
+            }
+            Chain::Shared(targets) | Chain::Weighted(targets) => (targets, &mut *walk.state),
         };
         let mut branch = Walk {
             state,
             run: walk.run,
         };
-        self.run_chain(&mut branch, retry, targets).await
+        stamp_attempted(failed.request, &branch, failed.group.as_deref());
+        let chain: Vec<&FallbackTarget> = targets.iter().collect();
+        let hop = ChainHop {
+            failed,
+            chain: &chain,
+        };
+        run_async_fallback(self.source, self.successors, hop, &mut branch, self.random).await
     }
 }
 
@@ -101,28 +102,27 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let attempt = self.begin_failure();
-        let next = self.next(&mut failed, walk).await?;
         let mut runner = Runner {
             source,
             successors: self,
             random,
         };
-        let targets = match next {
+        let attempt = runner.successors.begin_failure();
+        let targets = match runner.successors.next(&mut failed, walk).await? {
             Next::Stop => {
                 runner.successors.returned = attempt;
                 return Err(failed.error);
             }
             Next::Order(targets) => {
                 runner.successors.returned = attempt;
-                return runner.run_chain(walk, failed, &targets).await;
+                return runner.execute(walk, failed, Chain::Shared(&targets)).await;
             }
             Next::Ordinary(targets) => targets,
             Next::Weighted(targets) => {
                 let Some(retry) = provider_hop(&mut failed) else {
                     return Err(failed.error);
                 };
-                match runner.weighted_retry(walk, retry, &targets).await {
+                match runner.execute(walk, retry, Chain::Weighted(&targets)).await {
                     Err(error) if weighted::expected(&error) => {
                         weighted::ordinary(runner.successors, &failed, walk)
                     }
@@ -130,11 +130,12 @@ impl FallbackSuccessors for Successors {
                 }
             }
         };
+        let chain = Chain::Shared(&targets);
         let Some(ordinary) = provider_hop(&mut failed) else {
-            return runner.run_chain(walk, failed, &targets).await;
+            return runner.execute(walk, failed, chain).await;
         };
         runner
-            .run_chain(walk, ordinary, &targets)
+            .execute(walk, ordinary, chain)
             .await
             .map_err(|_last_failure| {
                 runner.successors.returned = attempt;
