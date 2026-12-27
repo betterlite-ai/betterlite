@@ -6,6 +6,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
@@ -89,23 +90,24 @@ async fn execute(pool: &Pool, sql: &str) {
     client.batch_execute(sql).await.unwrap();
 }
 
-fn prisma_text(value: Option<JsonData>) -> String {
-    let Some(JsonData::String(text)) = value else {
-        panic!("the column is not the text the Prisma serialiser returns");
-    };
-    text
-}
-
 const ROWS: &str = r#"
 INSERT INTO "LiteLLM_SpendLogs"
 (request_id, call_type, api_key, "startTime", "endTime", "user", team_id, spend, metadata, request_tags) VALUES
 ('r1', 'acompletion', 'k1', '2024-01-01 00:00:00', '2024-01-01 00:00:01', 'alice', NULL, 1.0, '{"a":1}', '["t1"]'),
-('r2', 'acompletion', 'k1', '2024-01-02 00:00:00', '2024-01-02 00:00:01', 'alice', NULL, 2.0, '{}', '[]'),
+('r2', 'acompletion', 'k1', '2024-01-02 00:00:00', '2024-01-02 00:00:01', 'alice', NULL, 2.0, to_jsonb('{}'::text), to_jsonb('[]'::text)),
 ('r3', 'acompletion', 'k2', '2024-01-03 00:00:00', '2024-01-03 00:00:01', 'bob', NULL, 3.0, '{}', '[]');
 "#;
 
+#[rstest]
+#[case::structured(1, "r1", r#"{"a":1}"#, r#"["t1"]"#)]
+#[case::strings(0, "r2", r#""{}""#, r#""[]""#)]
 #[tokio::test]
-async fn the_page_read_returns_prisma_text_jsonb_in_the_requested_order() {
+async fn the_page_read_preserves_jsonb_types_in_the_requested_order(
+    #[case] offset: i64,
+    #[case] request_id: &str,
+    #[case] metadata: &str,
+    #[case] tags: &str,
+) {
     let (_fixture, pool) = database().await;
     execute(&pool, ROWS).await;
     let store = log_list(&pool);
@@ -118,7 +120,7 @@ async fn the_page_read_returns_prisma_text_jsonb_in_the_requested_order() {
     assert_eq!(count, 2);
     let window = PageWindow {
         page_size: 1,
-        offset: 1,
+        offset,
     };
     let rows = store
         .list_rows(&page_query(
@@ -131,11 +133,15 @@ async fn the_page_read_returns_prisma_text_jsonb_in_the_requested_order() {
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].request_id, "r1");
-    let metadata = prisma_text(rows[0].metadata.clone());
-    assert!(metadata.contains("\"a\": 1"));
-    let tags = prisma_text(rows[0].request_tags.clone());
-    assert!(tags.contains("t1"));
+    assert_eq!(rows[0].request_id, request_id);
+    assert_eq!(
+        rows[0].metadata,
+        Some(serde_json::from_str::<JsonData>(metadata).unwrap())
+    );
+    assert_eq!(
+        rows[0].request_tags,
+        Some(serde_json::from_str::<JsonData>(tags).unwrap())
+    );
 }
 
 const GROUPED_ROWS: &str = r#"

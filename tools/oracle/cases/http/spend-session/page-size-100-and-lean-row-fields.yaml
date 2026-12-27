@@ -36,7 +36,7 @@ database:
           proxy_server_request: {body: {model: test-model}}
           request_duration_ms: 2900
           litellm_call_id: client-id
-        - {request_id: later, call_type: call_mcp_tool, start_time: "2026-07-14 09:00:00", end_time: "2026-07-14 09:00:01", key_index: 0, user: author, session_id: trace}
+        - {request_id: later, call_type: call_mcp_tool, start_time: "2026-07-14 09:00:00", end_time: "2026-07-14 09:00:01", key_index: 0, user: author, session_id: trace, metadata: '{"status":"success"}', request_tags: '["tag"]'}
 steps:
   - request:
       method: GET

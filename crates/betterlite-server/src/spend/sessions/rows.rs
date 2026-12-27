@@ -6,13 +6,13 @@ use serde_with::As;
 use super::params::{SessionParam, SessionQuery};
 use crate::spend::log_results::projection::LogTime;
 
-// ui_view_session_spend_logs' raw projection: no messages, response, proxy_server_request, request_duration_ms or litellm_call_id, and the two JSON columns as their text, the way Prisma's query_raw serialises them
+// Session expansion omits heavy payloads, request_duration_ms and litellm_call_id.
 pub const EXPANSION_COLUMNS: &str = concat!(
     "request_id, call_type, api_key, spend, total_tokens, ",
     "prompt_tokens, completion_tokens, \"startTime\", \"endTime\", ",
     "\"completionStartTime\", model, model_id, model_group, ",
-    "custom_llm_provider, api_base, \"user\", metadata::text AS metadata, ",
-    "cache_hit, cache_key, request_tags::text AS request_tags, team_id, ",
+    "custom_llm_provider, api_base, \"user\", metadata, ",
+    "cache_hit, cache_key, request_tags, team_id, ",
     "organization_id, end_user, requester_ip_address, ",
     "session_id, status, mcp_namespaced_tool_name, agent_id"
 );

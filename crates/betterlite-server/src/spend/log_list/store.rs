@@ -33,13 +33,6 @@ fn bound(query: &SessionQuery) -> (Vec<Type>, Vec<&(dyn ToSql + Sync)>) {
     (types, values)
 }
 
-// the row Prisma's raw serialiser hands back: every JSONB column as its text, so hydration decodes metadata afterwards
-const ROW_TEXT_SQL: &str = concat!(
-    "SELECT (to_jsonb(x) || jsonb_build_object(",
-    "'metadata', x.metadata::text, 'request_tags', x.request_tags::text))::text ",
-    "FROM ({} ) AS x"
-);
-
 #[async_trait]
 impl LogListStore for PostgresLogList {
     async fn count_matches(&self, query: &SessionQuery) -> Result<i64, ListStoreError> {
@@ -66,7 +59,8 @@ impl LogListStore for PostgresLogList {
     ) -> Result<Vec<SpendLogListRow>, ListStoreError> {
         let client = self.stores.read_target().session().await?;
         let (types, values) = bound(query);
-        let sql = ROW_TEXT_SQL.replace("{}", &query.sql);
+        // Preserve JSONB types so only metadata already stored as a string needs hydration.
+        let sql = format!("SELECT row_to_json(x)::text FROM ({}) x", query.sql);
         let statement = client
             .prepare_typed(&sql, &types)
             .await

@@ -128,8 +128,8 @@ async fn a_representative_is_the_latest_agent_outcome() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].request_id, "agent-late");
-    assert_eq!(rows[0].metadata, Some(json("\"{}\"")));
-    assert_eq!(rows[0].request_tags, Some(json("\"[]\"")));
+    assert_eq!(rows[0].metadata, Some(json("{}")));
+    assert_eq!(rows[0].request_tags, Some(json("[]")));
 }
 
 const TIE_ROWS: &str = r#"
@@ -322,7 +322,7 @@ const EXPANSION_ROWS: &str = r#"
 INSERT INTO "LiteLLM_SpendLogs"
 (request_id, call_type, api_key, spend, "startTime", "endTime", model, "user", metadata, request_tags, session_id) VALUES
 ('alice-old', 'acompletion', 'k1', 0.5, '2024-01-01 00:00:00', '2024-01-01 00:00:02', 'gpt-4o', 'alice', '{"status": "success"}', '["team-a"]', 's1'),
-('alice-new', 'acompletion', 'k1', 0.25, '2024-01-02 00:00:00', '2024-01-02 00:00:03', 'gpt-4o', 'alice', '{"status": "success"}', '["team-a"]', 's1'),
+('alice-new', 'acompletion', 'k1', 0.25, '2024-01-02 00:00:00', '2024-01-02 00:00:03', 'gpt-4o', 'alice', to_jsonb('{"status": "success"}'::text), to_jsonb('["team-a"]'::text), 's1'),
 ('bob', 'acompletion', 'k1', 1, '2024-01-03 00:00:00', '2024-01-03 00:00:01', 'gpt-4o', 'bob', '{}', '[]', 's1');
 "#;
 
@@ -363,11 +363,16 @@ async fn the_expansion_route_decodes_metadata_and_keeps_tags_text() {
     let Some(JsonData::Array(data)) = body.get("data") else {
         panic!("data is not an array");
     };
-    let Some(JsonData::Object(row)) = data.first() else {
-        panic!("the page holds no row");
+    let [JsonData::Object(row), JsonData::Object(older)] = data.as_slice() else {
+        panic!("expected both the text and structured JSON rows");
     };
     assert_eq!(row.get("metadata"), Some(&json("{\"status\":\"success\"}")));
     assert_eq!(row.get("request_tags"), Some(&json("\"[\\\"team-a\\\"]\"")));
     assert_eq!(row.get("litellm_call_id"), None);
     assert_eq!(row.get("session_total_count"), None);
+    assert_eq!(
+        older.get("metadata"),
+        Some(&json(r#"{"status":"success"}"#))
+    );
+    assert_eq!(older.get("request_tags"), Some(&json(r#"["team-a"]"#)));
 }
