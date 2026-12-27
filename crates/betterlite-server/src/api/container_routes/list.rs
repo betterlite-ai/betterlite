@@ -7,11 +7,10 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::managed_resource_store::is_proxy_admin;
 use betterlite_prompts::arguments::json::{Json, Object as JsonObject};
-use betterlite_server_management::user_activity::query::{INT_MESSAGE, issue};
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use super::error::ContainerRouteError;
+use super::error::{ContainerRouteError, InvalidLimit};
 use super::ports::{ContainerPages, OwnedList};
 use super::shared::{Guarded, success};
 use super::{ContainerRoutes, LIST_ROUTE};
@@ -83,11 +82,7 @@ fn list_query(raw: Option<&str>) -> Result<ListQuery, ContainerRouteError> {
             .collect();
     let limit = params
         .get("limit")
-        .map(|text| {
-            parse_pydantic_integer(text).value().ok_or_else(|| {
-                ContainerRouteError::Query(vec![issue("int_parsing", "limit", INT_MESSAGE)])
-            })
-        })
+        .map(|text| parse_pydantic_integer(text).value().ok_or(InvalidLimit))
         .transpose()?;
     let after = params.get("after").cloned();
     Ok(ListQuery {
