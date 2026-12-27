@@ -18,18 +18,25 @@ enum Rule {
     Method,
     Scope,
     Optional(&'static Self),
-    List(&'static Self),
+    Nested(Container),
+}
+
+enum Container {
+    List(&'static Rule),
     StringMap,
-    Model(&'static [Field]),
-    Credentials,
+    Model(&'static [Field], IssueKind),
     Metadata,
 }
 
 type Field = (&'static str, Rule);
 const FLAG: Rule = Rule::Scalar(Scalar::Flag);
 const TEXT: Rule = Rule::Optional(&Rule::Text);
-const STRINGS: Rule = Rule::List(&Rule::Text);
-const MAP: Rule = Rule::Optional(&Rule::StringMap);
+const STRINGS: Rule = Rule::Nested(Container::List(&Rule::Text));
+const STRING_MAP: Rule = Rule::Nested(Container::StringMap);
+const MAP: Rule = Rule::Optional(&STRING_MAP);
+const CREDENTIAL_FIELDS: Rule = Rule::Nested(Container::Model(CREDENTIALS, IssueKind::DictType));
+const VARIABLE: Rule = Rule::Nested(Container::Model(ENV_VAR, IssueKind::ModelAttributesType));
+const VARIABLES: Rule = Rule::Nested(Container::List(&VARIABLE));
 
 // FastAPI reports failures in declaration order, even when the caller sends keys in reverse.
 const UPDATE: &[Field] = &[
@@ -39,24 +46,24 @@ const UPDATE: &[Field] = &[
     ("description", TEXT),
     ("transport", Rule::Transport),
     ("auth_type", Rule::Optional(&Rule::Auth)),
-    ("credentials", Rule::Optional(&Rule::Credentials)),
+    ("credentials", Rule::Optional(&CREDENTIAL_FIELDS)),
     ("url", TEXT),
     ("spec_path", TEXT),
-    ("mcp_info", Rule::Optional(&Rule::Metadata)),
+    (
+        "mcp_info",
+        Rule::Optional(&Rule::Nested(Container::Metadata)),
+    ),
     ("mcp_access_groups", STRINGS),
     ("allowed_tools", Rule::Optional(&STRINGS)),
     ("tool_name_to_display_name", MAP),
     ("tool_name_to_description", MAP),
     ("extra_headers", Rule::Optional(&STRINGS)),
     ("static_headers", MAP),
-    (
-        "env_vars",
-        Rule::Optional(&Rule::List(&Rule::Model(ENV_VAR))),
-    ),
+    ("env_vars", Rule::Optional(&VARIABLES)),
     ("instructions", TEXT),
     ("command", TEXT),
     ("args", STRINGS),
-    ("env", Rule::StringMap),
+    ("env", STRING_MAP),
     ("issuer", TEXT),
     ("authorization_url", TEXT),
     ("token_url", TEXT),
@@ -117,50 +124,123 @@ const CREDENTIALS: &[Field] = &[
     ("token_exchange_profile", TEXT),
 ];
 
-pub(super) fn validate(value: &mut Json, loc: &mut Vec<Location>) -> Vec<Issue> {
-    let mut issues = Vec::new();
-    Rule::Model(UPDATE).check(value, loc, &mut issues);
-    // Pydantic accepts NaN and infinities. Standard JSON cannot carry them to the writer.
-    if issues.is_empty()
-        && let Some(timeout) = value.as_object().and_then(|object| object.get("timeout"))
-    {
-        let non_finite = match timeout {
-            Json::Text(_) => true,
-            Json::Number(number) => number.as_f64().is_none(),
-            Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => false,
-        };
-        if non_finite {
-            loc.push(Location::Field("timeout".to_owned()));
-            report(IssueKind::FiniteNumber, loc, &mut issues);
-            loc.pop();
-        }
-    }
-    issues
+struct Validation {
+    loc: Vec<Location>,
+    issues: Vec<Issue>,
 }
 
-fn report(kind: IssueKind, loc: &[Location], issues: &mut Vec<Issue>) {
-    issues.push(Issue {
-        kind,
-        loc: loc.to_vec(),
-        msg: kind.to_string(),
-    });
+pub(super) fn validate(value: &mut Json, loc: Vec<Location>) -> Vec<Issue> {
+    let mut state = Validation {
+        loc,
+        issues: Vec::new(),
+    };
+    let root = Container::Model(UPDATE, IssueKind::ModelAttributesType);
+    Rule::Nested(root).check(value, &mut state);
+    state.finish(value.as_object().and_then(|object| object.get("timeout")))
+}
+
+impl Validation {
+    // Pydantic accepts NaN and infinities. Only enforce standard JSON after model validation.
+    fn finish(mut self, timeout: Option<&Json>) -> Vec<Issue> {
+        let non_finite = match timeout {
+            Some(Json::Text(_)) => true,
+            Some(Json::Number(number)) => number.as_f64().is_none(),
+            Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) | None => false,
+        };
+        if self.issues.is_empty() && non_finite {
+            self.loc.push(Location::Field("timeout".to_owned()));
+            self.report(IssueKind::FiniteNumber);
+        }
+        self.issues
+    }
+
+    fn report(&mut self, kind: IssueKind) {
+        self.issues.push(Issue {
+            kind,
+            loc: self.loc.clone(),
+            msg: kind.to_string(),
+        });
+    }
+
+    fn member(&mut self, at: Location, rule: &Rule, value: Option<&mut Json>) {
+        self.loc.push(at);
+        if let Some(item) = value {
+            rule.check(item, self);
+        } else if matches!(rule, Rule::RequiredText) {
+            self.report(IssueKind::Missing);
+        }
+        self.loc.pop();
+    }
+
+    fn walk(&mut self, shape: &Container, value: &mut Json) -> Result<(), IssueKind> {
+        match shape {
+            Container::List(rule) => {
+                let Json::List(items) = value else {
+                    return Err(IssueKind::ListType);
+                };
+                for (index, item) in items.iter_mut().enumerate() {
+                    self.member(Location::Index(index), rule, Some(item));
+                }
+            }
+            Container::Model(fields, mismatch) => {
+                let Json::Object(object) = value else {
+                    return Err(*mismatch);
+                };
+                for (name, rule) in *fields {
+                    let at = Location::Field((*name).to_owned());
+                    self.member(at, rule, object.get_mut(*name));
+                }
+            }
+            Container::StringMap => {
+                let Json::Object(entries) = value else {
+                    return Err(IssueKind::DictType);
+                };
+                for (key, entry) in entries {
+                    self.member(Location::Field(key.clone()), &Rule::Text, Some(entry));
+                }
+            }
+            Container::Metadata => {
+                let fields = value.as_object().ok_or(IssueKind::DictType)?;
+                if let Some(version) = fields.get("protocol_version") {
+                    self.protocol(version);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn protocol(&mut self, version: &Json) {
+        if version
+            .as_str()
+            .is_some_and(|text| text.parse::<MCPUpstreamProtocol>().is_ok())
+        {
+            return;
+        }
+        // The union reports each alternative under mcp_info, without a protocol_version segment.
+        for (branch, kind) in [
+            (
+                "literal['2024-11-05','2025-03-26','2025-06-18','2025-11-25']",
+                IssueKind::Legacy,
+            ),
+            ("literal['auto']", IssueKind::Auto),
+        ] {
+            self.loc.push(Location::Field(branch.to_owned()));
+            self.report(kind);
+            self.loc.pop();
+        }
+    }
 }
 
 impl Rule {
-    fn check(&self, value: &mut Json, loc: &mut Vec<Location>, issues: &mut Vec<Issue>) {
+    fn check(&self, value: &mut Json, state: &mut Validation) {
         let result = match self {
             Self::Optional(inner) => {
                 if !matches!(value, Json::Null) {
-                    inner.check(value, loc, issues);
+                    inner.check(value, state);
                 }
                 return;
             }
-            Self::Model(fields) => model(value, fields, loc, issues),
-            Self::Credentials if value.as_object().is_none() => Err(IssueKind::DictType),
-            Self::Credentials => model(value, CREDENTIALS, loc, issues),
-            Self::Metadata => metadata(value, loc, issues),
-            Self::List(item) => item.list(value, loc, issues),
-            Self::StringMap => string_map(value, loc, issues),
+            Self::Nested(shape) => state.walk(shape, value),
             Self::Scalar(kind) => kind.coerce(value),
             Self::Text | Self::RequiredText if value.as_str().is_none() => {
                 Err(IssueKind::StringType)
@@ -179,25 +259,8 @@ impl Rule {
             },
         };
         if let Err(kind) = result {
-            report(kind, loc, issues);
+            state.report(kind);
         }
-    }
-
-    fn list(
-        &self,
-        value: &mut Json,
-        loc: &mut Vec<Location>,
-        issues: &mut Vec<Issue>,
-    ) -> Result<(), IssueKind> {
-        let Json::List(items) = value else {
-            return Err(IssueKind::ListType);
-        };
-        for (index, item) in items.iter_mut().enumerate() {
-            loc.push(Location::Index(index));
-            self.check(item, loc, issues);
-            loc.pop();
-        }
-        Ok(())
     }
 }
 
@@ -211,67 +274,4 @@ where
         .parse::<T>()
         .map(drop)
         .map_err(|_source| error)
-}
-
-fn model(
-    value: &mut Json,
-    fields: &[Field],
-    loc: &mut Vec<Location>,
-    issues: &mut Vec<Issue>,
-) -> Result<(), IssueKind> {
-    let Json::Object(object) = value else {
-        return Err(IssueKind::ModelAttributesType);
-    };
-    for (name, rule) in fields {
-        loc.push(Location::Field((*name).to_owned()));
-        if let Some(item) = object.get_mut(*name) {
-            rule.check(item, loc, issues);
-        } else if matches!(rule, Rule::RequiredText) {
-            report(IssueKind::Missing, loc, issues);
-        }
-        loc.pop();
-    }
-    Ok(())
-}
-
-fn string_map(
-    value: &mut Json,
-    loc: &mut Vec<Location>,
-    issues: &mut Vec<Issue>,
-) -> Result<(), IssueKind> {
-    let Json::Object(entries) = value else {
-        return Err(IssueKind::DictType);
-    };
-    for (key, entry) in entries {
-        loc.push(Location::Field(key.clone()));
-        Rule::Text.check(entry, loc, issues);
-        loc.pop();
-    }
-    Ok(())
-}
-
-fn metadata(
-    value: &Json,
-    loc: &mut Vec<Location>,
-    issues: &mut Vec<Issue>,
-) -> Result<(), IssueKind> {
-    let fields = value.as_object().ok_or(IssueKind::DictType)?;
-    if let Some(version) = fields.get("protocol_version")
-        && !version
-            .as_str()
-            .is_some_and(|text| text.parse::<MCPUpstreamProtocol>().is_ok())
-    {
-        for (branch, kind) in [
-            (
-                "literal['2024-11-05','2025-03-26','2025-06-18','2025-11-25']",
-                IssueKind::Legacy,
-            ),
-            ("literal['auto']", IssueKind::Auto),
-        ] {
-            loc.push(Location::Field(branch.to_owned()));
-            report(kind, loc, issues);
-            loc.pop();
-        }
-    }
-    Ok(())
 }

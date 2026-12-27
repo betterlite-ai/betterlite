@@ -207,7 +207,7 @@ pub fn validate_update_fields(bytes: &[u8], stdio: &StdioPolicy) -> Result<Vec<u
         Err(RequestError::Shape(error)) => Some(error),
         Ok(_) => None,
     };
-    let detail = fields::validate(&mut value, &mut loc);
+    let detail = fields::validate(&mut value, loc);
     if !detail.is_empty() {
         return Err(UpdateError::Fields { detail, source });
     }
