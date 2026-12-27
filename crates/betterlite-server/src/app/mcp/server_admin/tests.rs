@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +21,6 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::is_admin_write;
-use super::update::validate_update_fields;
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
 use crate::routes::tests::{router, state_for, state_over};
@@ -109,18 +106,6 @@ fn deadline_is_scoped_to_admin_writes() {
     assert!(!is_admin_write(SERVER, "GET"));
     assert!(!is_admin_write("/v1/mcp/server/{server_id}", "GET"));
     assert!(!is_admin_write("/v1/mcp/toolsets", "POST"));
-}
-
-#[rstest]
-fn replays_the_mcp_update_fields_corpus(#[files("fuzz/corpus/mcp_update_fields/*")] seed: PathBuf) {
-    let bytes = fs::read(&seed).unwrap();
-    let result = validate_update_fields(&bytes);
-    let name = seed.file_name().unwrap().to_str().unwrap();
-    if name.starts_with("valid-") {
-        result.unwrap();
-    } else {
-        result.unwrap_err();
-    }
 }
 
 #[rstest]
