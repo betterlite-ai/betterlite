@@ -14,6 +14,7 @@ use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnost
 use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::pipeline::MessagesPipeline;
+use crate::app::inference::success_logging::SuccessExit;
 use crate::messages_call::MessagesCallParts;
 use crate::pre_call::step_port::PreCall;
 use crate::router_views::RouterViews;
@@ -88,6 +89,7 @@ pub(crate) trait MessagesStreams: Send + Sync {
 
 // The ports and settings the route state hands the pipeline, all of them replaceable in tests
 pub(crate) struct MessagesRouteParts {
+    pub(crate) success: SuccessExit,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) streams: Arc<dyn MessagesStreams>,
     pub(crate) calls: MessagesCallParts,
@@ -101,6 +103,7 @@ impl MessagesRouteServices {
     pub(crate) fn new(parts: MessagesRouteParts, settings: MessagesSettings) -> Self {
         let shared_settings = Arc::new(settings);
         let pipeline = Arc::new(MessagesPipeline {
+            success: parts.success,
             pre_call: parts.pre_call,
             streams: parts.streams,
             calls: parts.calls,

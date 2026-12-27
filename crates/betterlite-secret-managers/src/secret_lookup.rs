@@ -30,6 +30,22 @@ pub enum SecretValue {
     Bool(bool),
 }
 
+impl SecretValue {
+    fn into_text(self) -> Option<SecretString> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Bool(_) => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(flag) => Some(*flag),
+            Self::Text(text) => text_to_bool(text.expose_secret()),
+        }
+    }
+}
+
 pub enum ManagerSource<'snapshot> {
     Live,
     Snapshot(Option<&'snapshot ManagerState>),
@@ -134,11 +150,9 @@ impl SecretLookup {
         name: &str,
         fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
-        let secret = self.get_secret(environment, name, fallback)?;
-        match secret {
-            Some(SecretValue::Text(text)) => Ok(Some(text)),
-            Some(SecretValue::Bool(_)) | None => Ok(None),
-        }
+        Ok(self
+            .get_secret(environment, name, fallback)?
+            .and_then(SecretValue::into_text))
     }
 
     pub fn get_secret_bool(
@@ -149,13 +163,7 @@ impl SecretLookup {
     ) -> Result<Option<bool>, SecretLookupError> {
         let fallback = default_value.map(SecretValue::Bool);
         let value = self.get_secret(env, name, fallback)?;
-        if let Some(SecretValue::Bool(flag)) = &value {
-            return Ok(Some(*flag));
-        }
-        if let Some(SecretValue::Text(text)) = &value {
-            return Ok(text_to_bool(text.expose_secret()));
-        }
-        Ok(None)
+        Ok(value.as_ref().and_then(SecretValue::as_bool))
     }
 }
 

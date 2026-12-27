@@ -49,6 +49,7 @@ use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::listener::ListenerOptions;
 use crate::shared_ports::cache::CacheRuntime;
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::spend::startup::SpendProducerHandle;
@@ -126,4 +127,5 @@ pub struct ServerInputs {
     pub host: String,
     pub port: u16,
     pub startup: StartupOutputs,
+    pub listener: ListenerOptions,
 }
