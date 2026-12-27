@@ -47,6 +47,7 @@ use super::support::{
 };
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
+use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::started::Started;
 use crate::lifespan::startup;
 
@@ -79,6 +80,7 @@ pub(crate) struct Gateway {
     pub(crate) router: Router,
     pub(crate) started: Started,
     launch: LifespanInputs,
+    startup: Arc<ProductionStartup>,
     fixture: PostgresFixture,
     directory: TempDir,
 }
@@ -99,7 +101,8 @@ impl Gateway {
         env.insert("CONFIG_FILE_PATH".to_owned(), file.display().to_string());
         env.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
         let config = load_config("", &[]);
-        let mut launch = lifespan_inputs(config, env, Arc::new(detached_startup()));
+        let startup = Arc::new(detached_startup());
+        let mut launch = lifespan_inputs(config, env, Arc::<ProductionStartup>::clone(&startup));
         let startup::Startup { chat, started } =
             Box::pin(startup::start(&mut launch)).await.unwrap();
         let app = ServeApp {
@@ -116,6 +119,7 @@ impl Gateway {
             router,
             started,
             launch,
+            startup,
             fixture,
             directory,
         }
@@ -430,6 +434,8 @@ async fn oneshot_exports_storage_reference_before_reading_the_running_flag(
 async fn oneshot_file_exports_do_not_replace_the_process_key_without_general_settings() {
     let yaml = "model_list: []\nenvironment_variables:\n  LITELLM_MASTER_KEY: sk-file-master\n";
     let app = Gateway::start(yaml, &[("LITELLM_MASTER_KEY", "sk-config-master")]).await;
+    let cached = app.startup.cached_master_key(&app.launch.config).unwrap();
+    assert_eq!(cached.expose_secret(), "sk-config-master");
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     let request = Request::get(PLUGINS)
         .header(header::AUTHORIZATION, "Bearer sk-file-master")

@@ -41,7 +41,7 @@ use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJo
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::lifespan::config_load::audit::{self, AuditInputs};
-use crate::startup_checks::database_steps::OpenDatabase;
+use crate::startup_checks::database_steps::{OpenDatabase, settings::StartupMasterKey};
 use crate::verbose_levels::LevelPlan;
 
 pub mod shutdown_step;
@@ -93,6 +93,7 @@ pub struct DatabaseSetupInputs<'run> {
     pub config: &'run Config,
     pub env: &'run Env,
     pub lookup: &'run SecretLookup,
+    pub master_key: StartupMasterKey<'run>,
     pub reporter: Arc<dyn HealthFailureReporter>,
     pub state: Arc<ProxyState>,
     pub availability: Arc<Availability>,

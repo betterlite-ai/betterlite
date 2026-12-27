@@ -49,6 +49,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use super::super::open::finish;
+use super::super::settings::StartupMasterKey;
 use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
 use super::provision_fixture;
@@ -241,10 +242,14 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
         writer: None,
     }));
     let mut disabled = lifecycle_inputs();
-    disabled.health_check_disabled =
-        settings::startup_secrets(&config, &environment_map(&[]), &lookup)
-            .unwrap()
-            .health_check_disabled;
+    disabled.health_check_disabled = settings::startup_secrets(
+        &config,
+        &environment_map(&[]),
+        &lookup,
+        StartupMasterKey::Resolve,
+    )
+    .unwrap()
+    .health_check_disabled;
     let pool = unreachable_pool();
     let (disabled_lifecycle, skipped) = lifecycle::start(
         &config,
