@@ -629,9 +629,7 @@ def test_calls_vector_bad_request() -> None:
     ("status", "kind", "expected"),
     [(400, "bad_input", BadRequestError), (429, "rate_limit_error", RateLimitError)],
 )
-def test_calls_edit_error(
-    status: int, kind: str, expected: type[BadRequestError | RateLimitError],
-) -> None:
+def test_calls_edit_error(status: int, kind: str, expected: type[APIStatusError]) -> None:
     with (
         rejecting_provider(status, "dall-e-2", kind=kind) as router,
         pytest.raises(expected) as raised,
@@ -644,6 +642,8 @@ def test_calls_edit_error(
         case RateLimitError():
             assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
             assert not error.headers
+        case APIStatusError():
+            pytest.fail(f"unexpected image edit error: {error!r}")
     response = error.response
     assert response is not None
     assert response.status_code == status
