@@ -287,11 +287,14 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::unicode_escape_simple("unicode_escape", b"a\\tb\\nc", "a\tb\nc")]
 #[case::unicode_escape_octal("unicode_escape", b"\\040", " ")]
 #[case::unicode_escape_truncated("unicode_escape", b"\\x4z", "\u{fffd}z")]
+#[case::unicode_escape_trailing("unicode_escape", b"abc\\", "abc\u{fffd}")]
 #[case::raw_unicode_escape_space(
     "raw_unicode_escape",
     b"Request\\u0020timed\\u0020out",
     "Request timed out"
 )]
+#[case::raw_unicode_escape_newline("raw_unicode_escape", b"a\\\nb", "a\\\nb")]
+#[case::raw_unicode_escape_trailing("raw_unicode_escape", b"abc\\", "abc\\")]
 #[case::raw_unicode_escape_keeps_hex(
     "raw_unicode_escape",
     b"Request\\x20timed",
@@ -314,6 +317,12 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
     "punycode",
     b"Request timed out-9sba",
     "\u{e9}\u{e9}Request timed out"
+)]
+#[case::punycode_two_non_ascii("punycode", b"ab-cja4320f", "ab\u{e9}\u{4e2d}")]
+#[case::punycode_max_codepoint(
+    "punycode",
+    b"Request timed out-b0284n",
+    "Request timed out\u{10ffff}"
 )]
 #[case::punycode_trailing_newline("punycode", b"Request timed out-\n", "Request timed out")]
 #[case::punycode_non_utf8_suffix("punycode", b"Request timed out-\xff", "Request timed out")]
@@ -435,8 +444,10 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
 #[case::ascii_valid("ascii", b"Request timed out", Some("Request timed out"))]
 #[case::ascii_invalid("ascii", b"R\x80q", None)]
 #[case::latin1_high("latin-1", b"\xff", Some("\u{ff}"))]
+#[case::latin1_control("latin-1", b"\x80", Some("\u{80}"))]
 #[case::utf8_valid("utf-8", b"Request timed out", Some("Request timed out"))]
 #[case::utf8_invalid("utf-8", b"R\xffq", None)]
+#[case::utf8_replacement("utf-8", b"\xef\xbf\xbd", Some("\u{fffd}"))]
 #[case::utf8_sig_valid(
     "utf_8_sig",
     b"\xef\xbb\xbfRequest timed out",
@@ -446,11 +457,14 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
 #[case::utf16_bom_le("utf-16", b"\xff\xfeR\0e\0", Some("Re"))]
 #[case::utf16_bom_be("utf-16", b"\xfe\xff\0R\0e", Some("Re"))]
 #[case::utf16_le_bom("utf-16le", b"\xff\xfeR\0", Some("\u{feff}R"))]
+#[case::utf16_be_plain("utf-16be", b"\0R\0e", Some("Re"))]
+#[case::utf16_utf8_bom("utf-16", b"\xef\xbb\xbfR", Some("\u{bbef}\u{52bf}"))]
 #[case::utf16_odd("utf-16", b"R", None)]
 #[case::utf16_surrogate("utf-16", b"R\0\x00\xd8", None)]
 #[case::utf32_bom_le("utf-32", b"\xff\xfe\x00\x00h\0\0\0z\0\0\0", Some("hz"))]
 #[case::utf32_bom_be("utf-32", b"\x00\x00\xfe\xff\x00\x00\x00h", Some("h"))]
 #[case::utf32_le_bom("utf-32le", b"\xff\xfe\x00\x00", Some("\u{feff}"))]
+#[case::utf32_be_plain("utf-32be", b"\0\0\0h", Some("h"))]
 #[case::utf32_malformed("utf-32", b"utf7", None)]
 #[case::utf32_surrogate("utf-32", b"\x00\xd8\x00\x00", None)]
 #[case::utf32_out_of_range("utf-32", b"\x00\x00\x11\x00", None)]
@@ -489,10 +503,16 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
     Some("Request timed out")
 )]
 #[case::raw_escape_literal("raw_unicode_escape", b"\\x20", Some("\\x20"))]
+#[case::raw_escape_newline("raw_unicode_escape", b"a\\\nb", Some("a\\\nb"))]
 #[case::raw_escape_truncated("raw_unicode_escape", b"\\u12", None)]
 #[case::raw_escape_trailing("raw_unicode_escape", b"abc\\", Some("abc\\"))]
 #[case::punycode_valid("punycode", b"Request timed out-", Some("Request timed out"))]
 #[case::punycode_encoded("punycode", b"Request timed out-9sb", Some("\u{e9}Request timed out"))]
+#[case::punycode_max_codepoint(
+    "punycode",
+    b"Request timed out-b0284n",
+    Some("Request timed out\u{10ffff}")
+)]
 #[case::punycode_malformed("punycode", b"hz-0", None)]
 #[case::punycode_bad_digit("punycode", b"Request timed out-\xff", None)]
 #[case::punycode_bad_base("punycode", b"R\xff-", None)]
@@ -559,4 +579,18 @@ fn punycode_overflowing_delta_inserts_question_mark() {
         "R?\u{65}?\u{71}\u{75}\u{65}\u{73}\u{74} timed out"
     );
     assert_eq!(decode_parameter("punycode", &body), None);
+    let mut wide = b"hz-".to_vec();
+    let wide_start = wide.len();
+    wide.resize(wide_start.saturating_add(60_usize), b'9');
+    wide.push(b'a');
+    assert_eq!(decode_artifact("punycode", &wide).unwrap(), "hz?");
+    assert_eq!(decode_parameter("punycode", &wide), None);
+    let mut biased = b"Request timed out-".to_vec();
+    let biased_start = biased.len();
+    biased.resize(biased_start.saturating_add(40_usize), b'9');
+    biased.extend_from_slice(b"aBB");
+    assert_eq!(
+        decode_artifact("punycode", &biased).unwrap(),
+        "Request? timed out"
+    );
 }

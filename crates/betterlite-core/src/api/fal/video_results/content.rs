@@ -147,7 +147,9 @@ fn unquote_extended(value: &str) -> String {
         let high = lookahead.next().and_then(hex);
         let low = lookahead.next().and_then(hex);
         if let (Some(high_digit), Some(low_digit)) = (high, low) {
-            result.push(char::from(high_digit.wrapping_shl(4_u32) | low_digit));
+            result.push(char::from(
+                high_digit.wrapping_shl(4_u32).wrapping_add(low_digit),
+            ));
             chars = lookahead;
         } else {
             result.push('%');

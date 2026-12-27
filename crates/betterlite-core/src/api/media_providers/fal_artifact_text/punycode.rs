@@ -221,7 +221,7 @@ fn adapt(delta: u128, first: bool, numchars: u128) -> u32 {
     };
     scaled = scaled.wrapping_add(scaled.div_euclid(numchars));
     let mut divisions = 0_u32;
-    while scaled > 455_u128 {
+    while scaled.checked_sub(456_u128).is_some() {
         scaled = scaled.div_euclid(35_u128);
         divisions = divisions.saturating_add(36_u32);
     }

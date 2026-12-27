@@ -177,11 +177,17 @@ fn hz_step<'rest>(
         },
         (false, 0..=0x7f, _) => (1_usize, Some(char::from(byte)), false),
         (true, 0x21_u8..=0x77_u8, Some(partner @ 0x21_u8..=0x7e_u8)) => {
-            let bytes = [byte | 0x80_u8, partner | 0x80_u8];
+            let bytes = [
+                byte.saturating_add(0x80_u8),
+                partner.saturating_add(0x80_u8),
+            ];
             let decoded = decode_with_label("gb2312", &bytes).unwrap_or_default();
+            let single = decoded.chars().count() == 1_usize;
             let ch = decoded.chars().next().unwrap_or('\u{fffd}');
-            let invalid = decoded.chars().count() != 1_usize || ch == '\u{fffd}';
-            if invalid && matches!(mode, Mode::Strict) {
+            if matches!(mode, Mode::Strict) && !single {
+                return None;
+            }
+            if matches!(mode, Mode::Strict) && ch == '\u{fffd}' {
                 return None;
             }
             (2_usize, Some(ch), true)
@@ -222,11 +228,10 @@ fn iso_step(codec: &str, tail: &[u8], output: &mut String, mode: Mode) -> Option
         | [0x1b_u8, b'.', b'A' | b'F', ..] => Some(3_usize),
         [0x1b_u8, b'$', b'(' | b')', _, ..] => Some(4_usize),
         [0x1b_u8, b'N', ..] => Some(2_usize),
-        [0x1b_u8] => match mode {
+        [0x1b_u8] | [0x1b_u8, b'(' | b'$' | b'.', ..] => match mode {
             Mode::Replace => Some(emit(char::REPLACEMENT_CHARACTER)),
             Mode::Strict => None,
         },
-        [0x1b_u8, b'(' | b'$' | b'.', ..] if matches!(mode, Mode::Strict) => None,
         [0x0e_u8 | 0x0f_u8, ..] if codec == "iso2022_kr" => Some(1_usize),
         [symbol @ 0..=0x7f, ..] => Some(emit(char::from(*symbol))),
         _ => match mode {

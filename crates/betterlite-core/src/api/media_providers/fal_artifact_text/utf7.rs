@@ -74,7 +74,9 @@ fn decode_block(block: &[u8], text: &mut String, mode: Mode) -> Option<()> {
     let mut count = 0_u32;
     let mut units = Vec::new();
     for &byte in block {
-        bits = bits.wrapping_shl(6) | base64_value(byte).unwrap_or_default();
+        bits = bits
+            .wrapping_shl(6)
+            .wrapping_add(base64_value(byte).unwrap_or_default());
         count = count.saturating_add(6_u32);
         if count >= 16_u32 {
             let shift = count.saturating_sub(16_u32);
