@@ -43,7 +43,7 @@ impl fmt::Debug for AuthRequestPolicyStageInput {
             .field("route", &self.route)
             .field("has_content_type", &self.content_type.is_some())
             .field("body_len", &self.body.len())
-            .field("slot", &self.slot)
+            .field("has_slot", &self.slot.is_some())
             .finish()
     }
 }
