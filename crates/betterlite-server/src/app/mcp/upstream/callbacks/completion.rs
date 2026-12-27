@@ -36,6 +36,8 @@ pub(super) fn chat_request(
     request.body(body)
 }
 
+type RequestStep = Result<RequestData, SamplingCallError>;
+
 #[async_trait]
 impl SamplingPipeline for Gateway {
     async fn enrich(
@@ -43,16 +45,12 @@ impl SamplingPipeline for Gateway {
         mut data: RequestData,
         request: &SyntheticMcpRequest,
         _token: &UserAPIKeyAuth,
-    ) -> Result<RequestData, SamplingCallError> {
+    ) -> RequestStep {
         apply_header_tags(&mut data, &header_map(request), ApiLimits::default());
         Ok(data)
     }
 
-    async fn guardrails(
-        &self,
-        data: RequestData,
-        _token: &UserAPIKeyAuth,
-    ) -> Result<RequestData, SamplingCallError> {
+    async fn guardrails(&self, data: RequestData, _token: &UserAPIKeyAuth) -> RequestStep {
         // The in-process chat route runs pre-call guardrails on the enriched request before dispatch.
         Ok(data)
     }

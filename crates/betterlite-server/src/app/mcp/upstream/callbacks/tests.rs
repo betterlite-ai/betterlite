@@ -9,12 +9,32 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
 use betterlite_mcp::server_utils::synthetic::build_synthetic_mcp_request;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{
-    SamplingBudgetCheck as _, SamplingBudgetRequest, SamplingEntities as _,
+    SamplingBudgetCheck as _, SamplingBudgetRequest, SamplingEntities as _, SamplingPipeline as _,
 };
 
 use super::Gateway;
 use crate::routes::tests::{empty_config, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
+
+#[tokio::test]
+async fn sampling_keeps_header_tags() {
+    let token = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let caller = CallerCapture {
+        user_api_key_auth: Some(token.clone()),
+        raw_headers: None,
+        client_ip: None,
+    };
+    let gateway = Gateway::new(state_over(&empty_config(), None), caller).unwrap();
+    let headers = [("X-LiteLLM-Tags".to_owned(), "docs,tools".to_owned())];
+    let request =
+        build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
+    let input = serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs"]}}"#).unwrap();
+    let enriched = gateway.enrich(input, &request, &token).await.unwrap();
+    let guarded = gateway.guardrails(enriched, &token).await.unwrap();
+    let expected: RequestData =
+        serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs","tools"]}}"#).unwrap();
+    assert_eq!(guarded, expected);
+}
 
 #[tokio::test]
 async fn sampling_checks_stored_grants() {
