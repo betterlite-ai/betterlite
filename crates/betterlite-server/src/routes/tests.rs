@@ -30,7 +30,6 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
-use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -219,14 +218,18 @@ async fn access_group_state(fixture: &PostgresFixture) -> Arc<ServerState> {
     .load(&format!("general_settings:\n  database_url: '{url}'\n"))
     .unwrap();
     let state = state_for(&config);
-    let servers = json!({
-        "docs": {"server_id": "m1", "url": "https://docs.example.org/mcp", "transport": "http"},
-        "issues": {"server_id": "m2", "url": "https://issues.example.org/mcp", "transport": "http"}
-    });
+    let servers = serde_json::from_str(
+        r#"{
+            "docs": {"server_id": "m1", "url": "https://docs.example.org/mcp", "transport": "http"},
+            "issues": {"server_id": "m2", "url": "https://issues.example.org/mcp", "transport": "http"}
+        }"#,
+    )
+    .unwrap();
+    let aliases = serde_json::from_str(r#"{"help": "docs"}"#).unwrap();
     state
         .shared
         .mcp_registry
-        .load_servers_from_config(&servers, Some(&json!({"help": "docs"})))
+        .load_servers_from_config(&servers, Some(&aliases))
         .await
         .unwrap();
     let session = store_over(fixture).session().await.unwrap();
