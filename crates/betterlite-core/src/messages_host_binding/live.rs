@@ -45,6 +45,50 @@ pub struct AnthropicReads {
     pub base: bool,
 }
 
+struct NativeNames {
+    key: &'static str,
+    base: &'static str,
+    fallback: Option<&'static str>,
+}
+
+impl NativeHost {
+    const fn secret_names(self) -> NativeNames {
+        match self {
+            Self::DeepSeek => NativeNames {
+                key: "DEEPSEEK_API_KEY",
+                base: "DEEPSEEK_ANTHROPIC_API_BASE",
+                fallback: Some("DEEPSEEK_API_BASE"),
+            },
+            Self::Tencent => NativeNames {
+                key: "TENCENT_API_KEY",
+                base: "TENCENT_ANTHROPIC_API_BASE",
+                fallback: Some("TENCENT_API_BASE"),
+            },
+            Self::MiniMax => NativeNames {
+                key: "MINIMAX_API_KEY",
+                base: "MINIMAX_API_BASE",
+                fallback: None,
+            },
+        }
+    }
+}
+
+impl SourceRequest<'_> {
+    async fn read_key(
+        &self,
+        secrets: &LiveSecrets,
+        name: &str,
+    ) -> Result<Option<SecretString>, SecretLookupError> {
+        if self
+            .api_key
+            .is_some_and(|key| !key.expose_secret().is_empty())
+        {
+            return Ok(None);
+        }
+        secrets.secret_str(name).await
+    }
+}
+
 pub async fn read_sources(
     secrets: &LiveSecrets,
     config: &MessagesHostConfig,
@@ -72,44 +116,8 @@ impl CallSources {
         host: NativeHost,
         request: SourceRequest<'_>,
     ) -> Result<(), SecretLookupError> {
-        let (key, base, fallback) = match host {
-            NativeHost::DeepSeek => (
-                "DEEPSEEK_API_KEY",
-                "DEEPSEEK_ANTHROPIC_API_BASE",
-                Some("DEEPSEEK_API_BASE"),
-            ),
-            NativeHost::Tencent => (
-                "TENCENT_API_KEY",
-                "TENCENT_ANTHROPIC_API_BASE",
-                Some("TENCENT_API_BASE"),
-            ),
-            NativeHost::MiniMax => ("MINIMAX_API_KEY", "MINIMAX_API_BASE", None),
-        };
-        self.read_native_key(secrets, host, key, request).await?;
-        if request.api_base.is_none_or(str::is_empty) {
-            self.host.api_base = read_base(secrets, base).await?;
-            if self.host.api_base.is_none()
-                && let Some(name) = fallback
-            {
-                self.host.fallback_api_base = read_base(secrets, name).await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn read_native_key(
-        &mut self,
-        secrets: &LiveSecrets,
-        host: NativeHost,
-        name: &str,
-        request: SourceRequest<'_>,
-    ) -> Result<(), SecretLookupError> {
-        if request
-            .api_key
-            .is_none_or(|value| value.expose_secret().is_empty())
-        {
-            self.host.api_key = secrets.secret_str(name).await?;
-        }
+        let names = host.secret_names();
+        self.host.api_key = request.read_key(secrets, names.key).await?;
         let keys = KeySources {
             explicit: request.api_key,
             environment: self.host.api_key.as_ref(),
@@ -124,6 +132,14 @@ impl CallSources {
                 base: false,
             };
             self.anthropic = anthropic_settings(secrets, reads).await?;
+        }
+        if request.api_base.is_none_or(str::is_empty) {
+            self.host.api_base = read_base(secrets, names.base).await?;
+            if self.host.api_base.is_none()
+                && let Some(name) = names.fallback
+            {
+                self.host.fallback_api_base = read_base(secrets, name).await?;
+            }
         }
         Ok(())
     }
@@ -141,17 +157,14 @@ impl CallSources {
             && request
                 .global_api_key
                 .is_some_and(|key| !key.expose_secret().is_empty());
-        let mut api_key = None;
-        if !global_first
-            && request
-                .api_key
-                .is_none_or(|key| key.expose_secret().is_empty())
-        {
-            api_key = secrets.secret_str(&config.api_key_env).await?;
-            if let Some(key) = &api_key {
-                self.lookup
-                    .insert(config.api_key_env.clone(), key.expose_secret().to_owned());
-            }
+        let api_key = if global_first {
+            None
+        } else {
+            request.read_key(secrets, &config.api_key_env).await?
+        };
+        if let Some(key) = &api_key {
+            self.lookup
+                .insert(config.api_key_env.clone(), key.expose_secret().to_owned());
         }
         // The JSON parent reads the base name even when the explicit base wins.
         let mut api_base = None;
