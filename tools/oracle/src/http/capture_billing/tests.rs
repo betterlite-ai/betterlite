@@ -89,6 +89,7 @@ fn unrelated_startup_hooks_and_paths_still_reach_the_rust_gateway() {
     let source = format!("latest_release_fixture: upstream\n{}", plain_case());
     let case = decode_case(Path::new("<bytes>"), source.as_bytes()).unwrap();
     let rust = child_environment(&case, false, "http://localhost", Path::new("/files")).unwrap();
+    assert_eq!(rust["RELEASE_ORACLE_URL"], "http://localhost");
     assert_eq!(
         rust[STARTUP_HOOKS_VARIABLE],
         case.env[STARTUP_HOOKS_VARIABLE]

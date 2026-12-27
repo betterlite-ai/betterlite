@@ -28,7 +28,25 @@ pub(crate) fn child_environment(
     upstream: &str,
     files_directory: &Path,
 ) -> Result<BTreeMap<String, String>, OracleError> {
-    let mut environment = expand_environment(case, upstream, files_directory)?;
+    let files_text = files_directory
+        .to_str()
+        .ok_or_else(|| OracleError::Filesystem {
+            path: files_directory.to_owned(),
+            source: Error::other("the files directory is not UTF-8"),
+        })?;
+    let metadata = saml_metadata(case)?;
+    let mut environment = case
+        .env
+        .iter()
+        .map(|(name, value)| {
+            let upstream_text = value.replace("{{upstream}}", upstream);
+            let files_value = upstream_text.replace("{{files}}", files_text);
+            (
+                name.clone(),
+                files_value.replace(METADATA_MARKER, &metadata),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
     if litellm_child && case.native_feature_eligibility {
         environment.insert(
             STARTUP_HOOKS_VARIABLE.to_owned(),
@@ -49,39 +67,16 @@ pub(crate) fn child_environment(
     Ok(environment)
 }
 
-fn expand_environment(
-    case: &Case,
-    upstream: &str,
-    files_directory: &Path,
-) -> Result<BTreeMap<String, String>, OracleError> {
-    let files_text = files_directory
-        .to_str()
-        .ok_or_else(|| OracleError::Filesystem {
-            path: files_directory.to_owned(),
-            source: Error::other("the files directory is not UTF-8"),
-        })?;
-    let metadata = if case
+fn saml_metadata(case: &Case) -> Result<String, OracleError> {
+    if case
         .env
         .values()
         .any(|value| value.contains(METADATA_MARKER))
     {
-        idp_metadata().map_err(OracleError::SamlIdpMetadata)?
+        idp_metadata().map_err(OracleError::SamlIdpMetadata)
     } else {
-        String::new()
-    };
-    let environment = case
-        .env
-        .iter()
-        .map(|(name, value)| {
-            let upstream_text = value.replace("{{upstream}}", upstream);
-            let files_value = upstream_text.replace("{{files}}", files_text);
-            (
-                name.clone(),
-                files_value.replace(METADATA_MARKER, &metadata),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    Ok(environment)
+        Ok(String::new())
+    }
 }
 
 pub(super) struct GatewayEnvironments {
