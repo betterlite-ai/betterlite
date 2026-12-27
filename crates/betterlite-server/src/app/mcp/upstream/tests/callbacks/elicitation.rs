@@ -19,8 +19,8 @@ use betterlite_server_mcp::mcp::session_auth::SessionAuth;
 use futures_util::future::join;
 use futures_util::stream::poll_fn;
 use rmcp::model::{
-    ClientConfig, ClientJsonRpcMessage, ElicitRequestParams, ElicitResult, ElicitationAction,
-    ErrorData, Implementation, ProtocolVersion, RequestId, ServerJsonRpcMessage,
+    CallToolRequestParams, ClientConfig, ClientJsonRpcMessage, ElicitRequestParams, ElicitResult,
+    ElicitationAction, ErrorData, Implementation, ProtocolVersion, RequestId, ServerJsonRpcMessage,
 };
 use rmcp::service::{OriginatingRequestId, RequestContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, RoleServer, ServerHandler as _, ServiceExt as _};
@@ -33,22 +33,27 @@ use super::handlers;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
-struct Listing {
+struct Tools {
     state: Arc<ServerState>,
     prepared: Sender<ServerRequestHandlers>,
 }
 
 #[async_trait]
-impl OperationsPort for Listing {
+impl OperationsPort for Tools {
     async fn execute(
         &self,
         operation: GatewayOperation,
         _context: &OperationContext,
         _host_progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<GatewayResult, GatewayError> {
-        assert!(matches!(operation, GatewayOperation::ListTools));
         let callbacks = Box::pin(handlers(&self.state, None, &[])).await;
         self.prepared.try_send(callbacks).unwrap();
+        if let GatewayOperation::CallTool(call) = operation {
+            assert_eq!(call.name, "ask");
+            let reply = serde_json::from_str(r#"{"content":[],"isError":false}"#).unwrap();
+            return Ok(GatewayResult::ToolCall(reply));
+        }
+        assert!(matches!(operation, GatewayOperation::ListTools));
         Ok(GatewayResult::ListTools(ListToolsResult {
             tools: Vec::new(),
             next_cursor: None,
@@ -101,7 +106,7 @@ impl ClientHandler for Host {
 }
 
 struct Connection {
-    server: RunningService<RoleServer, GatewayServer<Listing>>,
+    server: RunningService<RoleServer, GatewayServer<Tools>>,
     client: RunningService<RoleClient, Host>,
     prepared: Receiver<ServerRequestHandlers>,
     stall: CancellationToken,
@@ -110,7 +115,7 @@ struct Connection {
 async fn connect(capabilities: &'static str) -> Connection {
     let (prepared, receiver) = channel(1);
     let gateway = GatewayServer::new(
-        Listing {
+        Tools {
             state: state_for(&empty_config()),
             prepared,
         },
@@ -155,16 +160,38 @@ const URL: &str =
     r#"{"mode":"url","message":"login","url":"https://idp.example.org","elicitationId":"signin"}"#;
 
 #[rstest]
-#[case::form(r#"{"elicitation":{"form":{}}}"#, FORM, ElicitationAction::Accept)]
-#[case::url(r#"{"elicitation":{"url":{}}}"#, URL, ElicitationAction::Cancel)]
-#[case::no_url(r#"{"elicitation":{"form":{}}}"#, URL, ElicitationAction::Decline)]
-#[case::no_form(r#"{"elicitation":{"url":{}}}"#, FORM, ElicitationAction::Decline)]
-#[case::not_negotiated("{}", FORM, ElicitationAction::Decline)]
+#[case::form(
+    r#"{"elicitation":{"form":{}}}"#,
+    FORM,
+    ElicitationAction::Accept,
+    false
+)]
+#[case::url(r#"{"elicitation":{"url":{}}}"#, URL, ElicitationAction::Cancel, false)]
+#[case::no_url(
+    r#"{"elicitation":{"form":{}}}"#,
+    URL,
+    ElicitationAction::Decline,
+    false
+)]
+#[case::no_form(
+    r#"{"elicitation":{"url":{}}}"#,
+    FORM,
+    ElicitationAction::Decline,
+    false
+)]
+#[case::not_negotiated("{}", FORM, ElicitationAction::Decline, false)]
+#[case::tool_call(
+    r#"{"elicitation":{"form":{}}}"#,
+    FORM,
+    ElicitationAction::Accept,
+    true
+)]
 #[tokio::test]
 async fn captures_negotiated_peer(
     #[case] capabilities: &'static str,
     #[case] message: &str,
     #[case] expected: ElicitationAction,
+    #[case] call: bool,
 ) {
     let Connection {
         server,
@@ -173,7 +200,15 @@ async fn captures_negotiated_peer(
         ..
     } = Box::pin(connect(capabilities)).await;
     let operation = RequestContext::new(RequestId::Number(39), server.peer().clone());
-    server.service().list_tools(None, operation).await.unwrap();
+    if call {
+        server
+            .service()
+            .call_tool(CallToolRequestParams::new("ask"), operation)
+            .await
+            .unwrap();
+    } else {
+        server.service().list_tools(None, operation).await.unwrap();
+    }
     let callbacks = prepared.try_recv().unwrap();
     // The SDK runs the reply after the operation that built the upstream client left its scope.
     let request: ElicitationRequest = serde_json::from_str(message).unwrap();
