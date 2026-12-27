@@ -47,7 +47,10 @@ struct Page {
     total_pages: usize,
 }
 
-async fn get<T: DeserializeOwned>(address: SocketAddr, suffix: &str) -> (HeaderMap, T) {
+async fn get<T>(address: SocketAddr, suffix: &str) -> (HeaderMap, T)
+where
+    T: DeserializeOwned,
+{
     let response = base_builder()
         .no_proxy()
         .timeout(Duration::from_secs(60))
@@ -80,18 +83,22 @@ async fn check_exports(address: SocketAddr) {
     assert_eq!(truncated.last().unwrap().request_id, "r2");
 }
 
-async fn check_pages(address: SocketAddr) {
+async fn check_flat_pages(address: SocketAddr) {
     let flat = "/v2?start_date=2026-07-14&end_date=2026-07-15&page_size=1";
     let (_, exact) = get::<Page>(address, &format!("{flat}&user_id=alice&page=10000")).await;
     assert_eq!(exact.total, 10_000);
     assert!(!exact.total_is_capped);
     assert_eq!(exact.data[0].request_id, "r1");
-    // The flat query only caps the count. The grouped UI trims the page too.
+    // The flat query caps the count but still serves the row above the cap.
     let (_, above) = get::<Page>(address, &format!("{flat}&page=10001")).await;
     assert_eq!(above.total, 10_000);
     assert!(above.total_is_capped);
     assert_eq!(above.total_pages, 10_000);
     assert_eq!(above.data[0].request_id, "r1");
+}
+
+async fn check_grouped_page(address: SocketAddr) {
+    // The grouped UI also trims the last page to the capped count.
     let (_, grouped) = get::<Page>(
         address,
         "/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&group_by_session=true&page_size=3&page=3334",
@@ -128,7 +135,8 @@ async fn legacy_exports_and_paginated_counts_at_ten_thousand_rows_over_http() {
     databases.seed(LOGS).await;
     let (address, mut tasks) = serve(&databases).await;
     check_exports(address).await;
-    check_pages(address).await;
+    check_flat_pages(address).await;
+    check_grouped_page(address).await;
     tasks.shutdown().await;
     databases.close().await;
 }
@@ -162,6 +170,10 @@ async fn check_read_target(address: SocketAddr, expected: &str, count: usize, sp
     let (_, public) = get::<Rows>(address, &format!("/v2{dates}")).await;
     assert_eq!(public.total, count);
     assert_eq!(public.data[0].request_id, expected);
+    check_ui_enrichment(address, expected, count).await;
+}
+
+async fn check_ui_enrichment(address: SocketAddr, expected: &str, count: usize) {
     let ui = "/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00";
     let (_, flat) = get::<Rows>(address, ui).await;
     assert_eq!(flat.total, count);

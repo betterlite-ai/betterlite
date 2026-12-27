@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 #[cfg(debug_assertions)]
 use std::sync::Arc;
 
@@ -61,11 +62,7 @@ async fn spend_reads_require_auth_even_without_a_database(
     assert_eq!(response.status(), expected);
     if expected == StatusCode::UNAUTHORIZED {
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
-        assert!(
-            std::str::from_utf8(&body)
-                .unwrap()
-                .contains("internal_error")
-        );
+        assert!(from_utf8(&body).unwrap().contains("internal_error"));
     }
 }
 
