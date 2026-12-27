@@ -131,7 +131,12 @@ async fn backfill_skip_without_input_or_db() {
     assert_eq!(without_input.store.methods(), vec!["find_by_id"]);
 
     let without_db = harness_without_store();
-    *without_db.cache.cached.lock().unwrap() = Some(model(&user_with("u1", None, None)));
+    without_db
+        .cache
+        .cached
+        .lock()
+        .unwrap()
+        .insert("u1".to_owned(), model(&user_with("u1", None, None)));
     let cached_lookup = without_db.lookup();
     let cached = cached_lookup
         .get_user_object(request_with(Some("u1"), None, Some("a@example.com")))
