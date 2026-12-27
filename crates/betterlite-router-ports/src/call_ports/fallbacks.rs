@@ -167,12 +167,11 @@ fn passthrough_from_failure(
     if !same_failure(&origin.mapped, &error) {
         return generic_from_router(error, retry_skip);
     }
-    let BridgeFailure { original, mapped } = origin;
     restore_original(
-        original,
-        mapped.failed_deployment_id,
+        origin.original,
+        error.failed_deployment_id,
         retry_skip,
-        mapped.response_headers,
+        error.response_headers,
     )
 }
 fn primary_from_failure(origin: BridgeFailure, retry_skip: Option<String>) -> GenericError {
