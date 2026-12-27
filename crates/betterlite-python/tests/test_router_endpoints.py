@@ -430,7 +430,7 @@ def test_calls_provider_error(status: int) -> None:
     if limited:
         match raised.value:
             case RateLimitError() as error:
-                assert "x-vendor" not in (error.headers or {})
+                assert not error.headers
             case object():
                 pytest.fail("expected the rate limit class")
     else:
