@@ -24,7 +24,7 @@ use rust_decimal::Decimal;
 use super::cache::redis_tier;
 use super::reservation::SpendCounterEngine;
 
-mod tests;
+pub(crate) mod validation;
 
 // the reservation's counter operations over the one engine; each request opens its own batch scope and Redis read
 pub trait ReservationBackend: ReservationLeases {
@@ -141,3 +141,5 @@ where
         let _existed = refresh_spend_counter_ttl(self.writes.as_ref(), counter_key).await;
     }
 }
+
+mod tests;

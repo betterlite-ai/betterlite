@@ -6,30 +6,41 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_auth::auth_cache::WriteOptions;
+use betterlite_auth::auth_errors::conversion::{ClientFailure, as_proxy_exception};
+use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::input::{CentralPolicyChecks as _, ReservationRequest};
+use betterlite_auth::current_spend::BUDGET_UNVERIFIABLE_DETAIL;
+use betterlite_auth::master_database_auth::ports::PresentedCredential;
+use betterlite_auth::master_database_auth::{MasterDatabaseRequest, MasterOutcome};
 use betterlite_auth::reservation_cost::EstimateRequest;
 use betterlite_auth::reservation_counters::CounterInput;
+use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use chrono::Utc;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
 use super::RequestInputs;
+use crate::auth::auth_identity::StageFailure;
 use crate::auth::budget_admission_handoff::tests::token;
 use crate::auth::central_auth_checks::facts::{RequestFacts, ReserveTargets, reserve};
 use crate::auth::central_auth_checks::policy::tests::production_policy;
-use crate::budget_services::tests::support::{counter, redis_cache, services};
+use crate::auth::master_database_auth::resolve;
+use crate::budget_services::tests::support::{counter, redis_cache, seed_spend, services};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::state_for;
@@ -145,6 +156,118 @@ async fn key_spend(state: &ServerState, key: &str) -> Option<Decimal> {
         &format!("spend:key:{key}"),
     )
     .await
+}
+
+// A resolved key still goes through the hard budget check before the common checks can reserve.
+async fn validate_key(state: &Arc<ServerState>) -> Result<MasterOutcome, StageFailure> {
+    let master = SecretString::from("secret-master-key");
+    let auth = token(&format!(
+        r#"{{"token":"{FIRST_KEY}","max_budget":0.3201,"spend":0}}"#
+    ));
+    let request = MasterDatabaseRequest {
+        presented: PresentedCredential::Text(SecretString::from("sk-target")),
+        is_master_key_valid: false,
+        resolved_token: Some(auth),
+        request_data: serde_json::from_str(GPT_4O_BODY).unwrap(),
+        route: CHAT_ROUTE.to_owned(),
+        start_time: Utc::now().fixed_offset(),
+        parent_otel_span: None,
+        end_user_params: EndUserParams::default(),
+        end_user_object: None,
+    };
+    resolve(state, None, request, &master).await
+}
+
+async fn key_denial(state: &Arc<ServerState>) -> ClientFailure {
+    let Err(StageFailure::ResolvedKey(failure)) = validate_key(state).await else {
+        panic!("expected virtual key validation to deny the request");
+    };
+    as_proxy_exception(&failure.source)
+}
+
+#[tokio::test]
+async fn reservation_counters_key_validation_sees_the_previous_reservation() {
+    let state = reserving_state(&shared_config());
+    let first = validate_key(&state).await.unwrap();
+    let body = serde_json::from_str(GPT_4O_BODY).unwrap();
+    production_policy(&state)
+        .reservation(ReservationRequest {
+            route: CHAT_ROUTE,
+            body: &body,
+            token: first.token,
+            team: None,
+            user: None,
+            end_user_id: None,
+            end_user: None,
+            skip_budget_checks: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        key_spend(&state, FIRST_KEY).await,
+        Some(Decimal::new(3201, 4))
+    );
+    let denied = key_denial(&state).await;
+    assert_eq!(denied.exception().code, "422");
+    assert_eq!(denied.exception().error_type, "budget_exceeded");
+    assert!(denied.exception().message.contains("Current cost: 0.3201"));
+}
+
+#[tokio::test]
+async fn reservation_counters_key_validation_preserves_invalid_spend_errors() {
+    let state = reserving_state(&shared_config());
+    state
+        .shared
+        .spend_counter_cache
+        .in_memory_cache
+        .set_cache(
+            &format!("spend:key:{FIRST_KEY}"),
+            CacheValue::Text(r#""invalid""#.to_owned()),
+            None,
+        )
+        .unwrap();
+    let denied = key_denial(&state).await;
+    assert_eq!(denied.exception().code, "401");
+    assert!(
+        denied
+            .exception()
+            .message
+            .contains("does not fit a decimal spend")
+    );
+}
+
+#[tokio::test]
+async fn reservation_disabled_without_settlement_preserves_unverifiable_spend() {
+    let state = state_for(&shared_config());
+    let denied = key_denial(&state).await;
+    assert_eq!(denied.exception().code, "503");
+    assert_eq!(denied.exception().message, BUDGET_UNVERIFIABLE_DETAIL);
+}
+
+#[tokio::test]
+async fn reservation_disabled_strict_key_validation_requires_verified_spend() {
+    let mut settings = shared_config();
+    settings
+        .sections
+        .budget_admission_handoff
+        .disable_budget_reservation = true;
+    settings
+        .sections
+        .current_spend
+        .fail_closed_budget_enforcement = true;
+    let state = reserving_state(&settings);
+    let cache = &state.shared.spend_counter_cache;
+    seed_spend(cache, &format!("spend:key:{FIRST_KEY}"), 0.1_f64);
+    let denied = key_denial(&state).await;
+    assert_eq!(denied.exception().code, "503");
+    assert_eq!(denied.exception().message, BUDGET_UNVERIFIABLE_DETAIL);
+    seed_spend(
+        cache,
+        &format!("spend_db_floor:spend:key:{FIRST_KEY}"),
+        0.2_f64,
+    );
+    validate_key(&state).await.unwrap();
+    assert_eq!(key_spend(&state, FIRST_KEY).await, Some(Decimal::new(2, 1)));
 }
 
 #[tokio::test]
