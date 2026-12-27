@@ -3,9 +3,20 @@
 use std::collections::BTreeMap;
 
 use rstest::rstest;
+use serde_json::json;
 
 use crate::sections::Section as _;
-use crate::sections::user_url_policy::Raw;
+use crate::sections::user_url_policy::{Raw, parse_host_list};
+
+#[test]
+fn stored_host_lists_keep_entries_and_reject_mixed_types() {
+    assert_eq!(
+        parse_host_list(json!(["Example.test.", "[::1]:443"])).unwrap(),
+        ["Example.test.", "[::1]:443"]
+    );
+    assert!(parse_host_list(json!(null)).unwrap().is_empty());
+    assert!(parse_host_list(json!(["example.test", false])).is_err());
+}
 
 fn load(yaml: &str, variables: &[(&str, &str)]) -> Option<(bool, Vec<String>)> {
     let environment: BTreeMap<String, String> = variables

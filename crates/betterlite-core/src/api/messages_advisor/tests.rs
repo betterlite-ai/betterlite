@@ -20,7 +20,7 @@ use self::support::{
     json_value, object, question_input, raise_class, regular_tool, response, settings, text_block,
     tool_loop_answers, tool_use, tool_use_named,
 };
-use super::credentials::AdvisorUrlValidation as _;
+use super::credentials::{AdvisorUrlValidation as _, validate_api_base};
 use super::settings::{AdvisorFlag, AdvisorSettings};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
@@ -569,6 +569,16 @@ async fn real_url_validator_refuses_a_blocked_address() {
     let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
     let error = validator.check("https://127.0.0.1").await.unwrap_err();
     assert!(error.to_string().contains("blocked address"), "{error}");
+}
+
+#[tokio::test]
+async fn fixed_advisor_validator_uses_the_settings_switch() {
+    let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
+    let mut policy = settings(true);
+    let base = "https://127.0.0.1";
+    assert!(validate_api_base(base, &policy, &validator).await.is_err());
+    policy.user_url_validation = false;
+    validate_api_base(base, &policy, &validator).await.unwrap();
 }
 
 #[rstest]
