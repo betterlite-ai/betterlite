@@ -70,6 +70,7 @@ pub(super) fn hook_error(error: ProxyHookError) -> SamplingCallError {
 
 fn forward_headers(
     gateway: &Gateway,
+    original: &RequestData,
     output: &mut RequestIntakeResult,
     token: &UserAPIKeyAuth,
 ) -> Result<(), SamplingCallError> {
@@ -101,7 +102,7 @@ fn forward_headers(
     };
     let aliases = team_aliases(Some(token));
     output.backend.headers = service
-        .model_group_headers(&output.data, &headers, &principal, &aliases)
+        .model_group_headers(original, &headers, &principal, &aliases)
         .map_err(|error| Failed(error.to_string()))?;
     Ok(())
 }
@@ -122,7 +123,7 @@ impl SamplingPipeline for Gateway {
         let mut output = request_setup::prepare(&self.state, &caller, &bytes).map_err(|error| {
             Propagated(Box::new(exception(error.message, error.status.as_u16())))
         })?;
-        forward_headers(self, &mut output, token)?;
+        forward_headers(self, &data, &mut output, token)?;
         let mut enriched = mem::take(&mut output.data);
         enriched.shift_remove("secret_fields");
         enriched.shift_remove("headers");

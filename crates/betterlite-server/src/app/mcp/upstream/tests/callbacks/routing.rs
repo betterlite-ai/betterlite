@@ -453,6 +453,42 @@ async fn deployment_headers_win() {
 }
 
 #[rstest]
+#[case::target_only("sample", None)]
+#[case::source_only("public", Some("mcp-trace"))]
+#[tokio::test]
+async fn forwarding_before_key_alias(#[case] grant: &str, #[case] expected: Option<&str>) {
+    let extra = format!(
+        "litellm_settings:
+  default_mcp_sampling_model: public
+  model_group_settings:
+    forward_client_headers_to_llm_api: [{grant}]
+general_settings:
+  forward_client_headers_to_llm_api: false"
+    );
+    let mut server = Box::pin(gateway(&extra)).await;
+    let fields =
+        serde_json::from_str(r#"{"api_key":"sk-sampling","aliases":{"public":"sample"}}"#).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let headers = [("x-trace-id".to_owned(), SecretString::from("mcp-trace"))];
+    let callbacks = handlers(&server.state, Some(&caller), &headers).await;
+    let result = callbacks
+        .sampling
+        .unwrap()
+        .respond(sampling())
+        .await
+        .unwrap();
+    assert!(matches!(result, SamplingResponse::Message(_)));
+    let sent = server.attempts.try_recv().unwrap();
+    assert_eq!(sent.path, "/sample/v1/chat/completions");
+    let trace = sent
+        .headers
+        .get("x-trace-id")
+        .map(|value| value.to_str().unwrap());
+    assert_eq!(trace, expected);
+    server.stop().await;
+}
+
+#[rstest]
 #[case::forward("true", "null", true)]
 #[case::disabled("false", "null", false)]
 #[case::listed("false", "[limited]", true)]
