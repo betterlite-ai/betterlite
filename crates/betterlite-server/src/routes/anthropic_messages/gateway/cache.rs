@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings, ttl_from_setting};
 use betterlite_config::types::Config;
@@ -18,44 +18,31 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::GatewayMessagesDispatch;
 use crate::routing::prompt_affinity::facts::{self, CatalogCacheFacts, CatalogFactsError};
 
 pub(crate) struct GatewayCache {
     facts: Result<CatalogCacheFacts, CatalogFactsError>,
     startup: Settings,
-    overrides: OnceLock<Arc<RuntimeOverrides>>,
+    overrides: Arc<RuntimeOverrides>,
     pub(super) environment: BTreeMap<String, String>,
 }
 
-impl GatewayMessagesDispatch {
-    #[must_use]
-    pub(crate) fn with_cache_overrides(self, overrides: &Arc<RuntimeOverrides>) -> Self {
-        self.parts
-            .cache
-            .overrides
-            .get_or_init(|| Arc::clone(overrides));
-        self
-    }
-}
-
 impl GatewayCache {
-    pub(super) fn new(config: &Config, environment: &BTreeMap<String, String>) -> Self {
+    pub(super) fn new(
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+        overrides: Arc<RuntimeOverrides>,
+    ) -> Self {
         Self {
             facts: facts::bundled_facts(),
             startup: config.sections.prompt_cache_accounting,
-            overrides: OnceLock::new(),
+            overrides,
             environment: environment.clone(),
         }
     }
 
     fn policy(&self) -> CachePolicy<'static> {
-        let stored = |key| {
-            self.overrides
-                .get()?
-                .get(key)
-                .filter(|value| !value.is_null())
-        };
+        let stored = |key| self.overrides.get(key).filter(|value| !value.is_null());
         let global_enabled = stored("enable_anthropic_prompt_caching")
             .map_or(self.startup.enabled, |value| value.as_bool() == Some(true));
         let ttl = stored("anthropic_prompt_caching_ttl").map_or(self.startup.ttl, |value| {

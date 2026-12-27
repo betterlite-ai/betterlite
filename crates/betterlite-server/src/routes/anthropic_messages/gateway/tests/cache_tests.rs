@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::messages_native_execute::seams::{
@@ -10,8 +11,10 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde_json::json;
 
+use super::super::GatewayRouterMessages;
 use super::super::cache::GatewayCache;
 use super::{GatewayMessagesDispatch, MESSAGE, answering, clock, load, no_interceptors, object};
+use crate::app::inference::router_completion::proxy_seam;
 use crate::routes::anthropic_messages::dispatch_and_routing;
 use crate::routes::tests::state_for;
 
@@ -29,8 +32,8 @@ fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
     }
     .load("")
     .unwrap();
-    let on = GatewayCache::new(&config, &enabled);
-    let off = GatewayCache::new(&load(""), &BTreeMap::new());
+    let on = GatewayCache::new(&config, &enabled, Arc::default());
+    let off = GatewayCache::new(&load(""), &BTreeMap::new(), Arc::default());
     assert!(cache_control_marks(&on).contains("cache_control"));
     assert!(!cache_control_marks(&off).contains("cache_control"));
 }
@@ -42,8 +45,7 @@ async fn db_override_enable_anthropic_prompt_caching() {
     );
     let state = state_for(&config);
     let overrides = &state.shared.config_sync.runtime_overrides;
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock())
-        .with_cache_overrides(overrides);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let cache = &dispatch.parts.cache;
     assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
     overrides.set(ENABLED, json!(false));
@@ -62,8 +64,7 @@ async fn db_override_anthropic_prompt_caching_ttl() {
         "litellm_settings: {anthropic_prompt_caching_ttl: 5m}",
     ));
     let overrides = &state.shared.config_sync.runtime_overrides;
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock())
-        .with_cache_overrides(overrides);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let cache = &dispatch.parts.cache;
     assert!(!cache_control_marks(cache).contains("cache_control"));
     overrides.set(ENABLED, json!(true));
@@ -78,6 +79,22 @@ async fn db_override_anthropic_prompt_caching_ttl() {
     assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
     overrides.set(TTL, json!("5m"));
     assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
+}
+
+#[tokio::test]
+async fn db_override_anthropic_prompt_caching_ttl_router() {
+    let state = state_for(&load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true}",
+    ));
+    let seam = proxy_seam(&state).unwrap();
+    let router = GatewayRouterMessages::new(&state, &seam).unwrap();
+    let cache = &router.parts.cache;
+    assert!(!cache_control_marks(cache).contains("ttl"));
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    overrides.set(TTL, json!("1h"));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
+    overrides.set(ENABLED, json!(false));
+    assert!(!cache_control_marks(cache).contains("cache_control"));
 }
 
 #[tokio::test]

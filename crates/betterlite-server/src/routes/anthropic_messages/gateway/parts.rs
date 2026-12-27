@@ -52,7 +52,11 @@ pub(super) fn gateway_parts(
                 context: None,
             })
             .map_err(GatewaySetupError::Chat),
-        cache: cache::GatewayCache::new(config, &state.shared.environment),
+        cache: cache::GatewayCache::new(
+            config,
+            &state.shared.environment,
+            Arc::clone(&state.shared.config_sync.runtime_overrides),
+        ),
         redactor: Arc::clone(&state.redactor),
     }
 }
