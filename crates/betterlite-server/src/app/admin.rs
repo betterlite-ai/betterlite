@@ -34,7 +34,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     // The route table omits usage chat, so it installs the same key check directly, like spend analytics.
     let guarded = with_request_timeout(mount_usage_chat(Router::new(), state))
         .layer(Extension(Arc::clone(state)));
-    router.merge(guarded)
+    config::mount_settings_public(router.merge(guarded), state)
 }
 
 #[cfg_attr(test, mutants::skip)]

@@ -1,4 +1,5 @@
 mod callbacks;
+pub(crate) mod settings;
 mod tests;
 
 use std::sync::Arc;
@@ -28,7 +29,40 @@ use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 // Paths admitted by the config area. The plugin proxy's empty path has its own pattern.
-pub(crate) const PATHS: [&str; 14] = [
+pub(crate) const PATHS: [&str; 47] = [
+    "/get/internal_user_settings",
+    "/update/internal_user_settings",
+    "/get/default_team_settings",
+    "/update/default_team_settings",
+    "/get/mcp_semantic_filter_settings",
+    "/update/mcp_semantic_filter_settings",
+    "/get/websearch_interception_settings",
+    "/update/websearch_interception_settings",
+    "/get/mcp_tool_search_settings",
+    "/update/mcp_tool_search_settings",
+    "/get/allowed_ips",
+    "/add/allowed_ip",
+    "/delete/allowed_ip",
+    "/update/ui_settings",
+    "/get/sso_settings",
+    "/update/sso_settings",
+    "/update/ui_theme_settings",
+    "/upload/logo",
+    "/get/user_banner",
+    "/update/user_banner",
+    "/callbacks/list",
+    "/callbacks/configs",
+    "/config_overrides/hashicorp_vault",
+    "/config_overrides/hashicorp_vault/test_connection",
+    "/config_overrides/cyberark",
+    "/config_overrides/cyberark/test_connection",
+    "/coordination_redis/settings",
+    "/coordination_redis/settings/test",
+    "/config/cost_discount_config",
+    "/config/cost_margin_config",
+    "/config/block_requests_for_models_without_pricing",
+    "/cost/predict-cache",
+    "/cost_optimization/prompt_caching/requests",
     MODEL_SETTINGS_PATH,
     ALERTING_SETTINGS_PATH,
     "/config/update",
@@ -50,6 +84,19 @@ struct ConfigCacheInvalidator {
     cache: Arc<DualCache<LocalMemoryOps>>,
     ttl_seconds: f64,
     publisher: RedisParamChangePublisher,
+}
+
+impl From<&Shared> for ConfigCacheInvalidator {
+    fn from(shared: &Shared) -> Self {
+        let sync = &shared.config_sync;
+        Self {
+            cache: Arc::clone(&sync.config_cache),
+            ttl_seconds: sync.config_ttl_seconds,
+            publisher: RedisParamChangePublisher {
+                cache: shared.redis.usage.clone(),
+            },
+        }
+    }
 }
 
 impl ConfigParamInvalidator for ConfigCacheInvalidator {
@@ -89,13 +136,7 @@ fn update_state(shared: &Shared) -> ConfigUpdateState {
             Arc::new(PostgresConfigUpdateStore {
                 store: Arc::clone(&stores.writer),
                 cipher: Arc::clone(&sync.cipher),
-                invalidator: Arc::new(ConfigCacheInvalidator {
-                    cache: Arc::clone(&sync.config_cache),
-                    ttl_seconds: sync.config_ttl_seconds,
-                    publisher: RedisParamChangePublisher {
-                        cache: shared.redis.usage.clone(),
-                    },
-                }),
+                invalidator: Arc::new(ConfigCacheInvalidator::from(shared)),
             })
         });
     ConfigUpdateState {
@@ -130,7 +171,7 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
             }),
         alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
     };
-    router
+    settings::mount_keyed(router, state)
         .merge(admin_settings_views::routes(views))
         .merge(config_update::routes(update_state(shared)))
         .merge(config_fields::routes(
@@ -142,4 +183,10 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
             Arc::clone(&shared.model_sync.deployment_sync),
         ))
         .merge(plugin_routes::router::router(plugins))
+}
+
+pub(crate) fn mount_settings_public(router: Router, state: &Arc<ServerState>) -> Router {
+    let slot = &state.settings.routers;
+    let pair = slot.get_or_init(|| settings::routes(state));
+    router.merge(pair.public.clone())
 }

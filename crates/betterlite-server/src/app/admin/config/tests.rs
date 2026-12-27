@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use axum::{Router, routing::post};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
@@ -24,13 +24,15 @@ use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::plugin_routes::claim::{SALT_VARIABLE, verify_plugin_session_claim};
+use betterlite_server_ops::settings_api::SettingsState;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::{callbacks, mount_config};
+use super::{callbacks, mount_config, settings};
 use crate::admin_settings_views::{ALERTING_SETTINGS_PATH, MODEL_SETTINGS_PATH};
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::app::callbacks::audit_startup::tests::support::RecordingLogger;
@@ -38,11 +40,29 @@ use crate::app::spend::cli_writer_store;
 use crate::auth::route_match::admit;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes;
-use crate::routes::tests::{empty_config, state_for, state_from, state_over};
+use crate::routes::tests::{empty_config, state_for, state_from, state_in, state_over};
 use crate::server::inputs::StartupOutputs;
 use crate::state::ServerState;
+use crate::state::audit_sink::Slot;
 use crate::state::audit_sink::tests::{outputs_with, started_service};
 use crate::state::auth_key_lookup::tests::database;
+use betterlite_cache::dual_cache::CacheOptions;
+use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_types::KeyManagementSystem;
+use betterlite_server_base::audit_events::identity::CallerIdentity;
+use betterlite_server_base::{audit_events::enums::AuditAction, auth_context::master_key_context};
+use betterlite_server_management::allowed_ip_routes::audit::{
+    AllowedIpAudit, submit_allowed_ip_audit,
+};
+use betterlite_server_management::{
+    config_override_support::environment::EnvironmentSnapshot,
+    ui_theme_routes::ports::ReloadedConfig,
+};
+use betterlite_server_ops::{
+    coordination_redis_routes::audit::{AuditAdmission, CoordinationRedisAuditEntry},
+    search_settings_routes::decode::SearchKind,
+};
+use secrecy::SecretString;
 
 const MASTER_KEY: &str = "sk-config-master";
 const MASTER: &str = "general_settings:\n  master_key: sk-config-master\n";
@@ -108,6 +128,9 @@ fn booted() -> Router {
 }
 
 #[rstest]
+#[case::cache_requests(Method::GET, "/cost_optimization/prompt_caching/requests")]
+#[case::cache_prediction(Method::POST, "/cost/predict-cache")]
+#[case::banner(Method::GET, "/get/user_banner")]
 #[case::model_settings(Method::GET, MODEL_SETTINGS_PATH)]
 #[case::alerting_settings(Method::GET, ALERTING_SETTINGS_PATH)]
 #[case::config_update(Method::POST, "/config/update")]
@@ -349,7 +372,7 @@ struct SavedCallbacks;
 impl ConfigOverlayPort for SavedCallbacks {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
         let values: BTreeMap<String, JsonValue> = serde_json::from_str(
-            r#"{"litellm_settings":{"success_callback":["langfuse","otel"]},"general_settings":{"alerting":["slack"]}}"#,
+            r#"{"litellm_settings":{"success_callback":["langfuse","otel"],"mcp_tool_search":{"enabled":true}},"general_settings":{"alerting":["slack"]}}"#,
         ).unwrap();
         Ok(ConfigWithBaseline::with_baseline(values.clone(), values))
     }
@@ -548,4 +571,306 @@ async fn oneshot_plugin_token_uses_the_live_registry_and_default_audience() {
         let plugins: Vec<ListedPlugin> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(plugins.first().unwrap().display_name, "Platform");
     }).await;
+}
+
+#[tokio::test]
+async fn oneshot_settings_share_one_pair_and_keep_the_public_boundary() {
+    let state = state_for(&config(MASTER));
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let pair = state.settings.routers.get().unwrap();
+    let keyed = "/get/internal_user_settings";
+    let public = "/get/ui_theme_settings";
+    let (missing, _) = send(&app, Method::GET, keyed, None, "").await;
+    assert_eq!(missing, StatusCode::UNAUTHORIZED);
+    let (admin, _) = send(&app, Method::GET, keyed, Some(MASTER_KEY), "").await;
+    assert_ne!(admin, StatusCode::NOT_FOUND);
+    assert_ne!(admin, StatusCode::UNAUTHORIZED);
+    for path in [public, "/get/ui_settings"] {
+        let (status, _) = send(&app, Method::GET, path, None, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let (wrong_side, _) = send(&pair.keyed, Method::GET, path, None, "").await;
+        assert_eq!(wrong_side, StatusCode::NOT_FOUND);
+    }
+    let (exposed, _) = send(&pair.public, Method::GET, keyed, None, "").await;
+    assert_eq!(exposed, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn oneshot_audit_ports_read_shared_audit() {
+    let fixture = database().await;
+    let loaded = config(&format!(
+        "{MASTER}  database_url: {}\n",
+        fixture.options.url.expose_secret()
+    ));
+    let started = started_service(true);
+    let startup = outputs_with(&started.service);
+    let slot = Arc::clone(&startup.audit);
+    let (state, _) = deletion_state(&loaded, startup).await;
+    assert!(Arc::ptr_eq(&state.shared.audit.service, &slot));
+    let tracker = TaskTracker::new();
+    let parts = Slot::parts_with_tracker(&state, &tracker);
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    patch(&app, "/update/internal_user_settings", r#"{"teams":[]}"#).await;
+    patch(
+        &app,
+        "/update/ui_settings",
+        r#"{"disable_agents_for_internal_users":true}"#,
+    )
+    .await;
+    assert_eq!(tracker.len(), 1);
+    tracker.close();
+    tracker.wait().await;
+    let ui = settings::build(&state).ui.store.unwrap();
+    let saved = ui.stored_ui_settings().await.unwrap().unwrap();
+    assert!(saved.contains("disable_agents_for_internal_users"));
+    drop(ui);
+    started.service.shutdown().await;
+    let delivered = started.logger.delivered.lock().unwrap().clone();
+    assert!(
+        delivered
+            .iter()
+            .any(|row| row.object_id == "default_internal_user_params")
+    );
+    assert!(delivered.iter().any(|row| row.object_id == "ui_settings"));
+    drop(parts);
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+async fn patch(app: &Router, path: &str, body: &'static str) {
+    let (status, reply) = send(app, Method::PATCH, path, Some(MASTER_KEY), body).await;
+    assert_eq!(status, StatusCode::OK, "{path} {reply:?}");
+}
+
+#[tokio::test]
+async fn oneshot_settings_use_the_shared_queue() {
+    let started = started_service(true);
+    let state = state_from(&config(MASTER), outputs_with(&started.service)).await;
+    let ports = settings::build(&state);
+    let ips = ports.allowed_ips.audit;
+    assert_eq!(ips.new_record_id(), "audit-id-1");
+    assert_eq!(ips.record_time(), started.service.clock.now());
+    let entry = AllowedIpAudit {
+        action: AuditAction::Updated,
+        before: &[],
+        after: &[JsonValue::from("127.0.0.1")],
+        caller: &CallerIdentity::default(),
+    };
+    submit_allowed_ip_audit(ips.as_ref(), &entry);
+    let redis = ports.coordination.audit;
+    assert!(redis.enabled());
+    let update = CoordinationRedisAuditEntry {
+        action: AuditAction::Updated,
+        litellm_changed_by: None,
+        user_id: None,
+        api_key: None,
+        before_value: "{}".to_owned(),
+        updated_values: "{}".to_owned(),
+    };
+    assert_eq!(redis.submit(update), AuditAdmission::Accepted);
+    started.service.shutdown().await;
+    let delivered = started.logger.delivered.lock().unwrap();
+    assert!(
+        delivered
+            .iter()
+            .any(|row| row.object_id == "coordination_redis")
+    );
+    assert!(
+        delivered
+            .iter()
+            .any(|row| row.object_id == "general_settings")
+    );
+}
+
+#[tokio::test]
+async fn oneshot_settings_select_the_shared_secret_manager() {
+    let loaded = config(&format!(
+        "{MASTER}  key_management_settings:\n    primary_secret_name: primary\n"
+    ));
+    let env = EnvironmentSnapshot {
+        values: BTreeMap::from([
+            ("HCP_VAULT_TOKEN".to_owned(), "token".to_owned()),
+            ("CYBERARK_API_KEY".to_owned(), "secret".to_owned()),
+        ]),
+    };
+    let state = state_in(&loaded, env.values.clone());
+    let ports = settings::build(&state);
+    let mut runtime = ports.vault.runtime.lock().unwrap();
+    let mut other = ports.cyberark.runtime.lock().unwrap();
+    assert_eq!(runtime.environment.boot, env.values);
+    let vault = &mut runtime.control;
+    let cyber = &mut other.control;
+    vault
+        .initialize(KeyManagementSystem::HashicorpVault, &env)
+        .unwrap();
+    assert!(vault.vault_client().is_some());
+    assert_eq!(
+        cyber.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    let shared = &state.shared.secrets.manager;
+    let active = shared.read().unwrap().clone().unwrap();
+    let keys = active.settings.as_ref().unwrap();
+    assert_eq!(keys.primary_secret_name.as_deref(), Some("primary"));
+    cyber
+        .initialize(KeyManagementSystem::Cyberark, &env)
+        .unwrap();
+    assert!(cyber.cyberark_client().is_some());
+    assert!(vault.vault_client().is_none());
+    assert_eq!(vault.active_manager(), Some(KeyManagementSystem::Cyberark));
+    cyber.drop_active_manager();
+    assert!(shared.read().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
+    let state = state_for(&empty_config());
+    let ports = settings::build(&state);
+    assert!(!ports.sso.store_model_in_db.enabled());
+    assert!(!ports.theme.storage.store_model_in_db());
+    assert!(!ports.coordination.audit.enabled());
+    let redis = ports.coordination.settings;
+    let saved = redis
+        .decode(br#"{"settings":{"host":"cache","password":"sensitive"}}"#)
+        .unwrap();
+    let params = redis.validated_params(&saved).await.unwrap();
+    assert_eq!(params.host.as_deref(), Some("cache"));
+    let settings = Some(&saved);
+    let masked = redis.values(settings);
+    let marker = JsonValue::from("***REDACTED***");
+    assert_eq!(masked.get("password"), Some(&marker));
+    assert_eq!(redis.mask(settings).get("host"), Some(&marker));
+    assert_eq!(redis.merge_over_saved(&masked, settings), saved);
+    assert!(redis.fields(settings).len() > 1);
+    assert_eq!(
+        redis.scrub("password sensitive", &saved),
+        "password ***REDACTED***"
+    );
+    assert_eq!(
+        redis.source(settings, false, &BTreeMap::new()),
+        Some("coordination_redis")
+    );
+    assert_eq!(
+        redis.source(None, true, &BTreeMap::new()),
+        Some("cache_backend")
+    );
+    assert_eq!(redis.current().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn oneshot_settings_read_and_save_the_shared_overlay() {
+    let fixture = database().await;
+    let loaded = config(&format!(
+        "{MASTER}  database_url: {}\n",
+        fixture.options.url.expose_secret()
+    ));
+    let started = started_service(true);
+    let (state, _) = deletion_state(&loaded, outputs_with(&started.service)).await;
+    let ports = settings::build(&state);
+    ports
+        .search
+        .reinitialize
+        .reload(SearchKind::ToolSearch)
+        .await
+        .unwrap();
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    assert_eq!(
+        overrides.get("mcp_tool_search").unwrap().get("enabled"),
+        Some(&JsonValue::Bool(true))
+    );
+    let overlay = &ports.allowed_ips.overlay;
+    let mut values = overlay.reload_config().await.unwrap();
+    assert!(values.contains_key("general_settings"));
+    let general = serde_json::from_str(r#"{"coordination_redis":{"host":"cache"}}"#).unwrap();
+    values.insert("general_settings".to_owned(), general);
+    overlay.save_config(values).await.unwrap();
+    let current = ports
+        .coordination
+        .settings
+        .current()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.get("host"), Some(&JsonValue::from("cache")));
+    theme_changes(&state, &ports).await;
+    sso_invalidation(&state, &ports).await;
+    started.service.shutdown().await;
+    drop(ports);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+async fn sso_invalidation(state: &ServerState, ports: &SettingsState) {
+    assert!(ports.sso.store_model_in_db.enabled());
+    let cache = &state.shared.config_sync.config_cache;
+    let key = "litellm_config:param:environment_variables";
+    let options = CacheOptions {
+        ttl: None,
+        local_only: true,
+        refresh_ttl: false,
+    };
+    cache.async_set_cache(key, &Json::Bool(true), options).await;
+    assert_eq!(
+        cache.async_get_cache(key, true).await,
+        Some(Json::Bool(true))
+    );
+    let db = ports.sso.database.as_ref().unwrap();
+    db.environment_variables
+        .invalidate_environment()
+        .await
+        .unwrap();
+    assert!(cache.async_get_cache(key, true).await.is_none());
+}
+
+async fn theme_changes(state: &ServerState, ports: &SettingsState) {
+    let storage = &ports.theme.storage;
+    assert!(storage.store_model_in_db());
+    let section = serde_json::from_str(r#"{"ui_theme":"dark"}"#).unwrap();
+    let config = ReloadedConfig {
+        values: BTreeMap::from([("general_settings".to_owned(), section)]),
+        baseline: None,
+    };
+    storage.save_config(config).await.unwrap();
+    let rows = &state
+        .shared
+        .general_settings
+        .state
+        .database
+        .as_ref()
+        .unwrap()
+        .rows;
+    let general = rows
+        .config_param("general_settings")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(general.get("ui_theme"), Some(&JsonValue::from("dark")));
+    let changes = BTreeMap::from([("UI_LOGO_URL".to_owned(), Some("logo".to_owned()))]);
+    storage.save_environment_variables(changes).await.unwrap();
+    let variables = rows
+        .config_param("environment_variables")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(variables.get("UI_LOGO_URL").is_some());
+}
+
+#[tokio::test]
+async fn oneshot_team_budget_requires_the_team_handler_to_accept_the_update() {
+    let state = state_for(&empty_config());
+    let key = SecretString::from(MASTER_KEY);
+    let caller = master_key_context(Some(&key), &key)
+        .unwrap()
+        .unwrap()
+        .principal;
+    let team = serde_json::from_str(r#"{"team_id":"docs","max_budget_in_team":1}"#).unwrap();
+    let ports = settings::build(&state);
+    assert!(ports.signup.budgets.update(&team, &caller).await.is_err());
+    let handler = post(|| async { StatusCode::OK });
+    let teams = Router::new().route("/team/update", handler);
+    let app = mount_config(teams, &state);
+    ports.signup.budgets.update(&team, &caller).await.unwrap();
+    drop(app);
+    assert!(ports.signup.budgets.update(&team, &caller).await.is_err());
 }

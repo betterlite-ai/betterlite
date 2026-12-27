@@ -73,6 +73,7 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::app::admin::config::settings::SettingsSlot;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
@@ -164,8 +165,8 @@ pub struct ServerState {
     pub request_setup: request_setup::Slot,
     pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
+    pub(crate) settings: SettingsSlot,
     pub spend_runtime: spend_runtime::Slot,
-    // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
     pub subscription_runtime: Arc<SubscriptionRuntime>,
     pub team_budget_admission: team_budget_admission::Slot,
     pub trusted_network: trusted_network::Slot,
@@ -174,7 +175,6 @@ pub struct ServerState {
 }
 
 impl ServerState {
-    // the slots resolve their settings once here, so a request never reads the config again
     #[expect(
         clippy::too_many_lines,
         reason = "one Slot::new per planned state entry"
@@ -188,7 +188,6 @@ impl ServerState {
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),
-            // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
             routing_budgets: Arc::new(routing_budgets::Slot::new()),
             token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
@@ -262,6 +261,7 @@ impl ServerState {
             request_setup: request_setup::Slot::new(config, &shared),
             sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
+            settings: SettingsSlot::default(),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
             subscription_runtime: Arc::new(SubscriptionRuntime::new(
                 config,
