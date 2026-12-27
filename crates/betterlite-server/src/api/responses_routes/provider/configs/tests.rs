@@ -53,7 +53,8 @@ fn fixture() -> Fixture {
     .expect("the config loads");
     let executor =
         chat_executor(&config, &environment, StdRng::seed_from_u64(1)).expect("the executor");
-    let subscription = SubscriptionRuntime::new(&config, &executor.client);
+    let subscription =
+        SubscriptionRuntime::new(&config, &executor.client, Arc::clone(&executor.model_cost));
     Fixture {
         environment,
         executor,

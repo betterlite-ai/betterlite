@@ -298,7 +298,7 @@ async fn least_busy_counts_use_the_resolved_catalog_group(
     .unwrap();
     let state = state_for(&config);
     install_least_busy(&state, catalog);
-    let counters = state.routing.least_busy().unwrap();
+    let counters = state.routing.services().least_busy().unwrap();
     let busy = request_count_key(resolved, "ordinary").unwrap();
     assert!(counters.add_local(&busy, 1).is_none());
     let competing = request_count_key(competing_group, "enabled").unwrap();

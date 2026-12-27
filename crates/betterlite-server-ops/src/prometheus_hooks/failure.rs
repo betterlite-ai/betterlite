@@ -30,7 +30,8 @@ pub(crate) async fn record_failure(
     payload: Option<&StandardLoggingPayload>,
     event: &LoggerEvent,
 ) -> Result<(), PrometheusHookError> {
-    let call = HookCall::from_event(event, hooks.provider.catalog.as_ref());
+    let snapshot = hooks.provider.model_cost.load();
+    let call = HookCall::from_event(event, &snapshot.catalog);
     let exception = payload.and_then(payload_exception);
     if skip_invalid_key(None, None, exception.as_ref()) {
         return Ok(());

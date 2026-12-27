@@ -1,13 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server_management::model_public_settings::error::UpdateError;
 use betterlite_server_management::model_public_settings::request::UsefulLinkValue;
 use betterlite_server_management::model_public_settings::service::{
-    Caller, Memory, ModelPublicSettings,
+    Caller, ModelPublicSettings, PublicSettingsCell,
 };
 use betterlite_server_management::model_public_settings::store::{SettingsStore, StoreError};
 use indexmap::IndexMap;
@@ -91,6 +92,11 @@ impl SettingsStore for FakeStore {
     }
 }
 
+// the case compares the reply and the saved row; the module attributes the update also sets are no part of it
+impl PublicSettingsCell for FakeStore {
+    fn set(&self, _key: &'static str, _value: JsonValue) {}
+}
+
 pub(crate) struct Op;
 
 impl Helper for Op {
@@ -125,7 +131,8 @@ async fn one_call(
 ) -> Result<(Value, Option<JsonData>), Box<HelperError>> {
     let fake = Arc::new(FakeStore::new(stored));
     let store = Arc::clone(&fake);
-    let settings = ModelPublicSettings::new(store, Memory::default(), call.store_model_in_db);
+    let overrides = Arc::clone(&fake);
+    let settings = ModelPublicSettings::new(store, overrides, call.store_model_in_db);
     let caller = Caller {
         user_role: call.caller.user_role.clone(),
         user_id: call.caller.user_id.clone(),

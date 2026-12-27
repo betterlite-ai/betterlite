@@ -352,7 +352,10 @@ jobs:
               export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               # the tests use LiteLLM but not its dev tools, about 330 MB
               # a shard that stops at its first failure hides the rest: on 11-13 shard 3 ran 30 of 22702 tests in run 43451345497
-              UV_NO_DEV=1 exec cargo nextest run --locked --no-tests=warn --max-fail 20 "${packages[@]}" ;;
+              max_fail=(--max-fail 20)
+              # the run that tests everything has no cap, so a red main shows every failing test: the cap hid about 5,100 server tests in run 51966913627 (Max, 12-27)
+              if [[ $GATE_ALL_TESTS == true ]]; then max_fail=(--no-fail-fast); fi
+              UV_NO_DEV=1 exec cargo nextest run --locked --no-tests=warn "${max_fail[@]}" "${packages[@]}" ;;
             cache)
               # every other part builds the gate first, and without its dependencies in this cache each job spent about 110 s on them (run 43847942706)
               cargo build --locked --quiet --manifest-path .development/gate/Cargo.toml || exit 1
