@@ -7,6 +7,7 @@ use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_config::sections::mcp_toolset_storage::{MCPToolset, MCPToolsetTool};
 use betterlite_mcp::allowed_union::CacheValue;
 use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache as _};
+use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp_toolsets_and_sessions::ports::ToolsetCacheInvalidator as _;
 
 use super::AuthToolsetCache;
@@ -107,6 +108,10 @@ async fn the_name_lookup_reads_back_a_found_toolset_and_the_not_found_sentinel()
     cache
         .set("toolset_name:missing", &CachedToolset::NotFound, 60.0_f64)
         .await;
+    assert_eq!(
+        cache.cache.get("toolset_name:missing", true),
+        Some(Json::Text(String::from("__not_found__")))
+    );
     assert_eq!(
         cache.get("toolset_name:missing").await,
         Some(CachedToolset::NotFound)
