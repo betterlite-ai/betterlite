@@ -7,42 +7,43 @@ use betterlite_auth::auth_model_patterns::view::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use indexmap::IndexMap;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 
 use crate::router_views::RouterViews;
 
 // B747's DeploymentView rebuilt from the router snapshot on every call, so a deployment added at runtime is seen
 pub(super) struct RouterDeployments {
-    views: Arc<Mutex<Option<Arc<RouterViews>>>>,
-    model_group_alias: IndexMap<String, ModelGroupAlias>,
+    pub(super) views: Arc<Mutex<Option<Arc<RouterViews>>>>,
 }
-impl RouterDeployments {
-    #[must_use]
-    pub(super) const fn new(
-        views: Arc<Mutex<Option<Arc<RouterViews>>>>,
-        model_group_alias: IndexMap<String, ModelGroupAlias>,
-    ) -> Self {
-        Self {
-            views,
-            model_group_alias,
-        }
-    }
 
+impl RouterDeployments {
     fn view(&self) -> DeploymentView {
-        let mut view = DeploymentView {
-            deployments: Vec::new(),
-            model_group_alias: self.model_group_alias.clone(),
-        };
         let views = self
             .views
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let Some(router) = views.as_ref().and_then(|held| held.current()) else {
-            return view;
+            return DeploymentView::default();
         };
         let snapshot = router.router.catalog_snapshot();
-        view.deployments = snapshot
+        let indexes = router.router.indexes_snapshot();
+        let model_group_alias = indexes
+            .aliases
+            .iter()
+            .filter_map(|(name, target)| {
+                let model = target.resolved()?.to_owned();
+                let hidden = matches!(
+                    target,
+                    AliasTarget::Item {
+                        hidden: Some(Json::Bool(true)),
+                        ..
+                    }
+                );
+                Some((name.clone(), ModelGroupAlias { model, hidden }))
+            })
+            .collect();
+        let deployments = snapshot
             .models
             .iter()
             .map(|spec| Deployment {
@@ -52,14 +53,15 @@ impl RouterDeployments {
                 team_public_model_name: text(&spec.model_info, "team_public_model_name"),
             })
             .collect();
-        view
+        DeploymentView {
+            deployments,
+            model_group_alias,
+        }
     }
 }
 impl fmt::Debug for RouterDeployments {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RouterDeployments")
-            .field("model_group_alias", &self.model_group_alias)
-            .finish_non_exhaustive()
+        f.debug_struct("RouterDeployments").finish_non_exhaustive()
     }
 }
 impl ModelAccessView for RouterDeployments {

@@ -45,10 +45,13 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_router::usage_routing::window::{Counts, UsageWindows, WindowError};
+use betterlite_sdk::router_completion::types::Selection;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
 use super::{RouteInputs, RouterServices, route};
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::RouterHandle;
 use crate::routing::io_token_limits::Runtime;
 use crate::routing::prompt_affinity::PromptAffinityInputs;
@@ -615,39 +618,37 @@ impl UsageWindows for AnyMinute {
 
 #[tokio::test]
 async fn indexes_route_an_alias_added_to_the_running_router() {
-    let (_runtime, handle, services) = cooldown_runtime(COOLDOWN_CONFIG, true);
-    let router = handle.get().unwrap();
-    let snapshot = router.catalog_snapshot();
-    assert!(router.model_group_aliases().is_empty());
+    let state = state_from(
+        "model_list:
+  - model_name: g
+    litellm_params: {model: openai/gpt-4o, api_key: sk-test}
+    model_info: {id: dep-g}
+  - model_name: other
+    litellm_params: {model: openai/gpt-4o-mini, api_key: sk-test}
+    model_info: {id: dep-other}
+",
+        &BTreeMap::new(),
+    );
+    assert!(install_router(&state, false));
+    let completion = router_completion(&state).unwrap().completion;
+    let routing = &completion.parts.routing;
+    let mut call = chat_request();
+    call.insert(String::from("model"), Json::Text(String::from("short")));
+    let messages = call.get("messages").unwrap();
+    let selection = Selection("short", messages, None, &call, None, None);
+    routing.select(&selection).await.unwrap_err();
+    let router = state.shared.router.get().unwrap();
     let mut replacement = router.indexes_snapshot();
     Arc::make_mut(&mut replacement)
         .aliases
         .insert(String::from("short"), AliasTarget::Name(String::from("g")));
     *router.indexes.write().unwrap() = replacement;
-    let aliases = router.model_group_aliases().into_iter().collect();
-    let facts = RequestFacts::default();
-    let mut call = request(&facts);
-    call.model = "short";
-    let inputs = inputs(&call, &NoLimits, &NoParams);
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    let resolved = {
-        let catalog = CatalogResolver {
-            catalog: &snapshot,
-            model_group_alias: &aliases,
-            model_alias_map: &BTreeMap::new(),
-            view: &OpenView,
-        };
-        let groups = RoutingGroups::default();
-        let shadowing = BTreeSet::new();
-        let mut routing = strategy_route(&mut dispatch, &groups, &shadowing);
-        prepare_route(&services, inputs, &catalog, &mut routing).unwrap()
-    };
-    let mut random = StdRng::seed_from_u64(7);
-    let chosen = route(&services, inputs, &mut dispatch, resolved, &mut random)
-        .await
-        .unwrap();
-    assert_eq!(chosen.group, "g");
-    assert_eq!(chosen.deployment.model_name, "g");
+    let chosen = routing.select(&selection).await.unwrap();
+    assert_eq!(chosen.model_name, "g");
+    assert_eq!(
+        chosen.model_info.get("id"),
+        Some(&Json::Text(String::from("dep-g")))
+    );
 }
 
 #[test]
