@@ -49,7 +49,7 @@ pub(super) fn build(
     clients: &Arc<UpstreamClients>,
     fetcher: NativeFetcher,
     deadline: Duration,
-    redactor: Redactor,
+    redactor: &Redactor,
 ) -> Arc<Listing> {
     let prefix_policy = PrefixPolicy {
         separator: core.settings.prefix_separator.clone(),
@@ -65,7 +65,7 @@ pub(super) fn build(
         prefix_policy,
         timeout: deadline,
         clock: Arc::new(SystemWallClock),
-        redactor,
+        redactor: redactor.clone(),
     })
 }
 

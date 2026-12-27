@@ -29,14 +29,10 @@ pub(super) async fn exclusions(state: &ServerState, headers: &[(String, String)]
             }
         }
     }
+    let routing = [MCP_SERVERS_HEADER, MCP_ACCESS_GROUPS_HEADER];
     for (name, _) in headers {
         let lower = name.to_lowercase();
-        if lower.starts_with("x-mcp-")
-            && !matches!(
-                lower.as_str(),
-                MCP_SERVERS_HEADER | MCP_ACCESS_GROUPS_HEADER
-            )
-        {
+        if lower.starts_with("x-mcp-") && !routing.contains(&lower.as_str()) {
             excluded.insert(lower);
         }
     }

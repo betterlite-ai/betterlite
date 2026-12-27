@@ -120,31 +120,27 @@ pub(super) fn build(
     settings: Settings,
     callbacks: Box<dyn CallbackFactory>,
 ) -> Result<UpstreamClients, CacheError> {
-    let grant = HttpGrantPost {
+    let grant = Arc::new(HttpGrantPost {
         client: Arc::new(shared.http.clone()),
         deadline: shared.http.limits.read_timeout,
-    };
+    });
+    let legacy = MCPOAuth2TokenCache::new(grant, Arc::new(SystemWallClock))?;
     let services = Services {
         credentials: credentials(tokens),
         discovery: Box::new(Arc::clone(&shared.mcp_registry.slots)),
-        legacy: Arc::new(MCPOAuth2TokenCache::new(
-            Arc::new(grant),
-            Arc::new(SystemWallClock),
-        )?),
+        legacy: Arc::new(legacy),
         callbacks,
         signer: Arc::clone(&shared.jwt_signer),
         aws: Box::new(Signer(Arc::clone(&shared.aws_credentials.native))),
     };
     let credentials = &tokens.credentials;
-    let reader = credentials
-        .stores
-        .as_ref()
-        .map(|stores| -> Arc<dyn UserEnvReader> {
-            Arc::new(UserVariables {
-                stores: stores.clone(),
-                cipher: Arc::clone(&credentials.cipher),
-            })
-        });
+    let stores = credentials.stores.as_ref();
+    let reader = stores.map(|source| -> Arc<dyn UserEnvReader> {
+        Arc::new(UserVariables {
+            stores: source.clone(),
+            cipher: Arc::clone(&credentials.cipher),
+        })
+    });
     let clock = Arc::new(TokioClock);
     Ok(UpstreamClients::new(services, settings, reader, clock))
 }

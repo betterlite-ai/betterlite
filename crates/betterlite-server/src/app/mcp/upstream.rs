@@ -16,8 +16,6 @@ use betterlite_mcp::client::http_transport::send::HttpBase;
 use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
 use betterlite_mcp::client::sessions::stdio::SDK_SHUTDOWN;
 use betterlite_mcp::mcp_preview::timeouts::{TimeoutError, Timeouts};
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
 use tokio::sync::OnceCell;
 use tokio::task::JoinError;
@@ -37,8 +35,6 @@ pub enum UpstreamBuildError {
     Tls(#[from] TlsError),
     #[error("MCP TLS validation task failed")]
     Validation(#[from] JoinError),
-    #[error(transparent)]
-    Redactor(#[from] RedactionError),
     #[error(transparent)]
     Timeout(#[from] TimeoutError),
     #[error("the MCP OAuth token cache could not be built")]
@@ -68,16 +64,12 @@ impl McpUpstream {
             proxy: Arc::clone(&shared.http.policy),
             tls: tls.clone(),
         };
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
-        let capture = ServerErrorCapture {
-            redactor: Arc::new(redactor.clone()),
-        };
-        let runtime = Arc::new(SdkRuntime::new(
-            base,
-            Arc::new(capture),
-            shared.http.tracker.clone(),
-            SDK_SHUTDOWN,
-        ));
+        let redactor = &state.redactor;
+        let capture = Arc::new(ServerErrorCapture {
+            redactor: Arc::clone(redactor),
+        });
+        let tracker = shared.http.tracker.clone();
+        let runtime = Arc::new(SdkRuntime::new(base, capture, tracker, SDK_SHUTDOWN));
         let root = &config.sections.request_root_paths.server_root_path;
         let settings = clients::settings(core, shared, tls, timeouts.client, root);
         let callbacks = Box::new(callbacks::Factory {
