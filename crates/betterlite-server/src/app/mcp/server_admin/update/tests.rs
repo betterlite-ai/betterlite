@@ -10,7 +10,7 @@ use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_db::mcp_stored_contracts::{MAX_STORED_BYTES, MAX_STORED_DEPTH};
 use rstest::rstest;
 
-use super::validate_update_fields;
+use super::{UpdateError, validate_update_fields};
 use crate::app::mcp::server_admin::tests::{SERVER, config, send};
 use crate::routes::tests::{router, state_for};
 
@@ -416,13 +416,31 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
     assert_eq!(str::from_utf8(&reply).unwrap(), expected);
 }
 
-#[test]
-fn metadata_size_does_not_change_the_validated_request() {
-    let blob = "x".repeat(MAX_STORED_BYTES);
+#[rstest]
+#[case::exact_limit(MAX_STORED_BYTES - 2, false)]
+#[case::one_byte_over(MAX_STORED_BYTES - 1, true)]
+#[case::megabyte_string(MAX_STORED_BYTES, true)]
+fn metadata_size_does_not_change_the_validated_request(
+    #[case] length: usize,
+    #[case] exceeds_storage: bool,
+) {
+    let blob = "x".repeat(length);
     let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{blob}"}}}}"#);
     let validated =
         validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
     assert_eq!(validated.body, body.as_bytes());
+    assert_eq!(validated.preflight.is_some(), exceeds_storage);
+}
+
+#[test]
+fn large_metadata_does_not_hide_unsupported_fields() {
+    let blob = "x".repeat(MAX_STORED_BYTES);
+    let body = format!(
+        r#"{{"server_id":"docs","mcp_info":{{"notes":"{blob}"}},"credentials":{{"typo":"secret"}}}}"#
+    );
+    let error =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap_err();
+    assert!(matches!(error, UpdateError::Unsupported { .. }));
 }
 
 #[rstest]
