@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -29,9 +30,22 @@ use crate::management::gateway_request_activity::GatewayActivityState;
 use crate::management::gateway_request_activity::store::{
     GatewayActivityStore, PostgresActivityStore,
 };
-use crate::routes::with_request_timeout;
+use crate::routes::{agent_daily_activity, with_request_timeout};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
+
+fn report_users(state: &Arc<ServerState>) -> Option<Arc<UserLookup>> {
+    let tasks = &state.auth_key_lookup.tasks;
+    let settings = &state.end_user_identity.validation.settings;
+    // Exports still need a user lookup to answer db_not_connected when the database is absent.
+    state
+        .auth_key_validation
+        .user_lookup(state, Some(tasks))
+        .or_else(|| {
+            let memory = production_cache(&settings.cache)?;
+            user_lookup(None, &memory, settings, tasks)
+        })
+}
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let gateway = gateway_request_activity::router(GatewayActivityState {
@@ -47,29 +61,23 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         clock: Arc::clone(&state.shared.gateway_requests.clock),
     });
     let store = cli_writer_store(state);
-    let cache = store.as_ref().map(|writer| -> Arc<dyn CacheActivityStore> {
-        Arc::new(DatabaseCacheActivityStore {
-            store: Arc::clone(writer),
-        })
+    let cache = store.map(|writer| -> Arc<dyn CacheActivityStore> {
+        Arc::new(DatabaseCacheActivityStore { store: writer })
     });
     let cache_activity = cache_activity_routes::routes(cache);
-    let tasks = &state.auth_key_lookup.tasks;
-    let settings = &state.end_user_identity.validation.settings;
-    // the slot builds no lookup without a database, and the export route still needs one to answer db_not_connected
-    let lookup = state
-        .auth_key_validation
-        .user_lookup(state, Some(tasks))
-        .or_else(|| {
-            let memory = production_cache(&settings.cache)?;
-            user_lookup(None, &memory, settings, tasks)
-        });
-    let Some(users) = lookup else {
-        tracing::error!("the daily activity routes cannot be built without a user lookup");
-        return router.merge(cache_activity).merge(gateway);
+    let lookup = report_users(state);
+    let agents = agent_daily_activity::resolver(state, lookup.as_ref());
+    let daily = if let Some(users) = lookup {
+        let reports = Arc::new(agent_daily_activity::ReportAgents(Arc::clone(&agents)));
+        daily_activity_router::routes(agents.rows.stores.clone(), &users, cache_activity, &reports)
+    } else {
+        tracing::error!("the daily activity reports cannot be built without a user lookup");
+        cache_activity
     };
     router
-        .merge(daily_activity_router::routes(store, &users, cache_activity))
+        .merge(daily)
         .merge(gateway)
+        .merge(agent_daily_activity::routes(state).layer(Extension(agents)))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
+use betterlite_config::sections::request_intake::parse_turn_off_message_logging;
 use betterlite_config::types::Config;
 use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::normalize::{NormalizeError, Normalizer};
@@ -8,6 +11,7 @@ use betterlite_guardrails::guardrail_startup::starter::RegistryStarter;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_logging::cold_storage_locator::CatalogColdStorage;
 use betterlite_logging::logging_metadata::base64::{Base64Error, Base64Truncator};
+use betterlite_logging::logging_privacy::PrivacySource;
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_logging::logging_service_events::sink::{ServiceEventSink, TracingSink};
 use betterlite_logging::logging_service_events::wiring::{
@@ -20,14 +24,20 @@ use betterlite_logging::payload::deps::{
     AbsentSavedCacheCost, PayloadSettings, PayloadSources, SystemPayloadClock, TagConfig,
 };
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::startup::set_resolver;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::prompt_dispatch::known_callbacks::KNOWN_CALLBACKS;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use indexmap::IndexMap;
 use thiserror::Error;
 
 use super::ServerError;
 use crate::proxy_logging::startup::register_callback_loggers;
+use crate::routing::router_observations::{RouterSuccesses, SUCCESS_CALLBACK_NAME};
 use crate::routing::routing_budgets::logger::register_budget_logger;
 use crate::state::ServerState;
 use crate::state::sdk_callbacks::names::InterceptionName;
@@ -70,7 +80,7 @@ pub(crate) fn start_logging(
     })?)
 }
 
-// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's budget limiter, then the proxy hooks
+// LiteLLM's startup order over the one registry: the budget limiter, the configured callbacks, the legacy guardrails, the router's callbacks, then the proxy hooks
 pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError> {
     let mut registry = state
         .shared
@@ -100,7 +110,7 @@ pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), 
         },
     };
     start_legacy_guardrails(legacy, &mut starter)?;
-    register_budget_logger(state, &mut registry);
+    register_router_loggers(state, &mut registry);
     // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
     let logging = &state.shared.proxy_logging;
     logging.register_limiter_loggers(&mut registry);
@@ -133,12 +143,36 @@ pub(crate) fn success_inputs(state: &ServerState) -> Result<SuccessInputs, Succe
                 usize::try_from(config.sections.prompt_affinity.maximum_base64_length).unwrap_or(0),
             )
             .map_err(|source| SuccessInputsError::Truncator { source })?,
-            privacy: config.sections.logging_privacy,
+            privacy: Arc::new(LivePrivacy {
+                overrides: Arc::clone(&state.shared.config_sync.runtime_overrides),
+                startup: config.sections.logging_privacy,
+                environment: state.shared.environment.clone(),
+            }),
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
         cost: None,
     })
+}
+
+// litellm.turn_off_message_logging is a module attribute a stored litellm_settings row sets, so every event asks the store first
+pub(crate) struct LivePrivacy {
+    pub(crate) overrides: Arc<RuntimeOverrides>,
+    pub(crate) startup: PrivacySettings,
+    pub(crate) environment: BTreeMap<String, String>,
+}
+
+impl PrivacySource for LivePrivacy {
+    fn current(&self) -> PrivacySettings {
+        PrivacySettings {
+            turn_off_message_logging: self.overrides.current(
+                "turn_off_message_logging",
+                &self.startup.turn_off_message_logging,
+                |value| parse_turn_off_message_logging(value, &self.environment),
+            ),
+            redact_user_api_key_info: self.startup.redact_user_api_key_info,
+        }
+    }
 }
 
 // the locator reads the slot catalog per payload, so it sees the loggers register_callback_loggers builds into it later
@@ -161,4 +195,18 @@ fn payload_sources(state: &ServerState) -> PayloadSources {
         // without B906's conversion a usage with input_tokens and output_tokens fails the payload, so a native Responses reply never logs
         responses_converter: Arc::new(logging_usage),
     }
+}
+
+// Router.__init__ adds deployment_callback_on_success to the async success list, then builds RouterBudgetLimiting, which adds itself to litellm.callbacks; both come after load_config's callbacks and before the proxy hooks
+fn register_router_loggers(state: &ServerState, registry: &mut CallbackRegistry) {
+    if let Some(successes) = RouterSuccesses::of_server(state) {
+        let identity = CallbackIdentity {
+            class_name: SUCCESS_CALLBACK_NAME.to_owned(),
+            attributes: IndexMap::new(),
+        };
+        let sink = CallbackSink::Logger(Arc::new(successes));
+        let registration = registry.register(identity, sink, CallbackList::Success);
+        tracing::debug!(?registration, "router success callback registration");
+    }
+    register_budget_logger(state, registry);
 }

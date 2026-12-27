@@ -187,7 +187,7 @@ fn failed_read(error: &dyn Display) -> Read {
 }
 
 // a stream that breaks is an exception in CustomStreamWrapper, which the generator writes as its error event
-fn relay_failure(error: &dyn Display) -> StreamFailure {
+pub(crate) fn relay_failure(error: &dyn Display) -> StreamFailure {
     tracing::warn!(%error, "the chat provider stream failed");
     StreamFailure {
         message: STREAM_FAILURE_MESSAGE.to_owned(),
@@ -202,11 +202,15 @@ fn relay_failure(error: &dyn Display) -> StreamFailure {
 
 // the provider's own error event, already classified and sanitized, raised with its type, param and status
 fn provider_failure(envelope: &[u8]) -> StreamFailure {
-    let mut failure = relay_failure(&"the provider sent an error event");
-    let error = match serde_json::from_slice::<JsonObject>(envelope) {
-        Ok(mut body) => body.shift_remove("error"),
-        Err(parse) => return relay_failure(&parse),
-    };
+    let failure = relay_failure(&"the provider sent an error event");
+    match serde_json::from_slice::<JsonObject>(envelope) {
+        Ok(mut body) => reported_failure(failure, body.shift_remove("error").as_ref()),
+        Err(parse) => relay_failure(&parse),
+    }
+}
+
+// what an error event's error object sets on the failure it raises; a text completion stream reads it off its decoded chunk
+pub(crate) fn reported_failure(mut failure: StreamFailure, error: Option<&Json>) -> StreamFailure {
     let Some(Json::Object(fields)) = error else {
         return failure;
     };

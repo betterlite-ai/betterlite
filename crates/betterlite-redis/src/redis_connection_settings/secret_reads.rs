@@ -139,7 +139,7 @@ where
     (outcome, unread)
 }
 
-// once the manager is consulted, get_secret answers None for a name it lacks and never falls back to os.environ, so the name leaves the copy
+// A successful miss clears the old value. The lookup already handles the environment fallback on a dispatch error.
 async fn read_into(
     secrets: &LiveSecrets,
     copy: &mut BTreeMap<String, String>,

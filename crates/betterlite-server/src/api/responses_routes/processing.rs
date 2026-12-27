@@ -5,7 +5,7 @@ use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::logging_view;
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
-use crate::keepalive_interval::{PingSetting, ttft_interval_for};
+use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::sse_error_frames::SseFailure;
 use axum::http::HeaderValue;
@@ -16,19 +16,7 @@ use betterlite_openai::openai_base_config::Object;
 
 use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
-use crate::api::responses_read_routes::error::{failure_response, pre_call_failure};
-use crate::api::responses_read_routes::processor::ProviderFailure;
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::step_port::PreCallOutput;
-use crate::sse_error_frames::exception_detail_parts;
-
-pub(super) fn admission_failure(error: PreCallError) -> Response {
-    if let PreCallFailure::Http { status, detail } = &error.failure {
-        let (message, _) = exception_detail_parts(detail);
-        return failure_response(&ProviderFailure::status(*status, message), None);
-    }
-    pre_call_failure(error)
-}
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -54,8 +42,12 @@ pub(super) async fn respond(
 }
 
 fn keepalive(state: &CreateState, prepared: &PreCallOutput) -> Option<PingSetting> {
+    let view = state.server.shared.router_views.current();
+    let lookup = view
+        .as_ref()
+        .map(|router| -> &dyn DeploymentLookup { router });
     ttft_interval_for(
-        None,
+        lookup,
         &JsonValue::Object(prepared.data.clone()),
         state
             .server

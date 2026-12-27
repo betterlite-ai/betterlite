@@ -51,7 +51,7 @@ fn installed() -> Arc<ServerState> {
     .unwrap();
     let env = BTreeMap::new();
     let chat = chat_executor(&config, &env, StdRng::seed_from_u64(42)).unwrap();
-    let memory = shared(Arc::clone(&chat.bundled_catalog), chat.client.clone(), env).unwrap();
+    let memory = shared(Arc::clone(&chat.model_cost), chat.client.clone(), env).unwrap();
     let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(memory)));
     assert!(
         state

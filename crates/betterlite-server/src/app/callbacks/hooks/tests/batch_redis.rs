@@ -20,7 +20,9 @@ use redis::cmd;
 use super::{configured_hooks, state_with};
 use crate::app::callbacks::hooks::batch_redis::BatchRedisHook;
 use crate::app::inference::response_cache::Found;
-use crate::app::inference::response_cache::step::{AttemptInput, ResponseCacheStep, epoch_now};
+use crate::app::inference::response_cache::step::{
+    AttemptInput, CallTarget, ResponseCacheStep, epoch_now,
+};
 use crate::app::inference::response_cache::tests::{
     cache_over, chat_dict, deployment, memory_cache,
 };
@@ -111,7 +113,7 @@ async fn step_lookup(state: &ServerState) -> Found {
     let data = keyed_chat();
     let input = AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
-        deployment: &deployment,
+        target: CallTarget::Routed(&deployment),
         data: &data,
         logging: None,
     };
@@ -138,7 +140,7 @@ async fn configured_builds_one_batch_redis_hook_for_the_name() {
     let state = state_with(
         "litellm_settings:\n  callbacks: [batch_redis_requests, prometheus, batch_redis_requests]\n",
     );
-    let hooks = configured_hooks(&state).unwrap();
+    let hooks = configured_hooks(&state).await.unwrap();
     let [(first, listed), (second, again)] = hooks.as_slice() else {
         panic!("both positions of the name get the hook");
     };

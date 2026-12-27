@@ -15,6 +15,7 @@ use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::hanging_requests::clock::Clock;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
@@ -58,10 +59,19 @@ pub struct RecordedCalls {
 
 #[derive(Default)]
 struct Answers {
+    pre_call: Option<Result<Option<JsonMap>, ProxyHookError>>,
     during: Option<Result<(), ProxyHookError>>,
     success: Option<Result<JsonValue, ProxyHookError>>,
     headers: Option<BTreeMap<String, String>>,
     failure: Option<HttpException>,
+}
+
+// What one failure hook call was handed: the key's request route and the hook's route, which tell a proxy-only error apart, and the raised error
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandedFailure {
+    pub request_route: Option<String>,
+    pub route: Option<String>,
+    pub error: ProxyHookError,
 }
 
 #[derive(Default)]
@@ -70,6 +80,8 @@ pub struct RecordingProxyHooks {
     answers: Mutex<Answers>,
     // the logging object each failure hook call was handed, so a test can log on it as the proxy-only branch does
     failure_logging: Mutex<Vec<Arc<dyn FailureLogging>>>,
+    handed_failures: Mutex<Vec<HandedFailure>>,
+    pre_call_data: Mutex<Vec<Option<JsonMap>>>,
 }
 
 impl RecordingProxyHooks {
@@ -79,6 +91,13 @@ impl RecordingProxyHooks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn set_pre_call(&self, answer: Result<Option<JsonMap>, ProxyHookError>) {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pre_call = Some(answer);
     }
 
     pub fn set_during(&self, answer: Result<(), ProxyHookError>) {
@@ -110,8 +129,24 @@ impl RecordingProxyHooks {
     }
 
     #[must_use]
+    pub fn pre_call_data(&self) -> Vec<Option<JsonMap>> {
+        self.pre_call_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
     pub fn failure_logging(&self) -> Vec<Arc<dyn FailureLogging>> {
         self.failure_logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
+    pub fn handed_failures(&self) -> Vec<HandedFailure> {
+        self.handed_failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -156,7 +191,12 @@ impl ProxyHooks for RecordingProxyHooks {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         calls.pre_calls = calls.pre_calls.saturating_add(1);
         drop(calls);
-        Box::pin(async move { Ok(call.data) })
+        self.pre_call_data
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call.data.clone());
+        let answer = self.lock_answers().pre_call.clone();
+        Box::pin(async move { answer.unwrap_or(Ok(call.data)) })
     }
 
     fn during_call_hook<'call>(
@@ -183,6 +223,15 @@ impl ProxyHooks for RecordingProxyHooks {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(logging);
         }
+        let handed = HandedFailure {
+            request_route: input.key.request_route,
+            route: input.route.map(str::to_owned),
+            error: input.error.clone(),
+        };
+        self.handed_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handed);
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         calls.failures = calls.failures.saturating_add(1);
         drop(calls);
@@ -252,7 +301,13 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
     let clock: Clock = Arc::new(|| 1_000.0_f64);
     let environment: Arc<dyn EnvironmentLookup + Send + Sync> =
         Arc::new(BTreeMap::<String, String>::new());
-    let parts = ProxyLoggingParts::new(environment, client, Arc::clone(&clock), TaskTracker::new());
+    let parts = ProxyLoggingParts::new(
+        environment,
+        client,
+        Arc::clone(&clock),
+        TaskTracker::new(),
+        Arc::new(CatalogStore::bundled()),
+    );
     let logging = Arc::new(ProxyLogging::new(
         Arc::new(memory_auth_cache(clock)?),
         false,

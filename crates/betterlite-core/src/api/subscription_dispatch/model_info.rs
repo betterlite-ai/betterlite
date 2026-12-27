@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::full_model_metadata::error::FullMetadataError;
@@ -19,54 +18,54 @@ use betterlite_models::model_metadata_resolution::MetadataEnvironment;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::error::ModelMetadataError;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::{
-    ModelCostMap, ModelCostMapError, NameNormalizers,
-};
+use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
-use crate::api::copilot_responses::model_gate::{MergedModelInfo, supports_responses_api};
+use crate::api::copilot_responses::model_gate::MergedModelInfo;
 use crate::cost::completion::lookup::NoHfConfig;
 
 mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CopilotModelInfoError {
-    #[error("bundled catalog: {0}")]
-    Catalog(#[from] CatalogError),
-    #[error("model cost map: {0}")]
-    CostMap(#[from] ModelCostMapError),
     #[error("the model info lookup did not answer without waiting")]
     Pending,
     #[error(transparent)]
     Metadata(#[from] FullMetadataError<Infallible>),
 }
 
-// _cached_get_model_info_helper over the bundled catalog, with each deployment's model_info laid over the entry its model finds
+// _cached_get_model_info_helper over the live cost map, with each deployment's model_info laid over the entry its model finds
 pub struct CopilotModelInfo {
-    map: ModelCostMap,
-    catalog: Arc<ModelCatalog>,
+    // the one live cost map; the responses gate loads it once per call
+    pub(super) model_cost: Arc<CatalogStore>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
     environment: BTreeMap<String, String>,
     registry: JSONProviderRegistry,
     hf: HfConfigClient<NoHfConfig>,
+    // LiteLLM's swap clears the model info caches, so each new map starts with empty keys and entries
+    lookups: CatalogDerived<LookupCaches>,
+    cache_size: i64,
+    pub(super) overlays: BTreeMap<String, IndexMap<String, Json>>,
+}
+
+// the cost map keys and the helper's cached entries for one snapshot
+struct LookupCaches {
     keys: Mutex<ModelCostKeys>,
     cache: ModelInfoCache,
-    overlays: BTreeMap<String, IndexMap<String, Json>>,
 }
 
 impl CopilotModelInfo {
-    pub fn new(config: &Config) -> Result<Self, CopilotModelInfoError> {
-        let mut bundled = BundledCatalog::default();
-        let catalog = bundled.get();
-        let bytes = (bundled.asset)()?;
-        Ok(Self {
-            map: ModelCostMap::parse(&bytes)?,
-            catalog,
+    #[must_use]
+    pub fn new(config: &Config, model_cost: Arc<CatalogStore>) -> Self {
+        Self {
+            model_cost,
             known_model_names: config
                 .model_list
                 .iter()
@@ -79,23 +78,22 @@ impl CopilotModelInfo {
                 client: NoHfConfig,
                 base_url: HF_CONFIG_BASE_URL.to_owned(),
             },
-            keys: Mutex::new(ModelCostKeys::default()),
-            cache: ModelInfoCache::new(
-                config
-                    .sections
-                    .full_model_metadata
-                    .default_max_lru_cache_size,
-            ),
+            lookups: CatalogDerived::default(),
+            cache_size: config
+                .sections
+                .full_model_metadata
+                .default_max_lru_cache_size,
             overlays: deployment_overlays(config),
-        })
+        }
     }
 
     fn merged(
         &self,
         query: &HelperQuery<'_>,
         deployment: Option<&IndexMap<String, Json>>,
+        snapshot: &Arc<CatalogSnapshot>,
     ) -> Result<ModelInfo, CopilotModelInfoError> {
-        let mut fields = fields_of(self.cached_fields(query))?;
+        let mut fields = fields_of(self.cached_fields(query, snapshot))?;
         if let Some(overlay) = deployment {
             for (name, value) in overlay {
                 fields.insert(name.clone(), value.clone());
@@ -104,21 +102,13 @@ impl CopilotModelInfo {
         Ok(ModelInfo { fields })
     }
 
-    // the catalog entry decides, with the deployment's own model_info laid over it
-    pub(crate) async fn takes_responses(&self, model: &str) -> bool {
-        let mut source = CopilotSource {
-            info: self,
-            overlay: self.overlays.get(model),
-        };
-        supports_responses_api(model, &mut source, &self.catalog).await
-    }
-
     fn cached_fields(
         &self,
         query: &HelperQuery<'_>,
+        snapshot: &Arc<CatalogSnapshot>,
     ) -> Option<Result<ModelInfoHandle, FullMetadataError<Infallible>>> {
         let resolution = ResolutionContext {
-            catalog: &self.catalog,
+            catalog: &snapshot.catalog,
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -127,9 +117,9 @@ impl CopilotModelInfo {
             globals: GlobalCredentials::default(),
         };
         let environment = MetadataEnvironment {
-            model_cost: &self.map.entries,
-            vertex: &self.map.vertex,
-            generalizations: &self.catalog.generalizations,
+            model_cost: &snapshot.cost_map.entries,
+            vertex: &snapshot.cost_map.vertex,
+            generalizations: &snapshot.catalog.generalizations,
             resolution: &resolution,
             normalizers: NameNormalizers {
                 bedrock_base_model: get_bedrock_base_model,
@@ -142,9 +132,13 @@ impl CopilotModelInfo {
             dynamic: &NoDynamicMetadata,
             hf: &self.hf,
         };
-        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let lookups = self.lookups.get(snapshot, |_, _| LookupCaches {
+            keys: Mutex::new(ModelCostKeys::default()),
+            cache: ModelInfoCache::new(self.cache_size),
+        });
+        let mut keys = lookups.keys.lock().unwrap_or_else(PoisonError::into_inner);
         let found =
-            get_model_info_helper_cached(query, &sources, &mut keys, &self.cache).now_or_never();
+            get_model_info_helper_cached(query, &sources, &mut keys, &lookups.cache).now_or_never();
         drop(keys);
         found
     }
@@ -201,8 +195,10 @@ const fn region_split(model: &str) -> (Option<&str>, &str) {
 
 // B1515's source over the production model info, so the gate reads the deployment's own model_info too
 pub struct CopilotSource<'source> {
-    info: &'source CopilotModelInfo,
-    overlay: Option<&'source IndexMap<String, Json>>,
+    pub(super) info: &'source CopilotModelInfo,
+    pub(super) overlay: Option<&'source IndexMap<String, Json>>,
+    // the snapshot the gate loaded, so the entry and the endpoint check read one map
+    pub(super) snapshot: &'source Arc<CatalogSnapshot>,
 }
 
 impl MergedModelInfo for CopilotSource<'_> {
@@ -212,6 +208,6 @@ impl MergedModelInfo for CopilotSource<'_> {
         &mut self,
         query: &HelperQuery<'_>,
     ) -> impl Future<Output = Result<ModelInfo, Self::Error>> + Send {
-        ready(self.info.merged(query, self.overlay))
+        ready(self.info.merged(query, self.overlay, self.snapshot))
     }
 }

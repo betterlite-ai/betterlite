@@ -4,15 +4,13 @@ use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::auth_invalidation::keys::InvalidationKey;
 use betterlite_auth::auth_invalidation::ports::AuthInvalidationCache as _;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{
     FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
 };
 use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
@@ -54,12 +52,13 @@ pub(crate) struct Database {
     cipher: StoredCipher<OsNonces, TracingDiagnostics>,
     zones: TimeZoneDatabase,
     jitter: Result<SystemJitter, Arc<LockError>>,
-    availability: Availability,
+    stores: RoutedStores,
 }
 
 impl Database {
-    pub(crate) fn build(server: &Arc<ServerState>, store: &Arc<PostgresStore>) -> Self {
+    pub(crate) fn build(server: &Arc<ServerState>, stores: RoutedStores) -> Self {
         let config = &server.config;
+        let store = &stores.writer;
         Self {
             server: Arc::clone(server),
             invitations: PostgresInvitations {
@@ -76,7 +75,7 @@ impl Database {
             },
             zones: TimeZoneDatabase::bundled(),
             jitter: SystemJitter::try_new().map_err(Arc::new),
-            availability: Availability::default(),
+            stores,
         }
     }
 
@@ -92,11 +91,7 @@ impl Database {
             models: None,
             configured: None,
             membership: &PostgresKeyMembership {
-                client: Some(PrismaClient {
-                    writer: store,
-                    reader: store,
-                    availability: &self.availability,
-                }),
+                client: Some(self.stores.client()),
             },
             cache: self,
             settings: &self.settings,

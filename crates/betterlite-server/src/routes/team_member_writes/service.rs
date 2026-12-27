@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -104,20 +103,14 @@ impl<'deps> AddWiring<'deps> {
         stores: &'deps RoutedStores,
     ) -> Result<Self, MemberWriteError> {
         let deps = route_deps(engine, "add")?;
-        let lookup = PostgresMemberResets::new(
-            Arc::clone(&stores.writer),
-            engine.deadline_seconds,
-            TaskTracker::new(),
-        );
+        let lookup = PostgresMemberResets::new(stores, engine.deadline_seconds, TaskTracker::new());
         let eviction = membership_eviction(engine, &deps);
         Ok(Self {
             engine,
             stores,
             deps,
             lookup,
-            identity: PostgresMemberIdentity {
-                store: stores.writer.as_ref(),
-            },
+            identity: PostgresMemberIdentity { stores },
             selection: SpendBudgetSelection {
                 reset: &engine.reset,
                 database: &engine.database,
@@ -131,21 +124,25 @@ impl<'deps> AddWiring<'deps> {
         request: &TeamMemberAddRequest,
         auth: &UserAPIKeyAuth,
     ) -> Result<TeamAddMemberResponse, MemberWriteError> {
+        let defaults = self.engine.defaults.users();
         let session = PostgresMemberAdd {
             client: self.stores.client(),
             settings: &self.engine.settings,
-            params: self.engine.params.as_ref(),
+            params: defaults.params.as_ref(),
             budget: &self.selection,
             timeout: MEMBER_ADD_TX_TIMEOUT,
         };
-        self.service(&session)?.add_members(request, auth).await
+        self.service(&session, &defaults.available_teams)?
+            .add_members(request, auth)
+            .await
     }
 
     fn service<'service>(
         &'service self,
         session: &'service PostgresMemberAdd<'_>,
+        configured: &'service AvailableTeams,
     ) -> Result<TeamMemberAdd<'service, NoOpMetric>, MemberWriteError> {
-        let available_teams = match &self.engine.available_teams {
+        let available_teams = match configured {
             AvailableTeams::Configured(teams) => Some(teams.as_slice()),
             AvailableTeams::Absent => None,
             AvailableTeams::Invalid(defect) => {
@@ -220,10 +217,7 @@ pub(super) async fn update(
     let deps = route_deps(engine, "update")?;
     let wiring = UpdateWiring {
         engine,
-        info: PostgresTeamInfoStore {
-            store: stores.writer.as_ref(),
-            availability: stores.availability.as_ref(),
-        },
+        info: PostgresTeamInfoStore { stores },
         session: PostgresMemberUpdate {
             store: stores.writer.as_ref(),
             timeout: MEMBER_TX_TIMEOUT,

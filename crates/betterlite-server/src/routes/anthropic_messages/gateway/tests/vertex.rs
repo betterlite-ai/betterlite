@@ -149,7 +149,7 @@ async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
     let data = object(
         r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
-    let failure = failure_of(dispatch.dispatch(data).await);
+    let failure = failure_of(dispatch.dispatch(data, None).await);
     assert_eq!(failure.status, Some(500_u16));
     assert_eq!(failure.error_type.as_deref(), Some("VertexAIError"));
     assert!(!failure.message.contains("anthropic_messages_vertex_ai"));
@@ -163,7 +163,7 @@ async fn a_vertex_claude_transform_error_keeps_its_bad_request_status() {
         dispatch
             .dispatch(object(
                 r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"extreme"}"#,
-            ))
+            ),None,)
             .await,
     );
     assert_eq!(failure.status, Some(400_u16));
@@ -192,7 +192,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
         dispatch
             .dispatch(object(
                 r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"litellm_call_id":"00000000-0000-0000-0000-000000000001","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
-            ))
+            ),None,)
             .await
             .unwrap(),
     );
@@ -200,7 +200,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     let outcome = dispatch
         .dispatch(object(
             r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true,"litellm_call_id":"00000000-0000-0000-0000-000000000002","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
-        ))
+        ),None,)
         .await
         .unwrap();
     assert_native_stream(outcome).await;

@@ -14,11 +14,11 @@ use super::socket::{
     ClientSocket, ModelAllowlistPort, RouteSocket, WebSocketRelayPort, relay_authorized_socket,
 };
 use super::{OpenAiWsRefusal, negotiated_subprotocol, openai_websocket_target, openai_ws_refusal};
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 
 pub struct OpenAiWebSocketDeps<'deps> {
     pub relay: &'deps dyn WebSocketRelayPort,
-    pub credentials: &'deps PassthroughEndpointRouter,
+    pub credentials: &'deps SharedEndpointRouter,
     pub settings: &'deps Settings,
     pub allowlists: &'deps dyn ModelAllowlistPort,
 }

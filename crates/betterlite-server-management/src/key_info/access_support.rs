@@ -11,8 +11,7 @@ use betterlite_auth::auth_team_lookup::store::DatabaseTeamStore;
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use tokio_util::task::TaskTracker;
@@ -89,18 +88,17 @@ impl ObjectPermissionStore for NoCaches {
     }
 }
 
-// the writer read user_belongs_to_keys_team performs, with no cache in front of it
+// the team read user_belongs_to_keys_team performs through prisma_client.db, with no cache in front of it
 #[must_use]
-pub fn team_lookup(store: &PostgresStore, deadline_seconds: f64, tasks: TaskTracker) -> TeamLookup {
-    let availability = Arc::new(Availability::default());
+pub fn team_lookup(stores: &RoutedStores, deadline_seconds: f64, tasks: TaskTracker) -> TeamLookup {
     let tracker = Arc::new(DbLookupStallTracker {
         clock: SystemClock,
         last_hit: Mutex::new(None),
     });
     let rows = DatabaseTeamStore {
-        reader: store.clone(),
-        writer: store.clone(),
-        availability,
+        reader: stores.reader.as_ref().clone(),
+        writer: stores.writer.as_ref().clone(),
+        availability: Arc::clone(&stores.availability),
         default_deadline_seconds: deadline_seconds,
         tracker,
         tasks,

@@ -205,7 +205,7 @@ pub(crate) fn supported_names(
     minimax_chat::supported_params(model, &config, catalog, supports_reasoning)
 }
 
-// GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through with the stream options its config adds.
+// GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through as given, since base_llm_http_handler adds no stream_options
 fn options_body(
     regional: Regional,
     mapping: ParameterMapping,
@@ -230,10 +230,6 @@ fn options_body(
     // LiteLLM's OpenAI transform_request writes the stream flag it was given, and the text route gives none
     if let Some(named) = stream {
         optional.insert(String::from("stream"), JsonValue::Bool(named));
-        if named && !optional.contains_key("stream_options") {
-            let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
-            optional.insert(String::from("stream_options"), JsonValue::Object(usage));
-        }
     }
     Ok(optional)
 }

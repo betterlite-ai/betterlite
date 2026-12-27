@@ -4,10 +4,11 @@ use std::sync::{Arc, RwLock};
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::source::CatalogProvenance;
+use betterlite_models::reload::CatalogService;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -15,15 +16,17 @@ use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::routing::routing_value_store::wall_clock;
-use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::chat_setup::chat_executor_over;
 use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
@@ -65,6 +68,8 @@ pub(super) struct Shared {
     pub(super) model_reconcile_lock: ModelReconcileLock,
     pub(super) vantage_loggers: Arc<VantageLoggers>,
     pub(super) tool_calls: Arc<ToolCallStore>,
+    // empty until mount_roi runs inside server::run, after the RoiScheduledSync step gave it to the refresh job
+    pub(super) roi: Arc<RoiSlot>,
 }
 
 pub(super) struct Resolved {
@@ -79,9 +84,12 @@ pub(super) struct Resolved {
     pub(super) legacy_providers: Arc<LegacyProviders>,
     pub(super) redis_factory: Arc<LiveClientFactory>,
     pub(super) aws: AwsCredentialChain,
+    // the one cost map service the executor, Shared and the periodic check share, and the fetch it was seeded through
+    pub(super) cost_map: Arc<CatalogService>,
+    pub(super) fetch: Arc<HttpFetch>,
 }
 
-// bootstrap_secrets and the env overlay, then the one executor, the Redis factory and the AWS chain over its client
+// bootstrap_secrets and the env overlay, then the cost map seed, the one executor over its store, the Redis factory and the AWS chain
 pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
@@ -98,34 +106,77 @@ pub(super) async fn resolve(
         resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
     let references = inputs.environment.clone();
     inputs.environment = environment.lock().await.clone();
-    let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
-    let chat = chat_executor(&inputs.config, &inputs.environment, random)
-        .map_err(ServeError::ChatSetup)?;
-    let legacy_providers = load_legacy_providers(inputs, &chat).await?;
-    let aws = AwsCredentialChain::from_environment(
-        inputs.environment.clone(),
-        &chat.client,
-        Arc::clone(&secrets),
-    )
-    .map_err(|error| StepError::new("aws_credentials", error))?;
+    let executor = seeded_executor(inputs, &secrets).await?;
     let live_secrets = LiveSecrets {
         lookup: Arc::clone(&secrets),
         environment: Arc::clone(&environment),
     };
-    let client = chat.client.clone();
-    let redis_auth =
-        production_cloud_redis_auth(&inputs.config, &inputs.environment, &live_secrets, client)
-            .await?;
+    let redis_factory = cloud_redis_factory(inputs, &live_secrets, &executor.chat).await?;
     Ok(Resolved {
         secrets,
         environment,
         live_secrets,
         references,
+        chat: executor.chat,
+        legacy_providers: executor.legacy_providers,
+        redis_factory,
+        aws: executor.aws,
+        cost_map: executor.cost_map,
+        fetch: executor.fetch,
+    })
+}
+
+// the one executor over the seeded cost map store, the custom_provider_map handlers over its deployments and the AWS chain over its client
+struct SeededExecutor {
+    chat: ChatExecutor,
+    legacy_providers: Arc<LegacyProviders>,
+    aws: AwsCredentialChain,
+    cost_map: Arc<CatalogService>,
+    fetch: Arc<HttpFetch>,
+}
+
+// LiteLLM's import-time load: one service over a fresh store, seeded through the port before the executor resolves against it
+async fn seeded_executor(
+    inputs: &LifespanInputs,
+    secrets: &Arc<SecretLookup>,
+) -> Result<SeededExecutor, LifespanError> {
+    let cost_map = catalog_service(&inputs.config.sections.catalog_source, Arc::default());
+    let trust = inputs.config.litellm_settings.proxy_trust;
+    let fetch = HttpFetch::new(trust, &inputs.environment)
+        .map(Arc::new)
+        .map_err(|error| StepError::new("catalog_fetch", error))?;
+    inputs.startup.seed_cost_map(&cost_map, &fetch).await?;
+    let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
+    let model_cost = Arc::clone(&cost_map.current);
+    let chat = chat_executor_over(&inputs.config, &inputs.environment, random, model_cost)
+        .map_err(ServeError::ChatSetup)?;
+    let legacy_providers = load_legacy_providers(inputs, &chat).await?;
+    let aws = AwsCredentialChain::from_environment(
+        inputs.environment.clone(),
+        &chat.client,
+        Arc::clone(secrets),
+    )
+    .map_err(|error| StepError::new("aws_credentials", error))?;
+    Ok(SeededExecutor {
         chat,
         legacy_providers,
-        redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
         aws,
+        cost_map,
+        fetch,
     })
+}
+
+// the Redis client factory over the cloud credential source, read through get_secret over the executor's client
+async fn cloud_redis_factory(
+    inputs: &LifespanInputs,
+    live_secrets: &LiveSecrets,
+    chat: &ChatExecutor,
+) -> Result<Arc<LiveClientFactory>, LifespanError> {
+    let client = chat.client.clone();
+    let redis_auth =
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, live_secrets, client)
+            .await?;
+    Ok(Arc::new(LiveClientFactory::new(redis_auth)))
 }
 
 pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {
@@ -150,21 +201,14 @@ pub(super) fn shared(
 ) -> Result<Shared, LifespanError> {
     let sections = &runner.inputs.config.sections;
     let auth_cache = Arc::new(GatewayAuthCache::build_shared(&sections.auth_cache)?);
-    let parts = ProxyLoggingParts::new(
-        Arc::new(runner.inputs.environment.clone()),
-        resolved.chat.client.clone(),
-        Arc::clone(&first.clock),
-        first.tasks.clone(),
-    );
-    // premium_user is false in open-source LiteLLM
-    let proxy_logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)
-        .map_err(|error| StepError::new("proxy_logging", error))?;
+    let proxy_logging = start_proxy_logging(runner, first, resolved, &auth_cache)?;
     let max_callbacks = sections.callback_settings.max_callbacks;
     let prometheus_registry = prometheus_registry(prometheus_directory)?;
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let drain = sections.health_readiness.graceful_shutdown_timeout;
     let counter = Arc::clone(&in_flight);
-    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
+    // the periodic check starts from the seeded map's load time, as LiteLLM reads get_model_cost_map_loaded_at
+    let reloads = PeriodicReloads::new(&resolved.cost_map.current.load().provenance, Utc::now());
     Ok(Shared {
         reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
@@ -187,7 +231,27 @@ pub(super) fn shared(
         model_reconcile_lock: ModelReconcileLock::default(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
         tool_calls: tool_call_store()?,
+        roi: Arc::new(RoiSlot::new()),
     })
+}
+
+fn start_proxy_logging(
+    runner: &Runner<'_>,
+    first: &First,
+    resolved: &Resolved,
+    auth_cache: &GatewayAuthCache,
+) -> Result<ProxyLogging, LifespanError> {
+    let parts = ProxyLoggingParts::new(
+        Arc::new(runner.inputs.environment.clone()),
+        resolved.chat.client.clone(),
+        Arc::clone(&first.clock),
+        first.tasks.clone(),
+        Arc::clone(&resolved.chat.model_cost),
+    );
+    // premium_user is false in open-source LiteLLM
+    let logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)
+        .map_err(|error| StepError::new("proxy_logging", error))?;
+    Ok(logging)
 }
 
 // the one store the class ports, Shared and the routes all read
@@ -213,3 +277,5 @@ async fn load_legacy_providers(
     .map(Arc::new)
     .map_err(|error| StepError::new("custom_provider_map", error))
 }
+
+mod tests;

@@ -147,10 +147,14 @@ async fn held_logger_xecguard_logging_only_runs_its_own_scan() {
 
 #[tokio::test]
 async fn held_logger_presidio_logging_only_masks_the_logged_messages() {
-    let logger = only(held(ports(), "pii", PRESIDIO_LOGGING).await.as_ref());
+    let loggers = held(ports(), "pii", PRESIDIO_LOGGING).await.loggers();
+    let [logger, output] = loggers.as_slice() else {
+        panic!("the default Presidio scope installs input and output callbacks");
+    };
     let mut kwargs = logged();
     let mut result = parse(ANSWER);
     assert!(logger.runs_logging_hook(&kwargs).unwrap());
+    assert!(!output.runs_logging_hook(&kwargs).unwrap());
     logger
         .async_logging_hook(call(&mut kwargs, &mut result))
         .await

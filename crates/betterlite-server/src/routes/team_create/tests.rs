@@ -51,7 +51,6 @@ use crate::state::auth_key_lookup::tests::shared_config;
 
 use super::budget::{TeamBudgetSelection, TeamBudgetWrites, budget_write_error};
 use super::{actor_name, new_team, respond, routes};
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 
 #[test]
 fn create_route_audits_through_the_shared_pipeline() {
@@ -61,7 +60,7 @@ fn create_route_audits_through_the_shared_pipeline() {
         .audit
         .as_ref()
         .expect("a writer store makes the route audit");
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
     assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
 }

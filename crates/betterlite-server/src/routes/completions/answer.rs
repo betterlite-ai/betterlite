@@ -1,13 +1,17 @@
+use std::sync::Arc;
+
 use axum::Json;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::text_completion::TextCompletionResult;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 
+use crate::app::inference::success_logging::FullReply;
 use crate::routes::chat::call_hooks::RouteCall;
 use crate::routes::chat::headers::success_headers;
 
@@ -29,7 +33,7 @@ pub(super) async fn completion_answer(
     let elapsed = call.started.elapsed();
     let upstream_time = result.upstream_time;
     let mut headers = success_headers(&upstream, deployment, call.id, upstream_time, elapsed);
-    let Some(mut step) = call.stepped else {
+    let (Some(mut step), Some(exit)) = (call.stepped, call.exit) else {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         return (headers, body).into_response();
     };
@@ -37,7 +41,18 @@ pub(super) async fn completion_answer(
         Ok(value) => value,
         Err(error) => return internal_failure(&error.to_string(), call.id, include),
     };
-    let refused = match step.hooks.answer(&mut step.data, value, &mut headers).await {
+    // the call's own result, read before the post-call hook rewrites the body
+    let own = match serde_json::from_slice(&body) {
+        Ok(parsed) => SuccessResult::Other(parsed),
+        Err(error) => return internal_failure(&error.to_string(), call.id, include),
+    };
+    let reply = FullReply {
+        result: own,
+        answered_at: step.answered_at,
+    };
+    let logging = Arc::clone(&step.logging);
+    let post_call = step.post_call(value, &mut headers);
+    let refused = match exit.log_around_hook(&logging, reply, post_call).await {
         Ok(answered) => return (headers, Json(answered)).into_response(),
         Err(refused) => refused,
     };
@@ -46,6 +61,7 @@ pub(super) async fn completion_answer(
         started: call.started,
         include_call_id: include,
         stepped: None,
+        exit: None,
     };
     Box::pin(hook_answer(refused, false, deployment, unhooked)).await
 }

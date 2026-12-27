@@ -11,7 +11,7 @@ use betterlite_config::sections::password_policy::Settings as PolicySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::user_update::Settings as Defaults;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_repository::table::TokenValue;
 use betterlite_db::key_repository::table::columns::TokenSqlType;
@@ -307,7 +307,7 @@ fn text_array_value(field: &str, items: &[JsonData]) -> Result<TokenValue, Strin
 // The production effects over an optional database; a case that reaches no store runs with None.
 pub(crate) fn postgres_effects(store: Option<PostgresStore>) -> PostgresUserUpdates {
     PostgresUserUpdates {
-        store: store.map(Arc::new),
+        stores: store.map(|writer| RoutedStores::writer_only(Arc::new(writer))),
         policy: PolicySettings::default(),
         hashing: Arc::new(NoHashing),
         breach: Arc::new(NoBreach),
@@ -315,7 +315,6 @@ pub(crate) fn postgres_effects(store: Option<PostgresStore>) -> PostgresUserUpda
             otel_v2_enabled: false,
         },
         cipher: cipher(),
-        availability: Availability::default(),
         sessions: None,
         caller_auth: auth(&[
             ("user_id", "admin"),

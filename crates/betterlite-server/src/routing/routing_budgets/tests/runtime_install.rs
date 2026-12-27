@@ -74,7 +74,7 @@ async fn installed_limiter(state: &ServerState) -> Arc<Installed> {
 
 async fn close(state: &ServerState, tasks: &TaskTracker) {
     shutdown(tasks).await;
-    let server = state.audit_sink.tasks.lock().unwrap().clone();
+    let server = state.audit_sink.parts.tasks.lock().unwrap().clone();
     shutdown(&server).await;
 }
 

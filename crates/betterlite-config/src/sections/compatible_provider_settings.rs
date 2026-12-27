@@ -3,11 +3,9 @@ use std::collections::BTreeMap;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::{
-    agent_host_settings, deepseek_identity, gdc_settings, host_identity_settings,
-    hosted_chat_settings, resource_sdk_settings,
+    agent_host_settings, gdc_settings, hosted_chat_settings, resource_sdk_settings,
 };
-use betterlite_models::identity::provider_id::ProviderId;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 
 mod settings_loader;
@@ -89,59 +87,7 @@ pub struct Settings {
     pub agent_hosts: agent_host_settings::Settings,
     pub gdc: gdc_settings::Settings,
     pub gdc_models: BTreeMap<String, gdc_settings::CallSettings>,
-    pub host_identity: host_identity_settings::Settings,
     pub hosted_chat: hosted_chat_settings::Settings,
-    pub deepseek: deepseek_identity::Settings,
-    pub provider_environment: BTreeMap<String, SecretString>,
-    pub json_provider_credentials: BTreeMap<ProviderId, JsonProviderCredentials>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct JsonProviderCredentials {
-    pub api_base: Option<String>,
-    pub api_key: Option<SecretString>,
-}
-
-impl Settings {
-    #[must_use]
-    pub fn resolve_json_provider(
-        &self,
-        provider: ProviderId,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> JsonProviderCredentials {
-        let configured = self.json_provider_credentials.get(&provider);
-        JsonProviderCredentials {
-            api_base: first_text([
-                api_base,
-                configured.and_then(|values| values.api_base.as_deref()),
-                None,
-                None,
-            ]),
-            api_key: first_secret([
-                api_key,
-                configured.and_then(|values| values.api_key.as_ref()),
-                None,
-                None,
-            ]),
-        }
-    }
-}
-
-fn first_text(values: [Option<&str>; 4]) -> Option<String> {
-    values
-        .into_iter()
-        .flatten()
-        .find(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-fn first_secret(values: [Option<&SecretString>; 4]) -> Option<SecretString> {
-    values
-        .into_iter()
-        .flatten()
-        .find(|key| !key.expose_secret().is_empty())
-        .cloned()
 }
 
 impl Section for Raw {

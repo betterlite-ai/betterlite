@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::catalog_source;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_models::catalog::{BundledCatalog, CatalogError};
 use betterlite_models::fetch_policy::client::{
     CatalogClient, CatalogClientError, CatalogRequest, FetchErrorKind,
@@ -151,7 +152,7 @@ fn service() -> Arc<TestService> {
         }),
         clock: Arc::new(|| moment(1)),
         registrations: Arc::new(NoRuntimeRegistrations),
-        current: CatalogStore::default(),
+        current: Arc::default(),
     })
 }
 
@@ -205,7 +206,10 @@ fn catalog_service_follows_the_source_settings(
         local,
         url: URL.to_owned(),
     };
-    assert_eq!(catalog_service(&settings).source, expected);
+    let store = Arc::new(CatalogStore::default());
+    let service = catalog_service(&settings, Arc::clone(&store));
+    assert_eq!(service.source, expected);
+    assert!(Arc::ptr_eq(&service.current, &store));
 }
 
 #[tokio::test]
@@ -266,14 +270,11 @@ fn catalog_source_builds_over_the_given_service() {
         local: true,
         url: URL.to_owned(),
     };
-    let catalog = catalog_service(&settings);
-    let source = sources::catalog_source(
-        Arc::clone(&catalog),
-        ProxyTrust::default(),
-        &BTreeMap::new(),
-    )
-    .unwrap();
+    let catalog = catalog_service(&settings, Arc::default());
+    let fetch = Arc::new(HttpFetch::new(ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    let source = sources::catalog_source(Arc::clone(&catalog), Arc::clone(&fetch)).unwrap();
     assert!(Arc::ptr_eq(&source.service, &catalog));
+    assert!(Arc::ptr_eq(&source.client, &fetch));
     assert_eq!(source.limits, FetchLimits::default());
 }
 

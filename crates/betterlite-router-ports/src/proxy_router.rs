@@ -1,4 +1,5 @@
 pub mod construction;
+pub mod deployment_info;
 pub mod error;
 pub mod model_info;
 pub mod parts;

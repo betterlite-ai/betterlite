@@ -4,9 +4,12 @@ mod aliases;
 mod deviations;
 mod errors;
 mod formats;
+mod handler_hooks;
 mod media;
 mod models;
-mod support;
+mod provider_reads;
+pub(crate) mod support;
+mod watsonx_reads;
 
 use std::fs;
 use std::path::PathBuf;

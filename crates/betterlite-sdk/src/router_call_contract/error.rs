@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
@@ -49,27 +50,24 @@ pub enum FailureCause {
         #[source]
         error: Arc<HopError>,
     },
+    // AnthropicContextManagementError is no LiteLLM exception, so the router raises it unchanged and the route answers it on its own branch
+    #[error("{}", class_message(.class))]
+    Context {
+        class: ErrorClass,
+        #[source]
+        error: ContextManagementError,
+    },
 }
 
 impl From<ErrorClass> for GenericError {
     fn from(class: ErrorClass) -> Self {
-        Self::Failed(Box::new(GenericFailure {
-            cause: FailureCause::Class(class),
-            failed_deployment_id: None,
-            retry_skip_deployment_id: None,
-            response_headers: None,
-        }))
+        Self::from(FailureCause::Class(class))
     }
 }
 
 impl From<PassthroughCallError> for GenericError {
     fn from(error: PassthroughCallError) -> Self {
-        Self::Failed(Box::new(GenericFailure {
-            cause: FailureCause::Passthrough(error),
-            failed_deployment_id: None,
-            retry_skip_deployment_id: None,
-            response_headers: None,
-        }))
+        Self::from(FailureCause::Passthrough(error))
     }
 }
 
@@ -100,9 +98,10 @@ impl FailureCause {
     #[must_use]
     pub fn class(&self) -> ErrorClass {
         match self {
-            Self::Class(class) | Self::Messages { class, .. } | Self::Hop { class, .. } => {
-                class.clone()
-            }
+            Self::Class(class)
+            | Self::Messages { class, .. }
+            | Self::Hop { class, .. }
+            | Self::Context { class, .. } => class.clone(),
             Self::Passthrough(_) | Self::Argument { .. } => plain_error(&self.to_string()),
         }
     }

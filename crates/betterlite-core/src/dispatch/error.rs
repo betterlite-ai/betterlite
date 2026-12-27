@@ -4,6 +4,7 @@ use crate::operation::chat::ChatFailure;
 use crate::operation::embedding::EmbeddingFailure;
 use crate::routes::CallType;
 use crate::rules::RuleError;
+use crate::xai_mistral::NativeError;
 
 #[derive(Debug, Error)]
 pub enum DispatchError {
@@ -43,5 +44,12 @@ pub enum DispatchError {
         param: Option<String>,
         code: String,
         message: String,
+    },
+    // an xAI or Mistral native failure keeps its typed source and answers the status Rejected answered for it
+    #[error("{source}")]
+    Native {
+        status: u16,
+        #[source]
+        source: Box<NativeError>,
     },
 }

@@ -584,9 +584,7 @@ fn job_handles() -> BackgroundJobHandles {
         update_daily_tag_spend: Arc::clone(&tick),
         spend_logs_monitor: None,
         periodic_reload: Arc::clone(&tick),
-        fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: factory,
+        fallback_stats: factory,
         cleanup: tick,
     }
 }
@@ -701,7 +699,10 @@ async fn the_reconcile_data_holds_the_shared_cipher_installer_and_effects() {
         &data.effects.job,
         &world.registries.cleanup_job
     ));
-    assert!(data.effects.scheduler.is_none());
+    assert!(Arc::ptr_eq(
+        &data.effects.scheduler,
+        &world.base.values.cleanup_scheduler
+    ));
     assert_eq!(data.effects.timezone.as_deref(), Some(TIMEZONE));
     assert_eq!(data.effects.identity, IDENTITY);
 }

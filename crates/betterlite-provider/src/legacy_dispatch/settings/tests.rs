@@ -63,6 +63,7 @@ fn deployment(api_base: &str, legacy: LegacyInputs) -> Deployment {
         subscription: None,
         model_id: None,
         legacy: Some(legacy),
+        aws_environment: None,
     }
 }
 

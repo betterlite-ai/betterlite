@@ -1,5 +1,6 @@
 mod convert;
 mod cost;
+mod credentials;
 mod error;
 mod http;
 mod native;

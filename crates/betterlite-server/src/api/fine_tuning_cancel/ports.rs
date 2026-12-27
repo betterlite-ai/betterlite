@@ -19,14 +19,14 @@ use betterlite_openai::fine_tuning::job::FineTuneJob;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
+use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::proxy_endpoint_support::{CaughtException, FailureFacts, HttpFailure};
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call::step_port::PreCall;
 use crate::state::proxy_diagnostics;
 
 const STRINGIFIED_NONE: &str = "None";
 
-pub struct CancelState<K: PreCallKey> {
+pub struct CancelState<K> {
     pub pre_call: Arc<dyn PreCall<K>>,
     pub sdk: Arc<dyn CancelSdk>,
     pub resolved: Option<Arc<dyn ResolvedModelExecutor>>,
@@ -87,6 +87,25 @@ pub trait CancelHooks: Send + Sync {
     async fn failure(&self, data: &JsonMap, auth: &UserAPIKeyAuth, error: &CancelError);
 
     fn success_status(&self, call_id: &str);
+}
+
+// a raise the two fine-tuning routes share, such as a success hook's, keeps its variant
+impl From<TuningError> for CancelError {
+    fn from(error: TuningError) -> Self {
+        match error {
+            TuningError::Http { status, detail } => Self::Http { status, detail },
+            TuningError::Proxy(exception) => Self::Proxy(exception),
+            TuningError::Raised {
+                class,
+                message,
+                status,
+            } => Self::Raised {
+                class,
+                message,
+                status,
+            },
+        }
+    }
 }
 
 pub fn cancel_call(data: &JsonMap) -> Result<FineTuningCancelCall, CancelError> {

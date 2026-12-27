@@ -1,13 +1,11 @@
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::catalog_source;
-use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
-use betterlite_core::model_catalog_fetch::{FetchError, HttpFetch, TokioSleep};
+use betterlite_core::model_catalog_fetch::{HttpFetch, TokioSleep};
 use betterlite_db::gateway_request_tracking::GatewayRequestClock;
 use betterlite_models::catalog::{BundledCatalog, CatalogError};
 use betterlite_models::fetch_policy::client::CatalogClient;
@@ -108,11 +106,6 @@ where
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogSourceError {
-    #[error("the catalog fetch client could not be built: {source}")]
-    Fetch {
-        #[source]
-        source: FetchError,
-    },
     #[error("the catalog retry jitter could not be seeded: {source}")]
     Jitter {
         #[source]
@@ -168,28 +161,28 @@ pub type HttpCatalogSource = CatalogServiceSource<
 // the one way a pod's cost map source is built, for the lifespan's timer and routes and for the offline state
 pub fn catalog_source(
     service: Arc<CatalogService>,
-    trust: ProxyTrust,
-    environment: &BTreeMap<String, String>,
+    client: Arc<HttpFetch>,
 ) -> Result<HttpCatalogSource, CatalogSourceError> {
-    let client = HttpFetch::new(trust, environment)
-        .map_err(|source| CatalogSourceError::Fetch { source })?;
     Ok(CatalogServiceSource {
         service,
         limits: FetchLimits::default(),
-        client: Arc::new(client),
+        client,
         sleeper: Arc::new(TokioSleep),
         jitter: CatalogJitter::try_new()?,
     })
 }
 
-// the one cost map service a pod reloads into, built the same way above and below the betterlite crate
+// the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold
 #[must_use]
-pub fn catalog_service(settings: &catalog_source::Settings) -> Arc<CatalogService> {
+pub fn catalog_service(
+    settings: &catalog_source::Settings,
+    current: Arc<CatalogStore>,
+) -> Arc<CatalogService> {
     Arc::new(CatalogService {
         source: CatalogSource::from_settings(settings.local, &settings.url),
         bundled: Mutex::new(BundledCatalog::default()),
         clock: Arc::new(Utc::now),
         registrations: Arc::new(NoRuntimeRegistrations),
-        current: CatalogStore::default(),
+        current,
     })
 }

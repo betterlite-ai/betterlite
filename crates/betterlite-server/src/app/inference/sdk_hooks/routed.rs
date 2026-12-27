@@ -20,10 +20,7 @@ pub async fn pre_called(
     let args = pre_call_deployment_hook(&hooks.deployment, &request.args, CALL_TYPE)
         .await
         .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-    Ok(GenericRequest {
-        call_type: request.call_type,
-        args,
-    })
+    Ok(GenericRequest { args, ..request })
 }
 
 // the wrapper's send inside its cache step, so a hit runs no exit hook: a failed send runs the failure hooks and keeps its own error, and a message runs the success hooks before the store

@@ -1,6 +1,24 @@
+mod assembly;
+mod convert;
+mod dispatcher;
+mod error;
+mod executors;
+mod messages_stream;
+mod native;
+mod settings;
+mod streams;
+
 use pyo3::prelude::*;
 
-pub const fn register(_module: &Bound<'_, PyModule>) -> PyResult<()> {
-    // The router_call family task adds its native functions here.
+use self::messages_stream::NativeRouterMessagesStream;
+use self::native::NativeRouter;
+use self::streams::NativeRouterChatStream;
+
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<NativeRouter>()?;
+    module.add_class::<NativeRouterChatStream>()?;
+    module.add_class::<NativeRouterMessagesStream>()?;
     Ok(())
 }
+
+mod tests;

@@ -1,0 +1,69 @@
+# The routing-group save, the retry save and a general field update sent by non-admin sessions. LiteLLM's route gate answers an internal user 401 and a proxy_admin_viewer 403 before any handler runs; an internal user whose key lists the two routes reaches the handlers, where /config/update answers 403 and /config/field/update 400. The admin's reads afterwards show no routing group, no retry policy and no stored field.
+name: ui-routing-settings-non-admin-writes-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+    store_model_in_db: true
+  model_list:
+    - model_name: route-fast
+      litellm_params: {model: openai/route-fast-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: route-smart
+      litellm_params: {model: openai/route-smart-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}, {user_id: ui-member}, {user_id: ui-viewer}, {user_id: ui-routed}]
+    keys:
+      - {token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}
+      - {token: sk-ui-member, user_id: ui-member, role: internal_user}
+      - {token: sk-ui-viewer, user_id: ui-viewer, role: proxy_admin_viewer}
+      - {token: sk-ui-routed, user_id: ui-routed, role: internal_user, allowed_routes: [/config/update, /config/field/update]}
+steps:
+  - request:
+      method: POST
+      path: &update /config/update
+      headers: {content-type: application/json, authorization: Bearer sk-ui-member}
+      body: &groups
+        router_settings:
+          routing_groups:
+            - {group_name: fast-lane, models: [route-fast], routing_strategy: simple-shuffle, routing_strategy_args: null}
+    compare: &denied
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request: {method: POST, path: *update, headers: {content-type: application/json, authorization: Bearer sk-ui-viewer}, body: *groups}
+    compare: *denied
+  - request: {method: POST, path: *update, headers: {content-type: application/json, authorization: Bearer sk-ui-routed}, body: *groups}
+    compare: *denied
+  - request:
+      method: POST
+      path: *update
+      headers: {content-type: application/json, authorization: Bearer sk-ui-member}
+      body: &retry
+        router_settings:
+          retry_policy: {RateLimitErrorRetries: 4}
+          model_group_retry_policy: null
+    compare: *denied
+  - request: {method: POST, path: *update, headers: {content-type: application/json, authorization: Bearer sk-ui-viewer}, body: *retry}
+    compare: *denied
+  - request: {method: POST, path: *update, headers: {content-type: application/json, authorization: Bearer sk-ui-routed}, body: *retry}
+    compare: *denied
+  - request:
+      method: POST
+      path: &field_update /config/field/update
+      headers: {content-type: application/json, authorization: Bearer sk-ui-member}
+      body: &field {field_name: max_parallel_requests, field_value: 10, config_type: general_settings}
+    compare: *denied
+  - request: {method: POST, path: *field_update, headers: {content-type: application/json, authorization: Bearer sk-ui-viewer}, body: *field}
+    compare: *denied
+  - request: {method: POST, path: *field_update, headers: {content-type: application/json, authorization: Bearer sk-ui-routed}, body: *field}
+    compare: *denied
+  # the admin's reads: nothing was stored
+  - request: {method: GET, path: /router/settings, headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get/config/callbacks, headers: *admin, body: null}
+    compare: *same
+  - request: {method: GET, path: "/config/list?config_type=general_settings", headers: *admin, body: null}
+    compare: *same

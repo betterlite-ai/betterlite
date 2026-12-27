@@ -1,0 +1,17 @@
+name: agent-activity-user-no-grants-empty-page
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: agent-activity-user-no-grants-empty-page}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    access_groups: [{access_group_id: readers, access_group_name: Readers, access_model_names: []}]
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice, user_id: alice, role: internal_user, access_group_ids: [readers]}]
+request:
+  method: GET
+  path: "/agent/daily/activity?page=6&page_size=1"
+  headers: {authorization: Bearer sk-alice}
+  body: null
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -64,6 +64,7 @@ pub fn chat_operation(
         request: Box::new(request),
         first_message_has_content: first_message_has_content(body),
         calls,
+        logging: None,
     }))
 }
 // _update_kwargs_with_deployment wrote the picked deployment's model_info, so a router attempt reaches it by id

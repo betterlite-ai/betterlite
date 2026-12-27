@@ -1,14 +1,9 @@
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use betterlite_core::api::claude_plugin_policy::{PluginWhere, PluginWhereBranch};
 use betterlite_db::auxiliary_repository::bindings::ClaudeCodePluginTable;
-use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableError,
-};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableError};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
@@ -35,29 +30,14 @@ pub(crate) trait ClaudePluginAccessStore: Send + Sync {
 }
 
 pub(crate) struct PostgresPluginAccessStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
-}
-
-impl PostgresPluginAccessStore {
-    pub(crate) fn new(store: Arc<PostgresStore>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
+    pub(crate) stores: RoutedStores,
 }
 
 #[async_trait]
 impl ClaudePluginAccessStore for PostgresPluginAccessStore {
     async fn list(&self, filter: &PluginWhere) -> Result<Vec<StoredMarketplacePlugin>, TableError> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
         let repository = PrismaTableRepository::new(
-            Some(client),
+            Some(self.stores.client()),
             redis_config_change_publisher(None),
             ClaudeCodePluginTable,
         );

@@ -16,7 +16,7 @@ async fn v2(args: LakeraV2Args, secrets: &LiveSecrets) -> LakeraV2Guardrail {
         .unwrap()
 }
 
-// get_secret_str drops a boolean, so a "true" base takes the default where the legacy class refuses it
+// get_secret_str drops a boolean, so a "True" base takes the default where the legacy class refuses it
 #[rstest]
 #[case::hosted_base_comes_from_the_reader(
     &[BASE_NAME],
@@ -27,7 +27,7 @@ async fn v2(args: LakeraV2Args, secrets: &LiveSecrets) -> LakeraV2Guardrail {
 #[case::unhosted_base_comes_from_the_map(&[], &[(BASE_NAME, MAP_BASE)], MAP_BASE, &[])]
 #[case::unheld_base_takes_the_default(&[], &[], DEFAULT_API_BASE, &[])]
 #[case::empty_base_takes_the_default(&[], &[(BASE_NAME, "")], DEFAULT_API_BASE, &[])]
-#[case::boolean_base_takes_the_default(&[], &[(BASE_NAME, "true")], DEFAULT_API_BASE, &[])]
+#[case::boolean_base_takes_the_default(&[], &[(BASE_NAME, "True")], DEFAULT_API_BASE, &[])]
 #[tokio::test]
 async fn live_base_resolves_through_get_secret_str(
     #[case] hosted: &[&str],

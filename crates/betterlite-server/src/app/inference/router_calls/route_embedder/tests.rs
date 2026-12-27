@@ -17,9 +17,9 @@ use betterlite_semantic::EmbedError;
 use indexmap::IndexMap;
 
 use super::{Embed, query_request, route_embed};
-use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::app::inference::router_calls::assemble;
-use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_calls::tests::sdk_call;
+use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::routes::tests::state_for;
 use crate::routing::semantic_router::proxy_server_request;
 
@@ -118,9 +118,10 @@ fn calls(answer: Answer) -> Calls {
     ];
     let built = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         router_completion(&state).unwrap(),
         executors,
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     )
     .unwrap();
     Calls {

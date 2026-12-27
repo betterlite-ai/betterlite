@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::alert_settings::types::AlertType;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
@@ -518,9 +519,9 @@ async fn team_member_emails_returns_every_member_email() {
         "#,
     )
     .await;
-    let store = PostgresStore {
+    let store = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let mut emails = get_all_team_member_emails(Some(&store), Some("team-1"))
         .await
         .unwrap();
@@ -548,9 +549,9 @@ async fn team_member_emails_skips_blank_ids_and_missing_emails() {
         "#,
     )
     .await;
-    let store = PostgresStore {
+    let store = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let emails = get_all_team_member_emails(Some(&store), Some("team-1"))
         .await
         .unwrap();
@@ -571,9 +572,9 @@ async fn team_member_emails_returns_empty_for_an_unknown_team() {
         "#,
     )
     .await;
-    let store = PostgresStore {
+    let store = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let emails = get_all_team_member_emails(Some(&store), Some("team-1"))
         .await
         .unwrap();
@@ -594,9 +595,9 @@ async fn team_member_emails_returns_empty_for_an_empty_roster() {
         "#,
     )
     .await;
-    let store = PostgresStore {
+    let store = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let emails = get_all_team_member_emails(Some(&store), Some("team-1"))
         .await
         .unwrap();
@@ -616,9 +617,9 @@ async fn team_member_emails_reports_a_broken_team_row() {
         "#,
     )
     .await;
-    let store = PostgresStore {
+    let store = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let result = get_all_team_member_emails(Some(&store), Some("team-1")).await;
     assert!(matches!(result, Err(BudgetEmailError::Team { .. })));
     pool.close();
@@ -639,9 +640,9 @@ async fn team_budget_alert_sends_to_all_member_emails() {
         "#,
     )
     .await;
-    let store = PostgresStore {
+    let store = RoutedStores::writer_only(Arc::new(PostgresStore {
         pool: Some(pool.clone()),
-    };
+    }));
     let mut event = budget_event();
     event.event_group = EntityType::Team;
     event.team_id = Some("team-1".to_owned());

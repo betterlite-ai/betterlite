@@ -10,13 +10,11 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
-use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_http_fixture::server::Serving;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -29,13 +27,12 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::failure::{RaisedAt, clause_exception, hook_exception, pre_call_response};
+use super::failure::{RaisedAt, clause_exception, hook_exception};
 use super::{CallFailure, RouteHooks, request_data};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
@@ -135,11 +132,6 @@ fn hooked(test: &TestProxyLogging, tasks: &TaskTracker) -> RouteHooks {
 
 fn object(value: JsonValue) -> JsonMap {
     serde_json::from_value(value).unwrap()
-}
-
-async fn body_of(response: Response) -> JsonValue {
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
 }
 
 #[tokio::test]
@@ -300,87 +292,6 @@ fn exception(status: i64, param: Option<&str>) -> ProxyException {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
-}
-
-#[rstest]
-#[case::written(json!({"litellm_call_id": "step-id"}), true, Some("step-id"))]
-#[case::early(json!({}), true, None)]
-#[case::early_left_out(json!({}), false, None)]
-#[case::left_out(json!({"litellm_call_id": "step-id"}), false, Some("step-id"))]
-#[tokio::test]
-async fn pre_call_failure_keeps_the_exception_fields(
-    #[case] data: JsonValue,
-    #[case] include: bool,
-    #[case] header: Option<&str>,
-) {
-    let failure = PreCallFailure::Proxy(Box::new(exception(400, Some("model"))));
-    let error = PreCallError {
-        failure,
-        data: object(data),
-    };
-    let response = pre_call_response(error, include);
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    if let Some(expected) = header {
-        assert_eq!(response.headers()["x-litellm-call-id"], expected);
-    } else {
-        assert_generated_id(response.headers());
-    }
-    let id = response.headers()["x-litellm-call-id"].clone();
-    assert_eq!(response.headers()["retry-after"], "2");
-    assert!(!response.headers().contains_key("set-cookie"));
-    let body = body_of(response).await;
-    assert_eq!(body["error"]["message"], "'model' must be a string.");
-    assert_eq!(body["error"]["type"], "invalid_request_error");
-    assert_eq!(body["error"]["param"], "model");
-    assert_eq!(body["error"]["code"], "400");
-    assert_eq!(
-        body["error"]
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str),
-        include.then(|| id.to_str().unwrap())
-    );
-}
-
-#[rstest]
-#[case::http(PreCallFailure::Http { status: 403, detail: json!("denied") }, 403, "denied")]
-#[case::proxy_without_status(
-    PreCallFailure::Proxy(Box::new(exception(0, None))),
-    500,
-    "'model' must be a string."
-)]
-#[tokio::test]
-async fn pre_call_failure_status(
-    #[case] failure: PreCallFailure,
-    #[case] status: u16,
-    #[case] message: &str,
-) {
-    let error = PreCallError {
-        failure,
-        data: JsonMap::new(),
-    };
-    let response = pre_call_response(error, false);
-    assert_eq!(response.status().as_u16(), status);
-    assert_eq!(body_of(response).await["error"]["message"], message);
-}
-
-#[tokio::test]
-async fn a_rate_limited_step_answers_429() {
-    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
-        detail: json!("slow down"),
-        headers: None,
-        category: None,
-        rate_limit_type: None,
-        model: None,
-        llm_provider: None,
-    })
-    .unwrap();
-    let error = PreCallError {
-        failure: PreCallFailure::RateLimited(Box::new(limited)),
-        data: JsonMap::new(),
-    };
-    let response = pre_call_response(error, false);
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(body_of(response).await["error"]["code"], "429");
 }
 
 #[rstest]

@@ -12,23 +12,15 @@ use super::sdk::{Arguments, InvokeError};
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
-// litellm.vector_stores.asearch as a step of another call: the routes' stores and transport, logged on the caller's record
-pub(crate) async fn search_leg(
+// litellm.vector_stores.asearch or acreate as a step of another call: the routes' stores and transport, logged on the caller's record
+pub(crate) async fn sdk_leg(
     server: &ServerState,
     stores: &Stores,
+    route: RouteType,
     arguments: JsonValue,
     logging: &mut LoggingState,
 ) -> Result<Json, ErrorClass> {
-    let provider = arguments
-        .get("custom_llm_provider")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let args: Arguments = serde_json::from_value(arguments).map_err(|error| {
-        let details = ResponseDetails::for_provider(error.to_string(), None, &provider);
-        ErrorClass::BadRequest(Box::new(details))
-    })?;
-    let route = RouteType::VectorStoreSearch;
+    let (args, provider) = leg_arguments(arguments)?;
     match Box::pin(invoke(server, stores, route, args, logging)).await {
         Ok(body) => Ok(body),
         Err(InvokeError::Sdk(error)) => {
@@ -42,4 +34,18 @@ pub(crate) async fn search_leg(
             | InvokeError::Worker(_)),
         ) => Err(plain_error(&failure.to_string())),
     }
+}
+
+// the arguments the SDK call reads and the provider they name; a field of the wrong type is the BadRequest the call raises
+pub(super) fn leg_arguments(arguments: JsonValue) -> Result<(Arguments, String), ErrorClass> {
+    let provider = arguments
+        .get("custom_llm_provider")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let args = serde_json::from_value(arguments).map_err(|error| {
+        let details = ResponseDetails::for_provider(error.to_string(), None, &provider);
+        ErrorClass::BadRequest(Box::new(details))
+    })?;
+    Ok((args, provider))
 }

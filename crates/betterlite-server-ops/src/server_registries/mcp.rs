@@ -10,7 +10,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
@@ -59,7 +59,7 @@ type McpMutator<'registry> = RegistryMutator<
 
 pub struct McpRegistryInputs<'inputs, L> {
     pub config: &'inputs Config,
-    pub db: Option<Arc<PostgresStore>>,
+    pub db: Option<RoutedStores>,
     pub http: Arc<ProxiedClient>,
     pub environment: &'inputs L,
     pub tasks: TaskTracker,
@@ -106,10 +106,10 @@ impl McpRegistry {
     }
 
     // startup opens the database after the config load, then hands its store to the registry once
-    pub fn attach_database(&self, store: Arc<PostgresStore>) -> Result<(), McpRegistryError> {
+    pub fn attach_database(&self, stores: RoutedStores) -> Result<(), McpRegistryError> {
         self.parts
             .database
-            .set(store)
+            .set(stores)
             .map_err(|_already| McpRegistryError::AlreadyInstalled { cell: "database" })
     }
 

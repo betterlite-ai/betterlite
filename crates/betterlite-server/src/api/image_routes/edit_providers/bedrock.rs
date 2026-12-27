@@ -1,4 +1,5 @@
 use std::mem;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use base64::Engine as _;
@@ -23,9 +24,9 @@ use betterlite_core::api::image_input_options::selection::{
     ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::catalog::CatalogError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::image_contracts::records::{ImageParams, ImageResponse};
 use betterlite_provider::bedrock_image_dispatch::call::{
     BedrockImageOperation, EditOperation, Transport,
@@ -36,6 +37,7 @@ use betterlite_provider::bedrock_image_dispatch::{BedrockImageRequest, BedrockIm
 use betterlite_provider::operation::{OperationRequest, OperationResult};
 
 use super::super::ImageCalls;
+use super::EditCatalog;
 use super::handler::{OwnedEdit, duration};
 use super::openai::upstream;
 use crate::api::responses_read_routes::processor::ServerProcessor;
@@ -43,7 +45,7 @@ use crate::api::responses_read_routes::processor::ServerProcessor;
 // bedrock_image_edit.image_edit: B634 and B638's Stability and Nova Canvas edits, signed with the process's AWS credential chain
 pub(super) struct BedrockEdits<'call> {
     pub(super) calls: &'call ImageCalls,
-    pub(super) resolution: &'call ResolutionContext<'call>,
+    pub(super) catalog: EditCatalog<'call>,
 }
 
 impl ImageEditProvider for BedrockEdits<'_> {
@@ -95,15 +97,30 @@ impl BedrockEdits<'_> {
     // get_bedrock_image_edit_config_for_model: a Stability edit id, else the Nova Canvas flag on the model's catalog entry
     fn config(&self, model: &str) -> Result<ImageEditConfig, ImageEditError> {
         let costs = self.costs()?;
-        image_edit_config_for_model(model, costs, self.resolution, &mut ModelCostKeys::default())
+        let resolution = self.catalog.resolution;
+        image_edit_config_for_model(model, &costs, resolution, &mut ModelCostKeys::default())
             .map_err(|unsupported| ImageEditError::Raised(unsupported.to_string()))
     }
 
-    fn costs(&self) -> Result<&ParamMap, ImageEditError> {
-        self.calls
-            .generation
-            .bedrock_costs
+    // litellm.model_cost as the selector reads it: the call's loaded map, parsed once per reload
+    fn costs(&self) -> Result<Arc<ParamMap>, ImageEditError> {
+        let derived = &self.calls.generation.bedrock_costs;
+        let parsed = derived.get(self.catalog.snapshot, |loaded, _previous| {
+            loaded
+                .cost_map
+                .entries
+                .iter()
+                .map(|(name, entry)| {
+                    serde_json::from_str(entry.get()).map(|value| (name.clone(), value))
+                })
+                .collect::<Result<ParamMap, serde_json::Error>>()
+                .map(Arc::new)
+                .map_err(CatalogError::Json)
+        });
+        parsed
             .as_ref()
+            .as_ref()
+            .cloned()
             .map_err(|source| ImageEditError::Raised(source.to_string()))
     }
 
@@ -122,6 +139,7 @@ impl BedrockEdits<'_> {
             .take()
             .map(|found| found.into_iter().collect());
         let endpoints = &setup.bedrock_endpoints;
+        let costs = self.costs()?;
         let operation = EditOperation {
             model: Some(&edit.model),
             prompt: edit.prompt.as_deref(),
@@ -141,8 +159,8 @@ impl BedrockEdits<'_> {
             },
             now: SystemTime::now(),
             plan: EditPlan {
-                model_cost: self.costs()?,
-                resolution: self.resolution,
+                model_cost: &costs,
+                resolution: self.catalog.resolution,
             },
         };
         self.dispatched(operation, &edit).await

@@ -120,6 +120,7 @@ mod credential_resolution;
 mod deployment_matching;
 mod live_secrets;
 mod provider_resolver;
+mod shared_router;
 mod vertex_credentials;
 mod vertex_credentials_by_project_location;
 mod vertex_default_config;

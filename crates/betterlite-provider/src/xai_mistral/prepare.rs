@@ -31,16 +31,11 @@ pub(super) fn prepare_chat(
             .as_ref()
             .is_none_or(|key| key.expose_secret().is_empty());
     let failure = if xai && search.is_none() {
-        Some(Arc::new(failure::Failure::new(chat, model)?))
+        Some(Arc::new(failure::Failure::new(chat)?))
     } else {
         None
     };
-    let built = prepare_http(chat, deployment, model, search.as_deref(), stream);
-    let http = built.inspect_err(|error| {
-        if let Some(log) = &failure {
-            log.post(error);
-        }
-    })?;
+    let http = prepare_http(chat, deployment, model, search.as_deref(), stream)?;
     let prepared = PreparedChat {
         http,
         retry: TransformRetry::DISABLED,

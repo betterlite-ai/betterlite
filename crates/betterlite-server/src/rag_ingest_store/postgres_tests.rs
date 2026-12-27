@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use betterlite_auth::auth_key_lookup::KeyIdentity;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -83,9 +84,11 @@ fn key_identity() -> KeyIdentity {
 fn ingest_store(pool: &Pool) -> RagIngestStore {
     RagIngestStore {
         rows: Arc::new(PostgresVectorStoreRows {
-            database: PostgresVectorDatabase::new(Arc::new(PostgresStore {
-                pool: Some(pool.clone()),
-            })),
+            database: PostgresVectorDatabase {
+                stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+                    pool: Some(pool.clone()),
+                })),
+            },
         }),
         clock: Arc::new(SystemClock),
     }

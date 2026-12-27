@@ -1,0 +1,28 @@
+name: completions-minimax-bridged-stream
+config: |
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: chat-model
+      litellm_params: {model: minimax/MiniMax-M2, api_base: "{{upstream}}/v1", api_key: oracle-minimax-key}
+env: {}
+request:
+  method: POST
+  path: /v1/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: chat-model, prompt: Once upon a time, stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/created, why: LiteLLM timestamps every stream chunk}
+    - {pointer: /1/created, why: LiteLLM timestamps every stream chunk}
+    - {pointer: /2/created, why: LiteLLM timestamps every stream chunk}

@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 mod batch;
+mod call_types_vector;
 mod compaction;
+mod containers;
 
 use std::collections::BTreeMap;
 use std::future::ready;
@@ -9,6 +11,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::assistants::{dispatch_error, stream_outcome};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -19,17 +22,20 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::GuardrailDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::thread_runs::error::ThreadRunsError;
+use betterlite_openai::thread_runs::records::RunEvent;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router_ports::call_ports::MessagesDispatcher as _;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
@@ -37,6 +43,7 @@ use betterlite_sdk::router_generic::ports::MessagesStreamSource as _;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use betterlite_semantic::{EmbedError, Embedder as _};
 use futures_util::future::BoxFuture;
+use futures_util::{StreamExt as _, stream};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -45,8 +52,9 @@ use serde_json::Number;
 use super::embedder::{RouterEmbedder, router_embedder};
 use super::error::RouterCallsError;
 use super::ports::deployments_config;
+use super::slot::chat_calls;
 use super::stream_facts::StreamFacts;
-use super::{CallExecutors, RouterCalls, assemble, completion_parts, router_calls};
+use super::{CallExecutors, RouterCalls, assemble, completion_parts, proxy_seam, router_calls};
 use crate::app::inference::google_sdk_call::GoogleSdkCall;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -62,7 +70,7 @@ use crate::state::ServerState;
 
 const EMBED_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n  - model_name: embed-two\n    model_info:\n      id: embed-two\n    litellm_params:\n      model: openai/text-embedding-3-large\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const DEPLOYMENT_ONLY: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n";
-const EMBEDDINGS: &str = r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
+const EMBEDDINGS: &str = r#"{"object":"list","usage":{"total_tokens":2,"prompt_tokens":2},"model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
 const PASSTHROUGH_ARGS: &str = r#"{"model":"primary","method":"POST","endpoint":"chat/completions","json":{"model":"primary","messages":[{"role":"user","content":"hi"}]}}"#;
 const MESSAGES_ARGS: &str =
     r#"{"model":"primary","messages":[{"role":"user","content":"hi"}],"max_tokens":16}"#;
@@ -88,7 +96,7 @@ fn state_from(source: &str) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &variables, StdRng::seed_from_u64(5)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         variables,
     )
@@ -110,6 +118,17 @@ fn installed(source: &str) -> Arc<ServerState> {
             .unwrap()
     );
     state
+}
+
+pub(super) fn sdk_call(state: &Arc<ServerState>) -> Arc<GoogleSdkCall> {
+    Arc::new(
+        GoogleSdkCall::new(
+            state,
+            &state.shared.environment,
+            Arc::clone(&state.executor),
+        )
+        .unwrap(),
+    )
 }
 
 // Two groups, the second the fallback of the first, each deployment at its own mock upstream.
@@ -263,9 +282,10 @@ async fn embed_with(script: Script, failure: Option<ErrorClass>) -> EmbedRun {
     let registered: Arc<dyn GenericCallExecutor> = shared_executor;
     let calls = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         vec![(String::from("aembedding"), registered)],
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     )
     .unwrap();
     let embedder = RouterEmbedder {
@@ -332,13 +352,23 @@ async fn router_calls_builds_from_the_startup_router() {
     assert!(Arc::ptr_eq(&calls.completion.settings, &shared.settings));
 }
 
+#[tokio::test]
+async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
+    let state = installed(EMBED_CONFIG);
+    let first = router_calls(&state).unwrap();
+    let second = router_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    assert!(Arc::ptr_eq(&first.generic, &second.generic));
+    assert!(Arc::ptr_eq(&first.single, &second.single));
+    let calls = chat_calls(&state).unwrap();
+    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+}
+
 #[rstest]
-#[case::container("acreate_container")]
-#[case::container_files("alist_container_files")]
 #[case::video("avideo_generation")]
 #[case::video_status("avideo_status")]
 #[tokio::test]
-async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
+async fn video_call_types_are_unknown(#[case] call_type: &str) {
     let state = installed(EMBED_CONFIG);
     let calls = router_calls(&state).unwrap();
     let answer = calls
@@ -346,6 +376,8 @@ async fn container_and_video_call_types_are_unknown(#[case] call_type: &str) {
         .generic_call(GenericRequest {
             call_type: String::from(call_type),
             args: RequestMap::new(),
+            logging: None,
+            caller: None,
         })
         .await;
     let Err(GenericError::UnknownCallType(name)) = answer else {
@@ -370,9 +402,10 @@ async fn duplicate_call_type_fails_the_assembly(#[case] names: &[&str], #[case] 
         .collect();
     let Err(RouterCallsError::Executors(DuplicateCallType(name))) = assemble(
         &state,
+        &proxy_seam(&state).unwrap(),
         completion_parts(&state).unwrap(),
         executors,
-        Arc::new(GoogleSdkCall::new(&state, &state.shared.environment).unwrap()),
+        sdk_call(&state),
     ) else {
         panic!("the duplicate {duplicate} executor was registered");
     };
@@ -391,6 +424,8 @@ async fn passthrough_call_falls_back_on_a_500() {
         .generic_call(GenericRequest {
             call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
             args: json_request(PASSTHROUGH_ARGS),
+            logging: None,
+            caller: None,
         })
         .await
         .unwrap();
@@ -638,7 +673,7 @@ async fn router_error_is_an_embedding_failure() {
 #[case::pass_through("general_settings:\n  pass_through_request_timeout: 45.5\n", [Some(6000.0_f64), None, None, None, None, Some(45.5_f64)])]
 fn deployments_config_follows_router_init(#[case] extra: &str, #[case] expected: [Option<f64>; 6]) {
     let state = state_from(&format!("{DEPLOYMENT_ONLY}{extra}"));
-    let config = deployments_config(&state);
+    let config = deployments_config(&state.config);
     let read: Vec<Option<u64>> = [
         config.timeout,
         config.explicit_timeout,
@@ -691,17 +726,18 @@ fn context_failure(status: u16) -> MessagesCallError {
 }
 
 #[rstest]
-#[case::client_side(context_failure(499), "BadRequestError", Some(499))]
-#[case::server_side(context_failure(500), "InternalServerError", Some(500))]
-#[case::authentication(context_failure(401), "AuthenticationError", Some(401))]
-#[case::permission(context_failure(403), "PermissionDeniedError", Some(403))]
-#[case::not_found(context_failure(404), "NotFoundError", Some(404))]
-#[case::timeout(context_failure(408), "Timeout", Some(408))]
-#[case::gateway_timeout(context_failure(504), "Timeout", Some(504))]
-#[case::rate_limit(context_failure(429), "RateLimitError", Some(429))]
-#[case::bad_gateway(context_failure(502), "BadGatewayError", Some(502))]
-#[case::unavailable(context_failure(503), "ServiceUnavailableError", Some(503))]
-#[case::unlisted_server_status(context_failure(501), "APIError", Some(501))]
+#[case::context(context_failure(400), "AnthropicContextManagementError", Some(400))]
+#[case::client_side(call_failure(Some(499), None), "BadRequestError", Some(499))]
+#[case::server_side(call_failure(Some(500), None), "InternalServerError", Some(500))]
+#[case::authentication(call_failure(Some(401), None), "AuthenticationError", Some(401))]
+#[case::permission(call_failure(Some(403), None), "PermissionDeniedError", Some(403))]
+#[case::not_found(call_failure(Some(404), None), "NotFoundError", Some(404))]
+#[case::timeout(call_failure(Some(408), None), "Timeout", Some(408))]
+#[case::gateway_timeout(call_failure(Some(504), None), "Timeout", Some(504))]
+#[case::rate_limit(call_failure(Some(429), None), "RateLimitError", Some(429))]
+#[case::bad_gateway(call_failure(Some(502), None), "BadGatewayError", Some(502))]
+#[case::unavailable(call_failure(Some(503), None), "ServiceUnavailableError", Some(503))]
+#[case::unlisted_server_status(call_failure(Some(501), None), "APIError", Some(501))]
 #[case::wire_not_implemented(
     call_failure(Some(501), Some("internal_server_error")),
     "APIError",
@@ -736,6 +772,18 @@ fn chat_bridge_failure_keeps_its_class_and_status(
     assert_eq!(failure.provider, None);
 }
 
+// a failure with no wire type of its own is named by its status
+#[test]
+fn chat_bridge_names_a_blocked_model_by_its_status() {
+    let failure = chat_failure(MessagesCallError::Blocked);
+    assert_eq!(failure.class, "PermissionDeniedError");
+    assert_eq!(failure.status, Some(403));
+    assert_eq!(
+        failure.message,
+        "litellm.PermissionDeniedError: Model is blocked"
+    );
+}
+
 #[tokio::test]
 async fn router_messages_read_the_proxy_call_settings() {
     let upstream = answering_upstream(
@@ -746,7 +794,8 @@ async fn router_messages_read_the_proxy_call_settings() {
         upstream.address
     );
     let state = installed(&source);
-    let dispatcher = GatewayRouterMessages::new(&state).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let dispatcher = GatewayRouterMessages::new(&state, &seam).unwrap();
     let input = serde_json::from_str(
         r#"{"request":{"model":"openai/gpt-4o-mini","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}}"#,
     ).unwrap();
@@ -771,4 +820,175 @@ async fn router_messages_read_the_proxy_call_settings() {
             .redact_string("Bearer abcdefghijklmnop")
             .contains("REDACTED")
     );
+}
+
+#[tokio::test]
+async fn call_types_assistants_reaches_dispatcher() {
+    let state = installed(EMBED_CONFIG);
+    let calls = router_calls(&state).unwrap();
+    let args = json_request(r#"{"operation":"list_assistants"}"#);
+    let Err(error) = calls.call_types.call("assistants", args).await else {
+        panic!("providerless call succeeded")
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("'custom_llm_provider' must be set"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn call_types_assistants_uses_supplied_client() {
+    let upstream = answering_upstream(r#"{"object":"list","data":[],"has_more":false}"#);
+    let state = installed(EMBED_CONFIG);
+    let calls = router_calls(&state).unwrap();
+    let args = json_request(&format!(
+        r#"{{"operation":"list_assistants","custom_llm_provider":"openai","client":{{"class":"async_open_ai","api_key":"test-key","api_base":"http://{}/v1"}}}}"#,
+        upstream.address
+    ));
+    let result = calls.call_types.call("assistants", args).await.unwrap();
+    let GenericOutcome::Json(Json::Object(page)) = result else {
+        panic!("no assistants page")
+    };
+    assert_eq!(page["data"], Json::List(Vec::new()));
+    assert!(upstream.finish().unwrap().line.contains("/assistants"));
+}
+
+#[tokio::test]
+async fn call_types_assistants_stream() {
+    let event = RunEvent::Bare(serde_json::from_str(r#"{"ok":true}"#).unwrap());
+    let events = stream::iter([Ok(event), Err(ThreadRunsError::MissingApiKey)]).boxed();
+    let GenericOutcome::Stream(mut answer) = stream_outcome(events) else {
+        panic!("missing assistant stream")
+    };
+    assert_eq!(
+        answer.next_chunk().await.unwrap().unwrap(),
+        br#"{"ok":true}"#
+    );
+    assert!(
+        answer
+            .next_chunk()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("api_key")
+    );
+    assert!(answer.next_chunk().await.unwrap().is_none());
+}
+
+use crate::api::assistant_dispatch::error::{AssistantDispatchError, AssistantFailure};
+use betterlite_core::api::assistant_records::error::{Entry, Raised, raised};
+use betterlite_error::envelope::WireField;
+use betterlite_error::error::details::{ApiDetails, RateLimitDetails, ResponseDetails};
+use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_openai::assistants::error::AssistantsError;
+use betterlite_sdk::call_wrapper::error::class_name;
+
+fn bare() -> ErrorContext {
+    ErrorContext {
+        message: String::from("provider failed"),
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    }
+}
+
+fn answered<const CODE: u16>(context: ErrorContext, status: u16) -> Box<ResponseDetails<CODE>> {
+    Box::new(ResponseDetails::with_status(context, Some(status)))
+}
+
+fn mapped_failure(failure: AssistantFailure) -> ErrorClass {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let error = AssistantDispatchError::Failure {
+        failure: Box::new(failure),
+    };
+    dispatch_error(error, &redactor)
+}
+
+// each source is a class B2489's exception_type can raise, carried the way assistant_records carries it
+#[rstest]
+#[case::forbidden(ErrorClass::Api(Box::new(ApiDetails { status: 403, context: bare() })))]
+#[case::custom(ErrorClass::Api(Box::new(ApiDetails { status: 401, context: ErrorContext { body_type: Some(String::from("auth")), body_param: Some(String::from("token")), body_code: Some(String::from("invalid")), ..bare() } })))]
+#[case::permission(ErrorClass::PermissionDenied(answered(bare(), 403)))]
+#[case::authentication(ErrorClass::Authentication(answered(bare(), 401)))]
+#[case::missing(ErrorClass::NotFound(answered(bare(), 404)))]
+#[case::body(ErrorClass::BadRequest(answered(ErrorContext { body_type: Some(String::from("invalid")), body_param: Some(String::from("model")), ..bare() }, 400)))]
+#[case::unprocessable(ErrorClass::BadRequest(answered(bare(), 422)))]
+#[case::entity(ErrorClass::UnprocessableEntity(answered(bare(), 422)))]
+#[case::policy(ErrorClass::ContentPolicyViolation(answered(ErrorContext { body_code: Some(String::from("content_policy_violation")), ..bare() }, 400)))]
+#[case::window(ErrorClass::ContextWindowExceeded(answered(bare(), 400)))]
+#[case::unavailable(ErrorClass::ServiceUnavailable(Box::new(bare())))]
+#[case::bad_gateway(ErrorClass::BadGateway(Box::new(bare())))]
+#[case::internal(ErrorClass::InternalServer(Box::new(bare())))]
+#[case::connection(ErrorClass::ApiConnection(Box::new(bare())))]
+#[case::validation(ErrorClass::ApiResponseValidation(Box::new(bare())))]
+#[case::unsupported(ErrorClass::UnsupportedParams(Box::new(bare())))]
+#[case::request_timeout(ErrorClass::Timeout(Box::new(TimeoutDetails { context: bare(), original_status: TimeoutStatus(408) })))]
+#[case::gateway_timeout(ErrorClass::Timeout(Box::new(TimeoutDetails { context: bare(), original_status: TimeoutStatus(504) })))]
+#[case::rate_limit(ErrorClass::RateLimit(Box::new(RateLimitDetails { context: bare(), category: RateLimitCategory::VendorRateLimit, dimension: None, headers: BTreeMap::new() })))]
+fn call_types_assistants_failure_fields(#[case] source: ErrorClass) {
+    let fields = source.metadata();
+    let code = fields
+        .openai_code
+        .clone()
+        .map_or(WireField::Null, WireField::Text);
+    let failure = AssistantFailure {
+        class: class_name(&source).to_owned(),
+        status: Some(fields.status_code),
+        kind: fields.error_type.clone(),
+        param: fields.param.clone(),
+        code,
+        message: String::from("provider failed"),
+    };
+    let mapped = mapped_failure(failure);
+    assert_eq!(class_name(&mapped), class_name(&source));
+    assert_eq!(mapped.metadata(), fields);
+}
+
+#[rstest]
+#[case::forbidden(403, br#"{"error":{"message":"denied"}}"#)]
+#[case::server(500, b"{}")]
+#[case::bad_gateway(502, b"{}")]
+#[case::unavailable(503, b"{}")]
+#[case::timeout(504, b"{}")]
+#[case::unprocessable(422, br#"{"error":{"param":"model"}}"#)]
+#[case::policy(400, br#"{"error":{"code":"content_policy_violation"}}"#)]
+fn call_types_assistants_failure_keeps_class(#[case] status: u16, #[case] body: &[u8]) {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let source = Raised::Assistants(AssistantsError::Status {
+        status,
+        body: body.to_vec(),
+    });
+    let failure =
+        AssistantFailure::from(raised(&source, "gpt-4o", "openai", Entry::Async, &redactor));
+    let mapped = mapped_failure(failure.clone());
+    let fields = mapped.metadata();
+    assert_eq!(class_name(&mapped), failure.class);
+    assert_eq!(
+        (Some(fields.status_code), fields.error_type, fields.param),
+        (failure.status, failure.kind, failure.param)
+    );
+}
+
+#[tokio::test]
+async fn call_types_assistants_rejected_provider() {
+    let state = installed(EMBED_CONFIG);
+    let calls = router_calls(&state).unwrap();
+    let args = json_request(
+        r#"{"operation":"create_assistant","custom_llm_provider":"anthropic","model":"gpt-4o","api_key":"test-key"}"#,
+    );
+    let Err(GenericError::Failed(error)) = calls.call_types.call("assistants", args).await else {
+        panic!("no dispatch failure")
+    };
+    let FailureCause::Class(class) = error.cause else {
+        panic!("missing assistant error class")
+    };
+    assert_eq!(class_name(&class), "BadRequestError");
+    assert_eq!(class.metadata().status_code, 400);
 }

@@ -15,6 +15,7 @@ use betterlite_auth::auth_user_lookup::cache::UserCache as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
@@ -383,7 +384,7 @@ impl Database {
         .unwrap();
         let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
         let mut deps = shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )
@@ -409,7 +410,8 @@ impl Database {
     }
 
     async fn cache_user(&self) {
-        let lookup = ScimLookups { store: &self.store };
+        let stores = RoutedStores::writer_only(Arc::clone(&self.store));
+        let lookup = ScimLookups { stores: &stores };
         let before = lookup.check_user_exists("subject").await.unwrap();
         let ports = Slot::composed(&self.state.auth_key_lookup).unwrap();
         let cache = ports.cache.as_ref();

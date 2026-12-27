@@ -97,7 +97,7 @@ async fn count(
     model: &str,
     request: &TokenCountRequest,
 ) -> Result<LocalCount, LocalCountError> {
-    let catalog = Arc::clone(&state.executor.bundled_catalog);
+    let catalog = Arc::clone(&state.executor.model_cost.load().catalog);
     let prepared = prepare(&state.config, &state.shared.client, &catalog, model).await?;
     let (messages, media) = prepared_messages(request)?;
     let text = request

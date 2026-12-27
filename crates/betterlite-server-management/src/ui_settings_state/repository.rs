@@ -3,9 +3,7 @@ use betterlite_db::auxiliary_repository::bindings::UISettings;
 use betterlite_db::auxiliary_repository::repository::{
     PrismaClient, PrismaTableRepository, TableError,
 };
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
 pub const UI_SETTINGS_ROW_ID: &str = "ui_settings";
@@ -18,21 +16,16 @@ pub trait UiSettingsRepository: Send + Sync {
     async fn stored_ui_settings(&self) -> Result<Option<String>, TableError>;
 }
 
+// prisma_client.db: the row read takes the replica while it is available
 pub struct DatabaseUiSettingsRepository<'db> {
-    pub store: &'db PostgresStore,
-    pub availability: &'db Availability,
+    pub client: PrismaClient<'db>,
 }
 
 #[async_trait]
 impl UiSettingsRepository for DatabaseUiSettingsRepository<'_> {
     async fn stored_ui_settings(&self) -> Result<Option<String>, TableError> {
-        let client = PrismaClient {
-            writer: self.store,
-            reader: self.store,
-            availability: self.availability,
-        };
         let repository = PrismaTableRepository::new(
-            Some(client),
+            Some(self.client),
             redis_config_change_publisher(None),
             UISettings,
         );

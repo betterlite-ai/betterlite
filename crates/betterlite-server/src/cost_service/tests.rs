@@ -1,8 +1,6 @@
 #![cfg(test)]
 use super::response::{ChargeResult, FullPrices, prefetch_for_charge, response_cost};
 use super::{Call, CostService, Policies};
-use crate::server::shared_state::shared;
-use crate::state::cost_service::Slot;
 use async_trait::async_trait;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
@@ -30,7 +28,7 @@ use betterlite_core::routes::CallType;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
 use betterlite_logging::fields::usage::{Usage, parse::usage_from_mapping};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::transcription::TranscriptionUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
@@ -55,12 +53,12 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::future::IntoFuture as _;
-use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{future::IntoFuture as _, str::FromStr as _};
 use tokio::sync::Notify;
 mod json_endpoint_lookup;
+mod slot_build;
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
 const EXPLICIT_URL: &str = "https://huggingface.co/huggingface/org/model/raw/main/config.json";
 const INFERRED_URL: &str = "https://huggingface.co/org/model/raw/main/config.json";
@@ -101,11 +99,12 @@ fn configured_service(
     let catalog = ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Warn).unwrap();
     let lookup = CatalogLookup::new(CATALOG.as_bytes(), Arc::new(catalog), settings).unwrap();
     let database = TimeZoneDatabase::from_env();
+    let overlay = Arc::default();
     let hf = HfConfigClient {
         client,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
-    CostService::new(lookup, adjustments, Policies::native(), database)
+    CostService::new(lookup, adjustments, Policies::native(), database, overlay)
         .expect("the fixture catalog parses")
         .with_model_info(hf, ModelInfoCache::new(capacity), tiers)
 }
@@ -413,24 +412,6 @@ async fn an_image_call_is_priced_by_the_provider_image_policy() {
     let mut args = billing_args(None, "dall-e-3", Some("openai"), kind);
     args.charge.response.image.response = ImageResponseView::Image(&IMAGE);
     assert_eq!(soft_charge(&service, &args).await, dec("0.04"));
-}
-#[test]
-fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "6".to_owned())]),
-    }
-    .load("litellm_settings:\n  DEFAULT_MAX_LRU_CACHE_SIZE: 7\n")
-    .expect("the configured cache size loads");
-    let catalog = BundledCatalog::default().get();
-    let state = shared(catalog, transport(), BTreeMap::new()).unwrap();
-    let slot = Slot::new(&config, &state);
-    let service = slot.service.unwrap();
-    assert_eq!(service.tiers.chat, [6, 8, 21, 41, 80, 110]);
-    let hf = service.hf.as_ref().unwrap();
-    assert_eq!(hf.base_url.as_str(), HF_CONFIG_BASE_URL);
-    assert!(Arc::ptr_eq(&hf.client.policy, &state.http.policy));
-    assert!(Arc::ptr_eq(&hf.client.deployments, &state.http.deployments));
-    assert_eq!(service.lookup.cache.cache_info().maxsize, 7);
 }
 fn transport() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();

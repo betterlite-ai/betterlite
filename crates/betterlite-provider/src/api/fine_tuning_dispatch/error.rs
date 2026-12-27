@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::vertex_credential_sources::credential_source::CredentialDecodeError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::error::FineTuneError;
+use betterlite_vertex::vertex_fine_tuning::execution::TuningExecutionError;
 use http::header::InvalidHeaderValue;
 use thiserror::Error;
 
@@ -52,8 +54,17 @@ pub enum FineTuningDispatchError {
     MissingAzureBase,
     #[error("the azure fine-tuning client needs an api key")]
     MissingAzureKey,
-    #[error("the vertex_ai fine-tuning call is not implemented yet")]
-    Vertex,
+    #[error("the vertex credentials could not be read: {source}")]
+    VertexCredentials {
+        #[source]
+        source: CredentialDecodeError,
+    },
+    #[error("the vertex tuning job could not be created: {source}")]
+    VertexTuning {
+        // boxed to keep the error under result_large_err's 128-byte limit
+        #[source]
+        source: Box<TuningExecutionError>,
+    },
     #[error(transparent)]
     JobId(#[from] HttpError),
 }

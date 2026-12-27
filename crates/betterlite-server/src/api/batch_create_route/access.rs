@@ -6,7 +6,9 @@ use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::batch_route_support::Settings as FallbackSettings;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
-use betterlite_core::api::file_credentials::routing::authorized_credentials;
+use betterlite_core::api::file_credentials::routing::{
+    authorize_model_for_key, authorized_credentials,
+};
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
@@ -63,6 +65,24 @@ impl ModelAccess {
             credentials.insert("api_key".to_owned(), key);
         }
         Ok(credentials)
+    }
+
+    // a unified id's deployment: Router.resolve_model_name_from_model_id, falling back to the id, then authorize_model_for_key
+    pub(in crate::api) async fn authorize_deployment(
+        &self,
+        principal: &Principal,
+        model_id: &str,
+    ) -> Result<(), TuningError> {
+        let resolved = self.catalog.routers.get().and_then(|router| {
+            let snapshot = router.catalog_snapshot();
+            let queries = router.catalog_queries(&snapshot);
+            queries.lookup.resolve_model_name(Some(model_id)).ok()?
+        });
+        let model = resolved.as_deref().unwrap_or(model_id);
+        let catalog = self.catalog.current();
+        authorize_model_for_key(catalog.as_deref(), &self.grants, model, principal)
+            .await
+            .map_err(|exception| TuningError::Proxy(Box::new(exception)))
     }
 
     // apply_team_provider_credentials: the team's credentials for the fallback provider

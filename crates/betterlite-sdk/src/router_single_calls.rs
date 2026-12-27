@@ -19,13 +19,13 @@ use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
 use crate::router_completion::RouterCompletion;
-use crate::router_completion::types::{AsyncAnswer, SyncAnswer};
+use crate::router_completion::types::{AsyncAnswer, AttemptScope, SyncAnswer};
 
 use self::arguments::priority_argument;
 use self::attempts::run_async_call;
 use self::batch::{MessageLists, batch_calls, message_lists, regroup};
 use self::blocking::{bind_and_run, text_completion};
-use self::calls::schedule_text;
+use self::calls::{ScheduledTextCompletion, schedule_text};
 use self::ports::{BlockingFallbacks, PreCallChecks};
 use self::support::{bind_arguments, generic_from_router};
 use self::types::{CallType, CallValues};
@@ -79,21 +79,28 @@ impl RouterSingleCalls {
         })
     }
 
-    // Router's async calls beside chat: the model and main argument on the request, B310's update before fallbacks, then its fallback with retries; a text priority goes to B346's queue first.
+    // Router's async calls beside chat: the model and main argument on the request, B310's update before fallbacks, then its fallback with retries; a text priority goes to B346's queue first; every attempt hands its executor the scope's handle and picks with its caller.
     pub async fn async_call(
         &self,
         model: &str,
         call: AsyncCall<'_>,
         mut request: RequestMap,
+        scope: &AttemptScope,
     ) -> CallResult {
         if let AsyncCall::TextCompletion(prompt) = &call
             && let Some(priority) = priority_argument(&request)?
         {
-            return schedule_text(self, model, prompt, priority, request).await;
+            let queued = ScheduledTextCompletion {
+                calls: self.clone(),
+                model: model.to_owned(),
+                prompt: String::from(*prompt),
+                scope: scope.clone(),
+            };
+            return schedule_text(queued, priority, request).await;
         }
         let (kind, values) = call.parts();
         bind_arguments(&mut request, model, values, kind);
-        run_async_call(self, kind, model, request).await
+        run_async_call(self, kind, model, request, scope).await
     }
 
     // Router's blocking calls beside chat: B306's fallback executor around B016's sync selection; text completion runs once, without the fallback executor.

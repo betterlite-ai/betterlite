@@ -10,7 +10,7 @@ use crate::app::guardrails::routes::database::Database;
 // The Postgres rows borrow Prisma, so each call borrows it from the one handle the mutations share.
 fn borrowed(database: &Database) -> PostgresSubmissionRows<'_> {
     PostgresSubmissionRows {
-        client: Some(database.prisma()),
+        client: Some(database.stores.client()),
         publish: Arc::clone(&database.publish),
     }
 }

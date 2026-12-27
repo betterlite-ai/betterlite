@@ -1,5 +1,5 @@
 pub(super) mod access;
-pub(super) mod answer;
+pub(crate) mod answer;
 mod branches;
 pub(super) mod failure;
 mod probe;
@@ -25,6 +25,7 @@ use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed::validate_managed_id;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::router_batch_create::RouterBatchCreate;
@@ -100,7 +101,7 @@ pub(crate) async fn create(
         return fine_tuning_reply::unauthenticated();
     };
     let (parts, body) = request.into_parts();
-    let data = match request_body(&route.provider.limits, body).await {
+    let data = match request_body::<JsonObject>(&route.provider.limits, body).await {
         Ok(data) => data,
         Err(response) => return *response,
     };
@@ -108,7 +109,9 @@ pub(crate) async fn create(
         "Request received by LiteLLM:\n{}",
         serde_json::to_string_pretty(&data).unwrap_or_default()
     );
+    let snapshot = route.provider.tables.model_cost.load();
     let call = Call {
+        resolution: &route.provider.tables.context(&snapshot),
         route: &route,
         principal: &context.principal,
         key: &key,
@@ -121,6 +124,7 @@ pub(crate) async fn create(
 // one create request: the caller and the request parts every step reads
 struct Call<'call> {
     route: &'call BatchCreateRouteState,
+    resolution: &'call ResolutionContext<'call>,
     principal: &'call Principal,
     key: &'call UserAPIKeyAuth,
     parts: &'call Parts,

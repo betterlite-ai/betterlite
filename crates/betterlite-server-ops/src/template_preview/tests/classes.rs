@@ -35,14 +35,14 @@ use betterlite_guardrails::{
     openai_moderation::GlobalApiKeys,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
         decisions::DecisionsSlot,
         ports::{
-            CallerToolCalls, ClassPorts, CustomCodeHosts, VertexCredentials, load_stream_parts,
+            CallerToolCalls, ClassPorts, CustomCodeHosts, McpPorts, VertexCredentials,
+            load_stream_parts,
         },
         router_kinds::completion::CompletionSlot,
     },
@@ -152,6 +152,13 @@ fn tool_calls() -> Arc<dyn CallerToolCalls> {
     Arc::new(OpenToolCalls(store))
 }
 
+fn no_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    }
+}
+
 fn ports() -> ClassPorts {
     let (client, aws, tls) = outbound();
     ClassPorts {
@@ -159,10 +166,7 @@ fn ports() -> ClassPorts {
         client,
         tls,
         token: PreCallToken("preview".to_owned()),
-        secrets: LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-        },
+        secrets: no_secrets(),
         embedder: Arc::default(),
         tool_calls: tool_calls(),
         presidio: presidio_runtime::Settings::default(),
@@ -178,7 +182,7 @@ fn ports() -> ClassPorts {
             clock: Arc::new(Offline),
             executor: Arc::new(Offline),
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),
@@ -190,6 +194,7 @@ fn ports() -> ClassPorts {
             module: Arc::new(Offline),
             sandbox: Arc::new(Offline),
         },
+        mcp: McpPorts::default(),
         completion: CompletionSlot::new(),
         decisions: Arc::new(DecisionsSlot::new()),
     }

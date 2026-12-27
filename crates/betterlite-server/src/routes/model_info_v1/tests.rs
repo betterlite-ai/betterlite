@@ -8,6 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -470,7 +471,7 @@ fn router_ports_read_the_router_discovery_cache() {
 async fn scope_returns_rows_without_a_database() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
-    world.store = None;
+    world.stores = None;
     let scoped = view_of(world)
         .scope(
             vec![deployment("first", &[("model", "gpt-4o")], &[])],
@@ -487,7 +488,9 @@ async fn scope_returns_rows_without_a_database() {
 async fn scope_keeps_the_enriched_nulls_in_the_answer() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
-    world.store = Some(Arc::new(PostgresStore { pool: None }));
+    world.stores = Some(RoutedStores::writer_only(Arc::new(PostgresStore {
+        pool: None,
+    })));
     let mut row = deployment(
         "alpha",
         &[("model", "openai/gpt-4o")],
@@ -526,7 +529,9 @@ fn spec_of_row_keeps_a_generated_id_over_a_null_one() {
 async fn byok_scope_drops_foreign_teams() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
-    world.store = Some(Arc::new(PostgresStore { pool: None }));
+    world.stores = Some(RoutedStores::writer_only(Arc::new(PostgresStore {
+        pool: None,
+    })));
     let models = vec![
         deployment("foreign", &[("model", "gpt-4o")], &[("team_id", "team-b")]),
         deployment("own", &[("model", "gpt-4o")], &[("team_id", "team-a")]),
@@ -545,7 +550,7 @@ async fn byok_scope_drops_foreign_teams() {
 fn database_connected_without_a_store() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
-    world.store = None;
+    world.stores = None;
     assert!(!view_of(world).database_connected());
 }
 
@@ -590,7 +595,9 @@ async fn redact_strips_credentials() {
 async fn filter_by_team_without_authorization_answers_forbidden() {
     let state = state_of(CONFIG);
     let mut world = World::new(&state);
-    world.store = Some(Arc::new(PostgresStore { pool: None }));
+    world.stores = Some(RoutedStores::writer_only(Arc::new(PostgresStore {
+        pool: None,
+    })));
     let error = view_of(world)
         .filter_by_team(
             vec![deployment("first", &[("model", "gpt-4o")], &[])],

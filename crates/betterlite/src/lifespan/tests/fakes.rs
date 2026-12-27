@@ -15,6 +15,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -26,6 +27,7 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::B
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -144,6 +146,8 @@ pub(super) struct RecordingStartup {
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     pub(super) audit_token: Mutex<Option<CancellationToken>>,
+    // what register_jobs hands back, taken once; None answers as a proxy without background jobs
+    pub(super) jobs: Mutex<Option<RegisteredJobs>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -166,6 +170,7 @@ impl RecordingStartup {
             track_worker_task: false,
             opened_store: Mutex::new(None),
             audit_token: Mutex::new(None),
+            jobs: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -466,7 +471,12 @@ impl StartupSteps for RecordingStartup {
         let logged = self.log_step(StartupStep::BackgroundJobs);
         Box::pin(async move {
             logged.await?;
-            Ok(None)
+            let registered = self
+                .jobs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            Ok(registered)
         })
     }
 
@@ -513,9 +523,10 @@ impl StartupSteps for RecordingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
-        _config: &'run Config,
+        _scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.point("roi_scheduled_sync roi", address(&roi));
         self.log_step(StartupStep::RoiScheduledSync)
     }
 
@@ -572,14 +583,14 @@ impl ShutdownSteps for RecordingShutdown {
     fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::RemoveModelInfoJob, async {})
     }
 
     fn pause_scheduled_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::PauseScheduledJobs, async {})
     }
@@ -634,7 +645,7 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_in_flight_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
         _environment: &'run BTreeMap<String, String>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::StopInFlightJobs, async {})

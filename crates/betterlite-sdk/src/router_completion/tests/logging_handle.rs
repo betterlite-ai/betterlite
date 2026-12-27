@@ -8,10 +8,14 @@ use super::support::{
 };
 use crate::call_wrapper::state::LoggingHandle;
 use crate::rag_query_call::pipeline::tests::logging_handle;
+use crate::router_call_contract::GenericRequest;
 use crate::router_completion::types::AsyncAnswer;
 
 // the target calls or metadata updates that ran on the request's own handle, and those that ran on none
-fn handle_counts(seen: &[Option<LoggingHandle>], handle: &LoggingHandle) -> (usize, usize) {
+pub(crate) fn handle_counts(
+    seen: &[Option<LoggingHandle>],
+    handle: &LoggingHandle,
+) -> (usize, usize) {
     let shared = seen
         .iter()
         .flatten()
@@ -19,6 +23,11 @@ fn handle_counts(seen: &[Option<LoggingHandle>], handle: &LoggingHandle) -> (usi
         .count();
     let without = seen.iter().filter(|held| held.is_none()).count();
     (shared, without)
+}
+
+// the handle each generic executor call was given, in call order
+pub(crate) fn request_handles(calls: &[GenericRequest]) -> Vec<Option<LoggingHandle>> {
+    calls.iter().map(|call| call.logging.clone()).collect()
 }
 
 #[tokio::test]

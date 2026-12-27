@@ -28,12 +28,11 @@ use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGloba
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPortInputs, CustomCodeHosts, VertexCredentials,
+    ClassPortInputs, CustomCodeHosts, McpPorts, VertexCredentials,
 };
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
@@ -139,7 +138,7 @@ pub(crate) fn class_ports(variables: &BTreeMap<String, String>) -> ClassPortInpu
             clock: vertex_clock,
             executor,
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),
@@ -151,6 +150,7 @@ pub(crate) fn class_ports(variables: &BTreeMap<String, String>) -> ClassPortInpu
             module: Arc::new(NoPython),
             sandbox: Arc::new(NoPython),
         },
+        mcp: McpPorts::default(),
     }
 }
 

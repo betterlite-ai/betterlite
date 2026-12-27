@@ -145,6 +145,7 @@ fn guardrail_block(error: ProxyHookError) -> Result<Block, ProxyHookError> {
         | ProxyHookError::Proxy(_)
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => Err(other),
     }
 }

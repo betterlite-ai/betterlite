@@ -6,9 +6,9 @@ use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::failure::{hook_error, raised};
+use super::failure::raised;
 use crate::api::fine_tuning_reply;
-use crate::api::fine_tuning_routes::ports::{TuningError, caught};
+use crate::api::fine_tuning_routes::ports::{TuningError, caught, hook_error};
 use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;

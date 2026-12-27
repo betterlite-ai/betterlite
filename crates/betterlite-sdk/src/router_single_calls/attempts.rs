@@ -20,7 +20,7 @@ use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRe
 use crate::router_completion::CountKind;
 use crate::router_completion::ports::{DeploymentClients, FallbackRuns, Routing};
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, Selection,
+    AsyncAnswer, AsyncAttempt, AttemptScope, Deployment, DeploymentSlot, RouterError, Selection,
 };
 
 // One attempt of Router._<call>: bind, pick with the call's selection, update with the deployment, count, hold the slot or run the pre-call check, then call the executor.
@@ -29,15 +29,18 @@ pub(crate) async fn run_attempt(
     call: CallType,
     executor: &dyn GenericCallExecutor,
     request: RequestMap,
+    scope: &AttemptScope,
 ) -> Result<GenericOutcome, GenericError> {
     let mut bound = bind(call, request).map_err(|error| generic_from_router(error, None))?;
-    let deployment = choose(calls, call, &mut bound).await?;
+    let deployment = choose(calls, call, &mut bound, scope).await?;
     let started = start(calls, call, &deployment, &mut bound)?;
     let caching = calls.completion.settings.cache_responses;
     let arguments = attempt_arguments(&started.params, call, &bound, started.client, caching);
     let generic = GenericRequest {
         call_type: String::from(call.executor),
         args: arguments,
+        logging: scope.logging.clone(),
+        caller: scope.caller.clone(),
     };
     let outcome = executor.call(generic).await;
     if let Some(held) = started.slot {
@@ -120,13 +123,14 @@ async fn choose(
     calls: &RouterSingleCalls,
     call: CallType,
     bound: &mut Bound,
+    scope: &AttemptScope,
 ) -> Result<Deployment, GenericError> {
     let selection = Selection(
         &bound.group,
         &bound.messages,
         bound.specific.as_deref(),
         &bound.request,
-        None,
+        scope.caller.as_deref(),
         None,
     );
     let routing = calls.completion.parts.routing.as_ref();
@@ -231,6 +235,7 @@ pub(crate) async fn run_async_call(
     call: CallType,
     model: &str,
     mut request: RequestMap,
+    scope: &AttemptScope,
 ) -> Result<AsyncAnswer, GenericError> {
     let executor = calls.executors.executor(call.executor)?;
     prepare_request(calls, call, model, &mut request)
@@ -240,8 +245,9 @@ pub(crate) async fn run_async_call(
         calls: calls.clone(),
         call,
         executor,
+        scope: scope.clone(),
     });
-    let run = calls.completion.fallback_run(request, None);
+    let run = calls.completion.fallback_run(request, scope.caller.clone());
     let chains = calls.completion.parts.fallbacks.as_ref();
     let answered = FallbackRuns::run(chains, Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))
@@ -251,12 +257,14 @@ pub(crate) struct AsyncExecutorAttempt {
     pub(crate) calls: RouterSingleCalls,
     pub(crate) call: CallType,
     pub(crate) executor: Arc<dyn GenericCallExecutor>,
+    pub(crate) scope: AttemptScope,
 }
 
 #[async_trait]
 impl AsyncAttempt for AsyncExecutorAttempt {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let outcome = run_attempt(&self.calls, self.call, self.executor.as_ref(), request)
+        let executor = self.executor.as_ref();
+        let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope)
             .await
             .map_err(router_from_generic)?;
         let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;

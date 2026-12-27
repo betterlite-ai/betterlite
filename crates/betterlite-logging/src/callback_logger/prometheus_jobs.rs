@@ -1,4 +1,4 @@
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use futures_util::future::BoxFuture;
@@ -6,7 +6,7 @@ use rust_decimal::Decimal;
 
 // what initialize_remaining_budget_metrics reads from the proxy: prisma_client, the spend writer's pod lock and max_end_user_budget_id
 pub struct BudgetRefreshTarget<'job> {
-    pub store: &'job PostgresStore,
+    pub stores: &'job RoutedStores,
     pub lock: Option<&'job PodLockManager<RedisLockCache>>,
     pub default_budget_id: Option<&'job str>,
 }

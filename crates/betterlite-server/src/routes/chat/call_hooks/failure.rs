@@ -16,7 +16,6 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::routes::chat::headers::failure_headers;
-use crate::sse_error_frames::exception_detail_parts;
 
 use super::overlay;
 
@@ -36,15 +35,6 @@ struct ExceptionFields<'reply> {
     body: ProxyErrorBody,
     #[serde(skip_serializing_if = "Option::is_none")]
     litellm_call_id: Option<&'reply str>,
-}
-
-// _handle_llm_api_exception: a ProxyException is raised as it is, a rate limit keeps its 429 and an HTTPException goes through proxy_exception_from_http_exception
-pub(crate) fn pre_call_exception(failure: PreCallFailure) -> ProxyException {
-    match failure {
-        PreCallFailure::Proxy(exception) => *exception,
-        PreCallFailure::RateLimited(limited) => rate_limited_exception(&limited),
-        PreCallFailure::Http { status, detail } => http_exception(status, &detail),
-    }
 }
 
 // the completion except clause: a ProxyException goes out as raised, an HTTPException as ProxyException(str(e), "None", "None", status)
@@ -81,6 +71,7 @@ pub(crate) fn hook_exception(error: ProxyHookError, at: RaisedAt) -> ProxyExcept
         }
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => (raised.to_string(), RAISED_STATUS),
     };
     match at {
@@ -113,15 +104,6 @@ pub(crate) fn failure_call_id(error: &PreCallError) -> String {
         .map_or_else(|| resolve_call_id(None), str::to_owned)
 }
 
-pub(crate) fn pre_call_response(error: PreCallError, include_call_id: bool) -> Response {
-    let id = failure_call_id(&error);
-    exception_response(
-        &pre_call_exception(error.failure),
-        Some(&id),
-        include_call_id,
-    )
-}
-
 // openai_exception_handler: the status is int(code), the body is to_dict() and the exception's headers go out with the call id
 pub(crate) fn exception_response(
     exception: &ProxyException,
@@ -145,13 +127,6 @@ pub(crate) fn exception_response(
         },
     };
     (status, headers, Json(reply)).into_response()
-}
-
-fn http_exception(status: u16, detail: &JsonValue) -> ProxyException {
-    let (message, structured) = exception_detail_parts(detail);
-    let mut raised = exception(message, status);
-    raised.provider_specific_fields = structured.unwrap_or_default();
-    raised
 }
 
 pub(crate) fn exception(message: String, status: u16) -> ProxyException {

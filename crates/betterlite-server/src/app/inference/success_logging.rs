@@ -57,6 +57,20 @@ impl SuccessExit {
         })
     }
 
+    // a stepped call's exit, its deferral settled before the call as _process_llm_request does; a bare route logs nothing
+    pub(crate) async fn for_step(
+        server: &Arc<ServerState>,
+        logging: Option<&Arc<Mutex<LoggingState>>>,
+        streaming: bool,
+    ) -> Result<Option<Self>, ServerError> {
+        let Some(state) = logging else {
+            return Ok(None);
+        };
+        let exit = Self::for_server(server)?;
+        exit.defer_for_guardrails(state, streaming).await;
+        Ok(Some(exit))
+    }
+
     // _process_llm_request: a request that does not stream defers its async log while a post_call guardrail is registered
     pub(crate) async fn defer_for_guardrails(&self, state: &Mutex<LoggingState>, streaming: bool) {
         let defer = !streaming && post_call_guardrails_active(&self.proxy_logging).await;

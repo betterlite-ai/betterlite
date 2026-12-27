@@ -17,6 +17,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
 use betterlite_config::sections::auth_pricing::{MaxBudget, Settings as PricingSettings};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
@@ -42,6 +43,7 @@ use crate::auth::prefetch_stage;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 // a recognized route, so the auth chain runs before the marking handler
 const MODEL_ROUTE: &str = "/v1/files";
@@ -374,4 +376,34 @@ async fn unverifiable_project_spend_stops_the_stage() {
         panic!("the spend failure is a common checks failure");
     };
     assert_eq!(exception.code, "503");
+}
+
+fn common_settings(state: &Arc<ServerState>, context: &AuthContext) -> CommonSettings {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(CHAT_ROUTE)
+        .body(Body::empty())
+        .expect("the request builds");
+    request.extensions_mut().insert(Arc::clone(state));
+    let Ok(StageInput::AuthCommonChecks(checks)) = stage_input(&request, Some(context), None)
+    else {
+        panic!("the B732 constructor builds the stage input");
+    };
+    checks.settings
+}
+
+// common_checks reads the module attribute per request, so a stored flag decides the next unpriced model
+#[test]
+fn db_override_block_requests_for_models_without_pricing() {
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let state = state_for(&configured());
+    assert!(common_settings(&state, &context).block_unpriced);
+    state.shared.config_sync.runtime_overrides.set(
+        "block_requests_for_models_without_pricing",
+        JsonValue::Bool(false),
+    );
+    let stored = common_settings(&state, &context);
+    assert!(!stored.block_unpriced);
+    assert!(stored.apply_user_budget_to_team_keys);
 }

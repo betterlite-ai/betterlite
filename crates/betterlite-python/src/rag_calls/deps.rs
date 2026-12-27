@@ -47,15 +47,15 @@ const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
 type Pending<'borrow, Value> =
     Pin<Box<dyn Future<Output = Result<Value, CredentialCacheError>> + Send + 'borrow>>;
 // the pooled HTTP stack, the credential chain and the section settings one session resolves from its environment
-type HttpStack = (ClientPool, TlsPolicy, Arc<ProxyPolicy>, Arc<ProxiedClient>);
-type Environment = (
+pub(crate) type HttpStack = (ClientPool, TlsPolicy, Arc<ProxyPolicy>, Arc<ProxiedClient>);
+pub(crate) type Environment = (
     HttpStack,
     AwsCredentialChain,
     VertexSettings,
     user_url_policy::Settings,
 );
 #[cfg_attr(test, mutants::skip)]
-fn resolve_environment(
+pub(crate) fn resolve_environment(
     environment: &BTreeMap<String, String>,
 ) -> Result<Environment, BuildFailure> {
     let tls = TlsPolicy::resolve(&runtime_config(), environment, None)?;
@@ -122,7 +122,7 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
     })
 }
 #[cfg_attr(test, mutants::skip)]
-fn vertex_cache(
+pub(crate) fn vertex_cache(
     client: &Arc<ProxiedClient>,
     chain: &AwsCredentialChain,
     settings: &VertexSettings,
