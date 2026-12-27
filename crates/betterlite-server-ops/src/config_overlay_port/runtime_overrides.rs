@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use betterlite_config::sections::provider_url_destination::Settings as ProviderUrlPolicy;
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
+use betterlite_config::sections::user_url_policy::{Settings as UserUrlPolicy, parse_host_list};
 use betterlite_server_spend::cost_settings_routes::port::CostWriter;
 
 // LITELLM_SETTINGS_SAFE_DB_OVERRIDES: the litellm_settings keys a stored row also sets on the running proxy
@@ -181,13 +181,6 @@ impl RuntimeOverrides {
     }
 }
 
-fn parse_host_list(field: &'static str, hosts: JsonValue) -> Result<Vec<String>, UrlHostListError> {
-    if hosts.is_null() {
-        return Ok(Vec::new());
-    }
-    serde_json::from_value(hosts).map_err(|source| UrlHostListError { field, source })
-}
-
 trait HostList: Sized {
     #[must_use]
     fn convert_hosts(hosts: Vec<String>) -> Vec<Self>;
@@ -216,10 +209,11 @@ fn set_host_list<T>(
 where
     T: HostList,
 {
-    let parsed = parse_host_list(field, hosts)?;
+    let parsed = parse_host_list(hosts).map_err(|source| UrlHostListError { field, source })?;
     let converted = T::convert_hosts(parsed);
     *slot.write().unwrap_or_else(PoisonError::into_inner) = Some(converted);
     Ok(())
 }
 
 mod tests;
+pub mod url_policy;

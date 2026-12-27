@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::user_url_policy::Settings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use reqwest::header::{AUTHORIZATION, COOKIE, HOST, HeaderMap, HeaderValue, LOCATION};
@@ -26,12 +27,81 @@ use crate::user_url::httpx_url::HttpxUrl;
 use crate::user_url::join::urljoin;
 use crate::user_url::redirect::{location, redirect_headers, redirect_url};
 use crate::user_url::split::{Parsed, urlparse};
-use crate::user_url::validate::{Resolve, SystemResolver, UrlValidator};
+use crate::user_url::validate::{Resolve, SystemResolver, UrlValidator, UserUrlPolicySource};
 
 const HINT: &str = ". If this is a legitimate internal service, add the host to `user_url_allowed_hosts` in litellm_settings.";
 
 // Names the tests rely on; any other name fails the way getaddrinfo does
 struct FakeResolver;
+
+impl UserUrlPolicySource for Mutex<Settings> {
+    fn validation(&self) -> bool {
+        self.lock().unwrap().user_url_validation
+    }
+
+    fn allowed_hosts(&self) -> Vec<String> {
+        self.lock().unwrap().user_url_allowed_hosts.clone()
+    }
+}
+
+#[tokio::test]
+async fn live_allowlist_replaces_hosts_and_checks_the_effective_port() {
+    let policy = Arc::new(Mutex::new(Settings::default()));
+    let source = Arc::clone(&policy);
+    let validator = UrlValidator::live(FakeResolver, source, &Verification::Enabled);
+    let url = "https://internal.test/path";
+    assert!(matches!(
+        validator.validate_url(url).await,
+        Err(UserUrlError::Ssrf(_))
+    ));
+    policy.lock().unwrap().user_url_allowed_hosts = vec!["INTERNAL.test:443".to_owned()];
+    assert_eq!(validator.validate_url(url).await.unwrap().url, url);
+    assert!(matches!(
+        validator.validate_url("http://internal.test/path").await,
+        Err(UserUrlError::Ssrf(_))
+    ));
+    policy.lock().unwrap().user_url_allowed_hosts =
+        vec!["APP.test.".to_owned(), "[::1]:80".to_owned()];
+    assert!(matches!(
+        validator.validate_url(url).await,
+        Err(UserUrlError::Ssrf(_))
+    ));
+    validator.validate_url("http://[::1]/").await.unwrap();
+    let unverified = UrlValidator::live(FakeResolver, policy, &Verification::Disabled);
+    assert_eq!(
+        unverified
+            .validate_url("https://app.test/")
+            .await
+            .unwrap()
+            .url,
+        "https://127.0.0.1/"
+    );
+}
+
+#[tokio::test]
+async fn live_validation_overrides_the_fetcher_flag_in_both_directions() {
+    let fixed = UrlValidator::new(FakeResolver, &[], &Verification::Enabled);
+    assert!(fixed.validation_on(true));
+    assert!(!fixed.validation_on(false));
+    let policy = Arc::new(Mutex::new(Settings::default()));
+    let source = Arc::clone(&policy);
+    let fetcher = UserUrlFetcher {
+        validator: UrlValidator::live(FakeResolver, source, &Verification::Enabled),
+        validation: false,
+    };
+    let servers = Servers::start(&["/ 302 Found|location: /done", "/done 200 OK"], &[]).await;
+    let url = servers.fill("http://<first>/");
+    let headers = HeaderMap::new();
+    let client = client();
+    assert!(matches!(
+        fetcher.fetch(&client, &url, &headers).await,
+        Err(UserUrlError::Ssrf(_))
+    ));
+    policy.lock().unwrap().user_url_validation = false;
+    assert!(!fetcher.validator.validation_on(true));
+    let fetched = fetcher.fetch(&client, &url, &headers).await.unwrap();
+    assert_eq!(fetched.response.status().as_u16(), 200);
+}
 
 #[async_trait]
 impl Resolve for FakeResolver {
