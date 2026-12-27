@@ -4,24 +4,22 @@ use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{GenericError, GenericFailure};
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, RouterStream, SyncAnswer, SyncAttempt,
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
@@ -57,24 +55,6 @@ impl BridgeAttempt {
             .restore(error, retry_skip)
     }
 }
-pub(super) fn same_failure(mapped: &RouterError, final_error: &RouterError) -> bool {
-    class_name(&mapped.class) == class_name(&final_error.class)
-        && class_status(&mapped.class) == class_status(&final_error.class)
-        && class_message(&mapped.class) == class_message(&final_error.class)
-        && mapped.failed_deployment_id == final_error.failed_deployment_id
-}
-pub(super) fn attempted_set(request: &RequestMap) -> BTreeSet<String> {
-    let Some(Json::List(items)) = request.get(ATTEMPTED_TARGETS) else {
-        return BTreeSet::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| match item {
-            Json::Text(key) => Some(key.clone()),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-        })
-        .collect()
-}
 pub(super) fn restore_original(
     original: GenericError,
     failed_deployment_id: Option<String>,
@@ -90,6 +70,39 @@ pub(super) fn restore_original(
         })),
         GenericError::UnknownCallType(call_type) => GenericError::UnknownCallType(call_type),
     }
+}
+pub(super) fn stamp_retries(class: &mut ErrorClass, count: u32) {
+    match class {
+        ErrorClass::Authentication(details) => stamp_response(details, count),
+        ErrorClass::NotFound(details) => stamp_response(details, count),
+        ErrorClass::PermissionDenied(details) => stamp_response(details, count),
+        ErrorClass::BadRequest(details) => stamp_response(details, count),
+        ErrorClass::UnprocessableEntity(details) => stamp_response(details, count),
+        ErrorClass::ContextWindowExceeded(details) => stamp_response(details, count),
+        ErrorClass::ContentPolicyViolation(details) => stamp_response(details, count),
+        ErrorClass::Timeout(details) => stamp_context(&mut details.context, count),
+        ErrorClass::RateLimit(details) => stamp_context(&mut details.context, count),
+        ErrorClass::Api(details) => stamp_context(&mut details.context, count),
+        ErrorClass::ServiceUnavailable(context)
+        | ErrorClass::BadGateway(context)
+        | ErrorClass::InternalServer(context)
+        | ErrorClass::ApiConnection(context)
+        | ErrorClass::ApiResponseValidation(context)
+        | ErrorClass::UnsupportedParams(context) => stamp_context(context, count),
+        ErrorClass::JsonSchemaValidation(_)
+        | ErrorClass::BudgetExceeded(_)
+        | ErrorClass::GuardrailRaised(_)
+        | ErrorClass::MidStreamFallback(_)
+        | ErrorClass::Unclassified(_) => {}
+    }
+}
+fn stamp_response<const DEFAULT: u16>(details: &mut ResponseDetails<DEFAULT>, count: u32) {
+    details.max_retries = Some(count);
+    details.num_retries = Some(count);
+}
+fn stamp_context(context: &mut ErrorContext, count: u32) {
+    context.max_retries = Some(count);
+    context.num_retries = Some(count);
 }
 #[async_trait]
 impl AsyncAttempt for BridgeAttempt {
@@ -152,10 +165,11 @@ impl GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
+        let state = FallbackState::new(&router, &run.request, failure.as_ref());
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Arc::new(Mutex::new(None)),
-            failures: Arc::new(Mutex::new(FallbackState::default())),
+            failures: Arc::new(Mutex::new(state)),
             router,
         });
         let adapter = FallbacksAdapter {
