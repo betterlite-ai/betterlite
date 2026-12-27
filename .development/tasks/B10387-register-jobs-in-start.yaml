@@ -106,6 +106,7 @@ description: >-
   uses the Redis pass.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/ports/shutdown_steps.rs"
     - crates/betterlite/src/lifespan/startup.rs
     - crates/betterlite/src/lifespan/startup/**
     - crates/betterlite/src/lifespan/started.rs
