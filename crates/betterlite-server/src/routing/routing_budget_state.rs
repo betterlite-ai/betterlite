@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use arc_swap::ArcSwap;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_router::budget_increment::dual::DualWindowCache;
 use betterlite_router::budget_increment::increment::BudgetIncrement;
@@ -35,7 +36,7 @@ where
             queue: Arc::default(),
             flush_lock: Arc::default(),
         },
-        windows,
+        windows: ArcSwap::from_pointee(windows),
         sync: Mutex::new(JoinSet::new()),
         flushes: TaskTracker::new(),
     })

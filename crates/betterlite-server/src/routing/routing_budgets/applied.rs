@@ -20,6 +20,9 @@ pub(crate) fn install_applied(
     catalog: Arc<DeploymentCatalog>,
     runtime: &Handle,
 ) {
+    if !state.routing_budgets.begin() {
+        return;
+    }
     let tasks = state
         .audit_sink
         .parts
@@ -31,6 +34,7 @@ pub(crate) fn install_applied(
     let tracker = tasks.clone();
     let install = async move {
         let Some(windows) = applied_windows(&server, &catalog) else {
+            server.routing_budgets.finish(None);
             return;
         };
         fill(&server, &tracker, windows, wall_clock()).await;
@@ -69,7 +73,7 @@ fn applied_windows(state: &ServerState, catalog: &DeploymentCatalog) -> Option<B
 }
 
 // _init_deployment_budgets reads max_budget and budget_duration from each deployment's litellm_params
-fn deployment_budget(spec: &DeploymentSpec) -> DeploymentBudgetConfig {
+pub(super) fn deployment_budget(spec: &DeploymentSpec) -> DeploymentBudgetConfig {
     let params = &spec.litellm_params;
     DeploymentBudgetConfig {
         max_budget: params.get("max_budget").and_then(money),
