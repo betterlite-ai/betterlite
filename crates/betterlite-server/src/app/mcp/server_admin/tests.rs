@@ -38,7 +38,7 @@ pub(super) const CREATE: &str = r#"{"server_id":"docs","server_name":"docs_searc
 const IMPORT: &str = "/v1/mcp/server/import";
 const ITEM: &str = "/v1/mcp/server/docs";
 const UPDATE: &str = r#"{"server_id":"docs","description":"after"}"#;
-const MAX_REPLY: usize = 65_536;
+const MAX_REPLY: usize = 0x0001_0000;
 
 pub(super) fn config() -> Config {
     let lookup = BTreeMap::from([("LITELLM_SALT_KEY".to_owned(), "test-salt".to_owned())]);

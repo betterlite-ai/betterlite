@@ -59,10 +59,10 @@ impl Store {
     }
 }
 
-fn encode<T: Serialize>(
-    payload: &T,
-    fields: Option<&FieldsSet>,
-) -> Result<McpServerRequest, ServerWriteError> {
+fn encode<T>(payload: &T, fields: Option<&FieldsSet>) -> Result<McpServerRequest, ServerWriteError>
+where
+    T: Serialize,
+{
     let bytes = serde_json::to_vec(payload).map_err(ServerWriteError::Json)?;
     // The wider database request supplies null defaults for create-only fields.
     if let Some(keys) = fields {
