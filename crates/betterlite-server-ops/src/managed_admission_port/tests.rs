@@ -11,7 +11,9 @@ use betterlite_auth::agent_access_groups::access::AgentAccess;
 use betterlite_auth::agent_policy::admission::managed_agent_policy;
 use betterlite_auth::agent_policy::{AgentResponse, ManagedAgentContext, ManagedAgentMode};
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
-use betterlite_auth::auth_admission::ports::ManagedAdmission as _;
+use betterlite_auth::auth_admission::managed::admit_actor;
+use betterlite_auth::auth_admission::ports::ManagedAdmission;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_auth::managed_admission::admit::admit_managed_actor;
 use betterlite_auth::managed_admission::error::AdmissionError;
@@ -344,6 +346,26 @@ fn autonomous(agent_id: &str) -> ManagedAgentContext {
         user_id: None,
         subject_oid: None,
     }
+}
+
+#[tokio::test]
+async fn plain_key_needs_the_port_even_without_a_database() {
+    let mut auth = actor("plain", None);
+    let missing = admit_actor(&mut auth, None).await.unwrap_err();
+    assert_eq!(
+        *missing,
+        AuthFailure::Http {
+            detail: String::from("Managed agent policy requires a database"),
+            param: None,
+            status_code: 503,
+            invalid_virtual_key: false,
+        }
+    );
+    let admission: Arc<dyn ManagedAdmission> = Arc::new(without_database());
+    admit_actor(&mut auth, Some(admission.as_ref()))
+        .await
+        .unwrap();
+    assert!(managed_agent_policy(Some(&auth)).is_none());
 }
 
 #[rstest]
