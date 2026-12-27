@@ -20,6 +20,7 @@ description: >-
   a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/tests/xai_failure_logging.rs"
     - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
     - "crates/betterlite-server/src/routes/completions/tests/self_hosted.rs"
     - "crates/betterlite-server/src/routes/chat/tests/regional.rs"
