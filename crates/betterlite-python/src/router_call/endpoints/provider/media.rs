@@ -1,11 +1,8 @@
-use super::{Calls, GenericError, Input, Json, SessionState, convert, error::status};
+use super::{Calls, GenericError, Json, SessionState, convert, error::status, fields::argument};
+use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
-use crate::embeddings::{convert::EmbeddingArguments, error::CallFailure, request};
 use async_trait::async_trait;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
-use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
-};
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
@@ -18,7 +15,6 @@ use betterlite_http::proxy::{
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::image_generation::call::ImageGenerationCall as Image;
 use betterlite_openai::image_generation::error::ImageGenerationFailure;
@@ -30,45 +26,26 @@ use betterlite_openai::image_generation::request::{
     begin_image_generation, finish_image_generation, send_image_generation,
 };
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
-use betterlite_openai::{embedding, moderation_execution};
+use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::error::FailureCause;
 use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
-pub(super) fn body(kind: &Input, args: RequestMap) -> Result<RequestMap, GenericError> {
+pub(super) fn moderation_body(args: RequestMap) -> Result<RequestMap, GenericError> {
     let mut fields = RequestMap::new();
-    let config = "model timeout organization base_url deployment_id api_type";
     for (key, value) in args {
-        let name = key.as_str();
-        if config.split_whitespace().any(|field| field == name) {
-            continue;
+        match key.as_str() {
+            "input" => {
+                fields.insert(key, value);
+            }
+            "model" | "timeout" | "organization" | "base_url" | "deployment_id" | "api_type" => {}
+            name if !matches!(
+                name,
+                "extra_headers" | "default_headers" | "extra_query" | "headers"
+            ) && is_litellm_owned_kwarg(name) => {}
+            name => return Err(argument(name, "a supported provider parameter")),
         }
-        let transport = matches!(
-            name,
-            "extra_headers" | "default_headers" | "extra_query" | "headers"
-        );
-        if !transport && is_litellm_owned_kwarg(name) {
-            continue;
-        }
-        if transport || (matches!(kind, Input::Moderate) && name != "input") {
-            return Err(GenericError::from(FailureCause::Argument {
-                key,
-                expected: "a supported provider parameter",
-            }));
-        }
-        fields.insert(key, value);
     }
     Ok(fields)
-}
-pub(super) fn embedding_request(
-    state: &SessionState,
-    model: &str,
-    fields: &RequestMap,
-) -> Result<Box<EmbeddingRequest>, GenericError> {
-    let args: EmbeddingArguments = convert(fields)?;
-    let name = model.strip_prefix("openai/").unwrap_or(model);
-    let built = request::build(&args, name, "openai", state.drop_params, &state.environment);
-    built.map(Box::new).map_err(embedding_error)
 }
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
@@ -89,20 +66,6 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     body
 }
 #[async_trait]
-impl EmbeddingCall for Calls {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let result = embedding::send(&self.0.executor, &call.deployment, call.request).await?;
-        Ok(EmbeddingResult {
-            response: result.response,
-            upstream_time: result.upstream_time,
-            upstream_headers: result.upstream.headers,
-        })
-    }
-}
-#[async_trait]
 impl ModerationCall for Calls {
     async fn moderate(
         &self,
@@ -110,7 +73,20 @@ impl ModerationCall for Calls {
     ) -> Result<ModerationResult, ModerationFailure> {
         let result = moderation_execution::send(&self.0.executor, &call.deployment, call.request)
             .await
-            .map_err(|error| route_error(&error, &self.0.executor.redactor))?;
+            .map_err(|error| {
+                let redactor = &self.0.redactor;
+                if let ModerationError::Provider { response } = error {
+                    let details = StatusError::from_response(response.status, &response.body);
+                    return ModerationFailure {
+                        status: details.status,
+                        error_type: details.error_type,
+                        param: details.param,
+                        code: details.code,
+                        message: redactor.redact_internal_details(&details.message),
+                    };
+                }
+                route_error(&error, redactor)
+            })?;
         Ok(ModerationResult {
             response: result.response,
             upstream_time: result.upstream_time,

@@ -1,5 +1,6 @@
 use super::error::{EndpointError, internal};
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
+use betterlite_http::proxy::limits::{TransportLimits, check_headers};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -7,6 +8,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, header::AUTHORIZATION};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 type FieldsResult<T> = Result<T, GenericError>;
+const HEADER_COUNT: usize = 256;
+const HEADER_BYTES: usize = TransportLimits::DEFAULT.header_bytes;
 pub(super) fn argument(key: &str, expected: &'static str) -> GenericError {
     GenericError::from(FailureCause::Argument {
         key: key.to_owned(),
@@ -58,10 +61,18 @@ pub(super) fn take_text_map(
     let Some(map) = take_map(fields, key)? else {
         return Ok(texts);
     };
+    if map.len() > HEADER_COUNT {
+        return Err(argument(key, "at most 256 header fields"));
+    }
+    let mut remaining = HEADER_BYTES;
     for (name, value) in map {
         let Json::Text(text) = value else {
             return Err(argument(key, "a map of strings"));
         };
+        remaining = remaining
+            .checked_sub(name.len())
+            .and_then(|bytes| bytes.checked_sub(text.len()))
+            .ok_or_else(|| argument(key, "header names and values totaling at most 64 KiB"))?;
         texts.insert(name, text);
     }
     Ok(texts)
@@ -102,7 +113,13 @@ pub(in crate::router_call::endpoints) fn http_headers(
         if header == AUTHORIZATION {
             parsed.set_sensitive(true);
         }
-        map.insert(header, parsed);
+        map.try_insert(header, parsed).map_err(internal)?;
     }
+    check_headers(&map, HEADER_BYTES).map_err(|_too_large| {
+        argument(
+            "extra_headers",
+            "header names and values totaling at most 64 KiB",
+        )
+    })?;
     Ok(map)
 }

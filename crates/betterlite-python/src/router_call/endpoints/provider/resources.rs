@@ -1,16 +1,18 @@
 use super::error::provider;
-use super::media;
 use super::{
-    Answer, Executor, GenericError, GenericOutcome, Json, RequestMap, SessionState,
+    Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
+    RequestMap, SessionState, async_trait,
     batches::Batches,
     convert,
     error::{EndpointError, internal, status},
+    fields::take_text_map,
     files,
     relay::Relay,
 };
+use super::{RouteMetadata, media};
 use crate::embeddings::{
     call::{self, Entry},
-    convert::{EmbeddingCallWire, EmbeddingSettingsWire},
+    convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     session::EmbeddingSession,
 };
 use crate::images::session::ImageSession;
@@ -80,20 +82,24 @@ impl Resources {
             other => Err(GenericError::UnknownCallType(other.to_owned())),
         }
     }
-    pub(super) async fn embedding(&self, name: &str, mut args: RequestMap) -> Answer {
-        let mut headers: RequestMap = convert(
-            &args
-                .shift_remove("headers")
-                .unwrap_or_else(|| Json::Object(RequestMap::new())),
-        )?;
-        if let Some(extra) = args.shift_remove("extra_headers") {
-            let fields: RequestMap = convert(&extra)?;
-            headers.extend(fields);
-        }
-        args.insert("headers".to_owned(), Json::Object(headers));
+    pub(super) async fn embedding(
+        &self,
+        name: &str,
+        mut args: RequestMap,
+        drop_params: bool,
+    ) -> Answer {
+        let mut headers = take_text_map(&mut args, "headers")?;
+        headers.extend(take_text_map(&mut args, "extra_headers")?);
+        let mut arguments: EmbeddingArguments = convert(&args)?;
+        arguments.headers = Some(headers);
         let wire = EmbeddingCallWire {
-            arguments: convert(&args)?,
-            settings: EmbeddingSettingsWire::default(),
+            arguments,
+            settings: EmbeddingSettingsWire {
+                api_base: None,
+                api_key: None,
+                openai_key: None,
+                drop_params: Some(drop_params),
+            },
         };
         let entry = if name == "aembedding" {
             Entry::Async
@@ -207,7 +213,24 @@ pub(super) fn containers(state: &SessionState) -> Result<Vec<(String, Executor)>
         redactor: Arc::new(state.redactor.clone()),
         clock: SessionClock::start(),
     });
-    Ok(container_executors(&sdk))
+    Ok(container_executors(&sdk)
+        .into_iter()
+        .map(|(name, executor)| {
+            let stamped: Executor = Arc::new(ContainerMetadata(executor));
+            (name, stamped)
+        })
+        .collect())
+}
+struct ContainerMetadata(Executor);
+
+#[async_trait]
+impl GenericCallExecutor for ContainerMetadata {
+    async fn call(&self, request: GenericRequest) -> Answer {
+        let metadata = RouteMetadata::from_args(&request.args);
+        let mut outcome = self.0.call(request).await?;
+        metadata.stamp(&mut outcome);
+        Ok(outcome)
+    }
 }
 pub(super) const ENDPOINTS: &str = "text_completion atext_completion embedding aembedding \
 image_generation aimage_generation moderation aimage_edit aresponses responses aretrieve_batch \

@@ -131,7 +131,10 @@ fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, G
     if name == "alist_batches" {
         fields.extend(options);
         fields.extend(collect(&mut args, "limit after"));
-        args.shift_remove("model");
+        // The OpenAI list client accepts these SDK options without forwarding them.
+        for key in ["model", "extra_headers", "extra_body"] {
+            args.shift_remove(key);
+        }
     } else {
         fields.extend(collect(
             &mut args,

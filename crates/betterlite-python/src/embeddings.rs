@@ -2,7 +2,7 @@ pub(crate) mod call;
 pub(crate) mod convert;
 pub(crate) mod error;
 mod native;
-pub(crate) mod request;
+mod request;
 mod response;
 pub(crate) mod session;
 use self::error::NativeEmbeddingError;

@@ -3,12 +3,11 @@ use crate::batch_listing::convert::ConvertError as ListingConvertError;
 use crate::embeddings::session::header_map;
 use crate::images::convert::ConvertError as ImageConvertError;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::embedding::EmbeddingFailure;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::openai::{OpenaiExceptionInput, body::OpenaiErrorBody, map_openai_exception};
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::chat::deployment::DeploymentError;
-use betterlite_openai::embedding::EmbeddingError;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::image_edits::error::ImageEditError;
 use betterlite_openai::vector_stores::error::VectorStoreError;
@@ -95,28 +94,33 @@ pub(super) fn upstream(
     response: &UpstreamResponse,
     model: &str,
     redactor: &Redactor,
+    wraps_body: bool,
 ) -> GenericError {
-    let details = StatusError::from_response(response.status, &response.body);
-    let mut class = provider(details, model, redactor);
-    let headers = header_map(&response.headers);
-    if let ErrorClass::RateLimit(limit) = &mut class {
-        limit.headers.clone_from(&headers);
+    let mut details = StatusError::from_response(response.status, &response.body);
+    if wraps_body {
+        details.error_type = None;
+        details.param = None;
+        details.code = None;
     }
-    let mut error = GenericError::from(class);
+    let mut error = GenericError::from(provider(details, model, redactor));
     if let GenericError::Failed(failure) = &mut error {
+        let headers = header_map(&response.headers);
         failure.response_headers = Some(Box::new(ResponseHeaders(headers.into_iter().collect())));
     }
     error
 }
+pub(super) fn transport(error: TransportError) -> GenericError {
+    if matches!(
+        error,
+        TransportError::Deadline(_) | TransportError::ConnectTimeout(_)
+    ) {
+        status(Some(408), error.to_string())
+    } else {
+        internal(error)
+    }
+}
 pub(super) fn dispatch(error: DispatchError, model: &str, redactor: &Redactor) -> GenericError {
     match error {
-        DispatchError::Embedding {
-            source: EmbeddingFailure::Route(EmbeddingError::Provider { response }),
-        } => upstream(&response, model, redactor),
-        DispatchError::Embedding { source } => {
-            let route = source.route(redactor);
-            status(Some(route.failure.status), route.message)
-        }
         DispatchError::Rejected {
             status,
             error_type,
@@ -126,7 +130,7 @@ pub(super) fn dispatch(error: DispatchError, model: &str, redactor: &Redactor) -
         } => {
             let failure = StatusError {
                 status,
-                error_type: Some(error_type),
+                error_type: (!error_type.is_empty()).then_some(error_type),
                 param,
                 code: Some(code),
                 message,
@@ -140,6 +144,7 @@ pub(super) fn dispatch(error: DispatchError, model: &str, redactor: &Redactor) -
         | DispatchError::NotBuilt { .. }
         | DispatchError::UnknownOperation { .. }
         | DispatchError::MismatchedOperation { .. }
-        | DispatchError::Chat { .. } => status(Some(400), error.to_string()),
+        | DispatchError::Chat { .. }
+        | DispatchError::Embedding { .. } => status(Some(400), error.to_string()),
     }
 }

@@ -1,6 +1,7 @@
 use super::{
     Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, convert,
     error::{self, EndpointError, internal, status},
+    media,
 };
 use crate::images::{
     convert::{ImageCallWire, SettingsWire, fields::target},
@@ -190,10 +191,17 @@ pub(super) async fn edit(
         },
         deadline: setup.timeout,
     };
-    let response = state.client.generate(outbound).await.map_err(internal)?;
+    let response = state
+        .client
+        .generate(outbound)
+        .await
+        .map_err(error::transport)?;
     if response.status >= 400 {
-        return Err(error::upstream(&response, &model, &state.redactor));
+        return Err(error::upstream(&response, &model, &state.redactor, true));
     }
     let image = reply(&response, &model, &provider, &state.redactor).map_err(failure)?;
-    Ok(GenericOutcome::Json(convert(&image)?))
+    Ok(GenericOutcome::Json(media::stamp(
+        convert(&image)?,
+        &response.headers,
+    )))
 }

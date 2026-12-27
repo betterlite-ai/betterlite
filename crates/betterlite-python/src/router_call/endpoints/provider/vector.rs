@@ -102,12 +102,13 @@ async fn send(
         deadline: deployment.timeout,
     };
     let sent = state.client.send_buffered(request);
-    let response = sent.await.map_err(internal)?;
+    let response = sent.await.map_err(error::transport)?;
     if response.status >= 400 {
         return Err(error::upstream(
             &response,
             &deployment.litellm_model,
             &state.redactor,
+            true,
         ));
     }
     let json: Json = serde_json::from_slice(&response.body).map_err(EndpointError::from)?;

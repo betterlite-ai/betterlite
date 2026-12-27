@@ -244,16 +244,6 @@ fn endpoint_vector_mock_passthrough(
 }
 
 #[rstest]
-#[case::list_headers(
-    "alist_batches",
-    r#"{"model":"m","extra_headers":{"x":"y"}}"#,
-    "extra_headers"
-)]
-#[case::list_body(
-    "alist_batches",
-    r#"{"model":"m","extra_body":{"x":"y"}}"#,
-    "extra_body"
-)]
 #[case::list_unknown("alist_batches", r#"{"model":"m","bogus":true}"#, "bogus")]
 #[case::create_unknown("acreate_batch", r#"{"model":"openai/gpt-4o","bogus":true}"#, "bogus")]
 #[case::retrieve_unknown(
@@ -327,7 +317,7 @@ fn endpoint_video_generation_parts() {
     assert!(body.contains("custom"), "{body}");
     assert!(body.contains("value"), "{body}");
     assert!(body.contains("char_1"), "{body}");
-    assert!(!body.contains(encoded), "{body}");
+    assert!(!body.contains(encoded.as_str()), "{body}");
     assert!(body.contains("ref.png"), "{body}");
     assert!(body.contains("image/png"), "{body}");
     assert!(body.contains("hello"), "{body}");

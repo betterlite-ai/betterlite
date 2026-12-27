@@ -209,7 +209,11 @@ fn endpoint_transport(
     #[case] key: &str,
 ) {
     let server = serve(
-        reply("200 OK", &[("content-type", "application/json")], response),
+        reply(
+            "200 OK",
+            &[("content-type", "application/json"), ("x-trace", "route")],
+            response,
+        ),
         Duration::ZERO,
     )
     .unwrap();
@@ -236,8 +240,12 @@ fn endpoint_transport(
     assert!(!request.body.contains("extra_body"));
     if args.contains("extra_headers") {
         assert!(request.head.contains("x-sample: beta"));
+        assert_eq!(
+            arguments(&request.body).get("note"),
+            Some(&Json::Text("test".to_owned()))
+        );
     }
-    if name == "aembedding" && key == "note" {
+    if args.contains("input_type") {
         check_embedding_fields(&request.body);
     }
 }
@@ -266,8 +274,6 @@ fn check_embedding_fields(body: &str) {
 }
 
 #[rstest]
-#[case::headers("embedding", "default_headers")]
-#[case::query("aembedding", "extra_query")]
 #[case::moderation_headers("moderation", "headers")]
 #[case::moderation("moderation", "extra_body")]
 #[case::unknown("moderation", "unhandled")]
@@ -285,9 +291,12 @@ fn check_hidden(answer: &RequestMap, base: &Json) {
     };
     assert_eq!(hidden.get("model_id"), Some(&Json::Text("east".to_owned())));
     assert_eq!(hidden.get("api_base"), Some(base));
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        panic!("expected response headers")
+    };
     assert_eq!(
-        hidden.get("additional_headers"),
-        Some(&Json::Object(RequestMap::new()))
+        headers.get("llm_provider-x-trace"),
+        Some(&Json::Text("route".to_owned()))
     );
 }
 
@@ -409,31 +418,75 @@ fn endpoint_invalid_target() {
 }
 
 #[rstest]
-#[case::input("400 Bad Request", "BadRequestError", 400)]
-#[case::limited("429 Too Many Requests", "RateLimitError", 429)]
-fn endpoint_provider_failure(#[case] status: &str, #[case] kind: &str, #[case] code: u16) {
+#[case::embedding(
+    "embedding",
+    r#"{"model":"openai/small","input":"hi"}"#,
+    "400 Bad Request",
+    "BadRequestError",
+    400
+)]
+#[case::limited(
+    "aembedding",
+    r#"{"model":"openai/small","input":"hi"}"#,
+    "429 Too Many Requests",
+    "RateLimitError",
+    429
+)]
+#[case::vector(
+    "avector_store_search",
+    r#"{"vector_store_id":"vs-1","query":"trees"}"#,
+    "400 Bad Request",
+    "BadRequestError",
+    400
+)]
+#[case::edit(
+    "aimage_edit",
+    r#"{"model":"openai/dall-e-2","image":"YQ==","prompt":"cat"}"#,
+    "400 Bad Request",
+    "BadRequestError",
+    400
+)]
+fn endpoint_provider_failure(
+    #[case] name: &str,
+    #[case] request: &str,
+    #[case] status: &str,
+    #[case] kind: &str,
+    #[case] code: u16,
+) {
     let body = r#"{"error":{"message":"invalid input","type":"invalid_request_error","code":"denied","param":"input"}}"#;
     let server = serve(
-        reply(status, &[("content-type", "application/json")], body),
+        reply(
+            status,
+            &[("content-type", "application/json"), ("x-vendor", "vendor")],
+            body,
+        ),
         Duration::ZERO,
     )
     .unwrap();
-    let mut args: RequestMap =
-        serde_json::from_str(r#"{"model":"openai/small","api_key":"sk-test","input":"hi"}"#)
-            .unwrap();
+    let mut args = arguments(request);
+    args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
     args.insert(
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", server.address)),
     );
-    let error = failure("embedding", args);
+    let error = failure(name, args);
     let payload = super::NativeErrorPayload::from_generic_error(&error);
     assert_eq!(payload.kind, kind);
     assert_eq!(payload.status_code, Some(code));
-    let Some(Json::Object(fields)) = payload.body else {
-        panic!("missing error body")
-    };
-    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
-    assert_eq!(fields.get("param"), Some(&Json::Text("input".to_owned())));
+    assert!(payload.headers.is_empty());
+    if code == 429 {
+        let Some(Json::Object(fields)) = payload.body else {
+            panic!("expected rate limit fields")
+        };
+        assert_eq!(
+            fields.get("type"),
+            Some(&Json::Text("throttling_error".to_owned()))
+        );
+        assert_eq!(fields.get("code"), Some(&Json::Text("429".to_owned())));
+        assert!(!fields.contains_key("param"));
+    } else {
+        assert_eq!(payload.body, None);
+    }
     server.finish().unwrap();
 }
 
@@ -566,14 +619,50 @@ fn resource(
 fn endpoint_edit() {
     let args = r#"{"model":"openai/dall-e-2","image":["YQ==",{"filename":"lake.png","data_base64":"Yg==","content_type":"image/webp"}],"prompt":"cat"}"#;
     let (result, line, body) = resource("aimage_edit", args, IMAGE, "200 OK");
-    assert!(matches!(
-        result.unwrap(),
-        GenericOutcome::Json(Json::Object(_))
-    ));
+    let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
+        panic!("expected an image edit")
+    };
+    let hidden = arguments(&serde_json::to_string(fields.get("_hidden_params").unwrap()).unwrap());
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        panic!("expected response headers")
+    };
+    assert_eq!(
+        headers.get("llm_provider-content-type"),
+        Some(&Json::Text("application/json".to_owned()))
+    );
     assert!(line.starts_with("POST /v1/images/edits"));
     assert!(body.contains("lake.png"));
     assert!(body.contains("image/webp"));
     assert!(body.contains("image.png"));
+}
+
+#[rstest]
+#[case::vector(
+    "avector_store_search",
+    r#"{"vector_store_id":"vs-1","query":"trees"}"#
+)]
+#[case::image(
+    "aimage_edit",
+    r#"{"model":"openai/dall-e-2","image":"YQ==","prompt":"cat"}"#
+)]
+fn endpoint_provider_timeout(#[case] name: &str, #[case] body: &str) {
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], "{}"),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let mut args = arguments(body);
+    args.insert("api_key".to_owned(), Json::Text("sk-test".to_owned()));
+    args.insert(
+        "api_base".to_owned(),
+        Json::Text(format!("http://{}/v1", server.address)),
+    );
+    args.insert("timeout".to_owned(), serde_json::from_str("1").unwrap());
+    let error = failure(name, args);
+    server.finish().unwrap();
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "Timeout");
+    assert_eq!(payload.status_code, Some(408));
 }
 
 #[test]
@@ -797,7 +886,7 @@ fn endpoint_image_error() {
     let Some(Json::Object(fields)) = payload.body else {
         panic!("missing body")
     };
-    assert_eq!(fields.get("code"), Some(&Json::Text("denied".to_owned())));
+    assert_eq!(fields.get("code"), Some(&Json::Text("429".to_owned())));
 }
 
 #[test]

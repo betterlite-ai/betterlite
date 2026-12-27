@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigError;
+use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -201,15 +202,29 @@ impl NativeErrorPayload {
     }
 
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
-        let body = body(class);
         let metadata = class.metadata();
+        let mut fields = JsonObject::new();
+        if let WireField::Text(kind) = metadata.error_type {
+            fields.insert("type".to_owned(), Json::Text(kind));
+        }
+        if let WireField::Text(param) = metadata.param {
+            fields.insert("param".to_owned(), Json::Text(param));
+        }
+        if let Some(code) = metadata.openai_code {
+            fields.insert("code".to_owned(), Json::Text(code));
+        }
+        let message = class_message(class);
+        let body = (!fields.is_empty()).then(|| {
+            fields.insert("message".to_owned(), Json::Text(message.clone()));
+            Json::Object(fields)
+        });
         let mut headers = BTreeMap::new();
         if let ErrorClass::RateLimit(details) = class {
             headers.clone_from(&details.headers);
         }
         Self {
             kind: class_name(class).to_owned(),
-            message: class_message(class),
+            message,
             status_code: class_status(class),
             llm_provider: metadata.provider,
             model: metadata.model,
@@ -233,68 +248,5 @@ impl NativeErrorPayload {
         };
         fields.insert(String::from("error"), Json::Bool(true));
         Ok(Json::Object(fields))
-    }
-}
-
-type BodyParts<'error> = (
-    &'error Option<String>,
-    &'error Option<String>,
-    &'error Option<String>,
-);
-
-fn body(class: &ErrorClass) -> Option<Json> {
-    let (kind, param, code) = body_parts(class)?;
-    let mut body = JsonObject::new();
-    for (name, value) in [
-        ("type", kind.as_deref()),
-        ("param", param.as_deref()),
-        ("code", code.as_deref()),
-    ] {
-        if let Some(text) = value {
-            body.insert(name.to_owned(), Json::Text(text.to_owned()));
-        }
-    }
-    if body.is_empty() {
-        return None;
-    }
-    body.insert("message".to_owned(), Json::Text(class_message(class)));
-    Some(Json::Object(body))
-}
-
-fn body_parts(class: &ErrorClass) -> Option<BodyParts<'_>> {
-    match class {
-        ErrorClass::BadRequest(details)
-        | ErrorClass::ContextWindowExceeded(details)
-        | ErrorClass::ContentPolicyViolation(details) => {
-            Some((&details.body_type, &details.body_param, &details.body_code))
-        }
-        ErrorClass::RateLimit(limit) => {
-            let context = &limit.context;
-            Some((&context.body_type, &context.body_param, &context.body_code))
-        }
-        ErrorClass::InternalServer(context) => {
-            Some((&context.body_type, &context.body_param, &context.body_code))
-        }
-        ErrorClass::UnprocessableEntity(details) => {
-            Some((&details.body_type, &details.body_param, &details.body_code))
-        }
-        ErrorClass::Api(api) => {
-            let context = &api.context;
-            Some((&context.body_type, &context.body_param, &context.body_code))
-        }
-        ErrorClass::Authentication(_)
-        | ErrorClass::NotFound(_)
-        | ErrorClass::PermissionDenied(_)
-        | ErrorClass::Timeout(_)
-        | ErrorClass::BudgetExceeded(_)
-        | ErrorClass::ServiceUnavailable(_)
-        | ErrorClass::BadGateway(_)
-        | ErrorClass::ApiConnection(_)
-        | ErrorClass::ApiResponseValidation(_)
-        | ErrorClass::JsonSchemaValidation(_)
-        | ErrorClass::UnsupportedParams(_)
-        | ErrorClass::GuardrailRaised(_)
-        | ErrorClass::MidStreamFallback(_)
-        | ErrorClass::Unclassified(_) => None,
     }
 }

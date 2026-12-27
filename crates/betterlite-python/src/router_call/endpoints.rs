@@ -109,11 +109,10 @@ impl NativeRouterEndpoints {
 #[cfg_attr(test, mutants::skip)]
 impl Endpoints {
     fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
-        let parsed = Request::parse(name, text)?;
         if name != "abatch_completion" {
             self.factory.executors.executor(name)?;
         }
-        Ok(parsed)
+        Request::parse(name, text)
     }
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;

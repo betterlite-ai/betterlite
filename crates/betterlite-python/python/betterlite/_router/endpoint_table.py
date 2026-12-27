@@ -44,6 +44,8 @@ MODELS: Final[dict[str, type[BaseModel]]] = {
     "alist_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
     "adelete_container": ct.DeleteContainerResult,
     "alist_container_files": ct.ContainerFileListResponse,
+    "aretrieve_container_file": ct.ContainerFileObject,
+    "adelete_container_file": ct.DeleteContainerFileResponse,
     "aupload_container_file": ct.ContainerFileObject, "avideo_generation": VideoObject,
     "video_generation": VideoObject, "avideo_status": VideoObject, "video_status": VideoObject,
     "avideo_remix": VideoObject, "video_remix": VideoObject, "avideo_edit": VideoObject,

@@ -26,6 +26,7 @@ from pydantic import JsonValue
 from responses_server import DELTAS, GOOD_MODEL, RESPONSES_PATH, ResponsesServer
 from test_batch_list_cancel import ListServer
 from test_containers_crud import CONTAINER_NAME, CONTAINERS_PATH, ContainerServer
+from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
 from test_text_completion import (
@@ -55,7 +56,11 @@ from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import AuthenticationError, BadRequestError, RateLimitError
-from betterlite.types.containers.main import ContainerObject
+from betterlite.types.containers.main import (
+    ContainerFileObject,
+    ContainerObject,
+    DeleteContainerFileResponse,
+)
 from betterlite.types.llms.openai import OpenAIModerationResponse
 from betterlite.types.utils import (
     EmbeddingResponse,
@@ -164,6 +169,7 @@ def test_calls_media() -> None:
                 hidden = embedding._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5930
                 assert hidden["api_base"] == base
                 assert hidden["model_id"] == "east"
+                assert hidden["custom_llm_provider"] == "openai"
                 assert "additional_headers" in hidden
             case object():
                 pytest.fail("expected an embedding response")
@@ -179,6 +185,19 @@ def test_calls_media() -> None:
         assert payload["foo"] == "bar"
         assert moderate["path"] == "/v1/moderations"
         assert JSON_OBJECT.validate_json(moderate["body"])["model"] == "omni-moderation-latest"
+
+
+def test_calls_mock_embedding() -> None:
+    with closing(EndpointServer()) as server:
+        router = router_for(f"{server.url}/v1", "text-embedding-3-small")
+        result = asyncio.run(router.aembedding("public", "hi", mock_response=[0.2]))
+        match result:
+            case EmbeddingResponse():
+                item = JSON_OBJECT.validate_python(result.data[0])
+                assert item["embedding"] == [0.2]
+            case object():
+                pytest.fail("expected the mock embedding")
+        assert server.calls == []
 
 
 def test_calls_images() -> None:
@@ -228,6 +247,8 @@ def test_calls_async_unknown() -> None:
     router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
     with pytest.raises(ValueError, match="aocr"):
         asyncio.run(router.aocr(model="public"))
+    with pytest.raises(ValueError, match="atranscription"):
+        asyncio.run(router.atranscription(b"audio", "public"))
 
 
 def test_calls_text() -> None:
@@ -339,7 +360,14 @@ def test_calls_batch_operations() -> None:
         ))
         assert [call["path"] for call in create.calls] == [BATCH_PATH]
         listing = router_for(pages.url, GOOD_MODEL)
-        asyncio.run(listing.alist_batches("public"))
+        listed = asyncio.run(listing.alist_batches(
+            "public", extra_headers={"x-trace": "batch"}, extra_body={"note": "batch"},
+        ))
+        match listed:
+            case {"data": [*batches]}:
+                assert batches
+            case object():
+                pytest.fail("expected a batch page")
         asyncio.run(listing.acancel_batch("public", batch_id=BATCH_ID))
         assert [call["path"] for call in pages.calls] == [
             BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
@@ -374,6 +402,7 @@ class ProviderError(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(content)))
+        self.send_header("X-Vendor", "vendor")
         self.end_headers()
         self.wfile.write(content)
 
@@ -397,8 +426,24 @@ def test_calls_provider_error(status: int) -> None:
     with rejecting_provider(status) as router, pytest.raises(expected) as raised:
         asyncio.run(router.aembedding("public", ["hi"]))
     assert raised.value.status_code == status
-    assert raised.value.type == ("throttling_error" if limited else "invalid_request_error")
-    assert raised.value.code == ("429" if limited else "denied")
+    assert raised.value.param is None
+    if limited:
+        match raised.value:
+            case RateLimitError() as error:
+                assert "x-vendor" not in (error.headers or {})
+            case object():
+                pytest.fail("expected the rate limit class")
+    else:
+        assert raised.value.type is None
+        assert raised.value.code is None
+
+
+def test_calls_moderation_error() -> None:
+    with rejecting_provider(400) as router, pytest.raises(BadRequestError) as raised:
+        asyncio.run(router.amoderation(model="public", input="hi"))
+    assert raised.value.status_code == HTTPStatus.BAD_REQUEST
+    assert raised.value.type == "invalid_request_error"
+    assert raised.value.code == "denied"
     assert raised.value.param == "input"
 
 
@@ -458,8 +503,28 @@ def test_calls_container() -> None:
         match result:
             case ContainerObject():
                 assert result.name == sent["name"]
+                hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L118
+                assert hidden["api_base"] == f"{server.url}/v1"
+                assert hidden["model_id"] == "east"
             case object():
                 pytest.fail("expected a container")
+
+
+def test_calls_container_files() -> None:
+    with closing(FileServer()) as server:
+        router = router_for(f"{server.url}/v1", GOOD_MODEL)
+        retrieved = asyncio.run(router.aretrieve_container_file(
+            model="public", container_id=CONTAINER_ID, file_id=FILE_ID,
+        ))
+        deleted = asyncio.run(router.adelete_container_file(
+            model="public", container_id=CONTAINER_ID, file_id=FILE_ID,
+        ))
+        match retrieved, deleted:
+            case ContainerFileObject() as file, DeleteContainerFileResponse() as deletion:
+                assert file.id == deletion.id == FILE_ID
+                assert deletion.deleted
+            case object():
+                pytest.fail("expected container file response models")
 
 
 def test_calls_batch_groups() -> None:
