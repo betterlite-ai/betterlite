@@ -14,7 +14,7 @@ fn model_free_call(replies: Vec<Vec<u8>>) -> Result<GenericOutcome, GenericError
     let tools = NativeToolCalls::new().unwrap();
     let mut ports =
         provider::entries(&client, Arc::new(SystemClock::new()), env, tools.cache).unwrap();
-    super::destination::guard(&mut ports.entries, []);
+    super::destination::guard(&mut ports.entries, [], &FallbackSettings::default());
     let executors = GenericExecutors::new(ports.entries).unwrap();
     let executor = executors.executor("moderation").unwrap();
     let request = GenericRequest {
