@@ -98,12 +98,13 @@ impl DownstreamElicitSession for Downstream {
         let peer = self.peer.clone();
         let options = PeerRequestOptions::with_timeout(self.timeout);
         // On the callback task rmcp would overwrite the downstream origin with the upstream request ID.
-        let send = AbortOnDropHandle::new(
-            self.tracker
-                .spawn(async move { peer.send_request_with_option(request, options).await }),
-        );
-        let sent = timeout(self.timeout, send).await??;
-        let ClientResult::ElicitResult(answer) = sent?.await_response().await? else {
+        let exchange = AbortOnDropHandle::new(self.tracker.spawn(async move {
+            let sent = peer.send_request_with_option(request, options).await?;
+            sent.await_response().await
+        }));
+        // The SDK's response timeout still waits for cancellation delivery on a congested transport.
+        let result = timeout(self.timeout, exchange).await??;
+        let ClientResult::ElicitResult(answer) = result? else {
             return Err(RelayError::Unexpected);
         };
         Ok(serde_json::from_slice(&serde_json::to_vec(&answer)?)?)

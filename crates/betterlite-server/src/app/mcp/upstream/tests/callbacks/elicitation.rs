@@ -2,6 +2,8 @@
 
 use std::future::{Future, ready};
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_mcp::client::sdk_runtime::handler::{ElicitationRequest, ServerRequestHandlers};
@@ -24,7 +26,8 @@ use rmcp::service::{OriginatingRequestId, RequestContext, RunningService};
 use rmcp::{ClientHandler, RoleClient, RoleServer, ServerHandler as _, ServiceExt as _};
 use rstest::rstest;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
-use tokio_util::sync::PollSender;
+use tokio::time::{Instant, timeout};
+use tokio_util::sync::{CancellationToken, PollSender};
 
 use super::handlers;
 use crate::routes::tests::{empty_config, state_for};
@@ -101,6 +104,7 @@ struct Connection {
     server: RunningService<RoleServer, GatewayServer<Listing>>,
     client: RunningService<RoleClient, Host>,
     prepared: Receiver<ServerRequestHandlers>,
+    stall: CancellationToken,
 }
 
 async fn connect(capabilities: &'static str) -> Connection {
@@ -115,7 +119,9 @@ async fn connect(capabilities: &'static str) -> Connection {
         McpContext::default(),
     );
     // Keep the extension that selects the initiating HTTP stream. It never appears in JSON.
-    let (to_client, mut from_server) = channel::<ServerJsonRpcMessage>(8);
+    let (to_client, mut from_server) = channel::<ServerJsonRpcMessage>(1);
+    let stall = CancellationToken::new();
+    let stopped = stall.clone();
     let (to_server, mut from_client) = channel::<ClientJsonRpcMessage>(8);
     let server_io = (
         PollSender::new(to_client),
@@ -123,7 +129,13 @@ async fn connect(capabilities: &'static str) -> Connection {
     );
     let client_io = (
         PollSender::new(to_server),
-        poll_fn(move |cx| from_server.poll_recv(cx)),
+        poll_fn(move |cx| {
+            if stopped.is_cancelled() {
+                Poll::Pending
+            } else {
+                from_server.poll_recv(cx)
+            }
+        }),
     );
     let (serving, connected) = join(
         gateway.serve(server_io),
@@ -134,6 +146,7 @@ async fn connect(capabilities: &'static str) -> Connection {
         server: serving.unwrap(),
         client: connected.unwrap(),
         prepared: receiver,
+        stall,
     }
 }
 
@@ -157,6 +170,7 @@ async fn captures_negotiated_peer(
         server,
         client,
         mut prepared,
+        ..
     } = Box::pin(connect(capabilities)).await;
     let operation = RequestContext::new(RequestId::Number(39), server.peer().clone());
     server.service().list_tools(None, operation).await.unwrap();
@@ -177,4 +191,29 @@ async fn captures_negotiated_peer(
     }
     server.cancel().await.unwrap();
     client.cancel().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_peer_declines_on_time() {
+    let mut connection = Box::pin(connect(r#"{"elicitation":{"form":{}}}"#)).await;
+    let operation = RequestContext::new(RequestId::Number(39), connection.server.peer().clone());
+    connection
+        .server
+        .service()
+        .list_tools(None, operation)
+        .await
+        .unwrap();
+    let responder = connection.prepared.try_recv().unwrap().elicitation.unwrap();
+    // The request fills the only slot, so the SDK cannot send its timeout cancellation.
+    connection.stall.cancel();
+    let request = serde_json::from_str(FORM).unwrap();
+    let start = Instant::now();
+    let answer = timeout(Duration::from_secs(61), responder.respond(request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.action, ElicitationAction::Decline);
+    assert!(start.elapsed() >= Duration::from_secs(60));
+    connection.client.cancel().await.unwrap();
+    connection.server.cancel().await.unwrap();
 }
