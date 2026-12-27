@@ -9,7 +9,7 @@ use crate::background_jobs::{
     ADD_DEPLOYMENT_JOB_ID, PERIODIC_RELOAD_JOB_ID, RELOAD_MCP_SERVERS_JOB_ID,
     RELOAD_SEARCH_TOOLS_JOB_ID,
 };
-use crate::deployment_sync::config_params::storage_override;
+use crate::deployment_sync::ports::ConfigParams;
 use crate::job_scheduler::{BoxFuture, JobFn};
 
 use super::{env_parsed, interval_spec, json_text, setting_flag};
@@ -87,6 +87,41 @@ async fn resolve_store_model_in_db(
         return Ok(true);
     }
     Ok(storage_override(inputs.config_params.as_ref()).await)
+}
+
+pub(crate) async fn storage_override(params: &dyn ConfigParams) -> bool {
+    match params.read("general_settings").await {
+        Ok(Some(JsonValue::Object(row))) => {
+            let stored = row.get("store_model_in_db");
+            if db_flag(stored) {
+                tracing::info!("store_model_in_db=True loaded from DB, overriding config/env");
+                return true;
+            }
+        }
+        Ok(
+            Some(
+                JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::String(_)
+                | JsonValue::Array(_),
+            )
+            | None,
+        ) => {}
+        Err(error) => tracing::debug!("Failed to check DB for store_model_in_db: {error}"),
+    }
+    false
+}
+
+fn db_flag(value: Option<&JsonValue>) -> bool {
+    match value {
+        Some(JsonValue::Bool(flag)) => *flag,
+        Some(JsonValue::String(text)) => text.to_lowercase() == "true",
+        Some(
+            JsonValue::Null | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
+        )
+        | None => false,
+    }
 }
 
 fn reload_interval(inputs: &BackgroundJobInputs) -> Result<u64, BackgroundJobError> {

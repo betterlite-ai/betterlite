@@ -13,7 +13,7 @@ use crate::scheduled_job_stagger::NextRunTime;
 
 mod alerting;
 mod finish;
-mod reloads;
+pub(crate) mod reloads;
 mod spend;
 mod startup;
 

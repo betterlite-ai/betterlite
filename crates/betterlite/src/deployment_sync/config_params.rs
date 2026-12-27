@@ -199,26 +199,4 @@ impl<Store: ConfigParamStore + Send + Sync + 'static> ConfigParams for CachedCon
     }
 }
 
-// Startup and the reload job both consult the general row when storage is otherwise off.
-pub(crate) async fn storage_override(params: &dyn ConfigParams) -> bool {
-    let row = match params.read("general_settings").await {
-        Ok(value) => value,
-        Err(error) => {
-            tracing::debug!("Failed to check DB for store_model_in_db: {error}");
-            return false;
-        }
-    };
-    let flag = row
-        .as_ref()
-        .and_then(|value| value.get("store_model_in_db"));
-    let enabled = flag.and_then(JsonValue::as_bool) == Some(true)
-        || flag
-            .and_then(JsonValue::as_str)
-            .is_some_and(|text| text.eq_ignore_ascii_case("true"));
-    if enabled {
-        tracing::info!("store_model_in_db=True loaded from DB, overriding config/env");
-    }
-    enabled
-}
-
 mod tests;
