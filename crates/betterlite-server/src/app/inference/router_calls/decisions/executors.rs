@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::ServerDecisions;
+use crate::app::inference::router_routing::take_hidden_params;
 
 const MODEL: &str = "model";
 const INPUT: &str = "input";
@@ -102,16 +103,19 @@ impl DecisionsExecutor {
 
 #[async_trait]
 impl GenericCallExecutor for DecisionsExecutor {
-    // the router's executors carry no logging object, since GenericRequest holds only the merged dict
+    // The router carries one JSON value. Its consumers separate the private params before returning the body.
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let reply = self.reply(request.args, None).await?;
+        let mut reply = self.reply(request.args, None).await?;
+        if let Json::Object(fields) = &mut reply.body {
+            fields.insert("_hidden_params".to_owned(), Json::Object(reply.hidden));
+        }
         Ok(GenericOutcome::Json(reply.body))
     }
 }
 
 // The adecisions call's answer read back into the OpenAI response response_json wrote, so the shape is written and read here
 pub fn openai_decision(outcome: GenericOutcome) -> Result<DecisionResponse, GenericError> {
-    match outcome {
+    let mut response: DecisionResponse = match outcome {
         GenericOutcome::Json(body) => serde_json::to_vec(&body)
             .and_then(|bytes| serde_json::from_slice(&bytes))
             .map_err(|error| {
@@ -122,7 +126,10 @@ pub fn openai_decision(outcome: GenericOutcome) -> Result<DecisionResponse, Gene
         GenericOutcome::Bytes(_) | GenericOutcome::Stream(_) | GenericOutcome::Http(_) => Err(
             GenericError::from(plain_error("the adecisions call answered no JSON body")),
         ),
-    }
+    }?;
+    // The guardrail reads the router answer directly, so keep private params out of its flattened extras too.
+    response.hidden_params = take_hidden_params(&mut response.extra);
+    Ok(response)
 }
 
 // Either request format answers a response object the route hands on as it is, with the hidden params serde skips
