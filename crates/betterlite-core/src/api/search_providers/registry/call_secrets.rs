@@ -42,7 +42,7 @@ impl<'env> CallSecrets<'env> {
         let mut answers = BTreeMap::new();
         // an unmapped name reads nothing: search_config answers None for it and the call ends Unsupported
         if let Ok(name) = SearchProviderName::from_str(provider) {
-            read_provider(name, call, secrets, &mut answers).await?;
+            read_provider(name, call, &http_manager::for_call(secrets), &mut answers).await?;
         }
         Ok(Self {
             answers,
@@ -139,3 +139,5 @@ fn search_names() -> impl Iterator<Item = &'static str> {
         })
         .chain([PASSWORD_VARIABLE, ENGINE_ID_VAR])
 }
+
+mod http_manager;

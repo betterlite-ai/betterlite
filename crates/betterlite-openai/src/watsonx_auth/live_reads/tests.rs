@@ -96,6 +96,7 @@ async fn watsonx_live_auth_names_with_nothing_set_reach_the_iam_names() {
     auth_names(call, &every_name(&recording), &mut answers)
         .await
         .unwrap();
+    assert!(answers.is_empty());
     assert_eq!(
         reads(&recording),
         [
@@ -105,9 +106,34 @@ async fn watsonx_live_auth_names_with_nothing_set_reach_the_iam_names() {
             "WATSONX_API_KEY",
             "WATSONX_APIKEY",
             "WATSONX_ZENAPIKEY",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn watsonx_live_a_managed_key_reaches_the_iam_url() {
+    let recording = reader(&[("WATSONX_APIKEY", "vault-key")]);
+    let mut answers = BTreeMap::new();
+    let call = AuthNames {
+        authorized: false,
+        params: &WatsonxParams::new(),
+        api_key: None,
+    };
+    auth_names(call, &every_name(&recording), &mut answers)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads(&recording),
+        [
+            "WATSONX_TOKEN",
+            "WATSONX_ZENAPIKEY",
+            "WX_API_KEY",
+            "WATSONX_API_KEY",
+            "WATSONX_APIKEY",
             "WATSONX_IAM_URL",
         ]
     );
+    assert_eq!(answers["WX_API_KEY"], "vault-key");
 }
 
 #[tokio::test]

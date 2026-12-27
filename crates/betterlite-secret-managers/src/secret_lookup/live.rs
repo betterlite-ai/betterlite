@@ -6,7 +6,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::error::SecretLookupError;
-use super::{SecretLookup, SecretValue, text_to_bool};
+use super::{SecretLookup, SecretValue};
 use error::SecretTextError;
 
 pub mod error;
@@ -35,19 +35,20 @@ impl LiveSecrets {
 
     // get_secret_str, with an empty text read as unset
     pub async fn secret_str(&self, name: &str) -> Result<Option<SecretString>, SecretLookupError> {
-        match self.secret(name).await? {
-            Some(SecretValue::Text(text)) if !text.expose_secret().is_empty() => Ok(Some(text)),
-            Some(SecretValue::Text(_) | SecretValue::Bool(_)) | None => Ok(None),
-        }
+        Ok(self
+            .secret(name)
+            .await?
+            .and_then(SecretValue::into_text)
+            .filter(|text| !text.expose_secret().is_empty()))
     }
 
     // get_secret_bool: a boolean as given, a text through text_to_bool
     pub async fn secret_bool(&self, name: &str) -> Result<Option<bool>, SecretLookupError> {
-        match self.secret(name).await? {
-            Some(SecretValue::Bool(flag)) => Ok(Some(flag)),
-            Some(SecretValue::Text(text)) => Ok(text_to_bool(text.expose_secret())),
-            None => Ok(None),
-        }
+        Ok(self
+            .secret(name)
+            .await?
+            .as_ref()
+            .and_then(SecretValue::as_bool))
     }
 
     // get_secret_str(A) or get_secret_str(B): the names after the first set one are never read
@@ -83,9 +84,10 @@ impl LiveSecrets {
 
     // isinstance(get_secret(name), str): a text as written, an empty one included
     pub async fn secret_if_text(&self, name: &str) -> Result<Option<String>, SecretLookupError> {
-        match self.secret(name).await? {
-            Some(SecretValue::Text(text)) => Ok(Some(text.expose_secret().to_owned())),
-            Some(SecretValue::Bool(_)) | None => Ok(None),
-        }
+        Ok(self
+            .secret(name)
+            .await?
+            .and_then(SecretValue::into_text)
+            .map(|text| text.expose_secret().to_owned()))
     }
 }
