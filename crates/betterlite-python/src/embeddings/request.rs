@@ -222,11 +222,15 @@ fn body_fields(
 ) -> Result<BTreeMap<String, Json>, CallFailure> {
     let mut fields: BTreeMap<String, Json> = BTreeMap::new();
     // Flattening extra_body would turn nested fields into Gemini transport headers.
-    if provider == "gemini" {
+    let extra_body = if provider == "gemini" {
         if let Some(headers) = arguments.extra.get("headers") {
             fields.insert("headers".to_owned(), headers.clone());
         }
-    } else if let Some(JsonValue::Object(body)) = params.remove("extra_body") {
+        None
+    } else {
+        params.remove("extra_body")
+    };
+    if let Some(JsonValue::Object(body)) = extra_body {
         for (name, value) in body {
             fields.insert(name, json_from_value(&value)?);
         }
