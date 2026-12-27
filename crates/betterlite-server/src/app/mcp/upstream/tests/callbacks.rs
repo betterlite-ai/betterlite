@@ -130,7 +130,7 @@ async fn configured_sampling_default() {
     let SamplingResponse::Error(denial) = response else {
         panic!("expected access check on the configured model");
     };
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert!(denial.message.contains("model 'second'"), "{denial:?}");
 }
 
@@ -147,7 +147,7 @@ async fn callbacks_without_caller() {
     let SamplingResponse::Error(denial) = sample else {
         panic!("expected an authentication denial");
     };
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert!(denial.message.contains("authenticated user context"));
     let request = ElicitationRequest::Url {
         message: "login".to_owned(),
@@ -217,7 +217,7 @@ async fn forwards_caller_to_callbacks() {
     let SamplingResponse::Error(error) = denied else {
         panic!("expected a model access denial");
     };
-    assert_eq!(error.code, -1);
+    assert_eq!(error.code, -1_i32);
     assert!(error.message.contains("Model access denied"));
     tasks.shutdown().await;
     logging_wiring::Slot::wiring(&state)

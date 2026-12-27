@@ -229,7 +229,7 @@ litellm_settings:
         server.attempts.try_recv().unwrap().path,
         "/sample/v1/chat/completions"
     );
-    assert!(server.attempts.try_recv().is_err());
+    assert!(server.attempts.is_empty());
     server.stop().await;
 }
 
@@ -283,7 +283,7 @@ async fn fallback_logs_usage_once() {
         server.attempts.try_recv().unwrap().path,
         "/sample/v1/chat/completions"
     );
-    assert!(server.attempts.try_recv().is_err());
+    assert!(server.attempts.is_empty());
     drain_tasks(&server.state).await;
     check_rate_limit(&server.state, &mut failures);
     let logged = seen.logged();
@@ -291,13 +291,13 @@ async fn fallback_logs_usage_once() {
     let response = serde_json::to_value(logged[0].response.as_ref().unwrap()).unwrap();
     assert_eq!(response["id"], "chatcmpl-sample");
     assert_eq!(response["model"], "gpt-4o-mini-2024-07-18");
-    assert_eq!(response["usage"]["total_tokens"], 7);
+    assert_eq!(response["usage"]["total_tokens"], 7_i32);
     server.stop().await;
 }
 
 fn check_rate_limit(state: &ServerState, failures: &mut Receiver<Arc<LoggerEvent>>) {
     let failure = failures.try_recv().unwrap();
-    assert!(failures.try_recv().is_err());
+    assert!(failures.is_empty());
     let information = failure.payload.error_information.as_ref().unwrap();
     assert_eq!(
         information
@@ -399,7 +399,7 @@ general_settings:
     let result = server.sample(&headers).await.unwrap();
     drain_tasks(&server.state).await;
     let failure = failures.try_recv().unwrap();
-    assert!(failures.try_recv().is_err());
+    assert!(failures.is_empty());
     assert!(failure.payload.error_information.is_some());
     let SamplingResponse::Message(message) = result else {
         panic!("expected a sampled reply, got {result:?}");
@@ -446,7 +446,7 @@ async fn context_limit(#[case] primary: &str, #[case] fallback: Option<&str>) {
         assert_eq!(error.code, ErrorCode(0));
         assert!(error.message.contains("maximum context length"), "{error}");
     }
-    assert!(server.attempts.try_recv().is_err());
+    assert!(server.attempts.is_empty());
     server.stop().await;
 }
 
@@ -455,22 +455,7 @@ async fn deployment_headers_win() {
     let mut server = Box::pin(gateway(
         "litellm_settings: {default_mcp_sampling_model: sample}\ngeneral_settings: {forward_client_headers_to_llm_api: true}",
     )).await;
-    {
-        let router = server.state.shared.router.get().unwrap();
-        let mut live = router
-            .catalog
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let deployment = Arc::make_mut(&mut live)
-            .models
-            .iter_mut()
-            .find(|row| row.model_name == "sample")
-            .unwrap();
-        let extra = serde_json::from_str::<Json>(r#"{"x-tenant":"configured"}"#).unwrap();
-        deployment
-            .litellm_params
-            .insert("extra_headers".to_owned(), extra);
-    }
+    configure_deployment_headers(&server.state);
     let headers = [
         ("x-tenant".to_owned(), SecretString::from("caller")),
         ("x-trace-id".to_owned(), SecretString::from("forwarded")),
@@ -482,6 +467,23 @@ async fn deployment_headers_win() {
     assert_eq!(sent.headers["x-trace-id"], "forwarded");
     assert!(!sent.body.contains("x-tenant"));
     server.stop().await;
+}
+
+fn configure_deployment_headers(state: &ServerState) {
+    let router = state.shared.router.get().unwrap();
+    let mut live = router
+        .catalog
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let deployment = Arc::make_mut(&mut live)
+        .models
+        .iter_mut()
+        .find(|row| row.model_name == "sample")
+        .unwrap();
+    let extra = serde_json::from_str::<Json>(r#"{"x-tenant":"configured"}"#).unwrap();
+    deployment
+        .litellm_params
+        .insert("extra_headers".to_owned(), extra);
 }
 
 const KEY_ALIAS: &str = r#"{"api_key":"sk-sampling","aliases":{"public":"sample"}}"#;
@@ -525,7 +527,7 @@ general_settings:
         .map(|value| value.to_str().unwrap());
     assert_eq!(trace, expected);
     assert!(!sent.body.contains("mcp-trace"));
-    assert!(server.attempts.try_recv().is_err());
+    assert!(server.attempts.is_empty());
     server.stop().await;
 }
 
@@ -581,7 +583,7 @@ general_settings:
     assert_eq!(fallback.path, "/sample/v1/chat/completions");
     check_headers(&initial, forward);
     check_headers(&fallback, forward);
-    assert!(server.attempts.try_recv().is_err());
+    assert!(server.attempts.is_empty());
     server.stop().await;
 }
 
@@ -617,7 +619,7 @@ async fn sampling_timeout_failures(#[case] model: &str, #[case] seconds: &str, #
     );
     drain_tasks(&server.state).await;
     let event = failures.try_recv().unwrap();
-    assert!(failures.try_recv().is_err());
+    assert!(failures.is_empty());
     let info = event.payload.error_information.as_ref().unwrap();
     assert_eq!(info.error_code.as_ref().unwrap().as_deref(), Some("408"));
     if model == "slow" {

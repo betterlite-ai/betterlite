@@ -61,7 +61,7 @@ async fn masks_request_secrets() {
 #[tokio::test]
 async fn exact_limit_keeps_the_preview() {
     let mut bytes = br#"{"message":"orchid"}"#.to_vec();
-    bytes.resize(16_384, b' ');
+    bytes.resize(0x4000, b' ');
     let chunks = stream::iter([Ok::<_, ()>(bytes.clone())]);
     let captured = adapter().read(exchange(), chunks).await;
     assert_eq!(captured.retained, bytes);
@@ -102,7 +102,7 @@ async fn read_error_discards_prefix() {
 #[tokio::test]
 async fn invalid_url_hides_preview() {
     let mut sent = exchange();
-    sent.url.set_path(&"x".repeat(65_536));
+    sent.url.set_path(&"x".repeat(0x0001_0000));
     let bytes = br#"{"message":"orchid"}"#.to_vec();
     let chunks = stream::iter([Ok::<_, ()>(bytes.clone())]);
     let captured = adapter().read(sent, chunks).await;
@@ -145,7 +145,7 @@ fn transport() -> McpHttpTransport {
 
 #[tokio::test]
 async fn retry_reads_capped_prefix() {
-    let mut prefix = vec![b'a'; 16_384];
+    let mut prefix = vec![b'a'; 0x4000];
     prefix.push(b'b');
     let mut body = prefix.clone();
     body.push(b'c');

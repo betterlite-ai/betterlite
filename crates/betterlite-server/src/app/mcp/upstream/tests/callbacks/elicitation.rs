@@ -142,11 +142,9 @@ async fn connect(capabilities: &'static str) -> Connection {
             }
         }),
     );
-    let (serving, connected) = join(
-        gateway.serve(server_io),
-        Host(capabilities).serve(client_io),
-    )
-    .await;
+    let serving_gateway = gateway.serve(server_io);
+    let connecting_host = Host(capabilities).serve(client_io);
+    let (serving, connected) = Box::pin(join(serving_gateway, connecting_host)).await;
     Connection {
         server: serving.unwrap(),
         client: connected.unwrap(),

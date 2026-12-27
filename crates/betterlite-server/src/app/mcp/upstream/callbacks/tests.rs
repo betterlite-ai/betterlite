@@ -23,7 +23,8 @@ use betterlite_server_mcp::mcp::sampling_handler::ports::{
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
-use super::{Catalog, Gateway, completion};
+use super::{Catalog, Gateway, Target, completion};
+use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::chat_stream::tests::{booted, config};
 use crate::app::start;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -210,6 +211,20 @@ async fn sampling_metadata() {
     let intake = completion::intake(&gateway.state, &token, &request)
         .await
         .unwrap();
+    check_intake(&intake);
+    let data_for_hooks = gateway.enrich(data, &request, &token).await.unwrap();
+    let target = gateway.target.get().unwrap();
+    check_transport(target);
+    let guarded = gateway.guardrails(data_for_hooks, &token).await.unwrap();
+    check_metadata(&guarded);
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+fn check_intake(intake: &IntakeCaller) {
     assert_eq!(intake.uri.path(), "/mcp/sampling/createMessage");
     assert_eq!(intake.host.as_deref(), Some("127.0.0.1:4000"));
     assert_eq!(intake.client_host.as_deref(), Some("192.0.2.1"));
@@ -222,8 +237,9 @@ async fn sampling_metadata() {
     assert!(!intake.headers.contains_key("x-proxy-key"));
     assert!(!intake.headers.contains_key("x-client-key"));
     assert!(!intake.headers.contains_key("host"));
-    let data_for_hooks = gateway.enrich(data, &request, &token).await.unwrap();
-    let target = gateway.target.get().unwrap();
+}
+
+fn check_transport(target: &Target) {
     let forwarded = target.intake.backend.headers.as_ref().unwrap();
     assert_eq!(forwarded["x-api-key"].expose(), "sk-provider");
     assert!(!forwarded.contains_key("x-docs-token"));
@@ -236,7 +252,9 @@ async fn sampling_metadata() {
     );
     assert_eq!(chosen.organization.as_deref(), Some("org-sample"));
     assert_eq!(chosen.timeout, Duration::from_secs(17));
-    let guarded = gateway.guardrails(data_for_hooks, &token).await.unwrap();
+}
+
+fn check_metadata(guarded: &RequestData) {
     let prepared = serde_json::to_value(guarded).unwrap();
     assert!(prepared.get("api_key").is_none());
     assert!(prepared.get("headers").is_none());
@@ -259,11 +277,6 @@ async fn sampling_metadata() {
     assert!(!prepared.to_string().contains("orchid"));
     assert!(!prepared.to_string().contains("sk-provider"));
     assert!(!prepared.to_string().contains("sk-proxy"));
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
 }
 
 fn attempt(id: &str) -> RequestData {

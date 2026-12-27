@@ -17,6 +17,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use futures_util::FutureExt as _;
 use rcgen::generate_simple_self_signed;
 use rmcp::model::ProtocolVersion;
+use tokio::fs::write;
 use tokio::task::yield_now;
 use tokio::time::{advance, timeout};
 use tokio_util::task::TaskTracker;
@@ -169,7 +170,7 @@ async fn loads_custom_trust_roots() {
     let mcp = McpState::shared(&state);
     let upstream = mcp.upstream.as_ref().unwrap();
     // The CA becomes available after route mounting, before startup.
-    tokio::fs::write(&file, root.cert.pem()).await.unwrap();
+    write(&file, root.cert.pem()).await.unwrap();
     upstream.validate_tls().await.unwrap();
     let tls = &upstream.clients.settings.tls;
     assert_eq!(tls.verification, Verification::CaFile(path.clone()));
@@ -194,7 +195,7 @@ async fn startup_reuses_mounted_runtime() {
 #[tokio::test]
 async fn invalid_timeout_stops_runtime_build() {
     let mut config = empty_config();
-    config.sections.mcp_tool_helpers.client_timeout = -1.0;
+    config.sections.mcp_tool_helpers.client_timeout = -1.0_f64;
     let state = state_for(&config);
     let ServerError::McpUpstream(error) = Box::pin(start(&state)).await.unwrap_err() else {
         panic!("expected an MCP startup failure");
