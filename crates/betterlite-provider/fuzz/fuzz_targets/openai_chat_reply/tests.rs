@@ -461,9 +461,14 @@ fn replays_the_repeated_stream() {
         consolidate(input, br#"{"stream_options":{"include_usage":true}}"#, None).boxed();
     let first = block_on(output.by_ref().take(100).try_collect::<Vec<_>>()).unwrap();
     assert_eq!(first.len(), 100);
-    let error = block_on(output.try_next()).unwrap_err();
+    let failure = block_on(output.try_next()).unwrap().unwrap();
+    let error = str::from_utf8(&failure).unwrap();
+    assert!(error.starts_with(r#"data: {"error":{"#), "{error}");
     assert!(
-        error.to_string().contains("repeating the same chunk"),
+        error.contains(r#""type":"internal_server_error""#),
         "{error}"
     );
+    assert!(error.contains(r#""code":"500""#), "{error}");
+    assert!(!error.contains("foo"), "{error}");
+    assert!(block_on(output.try_next()).unwrap().is_none());
 }

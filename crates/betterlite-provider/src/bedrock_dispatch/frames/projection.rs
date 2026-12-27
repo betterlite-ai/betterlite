@@ -5,6 +5,7 @@ use betterlite_bedrock::{
     converse_usage::Usage as ConverseUsage,
     invoke_events::DecoderClock,
 };
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::{
@@ -14,9 +15,11 @@ use betterlite_openai::chat_choices::{
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
-use betterlite_streaming::provider_chunk_decode::wrapper::StreamWrapper as Reader;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::Shape;
+use betterlite_streaming::provider_chunk_decode::wrapper::{StreamWrapper as Reader, WrapperError};
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
+    StreamShapeError::Repetition,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     records::{ChunkResponseObject, GenericChunk, JsonValue, StreamChunk, Usage},
     tokens::finish_reason_handler,
@@ -31,7 +34,7 @@ use serde_json::{Number, from_slice, from_value, to_value, to_vec};
 use std::{io, sync::Arc};
 
 use crate::openai_dispatch::Options;
-use crate::stream_frames::{ReportedUsage, StreamUsageState as State, UsageEvent, reader};
+use crate::stream_frames::{ReportedUsage, StreamUsageState as State, UsageEvent as Event, reader};
 
 #[derive(Default, Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -78,8 +81,8 @@ impl From<GenericChunk> for Frame<TextDelta, Usage> {
         frame
     }
 }
-
-pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Failure> {
+type Reply = Result<StreamReply, Failure>;
+pub(super) fn stop(model: String, clock: DecoderClock) -> Reply {
     let mut frame = Frame::<StreamDelta, Usage>::default();
     let [choice] = &mut frame.choices;
     choice.finish_reason = Some(String::from("stop"));
@@ -87,14 +90,12 @@ pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Fa
     let raw = to_value(frame).map_err(Failure::Encode)?;
     chunk_parser(&raw, clock.next_id, clock.now).map_err(Failure::Chunk)
 }
-
 #[rustfmt::skip]
 pub(super) fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
     let id = shaper.response_id.get_or_insert_with(|| reply.id.clone());
     reply.id.clone_from(id);
     reply.created = *shaper.created.get_or_insert(reply.created);
 }
-
 pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Result<bool, Failure> {
     let mut chunk: StreamChunk =
         from_slice(&to_vec(reply).map_err(Failure::Encode)?).map_err(Failure::Decode)?;
@@ -114,10 +115,8 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
     }
     Ok(emit)
 }
-
 const CACHE_CREATION: &str = "cache_creation_input_tokens";
 const CACHE_READ: &str = "cache_read_input_tokens";
-
 // LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
 fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
     let reported = |usage: &Usage| UsageCounts {
@@ -135,10 +134,8 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
     total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
     total.completion_tokens = counts.completion.unwrap_or(total.completion_tokens);
     total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
-    for (name, count) in [
-        (CACHE_CREATION, counts.cache_creation),
-        (CACHE_READ, counts.cache_read),
-    ] {
+    let writes = (CACHE_CREATION, counts.cache_creation);
+    for (name, count) in [writes, (CACHE_READ, counts.cache_read)] {
         if let Some(value) = count {
             let counter = JsonValue::Number(Number::from(value));
             total.extra.insert(name.to_owned(), counter);
@@ -149,21 +146,14 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
         summary.usage = Some(total);
     }
 }
-
-pub(super) fn usage(
-    chunk: StreamChunk,
-    shaper: &mut ChunkShaper,
-    clock: DecoderClock,
-) -> Result<StreamReply, Failure> {
+pub(super) fn usage(chunk: StreamChunk, shaper: &mut ChunkShaper, clock: DecoderClock) -> Reply {
     let raw = to_value(chunk).map_err(Failure::Encode)?;
     let mut reply = chunk_parser(&raw, clock.next_id, clock.now)?;
     apply_identity(&mut reply, shaper);
     Ok(reply)
 }
-
 #[rustfmt::skip]
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
-
 // Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
 #[derive(Clone, Copy, Debug)]
 pub enum UsageMode {
@@ -171,29 +161,25 @@ pub enum UsageMode {
     Grafted,
 }
 pub type Projection = Result<Option<Json>, ChunkError>;
-pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) -> Projection {
-    let mut state = State::default();
-    let fill = UsageRecord::fill_completion_details;
+pub fn frame(event: &[u8], model: &str, include: bool, mode: UsageMode) -> Projection {
     match mode {
-        UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => project(event, model, include_usage, fill),
+        UsageMode::Typed => typed_frame(event, model, include, &mut State::default()),
+        UsageMode::Grafted => project(event, model, include, UsageRecord::fill_completion_details),
     }
 }
 pub fn typed_frame(event: &[u8], model: &str, include: bool, state: &mut State) -> Projection {
     state.observe(&from_slice(event)?);
     project::<Totals, _>(event, model, include, |usage| state.apply(usage))
 }
-
-fn shape(row: &mut UsageEvent, feed: &mut Reader, out: &mut Vec<Record>) -> io::Result<bool> {
+fn shape(row: &mut Event, feed: &mut Reader, out: &mut Vec<Record>) -> Result<bool, WrapperError> {
     for choice in &mut row.choices {
         if choice.delta.reasoning_content.is_none() {
             rename_reasoning(&mut choice.delta);
         }
     }
     let bytes = to_vec(row)?;
-    let event = ProviderChunk::Json(from_slice(&bytes)?);
     let index = feed.shaper.chunks.len();
-    let visible = feed.push(&event).map_err(io::Error::other)?;
+    let visible = feed.push(&ProviderChunk::Json(from_slice(&bytes)?))?;
     let history = &mut feed.shaper.chunks;
     if feed.decode.options.send_stream_usage {
         let mut record: Record = from_slice(&bytes)?;
@@ -223,7 +209,7 @@ pub fn consolidate(
         let (mut chunks, mut cost, mut summary) = (Vec::new(), None, None);
         let mut remaining = TransportLimits::DEFAULT.body_bytes;
         while let Some(bytes) = input.try_next().await? {
-            let mut row: UsageEvent = from_slice(&bytes)?;
+            let mut row: Event = from_slice(&bytes)?;
             if row.error.is_some() {
                 yield encode(&row).map_err(io::Error::other)?;
                 return;
@@ -236,7 +222,22 @@ pub fn consolidate(
                     cost = usage.cost.take().or(cost);
                 }
             }
-            if shape(&mut row, &mut stream, &mut chunks)? { yield encode(&row).map_err(io::Error::other)?; }
+            match shape(&mut row, &mut stream, &mut chunks) {
+                Ok(true) => yield encode(&row).map_err(io::Error::other)?,
+                Ok(false) => {}
+                Err(WrapperError::Chunk(Shape { source: Repetition { .. } })) => {
+                    // The proxy classifies OpenAI errors by message and hides the repeated content.
+                    let error = ErrorObject {
+                        message: String::from("The server had an error processing your request."),
+                        error_type: WireField::Text(String::from("internal_server_error")),
+                        param: WireField::Null,
+                        code: WireField::Text(String::from("500")),
+                    };
+                    yield encode(&ErrorResponse { error }).map_err(io::Error::other)?;
+                    return;
+                }
+                Err(error) => Err(io::Error::other(error))?,
+            }
             summary = Some(row);
         }
         if let Some(mut last) = summary {
@@ -263,7 +264,6 @@ fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     }
     None
 }
-
 fn project<Tokens: DeserializeOwned + Serialize, Fill: FnOnce(&mut Tokens)>(
     event: &[u8],
     model: &str,
