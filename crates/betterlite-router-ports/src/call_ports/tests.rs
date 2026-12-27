@@ -827,7 +827,7 @@ fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
         status: 429,
         headers: vec![
             (String::from("x-detail"), format!("{byte:08192}")),
-            (String::from("retry-after"), "invalid".repeat(16_384_usize)),
+            (String::from("retry-after"), "invalid".repeat(0x4000_usize)),
         ],
         body: bytes::Bytes::from_owner(body),
     })

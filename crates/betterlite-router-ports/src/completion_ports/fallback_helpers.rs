@@ -1,4 +1,5 @@
 use std::mem;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -88,9 +89,8 @@ pub(super) struct Source {
     pub(super) chains: Arc<ParsedChains>,
 }
 
-// Borrow the source for just this hop so the fallback future remains Send.
-pub(super) struct Dispatch<'hop> {
-    source: &'hop Source,
+pub(super) struct Dispatch<'hop, Shared> {
+    source: Shared,
     hop: &'hop HopRequest,
     retain_facts: bool,
 }
@@ -113,7 +113,7 @@ impl Source {
 }
 
 impl HopSource for Source {
-    type Dispatch<'hop> = Dispatch<'hop>;
+    type Dispatch<'hop> = Dispatch<'hop, &'hop Self>;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
         Dispatch {
@@ -132,21 +132,23 @@ impl HopSource for Source {
     }
 }
 
-// Generic walks keep the selected upstream facts in their own error store.
-pub(super) struct WalkSource<'source> {
-    pub(super) source: &'source Source,
+pub(super) struct WalkSource<Shared> {
+    pub(super) source: Shared,
     pub(super) retain_facts: bool,
 }
 
-impl HopSource for WalkSource<'_> {
+impl<Shared> HopSource for WalkSource<Shared>
+where
+    Shared: Deref<Target = Source> + Clone + Send + Sync,
+{
     type Dispatch<'hop>
-        = Dispatch<'hop>
+        = Dispatch<'hop, Shared>
     where
         Self: 'hop;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
         Dispatch {
-            source: self.source,
+            source: self.source.clone(),
             hop,
             retain_facts: self.retain_facts,
         }
@@ -161,7 +163,10 @@ impl HopSource for WalkSource<'_> {
     }
 }
 
-impl Dispatch<'_> {
+impl<Shared> Dispatch<'_, Shared>
+where
+    Shared: Deref<Target = Source>,
+{
     fn finish(&self, mut answer: Answer) -> Response {
         let marker = match &mut answer {
             Answer::Async(AsyncAnswer::Response(body))
@@ -187,7 +192,10 @@ impl Dispatch<'_> {
 }
 
 #[async_trait]
-impl AttemptDispatch for Dispatch<'_> {
+impl<Shared> AttemptDispatch for Dispatch<'_, Shared>
+where
+    Shared: Deref<Target = Source> + Clone + Send + Sync,
+{
     type Response = Response;
 
     async fn attempt<R>(
@@ -231,7 +239,7 @@ impl AttemptDispatch for Dispatch<'_> {
 
     // _async_get_healthy_deployments, whose lookup failure leaves no deployments, then the three chains as given
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
-        let source = self.source;
+        let source = self.source.clone();
         let group = Some(self.hop.model_group.as_str());
         let all = source
             .router

@@ -93,15 +93,18 @@ fn first_deployment(router: &ProxyRouter) -> Deployment {
     let first = snapshot.models.first().unwrap();
     sdk_deployment(first)
 }
-fn adapter<R: RouterSource + 'static>(router: R) -> RoutingAdapter {
+fn adapter<R>(router: R) -> RoutingAdapter
+where
+    R: RouterSource + 'static,
+{
     let source = Arc::new(router);
     let config = Arc::new(routes::plain_config());
     RoutingAdapter { source, config }
 }
-pub(crate) fn routed<T: RouteServices + 'static>(
-    router: Arc<ProxyRouter>,
-    services: T,
-) -> RoutingAdapter {
+pub(crate) fn routed<T>(router: Arc<ProxyRouter>, services: T) -> RoutingAdapter
+where
+    T: RouteServices + 'static,
+{
     let mut routing = adapter(router);
     Arc::get_mut(&mut routing.config).unwrap().services = Arc::new(services);
     routing
@@ -242,7 +245,6 @@ fn stamps_without_router() {
     stamps.stamp(&mut error, &deployment, &chat_request("chat"));
     assert!(error.num_retries.is_none() && error.failed_deployment_id.is_none());
 }
-// The router attempt in small: pick through the routing adapter, then fail the first pick the way B017 stamps it.
 struct FirstPickFails(RoutingAdapter, Mutex<Vec<String>>);
 #[async_trait]
 impl AsyncAttempt for FirstPickFails {
@@ -332,7 +334,6 @@ fn with_alias(mut router_parts: RouterParts, alias: &str, target: &str) -> Arc<P
     );
     Arc::new(ProxyRouter::build(router_parts).unwrap())
 }
-// _router_weights as the pre-call step writes it: each group gives its one deployment a weight of 1
 pub(crate) fn weights_json(groups: &[(&str, &str)]) -> Json {
     let mut stored = JsonObject::new();
     for (group, id) in groups {

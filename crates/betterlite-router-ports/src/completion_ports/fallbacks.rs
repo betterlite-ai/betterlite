@@ -171,9 +171,7 @@ impl FallbacksAdapter {
             services: Arc::clone(&self.config.services),
             chains,
         });
-        let dispatch = Arc::clone(&source);
-        let response = execute_walk(dispatch, run.request, &engine, resumed, errors).await?;
-        answer_from_response(response, &source.kind, &source.stash)
+        execute_walk(source, run.request, &engine, resumed, errors).await
     }
 }
 
@@ -183,7 +181,7 @@ fn execute_walk<'walk>(
     engine: &'walk EngineRun<'_>,
     resumed: Option<Resumed>,
     errors: Option<Arc<Mutex<WalkErrors>>>,
-) -> Pin<Box<dyn Future<Output = Result<Response, RouterError>> + Send + 'walk>> {
+) -> Pin<Box<dyn Future<Output = Result<Answer, RouterError>> + Send + 'walk>> {
     Box::pin(async move {
         let client_targets = source
             .chains
@@ -198,17 +196,18 @@ fn execute_walk<'walk>(
             groups: BTreeMap::new(),
         };
         let mut dispatch = WalkSource {
-            source: &source,
+            source,
             retain_facts,
         };
         let outcome = walk_hops(&mut dispatch, &mut next, &mut request, engine, resumed).await;
-        outcome.map_err(|mut error| {
+        let response = outcome.map_err(|mut error| {
             if retain_facts {
                 let mut selected = next.errors.lock().unwrap_or_else(PoisonError::into_inner);
                 drop(selected.restore_facts(&mut error));
             }
             error
-        })
+        })?;
+        answer_from_response(response, &next.source.kind, &next.source.stash)
     })
 }
 
@@ -224,7 +223,7 @@ fn attempt_state(request: &RequestMap, resumed: bool) -> AttemptState {
 
 // a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
 async fn walk_hops(
-    dispatch: &mut WalkSource<'_>,
+    dispatch: &mut WalkSource<Arc<Source>>,
     successors: &mut Successors,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
