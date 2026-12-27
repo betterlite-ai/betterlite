@@ -732,4 +732,15 @@ steps:
         messages: [{role: user, content: Say hello.}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *combined
+    compare:
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: *timestamp}
+        - {pointer: /1/created, why: *timestamp}
+        - {pointer: /2/created, why: *timestamp}
+      numeric:
+        - pointer: /2/usage/cost
+          absolute_tolerance: 0.000000000001
+          why: LiteLLM multiplies long-context token rates in binary floating point
