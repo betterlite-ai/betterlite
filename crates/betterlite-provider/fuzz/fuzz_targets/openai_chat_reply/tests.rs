@@ -234,15 +234,17 @@ fn check_metadata(frames: &[Vec<u8>]) {
     .unwrap()
     .unwrap();
     let summary = serde_json::to_string(&projected).unwrap();
-    for field in [
-        r#""service_tier":"priority""#,
-        r#""server_tool_use":{"web_search_requests":1}"#,
-        r#""inference_geo":"us""#,
-        r#""speed":"fast""#,
-        r#""reasoning_tokens":1"#,
-    ] {
-        assert!(summary.contains(field), "{field} in {summary}");
-    }
+    assert!(
+        summary.contains(r#""service_tier":"priority""#),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(r#""server_tool_use":{"web_search_requests":1}"#),
+        "{summary}"
+    );
+    assert!(summary.contains(r#""inference_geo":"us""#), "{summary}");
+    assert!(summary.contains(r#""speed":"fast""#), "{summary}");
+    assert!(summary.contains(r#""reasoning_tokens":1"#), "{summary}");
     assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
 }
 
@@ -277,14 +279,10 @@ async fn replays_the_priced_stream() {
         {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}
     ]}],"stream_options":{"include_usage":true}}"#;
     let summary = priced_usage(&runtime, request, source).await;
-    for field in [
-        r#""prompt_tokens":93"#,
-        r#""completion_tokens":3"#,
-        r#""total_tokens":96"#,
-        r#""cost":0.0002625"#,
-    ] {
-        assert!(summary.contains(field), "{field} in {summary}");
-    }
+    assert!(summary.contains(r#""prompt_tokens":93"#), "{summary}");
+    assert!(summary.contains(r#""completion_tokens":3"#), "{summary}");
+    assert!(summary.contains(r#""total_tokens":96"#), "{summary}");
+    assert!(summary.contains(r#""cost":0.0002625"#), "{summary}");
 
     let no_charge = br#"{"model":"free","messages":[{"role":"user","content":"Hi"}],"stream_options":{"include_usage":true}}"#;
     let zero = priced_usage(&runtime, no_charge, source).await;
