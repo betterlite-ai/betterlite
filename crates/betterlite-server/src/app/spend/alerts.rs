@@ -36,9 +36,9 @@ struct CustomerEvent<'call> {
 
 #[async_trait]
 impl CallbackAlerts for SpendSender {
-    async fn customer_spend(&self, charge: CustomerSpend<'_>) {
-        let (Some(token), Some(customer_id), Some(spend)) =
-            (charge.token, charge.end_user_id, charge.response_cost)
+    async fn customer_spend(&self, spend: CustomerSpend<'_>) {
+        let (Some(token), Some(customer_id), Some(cost)) =
+            (spend.token, spend.end_user_id, spend.response_cost)
         else {
             return;
         };
@@ -50,12 +50,12 @@ impl CallbackAlerts for SpendSender {
         let event = CustomerEvent {
             event: "spend_tracked",
             event_group: "end_user",
-            event_message: format!("Customer spend tracked. Customer={customer_id}, spend={spend}"),
+            event_message: format!("Customer spend tracked. Customer={customer_id}, spend={cost}"),
             customer_id,
-            key_alias: charge.key_alias,
+            key_alias: spend.key_alias,
             token,
-            spend,
-            max_budget: charge.max_budget,
+            spend: cost,
+            max_budget: spend.max_budget,
             soft_budget: (),
             user_id: (),
             team_id: (),
@@ -72,18 +72,21 @@ impl CallbackAlerts for SpendSender {
         }
     }
 
-    async fn failed_tracking(&self, message: &str, model: &str) {
+    async fn failed_tracking(&self, error_message: &str, failing_model: &str) {
         let live = self.runtime.snapshot();
         let alerts = BudgetAlerts {
             alerting: live.settings.alerting,
             alert_types: live.settings.alert_types,
             alerting_args: live.settings.alerting_args,
             cache: AlertCache { cache: live.cache },
-            sender: SpendSender {
+            sender: Self {
                 runtime: Arc::clone(&self.runtime),
             },
         };
-        if let Err(error) = alerts.failed_tracking_alert(message, model).await {
+        if let Err(error) = alerts
+            .failed_tracking_alert(error_message, failing_model)
+            .await
+        {
             tracing::warn!(%error, "failed to send spend tracking alert");
         }
     }

@@ -135,7 +135,7 @@ pub(crate) async fn registered_spend(state: &Arc<ServerState>) -> Arc<dyn Callba
 
 #[async_trait]
 impl EventPolicy for SpendSanitizePolicy {
-    async fn snapshot(&self) -> (SpendSanitizePolicy, Option<Arc<Cache>>) {
+    async fn snapshot(&self) -> (Self, Option<Arc<Cache>>) {
         (*self, None)
     }
 }

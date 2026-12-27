@@ -103,9 +103,9 @@ impl FailureIdentityLookup for SpendAccounts {
 }
 
 impl CounterBatchScope for SpendCounterScope {
-    fn open(&self, keys: &BTreeSet<String>) -> Box<dyn ScopeHold + Send + '_> {
+    fn open(&self, counter_keys: &BTreeSet<String>) -> Box<dyn ScopeHold + Send + '_> {
         // Redis batches must stay local to increment below, since the registry shares this outer scope across requests.
-        Box::new(self.enter(None, keys))
+        Box::new(self.enter(None, counter_keys))
     }
 }
 

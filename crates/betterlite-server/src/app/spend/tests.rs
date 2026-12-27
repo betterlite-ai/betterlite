@@ -1,18 +1,21 @@
 #![cfg(test)]
 
-#[path = "callback_fixtures.rs"]
-mod callback_fixtures;
+#[path = "reports_workers.rs"]
+mod reports_workers;
 #[path = "secret_fixtures.rs"]
 pub(crate) mod secret_fixtures;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
+use std::error::Error as _;
 use std::sync::Arc;
+use std::time::Duration;
+use std::{env, io};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{Method, Request, StatusCode};
+use axum::routing::post;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_reseed::cache::ReseedCache as _;
@@ -27,23 +30,37 @@ use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::routing_budget_state::spend_redis::set_local_spend;
+use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::runtime::Builder;
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
+use tokio::time::error::Elapsed;
+use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use self::callback_fixtures::{alert_sender, callback_spend, webhook};
+use self::reports_workers::{WORKER_WAIT, dispatch_prompt, exhaust, waiting_vault};
 use self::secret_fixtures::{ColdVault, PromptSource, install_vault};
 use super::billing::capture_handle;
 use super::estimates::estimates;
+use super::policy::event_policy;
 use super::reports::{handles, logs, report_users};
+use super::secrets::WorkerError;
 use super::{cli_writer_store, mount, mount_public, start, startup_inputs};
 use crate::alerting::budget_alerts::CustomerSpend;
+use crate::alerting::runtime::AlertRuntime;
+use crate::alerting::runtime::options::RuntimeOptions;
+use crate::app::callbacks::alerting::spend::SpendSender;
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
 use crate::budget_services::tests::support::counter;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
@@ -53,7 +70,8 @@ use crate::routes::tests::{ReplicaPair, empty_config, router, state_for, state_o
 use crate::routing::prompt_affinity::tests::{event as success_event, payload};
 use crate::routing::routing_budgets::tests::{install_local, shutdown};
 use crate::spend::callbacks::logger::CALLBACK_NAME;
-use crate::spend::callbacks::ports::CallbackAlerts as _;
+use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::startup::tests::{registered_spend, with_runtime};
@@ -195,8 +213,8 @@ async fn reports_full_router_guards_reports_and_mounts_replay_once() {
     let replay = Request::post(CALLBACK_LOGS_PATH)
         .body(Body::empty())
         .unwrap();
-    let reply = application.clone().oneshot(replay).await.unwrap();
-    assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+    let response = application.clone().oneshot(replay).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let path = "/global/activity";
     let denied = status_of(application.clone(), path, None).await;
     assert_eq!(denied, StatusCode::UNAUTHORIZED);
@@ -397,8 +415,8 @@ async fn reports_start_registers_only_with_a_database(
                 .count()
         };
         assert_eq!(count(CallbackList::Callbacks), registrations);
-        assert_eq!(count(CallbackList::Success), registrations);
-    }
+        assert_eq!(count(CallbackList::Success), registrations)
+    };
     let producer = state.shared.spend_producer.get();
     assert_eq!(producer.is_some(), connected && collector == "true");
     if let Some(handle) = producer {
@@ -421,6 +439,25 @@ async fn reports_start_without_installed_runtime_keeps_registry_empty() {
             .iter()
             .any(|identity| identity.class_name == CALLBACK_NAME)
     );
+}
+
+fn callback_spend(kwargs: &JsonObject) -> CallbackSpend<'_> {
+    let stamp = SpendTimestamp::Aware(DateTime::<Utc>::UNIX_EPOCH.fixed_offset());
+    CallbackSpend {
+        kwargs,
+        response: None,
+        response_names: &[],
+        realtime_names: &[],
+        response_cost: Decimal::ONE,
+        token: Some("hashed-key"),
+        user_id: Some("u1"),
+        end_user_id: None,
+        team_id: None,
+        org_id: None,
+        project_id: None,
+        start_time: stamp,
+        end_time: stamp,
+    }
 }
 
 #[tokio::test]
@@ -477,10 +514,7 @@ async fn reports_writer_reloads_prompt_limits_and_generates_fresh_sessions() {
     assert!(
         matches!(second.get("response"), Some(SpendLogValue::Text(text)) if text.contains("litellm_truncated"))
     );
-    assert_ne!(
-        first.get("session_id").unwrap(),
-        second.get("session_id").unwrap()
-    );
+    assert_ne!(first["session_id"], second["session_id"]);
     let settings = &shared.config_sync.live_config;
     settings
         .lock()
@@ -523,6 +557,38 @@ async fn reports_increments_reach_the_auth_counter_cache() {
     assert_eq!(amount, Some(Decimal::from(3_i32)));
 }
 
+fn alert_sender(url: String, destinations: Vec<AlertDestination>) -> SpendSender {
+    let state = state_for(&empty_config());
+    let environment = BTreeMap::from([("WEBHOOK_URL".to_owned(), url)]);
+    let mut options = RuntimeOptions::standalone(
+        Arc::new(environment),
+        state.shared.http.clone(),
+        Arc::new(|| 1.0_f64),
+        TaskTracker::new(),
+        Arc::clone(&state.shared.model_cost),
+    );
+    options.alerting = Some(destinations);
+    SpendSender {
+        runtime: Arc::new(AlertRuntime::new(options).unwrap()),
+    }
+}
+
+async fn webhook(servers: &mut JoinSet<()>) -> (String, mpsc::Receiver<Bytes>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (bodies, received) = mpsc::channel(3);
+    let service = Router::new().route(
+        "/",
+        post(move |body: Bytes| async move {
+            bodies.send(body).await.unwrap();
+        }),
+    );
+    servers.spawn(async move {
+        axum::serve(listener, service).await.unwrap();
+    });
+    (url, received)
+}
+
 #[tokio::test]
 async fn reports_alerts_post_customer_spend_only_to_configured_webhooks() {
     let mut servers = JoinSet::new();
@@ -549,7 +615,7 @@ async fn reports_alerts_post_customer_spend_only_to_configured_webhooks() {
     assert_eq!(field("token"), &Json::Text("hash".to_owned()));
     assert_eq!(field("key_alias"), &Json::Text("alias".to_owned()));
     assert_eq!(event.len(), 18);
-    assert!(received.try_recv().is_err());
+    received.try_recv().unwrap_err();
     servers.shutdown().await;
 }
 
@@ -745,7 +811,7 @@ async fn reports_writer_follows_storage_and_cache_reloads(#[case] source: Prompt
     let off = SpendLogValue::Text("Cache OFF".to_owned());
     let hidden = SpendLogValue::Text("{}".to_owned());
     assert_eq!(first.get("cache_key"), Some(&off));
-    assert_ne!(first.get("messages").unwrap(), &hidden);
+    assert_ne!(first["messages"], hidden);
     assert_eq!(
         first.get("response"),
         Some(&SpendLogValue::Text("answer".to_owned()))
@@ -756,7 +822,7 @@ async fn reports_writer_follows_storage_and_cache_reloads(#[case] source: Prompt
     shared.cache_reinit.init_cache(&params).unwrap();
     logger.async_log_success_event(success).await.unwrap();
     let second = queue.dequeue(1).pop().unwrap();
-    assert_ne!(second.get("cache_key").unwrap(), &off);
+    assert_ne!(second["cache_key"], off);
     assert_eq!(second.get("messages"), Some(&hidden));
     assert_eq!(second.get("response"), Some(&hidden));
 }
@@ -807,191 +873,100 @@ async fn reports_mounted_estimates_follow_deployment_prices() {
     assert_eq!(after, before.checked_mul(Decimal::TWO).unwrap());
 }
 
-mod reports_workers {
-    use std::array;
-    use std::collections::BTreeMap;
-    use std::error::Error as _;
-    use std::future::Future;
-    use std::io;
-    use std::sync::Arc;
-    use std::time::Duration;
+#[tokio::test]
+async fn reports_failed_billing_worker_marks_credentials_unavailable() {
+    let cause = io::Error::other("no thread resources");
+    let error = BillingCredentialError::from(WorkerError::Start(cause));
+    let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(source.to_string(), "no thread resources");
+    let slots = Semaphore::new(0);
+    slots.close();
+    let closed = WorkerError::Closed(slots.acquire().await.unwrap_err());
+    assert!(BillingCredentialError::from(closed).source().is_some());
+    let (sender, receiver) = oneshot::channel::<()>();
+    drop(sender);
+    let missing = WorkerError::MissingResult(receiver.await.unwrap_err());
+    assert!(BillingCredentialError::from(missing).source().is_some());
+}
 
-    use betterlite_config::spend_storage::ENV_STORE_PROMPTS;
-    use chrono::DateTime;
-    use futures_util::FutureExt as _;
-    use futures_util::future::join_all;
-    use tokio::runtime::Builder;
-    use tokio::sync::{Semaphore, mpsc, oneshot};
-    use tokio::task::JoinSet;
-    use tokio::time::error::Elapsed;
-    use tokio::time::{Instant, resume, timeout};
-    use tokio_util::task::TaskTracker;
+#[tokio::test]
+async fn reports_cancelled_billing_lookup_drains_with_spend() {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
+    let credentials = capture_handle(&state).credentials;
+    let runtime = state.shared.spend_runtime.get().unwrap();
+    let (reader, release) = waiting_vault(&state.shared, "OPENAI_ADMIN_KEY");
+    let accounting = runtime.tasks.len();
+    let mut requests = JoinSet::new();
+    let request = requests.spawn(async move { credentials.resolve().await });
+    timeout(WORKER_WAIT, reader.started.notified())
+        .await
+        .unwrap();
+    request.abort();
+    let error = requests.join_next().await.unwrap().unwrap_err();
+    assert!(error.is_cancelled());
+    assert!(runtime.tasks.len() > accounting);
+    runtime.sender.lock().unwrap().take();
+    runtime.shutdown_signal.cancel();
+    runtime.tasks.close();
+    assert!(runtime.tasks.wait().now_or_never().is_none());
+    release.send(()).unwrap();
+    timeout(WORKER_WAIT, runtime.tasks.wait()).await.unwrap();
+}
 
-    use super::secret_fixtures::{PolicyProbe, PromptSource, waiting_vault};
-    use crate::app::inference::attempt_metadata::tests::logging;
-    use crate::app::inference::success_logging::tests::recording::record_successes;
-    use crate::app::inference::success_logging::{SuccessExit, chat_reply};
-    use crate::app::spend::billing::capture_handle;
-    use crate::app::spend::policy::event_policy;
-    use crate::app::spend::secrets::WorkerError;
-    use crate::routes::tests::{empty_config, state_for};
-    use crate::spend::capture_rate::credentials::BillingCredentialError;
-    use crate::spend::startup::tests::with_runtime;
-    use crate::state::shared::Shared;
+#[test]
+fn reports_success_dispatch_with_one_blocking_thread() {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let stored = runtime.block_on(dispatch_prompt());
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    assert!(stored);
+}
 
-    const LIMIT: Duration = Duration::from_secs(6);
+#[tokio::test(start_paused = true)]
+async fn reports_stalled_prompt_reads_and_exhausted_slots_fail_closed() {
+    let state = state_for(&empty_config());
+    let tasks = TaskTracker::new();
+    let policy = event_policy(&state, &tasks);
+    let denied = exhaust(&state.shared, ENV_STORE_PROMPTS, &tasks, || {
+        policy.snapshot()
+    })
+    .await;
+    assert!(denied.iter().all(|(settings, _)| !settings.store_bodies));
+    let (restored, _) = timeout(WORKER_WAIT, policy.snapshot()).await.unwrap();
+    assert!(restored.store_bodies);
+    tasks.close();
+    timeout(WORKER_WAIT, tasks.wait()).await.unwrap();
+}
 
-    #[tokio::test]
-    async fn reports_failed_billing_worker_marks_credentials_unavailable() {
-        let cause = io::Error::other("no thread resources");
-        let error = BillingCredentialError::from(WorkerError::Start(cause));
-        let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
-        assert_eq!(source.to_string(), "no thread resources");
-        let slots = Semaphore::new(0);
-        slots.close();
-        let closed = WorkerError::Closed(slots.acquire().await.unwrap_err());
-        assert!(BillingCredentialError::from(closed).source().is_some());
-        let (sender, receiver) = oneshot::channel::<()>();
-        drop(sender);
-        let missing = WorkerError::MissingResult(receiver.await.unwrap_err());
-        assert!(BillingCredentialError::from(missing).source().is_some());
-    }
-
-    #[tokio::test]
-    async fn reports_cancelled_billing_lookup_drains_with_spend() {
-        let state = with_runtime(&empty_config(), BTreeMap::new(), true);
-        let credentials = capture_handle(&state).credentials;
-        let runtime = state.shared.spend_runtime.get().unwrap();
-        let (reader, release) = waiting_vault(&state.shared, "OPENAI_ADMIN_KEY");
-        let accounting = runtime.tasks.len();
-        let mut requests = JoinSet::new();
-        let request = requests.spawn(async move { credentials.resolve().await });
-        timeout(LIMIT, reader.started.notified()).await.unwrap();
-        request.abort();
-        let error = requests.join_next().await.unwrap().unwrap_err();
-        assert!(error.is_cancelled());
-        assert!(runtime.tasks.len() > accounting);
-        runtime.sender.lock().unwrap().take();
-        runtime.shutdown_signal.cancel();
-        runtime.tasks.close();
-        assert!(runtime.tasks.wait().now_or_never().is_none());
-        release.send(()).unwrap();
-        timeout(LIMIT, runtime.tasks.wait()).await.unwrap();
-    }
-
-    #[test]
-    fn reports_success_dispatch_with_one_blocking_thread() {
-        let runtime = Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
-        let stored = runtime.block_on(dispatch_prompt());
-        runtime.shutdown_timeout(Duration::from_secs(1));
-        assert!(stored);
-    }
-
-    async fn dispatch_prompt() -> bool {
-        let state = state_for(&empty_config());
-        let tasks = TaskTracker::new();
-        let (observed, mut results) = mpsc::channel(1);
-        let probe = Arc::new(PolicyProbe {
-            policy: event_policy(&state, &tasks),
-            observed,
-        });
-        record_successes(&state, &probe);
-        let exit = SuccessExit::for_server(&state).unwrap();
-        PromptSource::Managed.change(&state.shared, true).await;
-        let call = logging(0.0);
-        let answered = DateTime::parse_from_rfc3339("2026-01-01T00:00:02Z").unwrap();
-        let body = br#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-        exit.log_full_reply(&call.state, chat_reply(body, answered).unwrap());
-        state.shared.shutdown.start_shutdown();
-        exit.tracker.close();
-        if timeout(Duration::from_secs(8), exit.tracker.wait())
-            .await
-            .is_err()
-        {
-            return false;
-        }
-        tasks.close();
-        tasks.wait().await;
-        results.try_recv().unwrap()
-    }
-
-    async fn exhaust<Read, F, Output>(
-        shared: &Shared,
-        name: &'static str,
-        tasks: &TaskTracker,
-        read: Read,
-    ) -> Vec<Output>
-    where
-        Read: Fn() -> F,
-        F: Future<Output = Output>,
-    {
-        let (reader, release) = waiting_vault(shared, name);
-        let reads = array::from_fn::<_, 4, _>(|_| read());
-        let first = Instant::now();
-        let mut results = timeout(LIMIT, join_all(reads)).await.unwrap();
-        assert!(first.elapsed() >= Duration::from_secs(5));
-        assert_eq!(tasks.len(), 4);
-        let next = Instant::now();
-        results.push(timeout(LIMIT, read()).await.unwrap());
-        assert!(next.elapsed() >= Duration::from_secs(5));
-        assert_eq!(tasks.len(), 4);
-        tasks.close();
-        assert!(tasks.wait().now_or_never().is_none());
-        resume();
-        timeout(LIMIT, reader.started.notified()).await.unwrap();
-        release.send(()).unwrap();
-        timeout(LIMIT, tasks.wait()).await.unwrap();
-        tasks.reopen();
-        results
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reports_stalled_prompt_reads_and_exhausted_slots_fail_closed() {
-        let state = state_for(&empty_config());
-        let tasks = TaskTracker::new();
-        let policy = event_policy(&state, &tasks);
-        let denied = exhaust(&state.shared, ENV_STORE_PROMPTS, &tasks, || {
-            policy.snapshot()
-        })
-        .await;
-        assert!(denied.iter().all(|(settings, _)| !settings.store_bodies));
-        let (restored, _) = timeout(LIMIT, policy.snapshot()).await.unwrap();
-        assert!(restored.store_bodies);
-        tasks.close();
-        timeout(LIMIT, tasks.wait()).await.unwrap();
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reports_stalled_billing_reads_and_exhausted_slots_time_out() {
-        let state = with_runtime(&empty_config(), BTreeMap::new(), true);
-        let credentials = capture_handle(&state).credentials;
-        let runtime = state.shared.spend_runtime.get().unwrap();
-        // Drain accounting so the tracker counts only the billing workers.
-        runtime.sender.lock().unwrap().take();
-        runtime.shutdown_signal.cancel();
-        let tasks = &runtime.tasks;
-        tasks.close();
-        tasks.wait().await;
-        tasks.reopen();
-        let errors = exhaust(&state.shared, "OPENAI_ADMIN_KEY", tasks, || {
-            credentials.resolve()
-        })
-        .await;
-        assert!(errors.iter().all(|result| {
-            let error = result.as_ref().unwrap_err();
-            matches!(error, BillingCredentialError::TimedOut(_))
-                && error.source().unwrap().is::<Elapsed>()
-        }));
-        let restored = timeout(LIMIT, credentials.resolve())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(restored.is_some());
-        tasks.close();
-        timeout(LIMIT, tasks.wait()).await.unwrap();
-    }
+#[tokio::test(start_paused = true)]
+async fn reports_stalled_billing_reads_and_exhausted_slots_time_out() {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), true);
+    let credentials = capture_handle(&state).credentials;
+    let runtime = state.shared.spend_runtime.get().unwrap();
+    // Drain accounting so the tracker counts only the billing workers.
+    runtime.sender.lock().unwrap().take();
+    runtime.shutdown_signal.cancel();
+    let tasks = &runtime.tasks;
+    tasks.close();
+    tasks.wait().await;
+    tasks.reopen();
+    let errors = exhaust(&state.shared, "OPENAI_ADMIN_KEY", tasks, || {
+        credentials.resolve()
+    })
+    .await;
+    assert!(errors.iter().all(|result| {
+        let error = result.as_ref().unwrap_err();
+        matches!(error, BillingCredentialError::TimedOut(_))
+            && error.source().unwrap().is::<Elapsed>()
+    }));
+    let restored = timeout(WORKER_WAIT, credentials.resolve())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(restored.is_some());
+    tasks.close();
+    timeout(WORKER_WAIT, tasks.wait()).await.unwrap();
 }
