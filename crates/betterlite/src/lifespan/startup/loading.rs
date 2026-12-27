@@ -29,6 +29,7 @@ use crate::lifespan::config_load::alerting::apply_alerting;
 use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::ports::Env;
 use crate::lifespan::router_boot::plugins::resolve_plugins;
 use crate::lifespan::router_boot::{
     CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
@@ -65,7 +66,8 @@ pub(super) async fn load(
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
-    let (config_state, read) = file_state(runner, &values, startup.path).await?;
+    let (config_state, read) =
+        file_state(runner, &values, startup.path, &startup.resolved.references).await?;
     let cache = caches(runner, first, shared, &values, startup.resolved)?;
     let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
@@ -191,6 +193,7 @@ async fn file_state(
     runner: &Runner<'_>,
     values: &SyncValues,
     config_path: Option<&str>,
+    reference_environment: &Env,
 ) -> Result<(Arc<ProxyConfigState>, ConfigRead), LifespanError> {
     let path = config_path.map(PathBuf::from);
     let source = ConfigSource {
@@ -207,7 +210,7 @@ async fn file_state(
         owned: Vec::new(),
     };
     let (file, oidc_cache) =
-        resolve_reload(pending, runner.inputs.environment.clone(), &values.workers)
+        resolve_reload(pending, reference_environment.clone(), &values.workers)
             .await
             .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
