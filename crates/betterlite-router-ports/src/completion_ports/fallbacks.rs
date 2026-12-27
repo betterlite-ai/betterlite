@@ -172,7 +172,7 @@ impl FallbacksAdapter {
             kind,
             snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
-            held: Mutex::new(Vec::new()),
+            pending: Arc::default(),
             router: Arc::clone(&router),
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),
@@ -181,6 +181,8 @@ impl FallbacksAdapter {
             .enable_weighted_failover
             .unwrap_or_else(|| self.config.services.weighted_failover());
         let mut next = Successors {
+            pending: Arc::clone(&source.pending),
+            returned: None,
             weighted: enabled.then(|| Arc::clone(&self.config.services)),
             chains,
             router,
@@ -188,9 +190,7 @@ impl FallbacksAdapter {
         };
         let request = &mut run.request;
         let walked = walk_hops(&mut source, &mut next, request, &engine_run, resumed);
-        let response = walked
-            .await
-            .map_err(|error| source.with_held_facts(error))?;
+        let response = walked.await?;
         answer_from_response(response, &source.kind, &source.stash)
     }
 }
@@ -225,7 +225,7 @@ async fn walk_hops(
     let Some(known) = resumed else {
         return async_function_with_fallbacks(source, successors, request, &mut walk, &mut random)
             .await
-            .map_err(fallback_error);
+            .map_err(|error| successors.finish_failure(error));
     };
     let failed = FailedHop {
         request,
@@ -238,7 +238,7 @@ async fn walk_hops(
     successors
         .fallback_after_failure(source, &mut walk, failed, &mut random)
         .await
-        .map_err(fallback_error)
+        .map_err(|error| successors.finish_failure(error))
 }
 
 #[async_trait]

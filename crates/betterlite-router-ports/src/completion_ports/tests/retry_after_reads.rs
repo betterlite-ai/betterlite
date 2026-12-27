@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
@@ -14,7 +15,10 @@ use betterlite_sdk::router_completion::types::{
 use rstest::rstest;
 use tokio::time::Instant;
 
-use super::support::{chat_request, entry, fallbacks_adapter, lock, parts, server_error};
+use super::applied::install_applied;
+use super::support::{
+    chat_request, entry, fallbacks_adapter, lock, parts, server_error, text, with_backup,
+};
 use crate::completion_ports::retry_after::retry_after_seconds;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -126,10 +130,78 @@ async fn retry_after_of_a_failed_attempt_reaches_the_retry_wait(
 
 #[tokio::test]
 async fn retry_after_headers_stay_on_the_error_the_walk_returns() {
-    let headers = provider_headers(Some("0"));
-    let failure = failed_with(&headers);
-    let walked = solo_walk(vec![failure.clone(), failure]).await;
+    let first = request_failure("dep-a", "req-first");
+    let latest = failed_with(&provider_headers(Some("0")));
+    let walked = solo_walk(vec![first, latest.clone()]).await;
     assert_eq!(walked.calls, 2);
     let error = walked.answer.err().expect("every attempt failed");
-    assert_eq!(error.response_headers, Some(Box::new(headers)));
+    assert_eq!(error.response_headers, latest.response_headers);
+    let ErrorClass::InternalServer(details) = error.class else {
+        panic!("the last provider failed with a server error");
+    };
+    assert_eq!(details.num_retries, Some(1));
+    assert_eq!(details.max_retries, Some(1));
+}
+
+fn request_failure(deployment: &str, request_id: &str) -> RouterError {
+    let headers =
+        ResponseHeaders::from_iter([(String::from("x-request-id"), request_id.to_owned())]);
+    let mut error = failed_with(&headers);
+    error.failed_deployment_id = Some(deployment.to_owned());
+    error
+}
+
+fn backup_run() -> FallbackRun {
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("max_fallbacks"),
+        serde_json::from_str("1").unwrap(),
+    );
+    FallbackRun {
+        request,
+        fallbacks: serde_json::from_str(r#"[{"chat":["backup"]}]"#).unwrap(),
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        include_fallback_errors: false,
+        caller: None,
+    }
+}
+
+#[rstest]
+#[case::primary_headers(true)]
+#[case::no_primary_headers(false)]
+#[tokio::test]
+async fn applied_flags_identical_failures_keep_primary_details(#[case] has_headers: bool) {
+    let router = with_backup();
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
+    );
+    let mut primary = request_failure("dep-a", "req-primary");
+    if !has_headers {
+        primary.response_headers = None;
+    }
+    primary.timeout = Some(Box::new(text("primary timeout")));
+    let failures = VecDeque::from([
+        primary.clone(),
+        request_failure("dep-b", "req-retry"),
+        request_failure("dep-c", "req-backup"),
+    ]);
+    let attempt = Arc::new(Scripted {
+        failures: Mutex::new(failures),
+        seen: Mutex::new(Vec::new()),
+    });
+    let handed: Arc<dyn AsyncAttempt> = Arc::<Scripted>::clone(&attempt);
+    let answer = fallbacks_adapter(router)
+        .run(Box::new(backup_run()), handed)
+        .await;
+    let seen = lock(&attempt.seen);
+    let [_, retry, backup] = seen.as_slice() else {
+        panic!("expected primary, weighted retry and backup");
+    };
+    assert_eq!(retry.get("model"), Some(&text("chat")));
+    assert_eq!(backup.get("model"), Some(&text("backup")));
+    let error = answer.err().unwrap();
+    assert_eq!(error.response_headers, primary.response_headers);
+    assert_eq!(error, primary);
 }

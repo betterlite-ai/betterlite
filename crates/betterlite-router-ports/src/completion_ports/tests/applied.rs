@@ -607,11 +607,13 @@ async fn applied_flags_retry_preserves_original_failure_without_backup() {
 
 #[tokio::test]
 async fn applied_flags_retry_propagates_unexpected_errors() {
-    let second = RouterError::from("invalid internal argument");
+    let mut second = RouterError::from("invalid internal argument");
+    second.timeout = Some(Box::new(text("retry timeout")));
     let Err(error) = failed_retry(second, r#"[{"chat":["backup"]}]"#).await else {
         panic!("unexpected failure should leave the walk");
     };
     assert_eq!(error.to_string(), "invalid internal argument");
+    assert_eq!(error.timeout.as_deref(), Some(&text("retry timeout")));
 }
 
 #[rstest]

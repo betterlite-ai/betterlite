@@ -1,7 +1,7 @@
 mod walk;
 mod weighted;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
@@ -26,11 +26,13 @@ use betterlite_sdk::router_completion::types::RouterError;
 
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{EXCLUDED_IDS, integer, object, text};
-use super::fallback_support::provider_failure;
+use super::fallback_support::{fallback_error, provider_failure};
 use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) struct Successors {
+    pub(super) pending: Arc<Mutex<Option<RouterError>>>,
+    pub(super) returned: Option<RouterError>,
     pub(super) weighted: Option<Arc<dyn RouteServices>>,
     pub(super) chains: Arc<ParsedChains>,
     pub(super) router: Arc<ProxyRouter>,
@@ -86,6 +88,25 @@ impl Resolved<'_> {
 }
 
 impl Successors {
+    fn begin_failure(&mut self) -> Option<RouterError> {
+        self.returned = None;
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    pub(super) fn finish_failure(&mut self, error: FallbackError) -> RouterError {
+        // The retry engine may have stamped the class with retry counts after dispatch.
+        if let Some(mut attempt) = self.returned.take()
+            && let FallbackError::Provider(failure) = error
+        {
+            attempt.class = failure.error;
+            return attempt;
+        }
+        fallback_error(error)
+    }
+
     fn resolved(&self, lookup: &[&str], walk: &Walk<'_, '_>) -> Resolved<'_> {
         let names = walk.run.names;
         let attempted = &walk.state.attempted;

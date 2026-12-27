@@ -292,7 +292,7 @@ fn hop_counts_keep_the_snapshot() {
         })),
         snapshot: router.catalog_snapshot(),
         stash: Mutex::new(None),
-        held: Mutex::new(Vec::new()),
+        pending: Arc::default(),
         router,
         services: Arc::new(Services),
         chains: Arc::new(ParsedChains::new(&run).unwrap()),

@@ -42,26 +42,49 @@ fn provider_hop<'hop>(original: &'hop mut FailedHop<'_>) -> Option<FailedHop<'ho
     })
 }
 
-impl Successors {
-    async fn run_chain<S, R>(
+struct Runner<'run, S, R> {
+    source: &'run mut S,
+    successors: &'run mut Successors,
+    random: &'run mut R,
+}
+
+impl<S: HopSource + Send, R: Rng + Send> Runner<'_, S, R> {
+    async fn run_chain(
         &mut self,
-        source: &mut S,
         walk: &mut Walk<'_, '_>,
         failed: FailedHop<'_>,
         targets: &[FallbackTarget],
-        random: &mut R,
-    ) -> Result<Response, FallbackError>
-    where
-        S: HopSource + Send,
-        R: Rng + Send,
-    {
+    ) -> Result<Response, FallbackError> {
         stamp_attempted(failed.request, walk, failed.group.as_deref());
         let chain: Vec<&FallbackTarget> = targets.iter().collect();
         let hop = ChainHop {
             failed,
             chain: &chain,
         };
-        run_async_fallback(source, self, hop, walk, random).await
+        run_async_fallback(self.source, self.successors, hop, walk, self.random).await
+    }
+
+    async fn weighted_retry(
+        &mut self,
+        walk: &mut Walk<'_, '_>,
+        retry: FailedHop<'_>,
+        targets: &[FallbackTarget],
+    ) -> Result<Response, FallbackError> {
+        // LiteLLM copies the weighted kwargs. Only an existing attempt set is shared with the caller.
+        let mut fresh = AttemptState {
+            tracked: walk.state.tracked,
+            attempted: AttemptedTargets::default(),
+        };
+        let state = if matches!(retry.request.get(ATTEMPTED_TARGETS), Some(Json::List(_))) {
+            &mut *walk.state
+        } else {
+            &mut fresh
+        };
+        let mut branch = Walk {
+            state,
+            run: walk.run,
+        };
+        self.run_chain(&mut branch, retry, targets).await
     }
 }
 
@@ -78,47 +101,44 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let targets = match self.next(&mut failed, walk).await? {
-            Next::Stop => return Err(failed.error),
+        let attempt = self.begin_failure();
+        let next = self.next(&mut failed, walk).await?;
+        let mut runner = Runner {
+            source,
+            successors: self,
+            random,
+        };
+        let targets = match next {
+            Next::Stop => {
+                runner.successors.returned = attempt;
+                return Err(failed.error);
+            }
             Next::Order(targets) => {
-                return self.run_chain(source, walk, failed, &targets, random).await;
+                runner.successors.returned = attempt;
+                return runner.run_chain(walk, failed, &targets).await;
             }
             Next::Ordinary(targets) => targets,
             Next::Weighted(targets) => {
                 let Some(retry) = provider_hop(&mut failed) else {
                     return Err(failed.error);
                 };
-                // LiteLLM copies the weighted kwargs. Only an existing attempt set is shared with the caller.
-                let mut fresh = AttemptState {
-                    tracked: walk.state.tracked,
-                    attempted: AttemptedTargets::default(),
-                };
-                let state = if matches!(retry.request.get(ATTEMPTED_TARGETS), Some(Json::List(_))) {
-                    &mut *walk.state
-                } else {
-                    &mut fresh
-                };
-                let mut branch = Walk {
-                    state,
-                    run: walk.run,
-                };
-                match self
-                    .run_chain(source, &mut branch, retry, &targets, random)
-                    .await
-                {
+                match runner.weighted_retry(walk, retry, &targets).await {
                     Err(error) if weighted::expected(&error) => {
-                        weighted::ordinary(self, &failed, walk)
+                        weighted::ordinary(runner.successors, &failed, walk)
                     }
                     outcome => return outcome,
                 }
             }
         };
-        // Ordinary fallbacks re-raise the provider failure that started this hop on exhaustion.
         let Some(ordinary) = provider_hop(&mut failed) else {
-            return self.run_chain(source, walk, failed, &targets, random).await;
+            return runner.run_chain(walk, failed, &targets).await;
         };
-        self.run_chain(source, walk, ordinary, &targets, random)
+        runner
+            .run_chain(walk, ordinary, &targets)
             .await
-            .map_err(|_last_failure| failed.error)
+            .map_err(|_last_failure| {
+                runner.successors.returned = attempt;
+                failed.error
+            })
     }
 }
