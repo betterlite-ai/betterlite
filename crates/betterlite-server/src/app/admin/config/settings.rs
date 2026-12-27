@@ -29,6 +29,7 @@ use serde::Serialize;
 use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
+use super::Projection;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::routes::with_request_timeout;
 use crate::shared_ports::audit::ConfigAuditLog;
@@ -68,29 +69,20 @@ impl SettingsSlot {
 
 fn initial_policy(config: &Config) -> BTreeMap<String, JsonValue> {
     let policy = &config.sections.auth_request_policy;
-    let mut fields = BTreeMap::new();
-    if let Some(ips) = &policy.allowed_ips {
-        fields.insert("allowed_ips".to_owned(), JsonValue::from(ips.clone()));
-    }
+    let mut fields = Projection::default();
+    fields.optional("allowed_ips", policy.allowed_ips.as_ref());
     if policy.use_x_forwarded_for {
-        fields.insert("use_x_forwarded_for".to_owned(), JsonValue::Bool(true));
+        fields.set("use_x_forwarded_for", true);
     }
-    if let Some(routes) = &policy.allowed_routes {
-        fields.insert("allowed_routes".to_owned(), JsonValue::from(routes.clone()));
-    }
-    if let Some(limit) = policy.max_request_size_mb {
-        fields.insert("max_request_size_mb".to_owned(), JsonValue::from(limit));
-    }
-    if let Some(limit) = policy.max_response_size_mb {
-        fields.insert("max_response_size_mb".to_owned(), JsonValue::from(limit));
-    }
-    if let Some(header) = &config.sections.auth_headers.custom_key_header_name {
-        fields.insert(
-            "litellm_key_header_name".to_owned(),
-            JsonValue::from(header.as_str()),
-        );
-    }
-    fields
+    fields.optional("allowed_routes", policy.allowed_routes.as_ref());
+    fields.optional("max_request_size_mb", policy.max_request_size_mb);
+    fields.optional("max_response_size_mb", policy.max_response_size_mb);
+    let headers = &config.sections.auth_headers;
+    fields.optional(
+        "litellm_key_header_name",
+        headers.custom_key_header_name.as_ref(),
+    );
+    fields.0
 }
 
 // The mount owns the team handler so the cached settings state can hold a weak reference.

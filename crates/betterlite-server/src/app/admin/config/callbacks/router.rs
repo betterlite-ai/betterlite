@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::super::{Projection, encoded};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_router::retry_policy::policy::RetryPolicy;
@@ -9,7 +10,6 @@ use betterlite_router::router_runtime_settings::{RouterRuntimeSettings, Settings
 use betterlite_server_ops::callback_config::ports::RouterSettingsReader;
 use betterlite_server_ops::config_update::routing_group::RoutingGroupEntry;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
-use serde::Serialize;
 
 use crate::router_settings::view::current_values;
 use crate::router_views::RouterViews;
@@ -39,16 +39,16 @@ impl RouterSettingsReader for LiveSettings {
         let Some(current) = self.routers.current() else {
             return BTreeMap::new();
         };
-        let mut settings = self.defaults.clone();
-        let mut routing_groups_input = settings.remove("routing_groups");
+        let mut settings = Projection(self.defaults.clone());
+        let mut routing_groups_input = settings.0.remove("routing_groups");
         if let Some(published) = self.deployments.router_settings() {
-            settings.extend(published.values);
+            settings.0.extend(published.values);
             routing_groups_input = published.routing_groups_input.or(routing_groups_input);
         } else {
             overlay(&mut settings, &current.router.applied_settings());
         }
         let mut latency = self.latency.clone();
-        if let Some(JsonValue::Object(arguments)) = settings.get("routing_strategy_args") {
+        if let Some(JsonValue::Object(arguments)) = settings.0.get("routing_strategy_args") {
             for (name, value) in &mut latency {
                 if let Some(argument) = arguments.get(name) {
                     *value = argument.clone();
@@ -57,10 +57,10 @@ impl RouterSettingsReader for LiveSettings {
         }
         let view = SettingsView {
             routing_groups: group_view(routing_groups_input.as_ref()),
-            latency_routing_args: Some(encoded(&latency).to_string()),
+            latency_routing_args: Some(encoded(latency).to_string()),
         };
         let runtime = RouterRuntimeSettings {
-            values: settings,
+            values: settings.0,
             routing_groups_input,
         };
         runtime.get_settings(&view)
@@ -81,7 +81,7 @@ fn group_view(input: Option<&JsonValue>) -> Vec<JsonValue> {
                 return Vec::new();
             }
         };
-        let mut value = encoded(&entry);
+        let mut value = encoded(entry);
         if let JsonValue::Object(fields) = &mut value {
             fields
                 .entry("routing_strategy_args")
@@ -92,85 +92,56 @@ fn group_view(input: Option<&JsonValue>) -> Vec<JsonValue> {
     view
 }
 
-fn overlay(values: &mut BTreeMap<String, JsonValue>, current: &AppliedSettings) {
-    let changes = [
-        ("allowed_fails", current.allowed_fails.map(JsonValue::from)),
-        (
-            "cooldown_time",
-            current.cooldown_time.map(|time| JsonValue::from(time.0)),
-        ),
-        ("num_retries", current.num_retries.map(JsonValue::from)),
-        (
-            "timeout",
-            current.timeout.map(|time| JsonValue::from(time.0)),
-        ),
-        ("retry_after", current.retry_after.map(JsonValue::from)),
-        ("fallbacks", current.fallbacks.as_ref().map(encoded)),
-        (
-            "context_window_fallbacks",
-            current.context_window_fallbacks.as_ref().map(encoded),
-        ),
-        ("retry_policy", current.retry_policy.as_ref().map(encoded)),
-        (
-            "model_group_retry_policy",
-            current.model_group_retry_policy.as_ref().map(encoded),
-        ),
-    ];
-    values.extend(
-        changes
-            .into_iter()
-            .filter_map(|(name, value)| value.map(|item| (name.to_owned(), item))),
+fn overlay(values: &mut Projection, current: &AppliedSettings) {
+    values.optional("allowed_fails", current.allowed_fails);
+    values.optional("cooldown_time", current.cooldown_time);
+    values.optional("num_retries", current.num_retries);
+    values.optional("timeout", current.timeout.map(|time| time.0));
+    values.optional("retry_after", current.retry_after);
+    values.optional("fallbacks", current.fallbacks.as_ref());
+    values.optional(
+        "context_window_fallbacks",
+        current.context_window_fallbacks.as_ref(),
     );
-}
-
-fn encoded<T: Serialize>(settings: &T) -> JsonValue {
-    serde_json::to_value(settings).unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not encode a router setting");
-        JsonValue::Null
-    })
+    values.optional("retry_policy", current.retry_policy.as_ref());
+    values.optional(
+        "model_group_retry_policy",
+        current.model_group_retry_policy.as_ref(),
+    );
 }
 
 fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
     let sections = &config.sections;
     let tags = &sections.tag_routing;
-    let mut values = current_values(config);
+    let mut values = Projection(current_values(config));
     let policies = &sections.retry_policy.model_group_retry_policy;
     let per_group = policies
         .iter()
         .map(|(name, policy)| (name, RetryPolicy::from(policy)))
         .collect::<BTreeMap<_, _>>();
-    values.insert("model_group_retry_policy".to_owned(), encoded(&per_group));
-    values.insert(
-        "enable_weighted_failover".to_owned(),
-        JsonValue::Bool(sections.weighted_failover.enabled),
+    values.set("model_group_retry_policy", per_group);
+    values.set(
+        "enable_weighted_failover",
+        sections.weighted_failover.enabled,
     );
-    values.insert(
-        "enable_tag_filtering".to_owned(),
-        JsonValue::Bool(tags.enable_tag_filtering.unwrap_or(false)),
+    values.set(
+        "enable_tag_filtering",
+        tags.enable_tag_filtering.unwrap_or(false),
     );
-    values.insert(
-        "tag_routing_prefix".to_owned(),
-        JsonValue::from(tags.tag_routing_prefix.as_deref().unwrap_or_default()),
+    values.set(
+        "tag_routing_prefix",
+        tags.tag_routing_prefix.as_deref().unwrap_or_default(),
     );
-    values
+    values.0
 }
 
 // get_settings exposes the latency logger's resolved arguments as a JSON string.
 fn latency_arguments(config: &Config) -> BTreeMap<String, JsonValue> {
     let args = latency_settings(&config.sections.latency_observations);
-    BTreeMap::from(
-        [
-            ("ttl", JsonValue::from(args.ttl_seconds)),
-            (
-                "lowest_latency_buffer",
-                JsonValue::from(args.lowest_latency_buffer),
-            ),
-            (
-                "max_latency_list_size",
-                JsonValue::from(args.max_latency_list_size),
-            ),
-            ("ttft_percentile", JsonValue::from(args.ttft_percentile)),
-        ]
-        .map(|(key, value)| (key.to_owned(), value)),
-    )
+    let mut values = Projection::default();
+    values.set("ttl", args.ttl_seconds);
+    values.set("lowest_latency_buffer", args.lowest_latency_buffer);
+    values.set("max_latency_list_size", args.max_latency_list_size);
+    values.set("ttft_percentile", args.ttft_percentile);
+    values.0
 }

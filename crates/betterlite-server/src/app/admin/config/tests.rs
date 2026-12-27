@@ -285,12 +285,23 @@ async fn oneshot_callbacks_read_live_router_settings() {
         Some(&serde_json::from_str::<JsonValue>("{}").unwrap())
     );
     let router = state.shared.router.get().unwrap();
-    let values = BTreeMap::from([("num_retries".to_owned(), JsonValue::from(0_i64))]);
+    let values = BTreeMap::from([
+        ("num_retries".to_owned(), JsonValue::from(0_i64)),
+        ("allowed_fails".to_owned(), JsonValue::from(1_u32)),
+        ("timeout".to_owned(), JsonValue::from(1.5_f64)),
+        ("cooldown_time".to_owned(), JsonValue::from(2.5_f64)),
+        ("retry_after".to_owned(), JsonValue::from(3.5_f64)),
+    ]);
     *router.applied.write().unwrap() = Arc::new(AppliedSettings::from_values(&values).unwrap());
     let updated = callback_reply(&app).await;
+    assert!(
+        values
+            .iter()
+            .all(|(key, value)| updated.router_settings.get(key) == Some(value))
+    );
     assert_eq!(
-        updated.router_settings.get("num_retries"),
-        values.get("num_retries")
+        updated.router_settings.get("tag_routing_prefix"),
+        reply.router_settings.get("tag_routing_prefix")
     );
 }
 

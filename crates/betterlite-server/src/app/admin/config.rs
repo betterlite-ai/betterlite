@@ -9,6 +9,7 @@ use axum::{Router, extract::Request};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
+use betterlite_config::sections::{includes::ConfigMap, settings::JsonValue};
 use betterlite_db::table_ops::{ConfigParamInvalidator, InvalidateFuture};
 use betterlite_server_ops::callback_config;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
@@ -18,6 +19,7 @@ use betterlite_server_ops::config_update::{self, ConfigUpdateState};
 use betterlite_server_ops::plugin_routes;
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName;
 use betterlite_server_ops::plugin_routes::proxy::PluginState;
+use serde::Serialize;
 use tower::ServiceBuilder;
 
 use crate::admin_settings_views::{
@@ -82,6 +84,28 @@ pub(crate) const PATHS: [&str; 47] = [
     "/plugin-proxy/{plugin_name}/",
     "/plugin-proxy/{plugin_name}/{path:path}",
 ];
+
+fn encoded<T: Serialize>(settings: T) -> JsonValue {
+    serde_json::to_value(settings).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not encode a setting");
+        JsonValue::Null
+    })
+}
+
+#[derive(Default)]
+struct Projection(ConfigMap);
+
+impl Projection {
+    fn set<T: Serialize>(&mut self, name: &str, value: T) {
+        self.0.insert(name.to_owned(), encoded(value));
+    }
+
+    fn optional<T: Serialize>(&mut self, name: &str, value: Option<T>) {
+        if let Some(field) = value {
+            self.set(name, field);
+        }
+    }
+}
 
 // invalidate_config_param over the lifespan's litellm_config_cache and its Redis publish, owned so the update store can keep it
 struct ConfigCacheInvalidator {
