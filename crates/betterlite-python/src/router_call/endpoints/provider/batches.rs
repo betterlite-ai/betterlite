@@ -34,21 +34,20 @@ pub(super) struct Batches {
 impl Batches {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
         let limits = ApiLimits::default();
-        let transport = BatchTransport {
-            client: state.client.clone(),
-            xai: xai_identity::Raw::default()
-                .convert(&state.environment)
-                .map_err(internal)?,
-            limits: WireDecodeLimits {
-                max_json_bytes: limits.max_json_bytes,
-                max_event_bytes: limits.max_event_bytes,
-                max_items: limits.max_items,
-            },
-        };
         Ok(Self {
+            transport: BatchTransport {
+                client: state.client.clone(),
+                xai: xai_identity::Raw::default()
+                    .convert(&state.environment)
+                    .map_err(internal)?,
+                limits: WireDecodeLimits {
+                    max_json_bytes: limits.max_json_bytes,
+                    max_event_bytes: limits.max_event_bytes,
+                    max_items: limits.max_items,
+                },
+            },
             batch: BatchCore::build(settings).map_err(internal)?,
             listing: ListingCore::build(settings).map_err(internal)?,
-            transport,
             redactor: state.redactor.clone(),
         })
     }
@@ -133,14 +132,13 @@ fn listing_failure(error: listing::ListingError, provider: &str) -> GenericError
 const OPTIONS: &str = "api_base api_key api_version organization timeout \
 request_timeout max_retries vertex_project vertex_location vertex_credentials";
 fn payload(name: &str, provider: &str, mut args: RequestMap) -> Result<String, GenericError> {
-    let mut fields = RequestMap::new();
     let create = name == "acreate_batch";
     let key = if create {
         "custom_llm_provider"
     } else {
         "provider"
     };
-    fields.insert(key.to_owned(), Json::Text(provider.to_owned()));
+    let mut fields = RequestMap::from([(key.to_owned(), Json::Text(provider.to_owned()))]);
     let options = collect(&mut args, OPTIONS);
     if matches!(name, "acreate_batch" | "aretrieve_batch") && args.contains_key("extra_headers") {
         let headers = take_text_map(&mut args, "extra_headers")?;

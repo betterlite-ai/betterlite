@@ -78,12 +78,23 @@ pub(crate) fn generic_request(text: &str) -> Result<GenericRequest, ConvertError
         });
     };
     let args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
+    reject_batch_base(&call_type, &args)?;
     Ok(GenericRequest {
         call_type,
         args,
         logging: None,
         caller: None,
     })
+}
+
+pub(super) fn reject_batch_base(name: &str, args: &JsonObject) -> Result<(), ConvertError> {
+    for field in ["api_base", "base_url"] {
+        if matches!(name, "acreate_batch" | "aretrieve_batch") && args.contains_key(field) {
+            let expected = "set only on a deployment";
+            return Err(ConvertError::Field { field, expected });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn batch_answer(

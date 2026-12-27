@@ -27,6 +27,7 @@ use super::request::{Call, Request, Routed};
 use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
 use crate::completion::setup::outbound_client;
+use crate::router_call::convert::{ConvertError, generic_request};
 use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 
 #[rstest]
@@ -83,6 +84,17 @@ fn endpoint_arguments(#[case] name: &str, #[case] text: &str, #[case] expected: 
 fn endpoint_bad_fields(#[case] name: &str, #[case] text: &str, #[case] field: &str) {
     let error = Request::parse(name, text).unwrap_err();
     assert!(error.to_string().contains(field), "{error}");
+}
+
+#[rstest]
+#[case::create("acreate_batch", "api_base")]
+#[case::retrieve("aretrieve_batch", "base_url")]
+fn endpoint_generic_batch_base(#[case] name: &str, #[case] field: &str) {
+    let text = format!(r#"{{"call_type":"{name}","args":{{"{field}":null}}}}"#);
+    let Err(error) = generic_request(&text) else {
+        panic!("expected a destination error");
+    };
+    assert!(matches!(error, ConvertError::Field { field: rejected, .. } if rejected == field));
 }
 
 #[test]

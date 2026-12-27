@@ -2,6 +2,7 @@ use self::Call::{
     Adapter, Aembedding, Aimage, Atext, Embedding, Image, Rerank, Speech, Text, Transcribe,
 };
 use super::{Error, provider::convert};
+use crate::router_call::convert::reject_batch_base;
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
@@ -38,17 +39,7 @@ pub(super) struct Request {
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
         let mut values = object_text(body, REQUEST, OBJECT)?;
-        let destination = ["api_base", "base_url"]
-            .into_iter()
-            .find(|key| values.contains_key(*key));
-        if matches!(name, "acreate_batch" | "aretrieve_batch")
-            && let Some(field) = destination
-        {
-            return Err(Error::Convert(ConvertError::Field {
-                field,
-                expected: "set only on a deployment",
-            }));
-        }
+        reject_batch_base(name, &values)?;
         let args = &mut values;
         let model = |fields: &mut RequestMap| text(fields, "model");
         let prompt = |fields: &mut RequestMap| text(fields, "prompt");
