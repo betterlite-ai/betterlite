@@ -106,7 +106,7 @@ pub(super) struct Source {
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
     // the walk keeps only an attempt's class and stamps its retry counts, so the facts it drops wait here by message for the error the walk returns
-    pub(super) held: Option<Mutex<Vec<(String, HeldFacts)>>>,
+    pub(super) held: Mutex<Vec<(String, HeldFacts)>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
@@ -126,9 +126,6 @@ impl Source {
         {
             return;
         }
-        let Some(recorded) = &self.held else {
-            return;
-        };
         if error.response_headers.is_some() {
             tracing::trace!(target: "retained_fallback_headers", "retained a fallback header copy");
         }
@@ -137,7 +134,7 @@ impl Source {
             response_headers: error.response_headers.clone(),
             context: error.context.clone(),
         };
-        recorded
+        self.held
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((error.to_string(), facts));
@@ -145,10 +142,7 @@ impl Source {
 
     // the latest attempt that failed with the returned error's message gives back what the walk dropped
     pub(super) fn with_held_facts(&self, mut error: RouterError) -> RouterError {
-        let Some(recorded) = &self.held else {
-            return error;
-        };
-        let held = recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         let message = error.to_string();
         let Some((_, facts)) = held
             .iter()

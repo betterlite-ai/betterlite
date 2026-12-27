@@ -162,7 +162,7 @@ impl FallbacksAdapter {
             kind,
             snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
-            held: errors.is_none().then(Mutex::default),
+            held: Mutex::default(),
             router: Arc::clone(&router),
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),

@@ -58,6 +58,11 @@ impl WalkErrors {
             return router_from_generic(error);
         };
         let mut mapped = generic_failure_router(&failure);
+        let retry_after = mapped
+            .response_headers
+            .as_deref()
+            .and_then(|headers| headers.get("retry-after"))
+            .map(str::to_owned);
         if !self.retaining {
             let passthrough = if let FailureCause::Passthrough(source) = failure.cause {
                 Some(source)
@@ -66,10 +71,13 @@ impl WalkErrors {
             };
             self.latest = Some(AttemptFacts {
                 passthrough,
-                headers: mapped.response_headers.clone(),
+                headers: mapped.response_headers.take(),
                 context: mapped.context.take(),
             });
         }
+        // The retry engine only reads Retry-After. The selected provider headers are held separately.
+        mapped.response_headers = retry_after
+            .map(|value| Box::new([(String::from("retry-after"), value)].into_iter().collect()));
         mapped
     }
 

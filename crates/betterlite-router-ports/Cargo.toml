@@ -43,11 +43,11 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"
 rstest = "=0.27.0"
+stats_alloc = "0.1.10"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

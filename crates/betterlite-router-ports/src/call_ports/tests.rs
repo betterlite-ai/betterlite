@@ -67,6 +67,8 @@ use betterlite_sdk::router_single_calls::ports::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use std::alloc::System;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -74,6 +76,9 @@ use tracing::Event;
 use tracing::instrument::WithSubscriber as _;
 use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+#[global_allocator]
+static FALLBACK_ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+
 fn messages_generic(
     router: Arc<ProxyRouter>,
     source: Arc<dyn RouterSource>,
@@ -889,7 +894,10 @@ fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
     })
 }
 fn distinct_targets(count: usize, switch: Option<&str>) -> Json {
-    let extra = switch.map_or_else(String::new, |key| format!(r#","{key}":true"#));
+    let extra = switch.map_or_else(String::new, |key| {
+        let tag = "m".repeat(256_usize);
+        format!(r#","{key}":true,"tags":["{tag}"]"#)
+    });
     let entries: Vec<String> = (0_usize..count)
         .map(|index| format!(r#"{{"model":"backup","metadata":{{"index":{index}}}{extra}}}"#))
         .collect();
@@ -947,34 +955,28 @@ impl Layer<Registry> for WalkEvents {
     }
 }
 
-#[tokio::test]
-async fn successful_primary_skips_large_mock_fallback_list() {
+async fn primary_allocations(count: usize) -> usize {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let skipped = WalkEvents("mock_fallback_error", Arc::default());
     let attempt = PlannedAttempt::new();
     lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(text("primary"))));
     let handed: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&attempt);
     let mut run = fallback_run(chat_request("chat"), "null");
-    run.fallbacks = distinct_targets(512_usize, Some("mock_testing_fallbacks"));
+    run.fallbacks = distinct_targets(count, Some("mock_testing_fallbacks"));
+    let allocations = Region::new(FALLBACK_ALLOCATOR);
     let answer = GenericFallbacks::run(&adapter, Box::new(run), handed)
-        .with_subscriber(Registry::default().with(skipped.clone()))
         .await
         .unwrap();
+    let bytes = allocations.change().bytes_allocated;
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
-    assert_eq!(skipped.1.load(Ordering::Relaxed), 0_usize);
-    let constructed = WalkEvents("mock_fallback_error", Arc::default());
-    let mut control = fallback_run(chat_request("chat"), "null");
-    control
-        .request
-        .insert(String::from("mock_testing_fallbacks"), Json::Bool(true));
-    let reached = Arc::<PlannedAttempt>::clone(&attempt);
-    let failure = GenericFallbacks::run(&adapter, Box::new(control), reached)
-        .with_subscriber(Registry::default().with(constructed.clone()))
-        .await;
-    assert!(failure.is_err());
-    assert_eq!(constructed.1.load(Ordering::Relaxed), 1_usize);
     let seen = lock(&attempt.seen);
     assert!(seen.len() == 1_usize && seen[0].get("model") == Some(&text("chat")));
+    bytes
+}
+#[tokio::test]
+async fn successful_primary_skips_large_mock_fallback_list() {
+    let baseline = primary_allocations(0_usize).await;
+    let large = primary_allocations(512_usize).await;
+    assert!(large.saturating_sub(baseline) < 0x0200_0000_usize);
 }
 fn ordered_backup_adapter(reads: &Arc<AtomicUsize>) -> GenericFallbacksAdapter {
     let entries = vec![

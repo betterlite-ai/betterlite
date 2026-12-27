@@ -4838,6 +4838,7 @@ dependencies = [
  "rust_decimal",
  "secrecy",
  "serde_json",
+ "stats_alloc",
  "tempfile",
  "thiserror",
  "tokio",
