@@ -117,16 +117,14 @@ pub(super) async fn execute(
         Ok(exit) => exit,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };
-    let planned = match plan(state, &mut prepared.data, &caller, failure) {
-        Ok(planned) => planned,
+    let (planned, deployment) = match plan(state, &mut prepared.data, &caller, failure) {
+        Ok(selected) => selected,
         Err(mut response) => {
             let target = response.headers_mut();
             target.extend(custom_headers(&headers, state.read.detailed_timing));
             return ProducedResponse::Plain(*response);
         }
     };
-    let deployment = &planned.provider.deployment;
-    let model = deployment.litellm_model.clone();
     headers.api_base = Some(deployment.api_base.clone());
     headers.model_id = Some(deployment.model_id.clone());
     headers.timeout = Some(deployment.timeout_seconds);
@@ -138,7 +136,7 @@ pub(super) async fn execute(
     };
     let step = cache_step(&state.cache, &state.server).await;
     let outcome = Box::pin(hooked::call(planned, prepared, step)).await;
-    Box::pin(complete(state, outcome, &mut headers, &request, &model)).await
+    Box::pin(complete(state, outcome, &mut headers, &request, deployment)).await
 }
 
 async fn complete(
@@ -146,17 +144,25 @@ async fn complete(
     called: Result<(ResponsesResult, CalledRequest), Box<Response>>,
     headers: &mut CustomHeadersInput,
     request: &AnswerRequest<'_>,
-    model: &str,
+    deployment: &ChatDeployment,
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            let priced = processing::priced(
+            // The executor and the pricing section follow model_list order, including repeated aliases.
+            let rows = &state.server.config.sections.deployment_pricing_params;
+            let selected = state.server.executor.deployments.element_offset(deployment);
+            let rates = selected
+                .and_then(|index| rows.deployments.get(index))
+                .filter(|row| row.input_token.or(row.output_token).is_some())
+                .map(|row| (deployment.model_id.as_str(), row));
+            let model = &deployment.litellm_model;
+            let priced = Box::pin(processing::priced(
                 state,
                 created,
                 model,
-                headers.model_id.as_deref(),
+                rates,
                 &served.hooked.data,
-            )
+            ))
             .await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
@@ -175,12 +181,12 @@ async fn complete(
     response
 }
 
-fn plan(
-    state: &CreateState,
+fn plan<'state>(
+    state: &'state CreateState,
     data: &mut Object,
     caller: &CreateCaller,
     failure: Arc<FailureExit>,
-) -> Result<Planned, Box<Response>> {
+) -> Result<(Planned, &'state ChatDeployment), Box<Response>> {
     let context = caller.context.as_ref();
     let (create, deployment) = prepare_call(state, data, context)?;
     let source_key = context.and_then(|value| value.principal.source_key.0.as_ref());
@@ -198,13 +204,13 @@ fn plan(
     .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
         server: Arc::clone(&state.server),
-        deployment,
+        deployment: deployment.clone(),
         chat: state.chat.clone(),
         tool_calls: request_tool_calls(&state.server, source_key),
         bridged: BridgedReply::default(),
         sdk: Arc::new(sdk),
     };
-    Ok(Planned {
+    let planned = Planned {
         create,
         provider,
         exit,
@@ -214,14 +220,15 @@ fn plan(
             server: Arc::clone(&state.server),
             polled: caller.polled,
         },
-    })
+    };
+    Ok((planned, deployment))
 }
 
-fn prepare_call(
-    state: &CreateState,
+fn prepare_call<'state>(
+    state: &'state CreateState,
     data: &mut Object,
     context: Option<&AuthContext>,
-) -> Result<(ResponsesCreateCall, ChatDeployment), Box<Response>> {
+) -> Result<(ResponsesCreateCall, &'state ChatDeployment), Box<Response>> {
     authorize(state, data, context)?;
     let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
     let call = projected(&fields)?;
@@ -231,7 +238,7 @@ fn prepare_call(
             None,
         ))
     })?;
-    Ok((placed(call, deployment), deployment.clone()))
+    Ok((placed(call, deployment), deployment))
 }
 
 // the create call aresponses' signature binds from the request fields

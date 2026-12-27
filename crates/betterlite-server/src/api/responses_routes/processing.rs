@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::answer::{AnswerRequest, CalledRequest, answer};
@@ -5,32 +6,36 @@ use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::{header_cost, logging_view};
 use crate::api::responses_read_routes::error::internal;
-use crate::cost_service::{NeverCounts, calculation::ServiceCost};
+use crate::cost_service::{CostService, NeverCounts, Policies, calculation::ServiceCost};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::pre_call::step_port::PreCallOutput;
 use crate::sse_error_frames::SseFailure;
 use axum::http::HeaderValue;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
-use betterlite_core::cost::recording::{CostCalculation as _, CostRequest};
+use betterlite_core::cost::recording::{CostCalculation as _, CostRequest, PortFailure};
 use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::token_rates::deployment::DeploymentPricing;
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
 use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::openai_base_config::Object;
-
-use crate::pre_call::step_port::PreCallOutput;
+use betterlite_provider::pricing::grounding::ProviderFormulas;
 
 const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 
@@ -59,20 +64,15 @@ pub(super) async fn respond(
 
 fn keepalive(state: &CreateState, prepared: &PreCallOutput) -> Option<PingSetting> {
     let view = state.server.shared.router_views.current();
+    let settings = &state.server.config.sections.assistant_keepalive;
     let lookup = view
         .as_ref()
         .map(|router| -> &dyn DeploymentLookup { router });
     ttft_interval_for(
         lookup,
         &JsonValue::Object(prepared.data.clone()),
-        state
-            .server
-            .config
-            .sections
-            .assistant_keepalive
-            // ast-grep-ignore: no-long-names - the shared config field retains its wire name
-            .sse_keepalive_ping_interval_seconds
-            .as_ref(),
+        // ast-grep-ignore: no-long-names - the shared config field retains its wire name
+        settings.sse_keepalive_ping_interval_seconds.as_ref(),
     )
     .map(|duration| PingSetting::Seconds(duration.as_secs_f64()))
 }
@@ -120,7 +120,7 @@ pub(super) async fn priced(
     state: &CreateState,
     mut created: ResponsesResult,
     model: &str,
-    model_id: Option<&str>,
+    rates: Option<(&str, &DeploymentPricing)>,
     data: &Object,
 ) -> ResponsesResult {
     let ResponsesResult::Responses(stamped) = &mut created else {
@@ -137,6 +137,10 @@ pub(super) async fn priced(
             hidden.insert("response_cost".to_owned(), decimal_json(cost));
         } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service)
             && let Ok(inputs) = CostInputs::read(data, &stamped.response, tokens, hidden)
+            && let Ok(scoped) = rates
+                .map(|(id, row)| deployment_service(state, service, id, row))
+                .transpose()
+                .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
         {
             // A replay resets optional parameters but keeps the original tool settings.
             let empty = JsonObject::new();
@@ -145,9 +149,10 @@ pub(super) async fn priced(
             } else {
                 &inputs.params
             };
-            let request = cost_request(model, model_id, hidden, &inputs, params);
+            let id = rates.map(|(key, _)| key);
+            let request = cost_request(model, id, hidden, &inputs, params);
             let calculator = ServiceCost {
-                service,
+                service: scoped.as_ref().unwrap_or(service),
                 counter: &NeverCounts,
             };
             if let Ok(charge) = calculator.calculate(&request).await {
@@ -156,6 +161,40 @@ pub(super) async fn priced(
         }
     }
     created
+}
+
+// Custom prices belong to the selected deployment ID, never the shared backend model.
+fn deployment_service(
+    state: &CreateState,
+    shared: &CostService<ProviderFormulas>,
+    id: &str,
+    rates: &DeploymentPricing,
+) -> Result<CostService<ProviderFormulas>, PortFailure> {
+    let mut entry: JsonObject = transcode(rates)?;
+    // Decimal serializes scalar rates as strings, while the catalog consumes JSON numbers.
+    for value in entry.values_mut() {
+        if let Json::Text(text) = value {
+            *value = Json::Number(text.parse()?);
+        }
+    }
+    let bytes = serde_json::to_vec(&BTreeMap::from([(id, entry)]))?;
+    let catalog = Arc::new(ModelCatalog::parse(&bytes, UnknownFields::Warn)?);
+    let defaults = shared.lookup.resolution();
+    let settings = LookupSettings {
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: BTreeMap::new(),
+        policies: defaults.policies,
+        globals: defaults.globals,
+        normalizers: name_normalizers(),
+    };
+    Ok(CostService::new(
+        CatalogLookup::new(&bytes, catalog, settings)?,
+        &state.server.config.sections.cost_adjustments,
+        Policies::native(),
+        shared.database.clone(),
+        Arc::clone(&shared.overrides),
+    )?)
 }
 
 // Pricing reads requested options and the tool calls that actually completed from different objects.
@@ -221,7 +260,7 @@ fn cost_request<'call>(
         base_model: None,
         call_type: "aresponses",
         optional_params,
-        custom_pricing: false,
+        custom_pricing: model_id.is_some(),
         prompt: "",
         standard_built_in_tools_params: &inputs.tools,
         router_model_id: model_id,
