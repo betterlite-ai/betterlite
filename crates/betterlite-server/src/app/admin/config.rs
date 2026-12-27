@@ -85,19 +85,17 @@ pub(crate) const PATHS: [&str; 47] = [
     "/plugin-proxy/{plugin_name}/{path:path}",
 ];
 
-fn encoded<T: Serialize>(settings: T) -> JsonValue {
-    serde_json::to_value(settings).unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not encode a setting");
-        JsonValue::Null
-    })
-}
-
 #[derive(Default)]
 struct Projection(ConfigMap);
 
 impl Projection {
     fn set<T: Serialize>(&mut self, name: &str, value: T) {
-        self.0.insert(name.to_owned(), encoded(value));
+        match serde_json::to_value(value) {
+            Ok(field) => {
+                self.0.insert(name.to_owned(), field);
+            }
+            Err(error) => tracing::warn!(%error, name, "could not encode a setting"),
+        }
     }
 
     fn optional<T: Serialize>(&mut self, name: &str, value: Option<T>) {

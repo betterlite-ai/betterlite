@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::super::{Projection, encoded};
+use super::super::Projection;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_router::retry_policy::policy::RetryPolicy;
@@ -57,7 +57,7 @@ impl RouterSettingsReader for LiveSettings {
         }
         let view = SettingsView {
             routing_groups: group_view(routing_groups_input.as_ref()),
-            latency_routing_args: Some(encoded(latency).to_string()),
+            latency_routing_args: serde_json::to_string(&latency).ok(),
         };
         let runtime = RouterRuntimeSettings {
             values: settings.0,
@@ -74,14 +74,15 @@ fn group_view(input: Option<&JsonValue>) -> Vec<JsonValue> {
     };
     let mut view = Vec::with_capacity(groups.len());
     for group in groups {
-        let entry = match serde_json::from_value::<RoutingGroupEntry>(group.clone()) {
+        let mut value = match serde_json::from_value::<RoutingGroupEntry>(group.clone())
+            .and_then(serde_json::to_value)
+        {
             Ok(valid) => valid,
             Err(error) => {
                 tracing::warn!(%error, "could not read router groups");
                 return Vec::new();
             }
         };
-        let mut value = encoded(entry);
         if let JsonValue::Object(fields) = &mut value {
             fields
                 .entry("routing_strategy_args")
