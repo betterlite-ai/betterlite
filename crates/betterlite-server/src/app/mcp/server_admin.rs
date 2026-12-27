@@ -7,19 +7,17 @@ pub mod update;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
+use axum::{Router, http::StatusCode};
 use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::Algorithm;
 use betterlite_server_mcp::mcp::server_admin::{ServerAdmin, routes as admin_routes};
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
-use tokio::sync::Semaphore;
-use tokio::time::timeout;
+use tokio::{sync::Semaphore, time::timeout};
 
 use self::config::ProxyConfig;
 use self::public_servers::RegistryPublicServers;
@@ -38,7 +36,7 @@ pub(crate) fn is_admin_write(pattern: &str, method: &str) -> bool {
     )
 }
 
-// Key auth buffers the upload before the handler's timeout layer can run.
+// The deadline starts here because key auth buffers the upload before dispatch.
 pub(crate) async fn with_auth_deadline(request: Request, next: Next) -> Response {
     match timeout(Duration::from_secs(30), next.run(request)).await {
         Ok(response) => response,

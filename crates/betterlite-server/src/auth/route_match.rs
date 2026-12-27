@@ -93,9 +93,11 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
-    if let Some(pattern @ (LIST_PATH | GET_PATH)) = matched.map(MatchedPath::as_str)
-        && route_matches_pattern(&RouteValue::Text(&route), pattern)
-    {
+    if matched.is_some_and(|path| {
+        let pattern = path.as_str();
+        matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    }) {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
@@ -140,9 +142,10 @@ fn mark_admitted(mut request: Request) -> Request {
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
 async fn vector_auth(mut request: Request, next: Next, path: &str, method: &str) -> Response {
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
-    if let Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_)) =
-        Operation::resolve(path, method)
-    {
+    if matches!(
+        Operation::resolve(path, method),
+        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
+    ) {
         *request.body_mut() = Body::empty();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {

@@ -60,9 +60,8 @@ pub(super) async fn edit_mcp_server(
             }
         }
     };
-    let routes = &state;
     let updated = manage(caller, EDIT_SERVER, move |auth| async move {
-        apply_update(routes, &auth, &mut update).await
+        apply_update(&state, &auth, &mut update).await
     })
     .await?;
     Ok((StatusCode::ACCEPTED, Json(updated)))

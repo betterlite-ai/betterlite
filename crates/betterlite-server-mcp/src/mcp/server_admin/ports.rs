@@ -17,7 +17,6 @@ use crate::proxy_config_state::error::ConfigStateError;
 // The whole stored proxy configuration, the value ProxyConfig.get_config hands back
 pub type StoredConfig = BTreeMap<String, JsonValue>;
 
-// Only the supplied keys participate in a partial write, even after defaults and normalization.
 #[derive(Clone)]
 pub struct ValidatedUpdate {
     pub payload: Box<UpdateMCPServerRequest>,
@@ -27,9 +26,7 @@ pub struct ValidatedUpdate {
 
 impl Debug for ValidatedUpdate {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ValidatedUpdate")
-            .finish_non_exhaustive()
+        formatter.write_str("ValidatedUpdate { .. }")
     }
 }
 

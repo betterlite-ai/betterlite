@@ -7,18 +7,18 @@ mod tests;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::slice;
 
-use axum::Json;
-use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest as _, Request};
-use axum::http::StatusCode;
-use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
+use axum::{
+    Json,
+    body::{Body, Bytes},
+    http::{StatusCode, request::Parts},
+};
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
 use betterlite_db::mcp_stored_contracts::MAX_STORED_BYTES;
 use betterlite_error::envelope::DetailBody;
-use betterlite_mcp::server_payload::RequestError;
-use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
+use betterlite_mcp::server_payload::{RequestError, request::UpdateMCPServerRequest};
 use betterlite_prompts::arguments::json::{Json as RequestJson, Object};
 use betterlite_secrets::secret_codec::Algorithm;
 use betterlite_server_base::error_body::json_error;
@@ -237,21 +237,21 @@ fn exceeds_storage(name: &str, value: &RequestJson) -> Result<bool, UpdateError>
         ("env_vars", RequestJson::List(entries)) => entries.as_slice(),
         ("mcp_info", RequestJson::Object(_)) => slice::from_ref(value),
         ("max_concurrent_requests", RequestJson::Number(number)) => {
-            return Ok(number
-                .as_i64()
-                .is_none_or(|whole| i32::try_from(whole).is_err()));
+            return Ok(number.as_str().parse::<i32>().is_err());
         }
         _ => {
             let encoded = serde_json::to_vec(value).map_err(UpdateError::Encoding)?;
             return Ok(encoded.len() > MAX_STORED_BYTES);
         }
     };
-    for fields in maps.iter().filter_map(RequestJson::as_object) {
-        for entry in fields.values() {
-            let bytes = serde_json::to_vec(entry).map_err(UpdateError::Encoding)?;
-            if bytes.len() > MAX_STORED_BYTES {
-                return Ok(true);
-            }
+    let members = maps
+        .iter()
+        .filter_map(RequestJson::as_object)
+        .flat_map(Object::values);
+    for entry in members {
+        let bytes = serde_json::to_vec(entry).map_err(UpdateError::Encoding)?;
+        if bytes.len() > MAX_STORED_BYTES {
+            return Ok(true);
         }
     }
     Ok(false)

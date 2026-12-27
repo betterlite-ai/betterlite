@@ -17,7 +17,6 @@ struct Entries<'input>(
 );
 
 fn check_integer(text: &str) -> Result<(), UpdateError> {
-    // Python's JSON decoder counts digits only, before Pydantic sees the value.
     const MAX_JSON_DIGITS: usize = 4_300;
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.len() > MAX_JSON_DIGITS && digits.bytes().all(|byte| byte.is_ascii_digit()) {

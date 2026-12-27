@@ -55,7 +55,6 @@ where
     F: Fn(usize) -> usize,
 {
     let mut blob = credentials.clone();
-    // The encoder moves these values to their own columns before merging credentials.
     blob.token_exchange_endpoint = None;
     blob.audience = None;
     blob.subject_token_type = None;

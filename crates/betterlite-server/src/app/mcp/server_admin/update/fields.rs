@@ -32,8 +32,11 @@ type Field = (&'static str, Rule);
 const FLAG: Rule = Rule::Scalar(Scalar::Flag);
 const TEXT: Rule = Rule::Optional(&Rule::Text);
 const STRINGS: Rule = Rule::Nested(Container::List(&Rule::Text));
+const OPT_STRINGS: Rule = Rule::Optional(&STRINGS);
 const STRING_MAP: Rule = Rule::Nested(Container::StringMap);
 const MAP: Rule = Rule::Optional(&STRING_MAP);
+const METADATA: Rule = Rule::Optional(&Rule::Nested(Container::Metadata));
+const REQUEST_LIMIT: Rule = Rule::Optional(&Rule::Scalar(Scalar::Integer));
 const CREDENTIAL_FIELDS: Rule = Rule::Nested(Container::Model(CREDENTIALS, IssueKind::DictType));
 const VARIABLE: Rule = Rule::Nested(Container::Model(ENV_VAR, IssueKind::ModelAttributesType));
 const VARIABLES: Rule = Rule::Nested(Container::List(&VARIABLE));
@@ -49,15 +52,12 @@ const UPDATE: &[Field] = &[
     ("credentials", Rule::Optional(&CREDENTIAL_FIELDS)),
     ("url", TEXT),
     ("spec_path", TEXT),
-    (
-        "mcp_info",
-        Rule::Optional(&Rule::Nested(Container::Metadata)),
-    ),
+    ("mcp_info", METADATA),
     ("mcp_access_groups", STRINGS),
-    ("allowed_tools", Rule::Optional(&STRINGS)),
+    ("allowed_tools", OPT_STRINGS),
     ("tool_name_to_display_name", MAP),
     ("tool_name_to_description", MAP),
-    ("extra_headers", Rule::Optional(&STRINGS)),
+    ("extra_headers", OPT_STRINGS),
     ("static_headers", MAP),
     ("env_vars", Rule::Optional(&VARIABLES)),
     ("instructions", TEXT),
@@ -84,10 +84,7 @@ const UPDATE: &[Field] = &[
     ("byok_api_key_help_url", TEXT),
     ("source_url", TEXT),
     ("timeout", Rule::Optional(&Rule::Scalar(Scalar::Float))),
-    (
-        "max_concurrent_requests",
-        Rule::Optional(&Rule::Scalar(Scalar::Integer)),
-    ),
+    ("max_concurrent_requests", REQUEST_LIMIT),
 ];
 
 const ENV_VAR: &[Field] = &[
@@ -101,7 +98,7 @@ const CREDENTIALS: &[Field] = &[
     ("auth_value", TEXT),
     ("client_id", TEXT),
     ("client_secret", TEXT),
-    ("scopes", Rule::Optional(&STRINGS)),
+    ("scopes", OPT_STRINGS),
     ("aws_access_key_id", TEXT),
     ("aws_secret_access_key", TEXT),
     ("aws_session_token", TEXT),
@@ -120,7 +117,7 @@ const CREDENTIALS: &[Field] = &[
     ("client_private_key_id", TEXT),
     ("client_assertion_signing_alg", TEXT),
     ("token_endpoint_auth_method", Rule::Optional(&Rule::Method)),
-    ("redirect_uris", Rule::Optional(&STRINGS)),
+    ("redirect_uris", OPT_STRINGS),
     ("token_exchange_profile", TEXT),
 ];
 

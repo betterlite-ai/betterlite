@@ -27,8 +27,7 @@ use betterlite_server_mcp::mcp::server_writes::update::update_mcp_server;
 use betterlite_server_mcp::mcp::server_writes::{
     CreatedServer, DeletedServer, ServerWriteError, UpdatedServer,
 };
-use serde::Serialize;
-use serde::de::IgnoredAny;
+use serde::{Serialize, de::IgnoredAny};
 
 use crate::app::mcp::tokens::per_user::{Caches, Credentials};
 
@@ -91,13 +90,9 @@ impl McpServerStore for Store {
         touched_by: &str,
     ) -> Result<CreatedServer, ServerWriteError> {
         let request = encode(payload, None)?;
-        create_if_free(
-            &self.writes()?,
-            &self.credentials.cipher,
-            &request,
-            touched_by,
-        )
-        .await
+        let writes = self.writes()?;
+        let cipher = &self.credentials.cipher;
+        create_if_free(&writes, cipher, &request, touched_by).await
     }
 
     async fn update(
@@ -107,14 +102,9 @@ impl McpServerStore for Store {
         fields_set: &FieldsSet,
     ) -> Result<UpdatedServer, ServerWriteError> {
         let request = encode(payload, Some(fields_set))?;
-        update_mcp_server(
-            &self.writes()?,
-            &self.credentials.cipher,
-            &request,
-            touched_by,
-            fields_set,
-        )
-        .await
+        let writes = self.writes()?;
+        let cipher = &self.credentials.cipher;
+        update_mcp_server(&writes, cipher, &request, touched_by, fields_set).await
     }
 
     async fn delete(&self, server_id: &str) -> Result<Option<DeletedServer>, ServerWriteError> {

@@ -19,8 +19,7 @@ use betterlite_server_ops::config_fields::ports::{
 };
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use thiserror::Error;
-use tokio::sync::Mutex;
-use tokio::task::JoinSet;
+use tokio::{sync::Mutex, task::JoinSet};
 
 const SETTINGS: &str = Section::LitellmSettings.name();
 const PUBLIC: &str = "public_mcp_servers";
@@ -59,7 +58,6 @@ pub(super) struct ProxyConfig {
 }
 
 impl ProxyConfig {
-    // A proxy without a reloadable file still has a startup snapshot and may have stored settings.
     async fn stored_snapshot(&self) -> Result<StoredConfig, ConfigStateError> {
         let database = self
             .database
@@ -117,7 +115,6 @@ impl ProxyConfig {
 #[async_trait]
 impl ConfigStore for ProxyConfig {
     async fn get_config(&self) -> Result<StoredConfig, ConfigStateError> {
-        // The overlay refreshes the shared stores and snapshot together before returning its baseline.
         let loaded = self
             .overlay
             .reload_config()
