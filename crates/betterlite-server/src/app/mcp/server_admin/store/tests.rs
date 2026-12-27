@@ -14,6 +14,7 @@ use betterlite_server_mcp::mcp::server_admin::ports::{
     McpServerStore as _, McpTokenMaintenance as _,
 };
 use betterlite_server_mcp::mcp::server_writes::ServerWriteError;
+use rstest::rstest;
 
 use super::Store;
 use crate::app::mcp::server_admin::tests::{CREATE, SERVER, config, database_state, send};
@@ -64,6 +65,43 @@ async fn duplicate_descriptions_are_rejected_without_writing() {
     let after = store.get_server("docs").await.unwrap().unwrap();
     assert_eq!(after.description.as_deref(), Some("before"));
     assert_eq!(after.updated_at, before.updated_at);
+    db.close().await;
+}
+
+#[rstest]
+#[case::scope_typo(
+    r#"{"server_id":"docs","description":"changed","env_vars":[{"name":"REGION","scoep":"user"}]}"#,
+    r#""loc":["body","env_vars",0,"scoep"]"#,
+    "Unsupported"
+)]
+#[case::duplicate_header(
+    r#"{"server_id":"docs","description":"changed","static_headers":{"Authorization":"one","Authorization":"two"}}"#,
+    r#""loc":["body","static_headers","Authorization"]"#, "duplicate field"
+)]
+#[tokio::test]
+async fn nested_typos_and_duplicate_headers_leave_the_server_unchanged(
+    #[case] body: &'static str,
+    #[case] location: &str,
+    #[case] reason: &str,
+) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains(location));
+    assert!(message.contains(reason));
+    let after = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(after.description, before.description);
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.env_vars, before.env_vars);
+    assert_eq!(
+        after.static_headers.is_some(),
+        before.static_headers.is_some()
+    );
     db.close().await;
 }
 
