@@ -11,7 +11,8 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use axum::{
     Router,
-    http::{Method, StatusCode},
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
 };
 use betterlite_config::sections::settings::{DbRow, FieldSource, JsonValue, Section};
 use betterlite_server_management::ui_theme_routes::ports::ThemeStorage as _;
@@ -25,6 +26,7 @@ use betterlite_server_ops::callback_config::ports::ConfigSaver;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use tokio::sync::Mutex;
+use tower::ServiceExt as _;
 
 use super::{
     Config, ConfigOverlayPort, ConfigOverlayPortError, ErrorDetail, MASTER, MASTER_KEY, Ordering,
@@ -151,6 +153,7 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
             "/coordination_redis/settings",
             r#"{"settings":{"host":"cache"}}"#,
         ),
+        (Method::POST, "/add/allowed_ip", r#"{"ip":"10.0.0.1"}"#),
     ] {
         let (status, bytes) = send(&app, method, path, Some(MASTER_KEY), body).await;
         assert_eq!(
@@ -310,7 +313,11 @@ struct StoredRows(OnceLock<Arc<dyn ConfigUpdateStore>>);
 impl ConfigOverlayPort for StoredRows {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, ConfigOverlayPortError> {
         let mut data = BTreeMap::new();
-        for section in [Section::RouterSettings, Section::LitellmSettings] {
+        for section in [
+            Section::GeneralSettings,
+            Section::RouterSettings,
+            Section::LitellmSettings,
+        ] {
             let row = self.0.get().unwrap().read_section(section).await.unwrap();
             data.insert(
                 section.name().to_owned(),
@@ -465,5 +472,71 @@ async fn oneshot_semantic_patch_rebuilds_the_shared_hook_before_reply() {
     );
     started.service.shutdown().await;
     drop(app);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
+    let fixture = database().await;
+    let url = fixture.options.url.expose_secret();
+    let loaded = config(&format!(
+        "{MASTER}  database_url: {url}\n  use_x_forwarded_for: true\n"
+    ));
+    let started = started_service(true);
+    let state = with_stored_rows(&loaded, outputs_with(&started.service)).await;
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let first = "10.0.0.1";
+    let second = "10.0.0.2";
+    let get = "/get/allowed_ips";
+    for (from, path, ip, status) in [
+        (first, "/add/allowed_ip", first, StatusCode::OK),
+        (second, get, "", StatusCode::FORBIDDEN),
+        (first, "/add/allowed_ip", second, StatusCode::OK),
+        (second, "/delete/allowed_ip", first, StatusCode::OK),
+        (first, get, "", StatusCode::FORBIDDEN),
+        (second, get, "", StatusCode::OK),
+    ] {
+        let body = if ip.is_empty() {
+            Body::empty()
+        } else {
+            Body::from(format!(r#"{{"ip":"{ip}"}}"#))
+        };
+        let request = Request::builder()
+            .method(if path == get {
+                Method::GET
+            } else {
+                Method::POST
+            })
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", from)
+            .body(body)
+            .unwrap();
+        let reply = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(reply.status(), status, "{from} {path}");
+        if path == get && status == StatusCode::OK {
+            let bytes = to_bytes(reply.into_body(), 1024).await.unwrap();
+            let list: BTreeMap<String, Vec<String>> = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(list.get("data").unwrap(), &[second]);
+        }
+    }
+    let row = BTreeMap::from([(
+        "allowed_ips".to_owned(),
+        JsonValue::Array(vec![JsonValue::from(first)]),
+    )]);
+    state
+        .shared
+        .config_sync
+        .live_config
+        .lock()
+        .await
+        .general_settings
+        .apply_db_row(DbRow::GeneralSettings, row);
+    let policy = state.auth_request_policy.settings.current();
+    assert_eq!(policy.allowed_ips.unwrap(), [first]);
+    drop(app);
+    drop(state);
+    started.service.shutdown().await;
     fixture.close_async().await.unwrap();
 }

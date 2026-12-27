@@ -2,10 +2,14 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::sso_mappings::repository::DatabaseSsoSettings;
+use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_db::table_ops::ConfigParamInvalidator as _;
 use betterlite_server_management::{
     allowed_ip_routes::{
+        ALLOWED_IPS,
+        error::AllowedIpError,
         overlay::{ConfigOverlayPort, ConfigOverlayPortError, ConfigValues},
+        service::{RuntimeEdit, edit_runtime},
         state::AllowedIpState,
     },
     sso_settings_routes::{
@@ -27,18 +31,41 @@ use crate::state::shared::Shared;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 
 pub(super) fn allowed_ips(shared: &Shared) -> AllowedIpState {
-    let config = &shared.proxy_config;
     AllowedIpState {
         overlay: Arc::<ProxySettingsStore>::clone(&shared.general_settings),
-        general_settings: Arc::new(Mutex::new(config.general_settings.clone())),
+        general_settings: Arc::new(Mutex::new(SettingsStore::from(Section::GeneralSettings))),
         audit: Arc::<Parts>::clone(&shared.audit),
         database_connected: shared.db.is_some(),
-        store_model_in_db: config.store_model_in_db_enabled(),
+        store_model_in_db: false,
     }
 }
 
 #[async_trait]
 impl ConfigOverlayPort for ProxySettingsStore {
+    fn allowed_ips(&self, _state: &AllowedIpState) -> Result<JsonValue, AllowedIpError> {
+        let config = self
+            .state
+            .config
+            .try_lock()
+            .map_err(|_busy| AllowedIpError::Internal)?;
+        Ok(config
+            .general_settings
+            .get(ALLOWED_IPS)
+            .cloned()
+            .unwrap_or(JsonValue::Null))
+    }
+
+    async fn edit_ips(
+        &self,
+        _state: &AllowedIpState,
+        ip: &str,
+        edit: RuntimeEdit,
+    ) -> Result<bool, AllowedIpError> {
+        let mut config = self.state.config.lock().await;
+        edit_runtime(&mut config.general_settings, ip, edit)?;
+        Ok(config.store_model_in_db_enabled())
+    }
+
     async fn reload_config(&self) -> Result<ConfigValues, ConfigOverlayPortError> {
         self.overlay
             .reload_config()
