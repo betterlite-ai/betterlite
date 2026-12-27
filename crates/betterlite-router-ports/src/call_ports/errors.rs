@@ -1,5 +1,5 @@
 use crate::completion_ports::error_classes::context;
-use crate::completion_ports::errors::{object, text};
+use crate::completion_ports::errors::text;
 pub(super) use crate::completion_ports::fallback_support::fallback_error;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::NoRouter;
@@ -121,17 +121,23 @@ pub(super) fn primary_order_fallback(
     request: &RequestMap,
     resumed: bool,
 ) -> bool {
-    let state = request_metadata(request);
-    let selected = if resumed {
-        get_pre_routing_selection(&state)
+    let state = if resumed {
+        Some(request_metadata(request))
     } else {
         None
+    };
+    let selected = match &state {
+        Some(request_state) => get_pre_routing_selection(request_state),
+        None => None,
     };
     let Some(group) = selected.or_else(|| text(request, "model")) else {
         return false;
     };
-    let metadata = object(request, "metadata");
-    let team = text(&metadata, "user_api_key_team_id");
+    let team = match request.get("metadata") {
+        Some(Json::Object(metadata)) => text(metadata, "user_api_key_team_id"),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => None,
+    };
     let snapshot = router.catalog_snapshot();
     let queries = router.catalog_queries(&snapshot);
     let Ok(deployments) = queries.lookup.get_model_list(Some(group), team) else {

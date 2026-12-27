@@ -114,10 +114,7 @@ impl AsyncAttempt for BridgeAttempt {
         if depth <= self.primary_depth {
             *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
-        if depth > self.primary_depth
-            && self.order_fallback
-            && request.contains_key("_target_order")
-        {
+        if depth > self.primary_depth && self.order_fallback {
             self.ordered.store(true, Ordering::SeqCst);
         }
         let called = self.attempt.call(request);

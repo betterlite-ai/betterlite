@@ -76,6 +76,7 @@ use serde_json::Number;
 use self::support::{
     Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, entry,
     fallbacks_adapter, lock, parts, routing_config, server_error, text, two_deployments,
+    with_backup,
 };
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
@@ -779,22 +780,19 @@ fn ordered(mut model: ModelEntry, order: u8) -> ModelEntry {
     params.insert(String::from("order"), Json::Number(Number::from(order)));
     model
 }
+fn targeted_request(order: u8) -> RequestMap {
+    let mut request = chat_request("chat");
+    request.insert(
+        String::from("_target_order"),
+        Json::Number(Number::from(order)),
+    );
+    request
+}
 fn generic_adapter(router: Arc<ProxyRouter>) -> GenericFallbacksAdapter {
     let config = fallbacks_adapter(Arc::clone(&router)).config;
     GenericFallbacksAdapter {
         source: Arc::new(router),
         config,
-    }
-}
-fn timed_adapter(router: Arc<ProxyRouter>) -> GenericFallbacksAdapter {
-    let mut fallbacks = fallbacks_adapter(Arc::clone(&router));
-    Arc::get_mut(&mut fallbacks.config)
-        .unwrap()
-        .timeouts
-        .timeout = TimeoutSeconds(0.5_f64);
-    GenericFallbacksAdapter {
-        source: Arc::new(router),
-        config: fallbacks.config,
     }
 }
 struct Down;
@@ -893,34 +891,20 @@ fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_b
     assert_eq!(&*body, expected_body);
 }
 #[tokio::test]
-async fn exhausted_fallback_restores_primary_upstream_status() {
+async fn exhausted_ordered_fallback_keeps_latest_upstream_status() {
     let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
     let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
     let backup = entry("backup", "dep-c", "openai/gpt-4.1");
     let router = ProxyRouter::build(parts(vec![first, second, backup])).unwrap();
     let adapter = generic_adapter(Arc::new(router));
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
-    let mut request = chat_request("chat");
-    request.insert(
-        String::from("_target_order"),
-        Json::Number(Number::from(2_u8)),
-    );
-    let run = fallback_run(request, backup_chain());
+    let run = fallback_run(targeted_request(2_u8), backup_chain());
     let resumed = run.clone();
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
         .err()
         .unwrap();
-    let seen = lock(&attempt.1);
-    let chats = seen
-        .iter()
-        .any(|req| req.get("model") == Some(&text("chat")));
-    let backups = seen
-        .iter()
-        .any(|req| req.get("model") == Some(&text("backup")));
-    drop(seen);
-    assert!(chats && backups);
-    assert_upstream_failure(error, 429, b"primary busy");
+    assert_upstream_failure(error, 503, b"backup down");
     let failure = adapter
         .walk(
             Box::new(resumed),
@@ -931,6 +915,17 @@ async fn exhausted_fallback_restores_primary_upstream_status() {
         .err()
         .unwrap();
     assert_upstream_failure(failure, 503, b"backup down");
+}
+#[tokio::test]
+async fn ordinary_fallback_exhaustion_restores_primary_upstream_status() {
+    let adapter = generic_adapter(with_backup());
+    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
+    let run = fallback_run(chat_request("chat"), backup_chain());
+    let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
+        .await
+        .err()
+        .unwrap();
+    assert_upstream_failure(error, 429, b"primary busy");
 }
 #[tokio::test]
 async fn exhausted_order_fallback_keeps_the_latest_failure() {
@@ -944,12 +939,16 @@ async fn exhausted_order_fallback_keeps_the_latest_failure() {
         .await
         .err()
         .unwrap();
-    assert!(
-        lock(&attempt.1)
-            .iter()
-            .any(|request| request.contains_key("_target_order"))
-    );
     assert_upstream_failure(error, 503, b"next order down");
+    let latest = GenericFallbacks::run(
+        &adapter,
+        Box::new(fallback_run(targeted_request(2_u8), Json::Null)),
+        Arc::clone(&attempt),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_upstream_failure(latest, 503, b"next order down");
 }
 #[tokio::test]
 async fn nested_order_fallback_restores_the_primary_upstream_status() {
@@ -989,7 +988,8 @@ async fn single_order_group_restores_the_primary_upstream_status() {
 }
 #[tokio::test]
 async fn retry_timeout_supersedes_a_primary_upstream_failure() {
-    let adapter = timed_adapter(two_deployments());
+    let mut adapter = generic_adapter(two_deployments());
+    Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = TimeoutSeconds(0.5_f64);
     let attempt = Arc::new(ScriptedAttempt(AttemptMode::TimeoutRetry, Mutex::default()));
     let run = fallback_run(chat_request("chat"), Json::Null);
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
