@@ -1,21 +1,3 @@
-use std::sync::Arc;
-use std::time::{Duration, TryFromFloatSecsError};
-
-use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
-use betterlite_config::types::Config;
-use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
-use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_models::controls::{call_params::DropParams, json_value::JsonValue};
-use betterlite_models::decisions::Json;
-use betterlite_models::headers::affinity::AffinityError;
-use betterlite_models::price_lookup::{PriceLookup, PricedModel};
-use betterlite_models::token_rates::deployment::DeploymentPricing;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
-use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use thiserror::Error;
-use url::Url;
-
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
@@ -23,15 +5,32 @@ use crate::legacy_dispatch::settings::LegacyInputs;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::{operation::OperationError, prepared::body::convert, provider::Provider};
-
+use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
+use betterlite_config::types::Config;
+use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::controls::{call_params::DropParams, json_value::JsonValue};
+use betterlite_models::decisions::Json;
+use betterlite_models::headers::affinity::AffinityError;
+use betterlite_models::model_registration::builtin::CACHE_PRICING_FIELDS;
+use betterlite_models::price_lookup::{PriceLookup as _, PricedModel};
+use betterlite_models::token_rates::deployment::DeploymentPricing;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_openai::credentials::{DataResidency, infer_openai_data_residency};
+use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::sync::Arc;
+use std::time::{Duration, TryFromFloatSecsError};
+use thiserror::Error;
+use url::Url;
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
 const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 const RESERVED_PARAMS: [&str; 3] = ["self", "params", "__class__"];
-
 pub struct StreamContext {
     pub runtime: Arc<AnthropicRuntime>,
     pub pricing: Option<StreamPrice>,
+    pub residency: Option<DataResidency>,
 }
 #[derive(Clone)]
 pub enum StreamPrice {
@@ -39,39 +38,45 @@ pub enum StreamPrice {
     Custom(Arc<DeploymentPricing>),
 }
 impl StreamContext {
-    pub(crate) fn resolve(&self, catalog: &dyn PriceLookup) -> Option<PricedModel> {
-        let (record, tiered_pricing) = match self.pricing.as_ref()? {
-            StreamPrice::Base(name) => {
-                let key = name.strip_prefix("openai/").unwrap_or(name);
-                (catalog.raw_cost_map_entry(key)?, Vec::new())
-            }
-            StreamPrice::Custom(price) => {
-                let table = price.tiered_pricing.as_ref();
-                let tiers = table.map(convert).transpose().ok()?;
-                (convert(price.as_ref()).ok()?, tiers.unwrap_or_default())
-            }
+    pub(crate) fn resolve(&self, configured: &str, served: &str) -> Option<PricedModel> {
+        let catalog = &self.runtime.lookup;
+        let lookup = |model: &str| catalog.effective_priced_model(model, Some("openai"));
+        let rates = match &self.pricing {
+            Some(StreamPrice::Base(base)) => return lookup(base),
+            Some(StreamPrice::Custom(price)) => price.as_ref(),
+            None => return lookup(served).or_else(|| lookup(configured)),
         };
-        Some(PricedModel {
-            record,
-            tiered_pricing,
-            off_peak_pricing: None,
-            off_peak_cache_read_present: false,
-        })
+        let mut priced = lookup(configured).unwrap_or_default();
+        let tiers = ["_priority", "_flex", "_balanced", "_ultrafast"];
+        priced.record.retain(|key, _| {
+            (rates.input_token.is_some() && CACHE_PRICING_FIELDS.contains(&key.as_str()))
+                || (rates.tiered_pricing.is_some() && key == "output_cost_per_token")
+                || tiers.iter().any(|tier| key.ends_with(tier))
+        });
+        priced.record.append(&mut convert(rates).ok()?);
+        priced.tiered_pricing = match &rates.tiered_pricing {
+            Some(table) => convert(table).ok()?,
+            None => Vec::new(),
+        };
+        Some(priced)
     }
 }
-
 // Keep the same order as the server's deployment IDs, including unpriced rows.
 pub struct StreamPrices(Vec<Option<StreamPrice>>);
 impl StreamPrices {
     #[must_use]
     pub fn from_config(config: &Config) -> Self {
-        let info = &config.sections.model_info_v1.deployments;
-        let params = &config.sections.deployment_pricing_params.deployments;
-        let pins = &config.sections.vertex_embedding_dispatch.deployments;
-        let entries = info.iter().zip(params);
-        let rows = entries.zip(pins).map(|((model, rates), pin)| {
-            if rates.input_token.is_some() && rates.output_token.is_some() {
-                Some(StreamPrice::Custom(Arc::new(rates.clone())))
+        let sections = &config.sections;
+        let info = &sections.model_info_v1.deployments;
+        let prices = &sections.deployment_pricing_params.deployments;
+        let pins = &sections.vertex_embedding_dispatch.deployments;
+        let metadata = &sections.quality_router.deployments;
+        let entries = info.iter().zip(prices).zip(metadata);
+        let rows = entries.zip(pins).map(|(((model, params), detail), pin)| {
+            let mut rates = params.clone();
+            rates.input_token = rates.input_token.or(detail.input_cost_per_token);
+            if rates != DeploymentPricing::default() {
+                Some(StreamPrice::Custom(Arc::new(rates)))
             } else if let Some(Json::Text(name)) = pin.0.get("base_model") {
                 Some(StreamPrice::Base(name.clone()))
             } else {
@@ -85,8 +90,7 @@ impl StreamPrices {
         if ids.len() != self.0.len() {
             return None;
         }
-        let index = identity(ids, id)?;
-        self.0.get(index)?.clone()
+        self.0.get(identity(ids, id)?)?.clone()
     }
 }
 // The trusted values a deployment hands to its provider; none of them come from the request body.
@@ -121,6 +125,17 @@ pub struct Deployment {
     pub legacy: Option<LegacyInputs>,
 }
 impl Deployment {
+    #[must_use]
+    pub fn stream_context(&self) -> Option<StreamContext> {
+        let runtime = self.anthropic.as_ref()?;
+        let id = self.model_id.as_deref();
+        let bedrock = runtime.bedrock.as_ref();
+        Some(StreamContext {
+            runtime: Arc::clone(runtime),
+            pricing: bedrock.and_then(|source| runtime.stream_prices.select(&source.ids, id)),
+            residency: infer_openai_data_residency(Some("openai"), Some(&self.api_base)),
+        })
+    }
     pub(crate) fn bedrock(
         &self,
     ) -> Result<(&AnthropicRuntime, &BedrockRuntime, usize), OperationError> {
@@ -163,33 +178,25 @@ impl Deployment {
     }
     pub fn from_params(mut params: IndexMap<String, JsonValue>) -> Result<Self, DeploymentError> {
         params.retain(|name, _| !RESERVED_PARAMS.contains(&name.as_str()));
-        let model = parse::text(params.shift_remove("model"), "model")?
-            .ok_or(DeploymentError::MissingModel)?;
-        let api_base = parse::text(params.shift_remove("api_base"), "api_base")?
-            .unwrap_or_else(|| String::from(DEFAULT_OPENAI_BASE));
-        let endpoint = chat_endpoint(&api_base)?;
-        let api_key =
-            parse::text(params.shift_remove("api_key"), "api_key")?.map(SecretString::from);
-        let organization = parse::text(params.shift_remove("organization"), "organization")?;
-        let timeout = parse::seconds(params.shift_remove("timeout"))?;
-        let max_retries = parse::retries(params.shift_remove("max_retries"))?;
-        let drop_params = parse::drop_params(params.shift_remove("drop_params"));
-        let provider_affinity_header =
-            parse::affinity_header(params.shift_remove("provider_affinity_header"))?;
+        let mut text = |key| parse::text(params.shift_remove(key), key);
+        let model = text("model")?.ok_or(DeploymentError::MissingModel)?;
+        let api_base = text("api_base")?.unwrap_or_else(|| String::from(DEFAULT_OPENAI_BASE));
         Ok(Self {
             model,
+            endpoint: chat_endpoint(&api_base)?,
             api_base,
-            endpoint,
-            api_key,
+            api_key: text("api_key")?.map(SecretString::from),
             authorization: None,
-            organization,
-            timeout,
-            max_retries,
-            drop_params,
+            organization: text("organization")?,
+            timeout: parse::seconds(params.shift_remove("timeout"))?,
+            max_retries: parse::retries(params.shift_remove("max_retries"))?,
+            drop_params: parse::drop_params(params.shift_remove("drop_params")),
             additional_drop_params: Vec::new(),
             global_drop_params: false,
             openai_system_messages_first: false,
-            provider_affinity_header,
+            provider_affinity_header: parse::affinity_header(
+                params.shift_remove("provider_affinity_header"),
+            )?,
             anthropic: None,
             regional: None,
             self_hosted: None,
@@ -211,11 +218,8 @@ impl Deployment {
     #[must_use]
     pub fn endpoint_for(&self, resource: &str) -> Url {
         let mut url = self.endpoint.clone();
-        let path = format!(
-            "{}/{}",
-            url.path().trim_end_matches("/chat/completions"),
-            resource
-        );
+        let base = url.path().trim_end_matches("/chat/completions");
+        let path = format!("{base}/{resource}");
         url.set_path(&path);
         url
     }
@@ -237,7 +241,6 @@ fn chat_endpoint(api_base: &str) -> Result<Url, DeploymentError> {
     url.set_path(&path);
     Ok(url)
 }
-
 #[derive(Debug, Error)]
 pub enum DeploymentError {
     #[error("the deployment params name no model")]
@@ -252,19 +255,16 @@ pub enum DeploymentError {
     #[error("deployment api_base {value:?} is not a URL: {source}")]
     ApiBase {
         value: String,
-        #[source]
         source: url::ParseError,
     },
     #[error("deployment timeout {value} seconds cannot be represented")]
     Timeout {
         value: f64,
-        #[source]
         source: TryFromFloatSecsError,
     },
     #[error("deployment provider_affinity_header {value:?} cannot be used: {source}")]
     ProviderAffinityHeader {
         value: String,
-        #[source]
         source: AffinityError,
     },
 }

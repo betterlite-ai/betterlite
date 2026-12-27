@@ -1,4 +1,5 @@
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
@@ -8,6 +9,7 @@ use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
+use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
 use betterlite_tokenizer::image::tokens::Mode;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
@@ -29,13 +31,12 @@ use crate::prepared::Upstream::{Anthropic, Buffered, Streaming};
 use crate::prepared::body::convert;
 use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
-use crate::prepared::deployment::{Deployment, StreamContext};
+use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
-use crate::stream_frames::add_images;
+use crate::stream_frames::image_tokens;
 use crate::transform_retry::{TransformRetry, send_with_retry};
-
 pub mod call;
 pub mod compose;
 pub mod dispatch;
@@ -64,7 +65,6 @@ pub enum OpenAiResult {
 pub struct OpenAiPrepared;
 impl Adapter for OpenAi {
     const NAME: &'static str = "openai";
-
     fn prepare(
         &self,
         request: &OperationRequest,
@@ -93,14 +93,7 @@ impl Adapter for OpenAi {
         };
         let (mut head, lease, body) = response.into_parts();
         head.headers_mut().remove(CONTENT_LENGTH);
-        let context = deployment.anthropic.clone().map(|runtime| {
-            let pricing = runtime.bedrock.as_ref().and_then(|bedrock| {
-                let model_id = deployment.model_id.as_deref();
-                runtime.stream_prices.select(&bedrock.ids, model_id)
-            });
-            StreamContext { runtime, pricing }
-        });
-        let frames = consolidate(body, &chat.http.body, context);
+        let frames = consolidate(body, &chat.http.body, deployment.stream_context());
         Ok(Streaming(StreamResponse::from_stream(head, lease, frames)))
     }
     fn decode(
@@ -164,6 +157,8 @@ pub(crate) enum ReportedCost {
 pub struct Options {
     pub(crate) model: String,
     pub(crate) stream_options: Option<StreamOptions>,
+    #[serde(flatten)]
+    pub(crate) params: JsonObject,
     pub(crate) service_tier: Option<String>,
     pub(crate) messages: Option<Vec<Message>>,
 }
@@ -178,7 +173,11 @@ impl Options {
         &mut self,
         counter: &dyn UsageTokenCounter,
         fetcher: Option<&F>,
+        chunks: &[Chunk],
     ) -> i64 {
+        if chunks.iter().any(|chunk| chunk.usage.is_some()) {
+            return 0;
+        }
         let mut images = Vec::new();
         for message in self.messages.iter_mut().flatten() {
             let Some(MessageContent::Parts(parts)) = &mut message.content else {
@@ -193,10 +192,11 @@ impl Options {
             });
         }
         let messages = self.messages.as_deref();
-        match counter.count_messages(&self.model, messages).await {
-            Ok(text @ 1..) => add_images(text, images, fetcher).await,
-            Ok(_) | Err(_) => 0,
-        }
+        let Ok(text @ 1..) = counter.count_messages(&self.model, messages).await else {
+            return 0;
+        };
+        let additional = image_tokens(images, fetcher).await;
+        additional.map_or(0, |count| text.saturating_add(count))
     }
 }
 #[derive(Deserialize)]
