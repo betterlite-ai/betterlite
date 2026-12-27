@@ -1,6 +1,7 @@
 use super::{
     Answer, GenericError, GenericOutcome, Json, RequestMap, SessionState, convert,
     error::{self, EndpointError, internal, status},
+    fields::take_text_map,
     media,
 };
 use crate::images::{
@@ -73,7 +74,9 @@ struct Upload {
     max_retries: Option<u32>,
     timeout: Option<f64>,
     expires_after: Option<Expiry>,
-    extra_headers: Option<IndexMap<String, String>>,
+    #[serde(default)]
+    passthrough: bool,
+    custom_llm_provider: Option<String>,
     extra_body: Option<IndexMap<String, String>>,
 }
 fn upload_client(
@@ -106,12 +109,22 @@ fn upload_client(
     };
     Ok(client)
 }
-pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
+pub(super) async fn upload(state: &SessionState, mut args: RequestMap) -> Answer {
+    let extra_headers = take_text_map(&mut args, "extra_headers")?;
     let data: Upload = convert(&args)?;
+    if data.passthrough
+        && (data.custom_llm_provider.as_deref() != Some("vertex_ai")
+            || data.purpose != CreatePurpose::Batch)
+    {
+        return Err(status(
+            Some(400),
+            String::from("passthrough requires a vertex_ai batch"),
+        ));
+    }
     let parsed_timeout = data.timeout.map(Duration::try_from_secs_f64).transpose();
     let timeout = parsed_timeout.map_err(EndpointError::Invalid)?;
     let client = upload_client(&data, state, timeout)?;
-    let request = data.request(timeout)?;
+    let request = data.request(timeout, extra_headers.into_iter().collect())?;
     let boundary = (state.executor.next_id)().simple().to_string();
     let outbound = client
         .create_request(&request, boundary)
@@ -135,7 +148,11 @@ pub(super) async fn upload(state: &SessionState, args: RequestMap) -> Answer {
     Ok(GenericOutcome::Json(convert(&result)?))
 }
 impl Upload {
-    fn request(self, timeout: Option<Duration>) -> Result<FileCreate, GenericError> {
+    fn request(
+        self,
+        timeout: Option<Duration>,
+        extra_headers: IndexMap<String, String>,
+    ) -> Result<FileCreate, GenericError> {
         let file = self.file.decode("file")?;
         Ok(FileCreate {
             file: FileUpload {
@@ -147,7 +164,7 @@ impl Upload {
             expires_after: self.expires_after.map(|expiry| ExpiresAfter {
                 seconds: expiry.seconds,
             }),
-            extra_headers: self.extra_headers.unwrap_or_default(),
+            extra_headers,
             extra_body: self.extra_body.unwrap_or_default(),
             timeout,
         })

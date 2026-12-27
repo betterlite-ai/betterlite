@@ -42,6 +42,8 @@ fn endpoint_header_limits(
 #[case::create_count("acreate_batch", 0x80E8, 1, "256 header fields")]
 #[case::retrieve_count("aretrieve_batch", 0x80E8, 1, "256 header fields")]
 #[case::cancel_count("acancel_batch", 0x80E8, 1, "256 header fields")]
+#[case::upload_count("acreate_file", 0x80E8, 1, "256 header fields")]
+#[case::upload_bytes("acreate_file", 1, 0xFFFE, "64 KiB")]
 #[case::create_bytes("acreate_batch", 1, 0xFFFF, "64 KiB")]
 #[case::retrieve_bytes("aretrieve_batch", 1, 0xFFFF, "64 KiB")]
 fn endpoint_batch_header_limits(
@@ -53,6 +55,9 @@ fn endpoint_batch_header_limits(
     let mut args = arguments(
         r#"{"model":"openai/gpt-4o","api_key":"sk-test","api_base":"http://127.0.0.1:1","batch_id":"batch-1","input_file_id":"file-1","endpoint":"/v1/chat/completions","completion_window":"24h"}"#,
     );
+    if name == "acreate_file" {
+        args.extend(arguments(r#"{"file":"YQ==","purpose":"assistants"}"#));
+    }
     let headers = (0..count)
         .map(|index| (format!("x{index:02}"), Json::Text("x".repeat(length))))
         .collect();

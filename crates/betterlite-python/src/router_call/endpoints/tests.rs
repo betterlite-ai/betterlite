@@ -83,6 +83,21 @@ fn endpoint_arguments(#[case] name: &str, #[case] text: &str, #[case] expected: 
 )]
 #[case::cancel_base("acancel_batch", r#"{"model":"m","api_base":null}"#, "api_base")]
 #[case::list_base("alist_batches", r#"{"model":"m","base_url":null}"#, "base_url")]
+#[case::upload_base(
+    "acreate_file",
+    r#"{"model":"m","api_base":"https://unused.invalid"}"#,
+    "api_base"
+)]
+#[case::upload_fallback(
+    "acreate_file",
+    r#"{"model":"base_url","fallbacks":[{"base_url":[{"model":"m","api_base":"https://unused.invalid"}]}]}"#,
+    "api_base"
+)]
+#[case::upload_nested(
+    "acreate_file",
+    r#"{"model":"m","fallbacks":[{"model":"m","fallbacks":[{"model":"m","base_url":"https://unused.invalid"}]}]}"#,
+    "base_url"
+)]
 #[case::fallback_base(
     "acreate_batch",
     r#"{"model":"m","fallbacks":[{"model":"m","api_base":"https://unused.invalid"}]}"#,
@@ -103,6 +118,7 @@ fn endpoint_bad_fields(#[case] name: &str, #[case] text: &str, #[case] field: &s
 #[case::retrieve("aretrieve_batch", "base_url")]
 #[case::cancel("acancel_batch", "api_base")]
 #[case::list("alist_batches", "base_url")]
+#[case::file("acreate_file", "api_base")]
 fn endpoint_generic_batch_base(#[case] name: &str, #[case] field: &str) {
     let text = format!(r#"{{"call_type":"{name}","args":{{"{field}":null}}}}"#);
     let Err(error) = generic_request(&text) else {
@@ -635,10 +651,14 @@ fn endpoint_provider_timeout(#[case] name: &str, #[case] body: &str) {
 
 #[test]
 fn endpoint_upload() {
-    let args = r#"{"file":{"filename":"data.txt","data_base64":"YWJj"},"purpose":"batch"}"#;
-    let response = r#"{"id":"file-1","bytes":3,"created_at":1,"filename":"data.txt","object":"file","purpose":"batch","status":"processed"}"#;
-    let (result, line, body) = resource("acreate_file", args, response, "200 OK");
+    let args = arguments(
+        r#"{"file":{"filename":"data.txt","data_base64":"YWJj"},"purpose":"assistants","extra_headers":{"x-trace":"upload"}}"#,
+    );
+    let response = r#"{"id":"file-1","bytes":3,"created_at":1,"filename":"data.txt","object":"file","purpose":"assistants","status":"processed"}"#;
+    let (result, line, head, body) = call_server("acreate_file", args, response);
     assert!(line.starts_with("POST /v1/files"));
+    assert!(head.contains("x-trace: upload"));
+    assert!(body.contains("assistants"));
     assert!(body.contains("data.txt"));
     assert!(body.contains("abc"));
     assert!(matches!(

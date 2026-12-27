@@ -420,7 +420,7 @@ async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue)
             return await router.alist_batches("public", **kwargs)
         case "file":
             return await router.acreate_file(
-                "public", file=("rows.jsonl", b"row1"), purpose="batch", passthrough=True,
+                "public", file=("rows.jsonl", b"row1"), purpose="assistants", **kwargs,
             )
         case "moderation":
             return await router.amoderation(model="public", input="hi")
@@ -430,10 +430,13 @@ async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue)
 
 @pytest.mark.parametrize(
     ("operation", "fallback"),
-    [("create", False), ("retrieve", False), ("cancel", False), ("list", False), ("create", True)],
+    [
+        ("create", False), ("retrieve", False), ("cancel", False), ("list", False),
+        ("create", True), ("file", False), ("file", True),
+    ],
 )
 def test_calls_batch_destination(operation: str, *, fallback: bool) -> None:
-    with BatchServer() as trusted, BatchServer() as alternate:
+    with FileCallServer() as trusted, FileCallServer() as alternate:
         router = router_for(trusted.url, GOOD_MODEL)
         overrides: dict[str, CallValue] = (
             {"fallbacks": [{"model": "public", "api_base": alternate.url}]}
@@ -445,22 +448,43 @@ def test_calls_batch_destination(operation: str, *, fallback: bool) -> None:
         assert not alternate.calls
 
 
-@pytest.mark.parametrize("operation", ["create", "retrieve", "cancel"])
-def test_calls_batch_header_limit(operation: str) -> None:
-    headers = {f"x-{index}": "x" for index in range(33000)}
-    with BatchServer() as server:
+@pytest.mark.parametrize("operation", ["create", "retrieve", "cancel", "file"])
+@pytest.mark.parametrize(
+    ("count", "size", "limit"), [(33000, 1, "256 header fields"), (1, 65534, "64 KiB")],
+)
+def test_calls_batch_header_limit(operation: str, count: int, size: int, limit: str) -> None:
+    headers = {f"x-{index}": "x" * size for index in range(count)}
+    with FileCallServer() as server:
         router = router_for(server.url, GOOD_MODEL)
-        with pytest.raises(Exception, match="256 header fields"):
+        with pytest.raises(Exception, match=limit):
             asyncio.run(sdk_call(router, operation, extra_headers=headers))
         assert server.calls == []
 
 
 def test_calls_file_upload() -> None:
     with FileCallServer() as server:
-        asyncio.run(sdk_call(router_for(server.url, GOOD_MODEL), "file"))
+        router = router_for(server.url, GOOD_MODEL)
+        asyncio.run(sdk_call(router, "file", extra_headers={"x-trace": "upload"}))
         sent = server.last()
         assert sent["path"] == FILES_PATH
         assert b"rows.jsonl" in sent["body"]
+        assert b"assistants" in sent["body"]
+        assert b"row1" in sent["body"]
+        headers = {name.lower(): value for name, value in sent["headers"].items()}
+        assert headers["x-trace"] == "upload"
+        assert headers["authorization"] == f"Bearer {GOOD_KEY}"
+
+
+@pytest.mark.parametrize("purpose", ["batch", "assistants"])
+def test_calls_file_passthrough(purpose: str) -> None:
+    with FileCallServer() as server:
+        router = router_for(server.url, GOOD_MODEL)
+        with pytest.raises(BadRequestError, match="passthrough") as raised:
+            asyncio.run(router.acreate_file(
+                "public", file=("rows.jsonl", b"row1"), purpose=purpose, passthrough=True,
+            ))
+        check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
+        assert not server.calls
 
 
 def test_calls_vector_create() -> None:

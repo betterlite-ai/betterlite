@@ -73,7 +73,7 @@ pub(in crate::router_call) fn prepare_args(
 ) -> Result<(), ConvertError> {
     if matches!(
         name,
-        "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "alist_batches"
+        "acreate_file" | "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "alist_batches"
     ) {
         check_destination(args)?;
     }
@@ -108,15 +108,7 @@ fn create_timeout(phases: &RequestMap, field: &'static str) -> Result<Number, Co
 }
 fn check_destination(args: &RequestMap) -> Result<(), ConvertError> {
     for field in ["api_base", "base_url"] {
-        let fallback = [
-            "fallbacks",
-            "context_window_fallbacks",
-            "content_policy_fallbacks",
-        ]
-        .into_iter()
-        .filter_map(|key| args.get(key))
-        .any(|value| fallback_has_base(value, field));
-        if args.contains_key(field) || fallback {
+        if has_destination(args, field) {
             return Err(ConvertError::Field {
                 field,
                 expected: "set only on a deployment",
@@ -125,17 +117,29 @@ fn check_destination(args: &RequestMap) -> Result<(), ConvertError> {
     }
     Ok(())
 }
-fn fallback_has_base(value: &Json, field: &str) -> bool {
-    match value {
-        Json::List(entries) => entries.iter().any(|entry| fallback_has_base(entry, field)),
-        Json::Object(fields) => {
-            fields.contains_key(field)
-                || fields
-                    .values()
-                    .any(|entry| matches!(entry, Json::List(_)) && fallback_has_base(entry, field))
-        }
-        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Null => false,
+fn has_destination(args: &RequestMap, field: &str) -> bool {
+    let fallback_keys = [
+        "fallbacks",
+        "context_window_fallbacks",
+        "content_policy_fallbacks",
+    ];
+    args.contains_key(field) || fallback_keys.into_iter().any(|key| {
+        matches!(args.get(key), Some(Json::List(entries)) if entries.iter().any(|entry| fallback_has_base(entry, field)))
+    })
+}
+fn fallback_has_base(entry: &Json, field: &str) -> bool {
+    let Json::Object(fields) = entry else {
+        return false;
+    };
+    // A group can itself be named api_base or base_url. Its list holds the targets.
+    if fields.len() == 1
+        && let Some((_, Json::List(targets))) = fields.first()
+    {
+        return targets.iter().any(
+            |target| matches!(target, Json::Object(params) if has_destination(params, field)),
+        );
     }
+    has_destination(fields, field)
 }
 fn optional(args: &mut RequestMap, key: &'static str) -> Result<Option<String>, ConvertError> {
     let value = field::<TextValue>(args, key)?;

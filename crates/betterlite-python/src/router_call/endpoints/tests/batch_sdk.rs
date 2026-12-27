@@ -59,10 +59,16 @@ fn endpoint_batch_creation_timeout(#[case] phases: &str, #[case] seconds: &str) 
     assert_eq!(request.args.get("timeout"), Some(&expected));
 }
 
-#[test]
-fn endpoint_batch_safe_fallback() {
-    let text = r#"{"model":"m","fallbacks":[{"m":[{"model":"m","max_retries":0}]}]}"#;
-    let request = Request::parse("acreate_batch", text).unwrap();
+#[rstest]
+#[case::parameters(r#"{"model":"m","fallbacks":[{"m":[{"model":"m","max_retries":0}]}]}"#)]
+#[case::metadata(r#"{"model":"m","fallbacks":[{"model":"m","messages":[{"base_url":"data"}]}]}"#)]
+#[case::base_url(r#"{"model":"base_url","fallbacks":[{"base_url":["secondary"]}]}"#)]
+#[case::api_base(r#"{"model":"api_base","fallbacks":[{"api_base":[{"model":"secondary"}]}]}"#)]
+fn endpoint_batch_safe_fallback(
+    #[case] text: &str,
+    #[values("acreate_batch", "acreate_file")] name: &str,
+) {
+    let request = Request::parse(name, text).unwrap();
     assert_eq!(
         request.args.get("fallbacks"),
         arguments(text).get("fallbacks"),
@@ -168,7 +174,7 @@ fn endpoint_batch_sdk_status(
         "aretrieve_batch" => (BATCH_READ_ARGS, "GET /v1/batches/batch-1 "),
         "acancel_batch" => (BATCH_READ_ARGS, "POST /v1/batches/batch-1/cancel "),
         "acreate_file" => (
-            r#"{"file":{"filename":"data.txt","data_base64":"YWJj"},"purpose":"batch"}"#,
+            r#"{"file":{"filename":"data.txt","data_base64":"YWJj"},"purpose":"assistants"}"#,
             "POST /v1/files ",
         ),
         other => panic!("unexpected batch endpoint {other}"),
@@ -195,4 +201,20 @@ fn endpoint_batch_sdk_status(
     );
     let request = server.finish().unwrap();
     assert!(request.line.starts_with(path), "{}", request.line);
+}
+
+#[rstest]
+#[case::openai_batch("openai", "batch")]
+#[case::openai_assistants("openai", "assistants")]
+#[case::vertex_assistants("vertex_ai", "assistants")]
+fn endpoint_file_passthrough(#[case] provider: &str, #[case] purpose: &str) {
+    let args = arguments(&format!(
+        r#"{{"file":"YQ==","purpose":"{purpose}","passthrough":true,"custom_llm_provider":"{provider}"}}"#
+    ));
+    let error = failure("acreate_file", args);
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.kind, "BadRequestError");
+    assert_eq!(payload.status_code, Some(400));
+    assert!(payload.message.contains("passthrough"));
+    assert!(payload.response_headers.is_none());
 }
