@@ -2,8 +2,9 @@ mod live;
 mod pricing;
 mod tests;
 
+use arc_swap::ArcSwapOption;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use crate::state::sdk_callbacks::Slot as SdkCallbacks;
 use crate::virtual_key_auth::ports::Clock as BillingClock;
@@ -74,7 +75,7 @@ pub(super) fn routes(state: &Arc<ServerState>) -> Router {
         resources: Arc::new(Resources::new(state, pricing)),
         aliases: access,
         listing: Arc::new(listing),
-        mounted: Mutex::default(),
+        mounted: ArcSwapOption::empty(),
     };
     Router::new()
         .route(PREDICT_PATH, post(live::dispatch))
@@ -106,17 +107,11 @@ struct Resources {
 impl Resources {
     fn new(state: &Arc<ServerState>, prices: Prices) -> Self {
         let shared = &state.shared;
-        let tasks = shared
-            .audit
-            .tasks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let ports =
-            state
-                .virtual_key_auth
-                .central_ports
-                .install(state, || routed_stores(state), &tasks);
+        let ports = state.virtual_key_auth.central_ports.install(
+            state,
+            || routed_stores(state),
+            &state.auth_key_lookup.tasks,
+        );
         let sections = &state.config.sections;
         Self {
             billing: Arc::clone(&state.virtual_key_auth.clock),
@@ -192,33 +187,27 @@ impl PredictionHost for Host {
             .read()
             .unwrap_or_else(PoisonError::into_inner);
         let limiter = logging.limiter.get().map(|set| &set.callbacks.proxy_hook);
-        let mut transforms: Vec<_> = listed_callbacks(logging)
-            .iter()
-            .filter(|callback| callback.overrides().request.pre_call)
-            .filter(|callback| {
-                !builtin
+        let custom = |hooks: &'static [RequestHook]| LoggerTransforms {
+            kind: CallbackKind::Custom,
+            overridden_hooks: hooks,
+        };
+        let mut transforms = Vec::new();
+        if listed_callbacks(logging).iter().any(|callback| {
+            callback.overrides().request.pre_call
+                && !builtin
                     .values()
                     .chain(limiter)
                     .any(|hook| Arc::ptr_eq(callback, hook))
-            })
-            .map(|_callback| LoggerTransforms {
-                kind: CallbackKind::Custom,
-                overridden_hooks: &[RequestHook::Call],
-            })
-            .collect();
+        }) {
+            transforms.push(custom(&[RequestHook::Call]));
+        }
         drop(builtin);
         if let Ok(callbacks) = self.resources.sdk.snapshot() {
             if !callbacks.pre_request_hooks().is_empty() {
-                transforms.push(LoggerTransforms {
-                    kind: CallbackKind::Custom,
-                    overridden_hooks: &[RequestHook::Request],
-                });
+                transforms.push(custom(&[RequestHook::Request]));
             }
             if !callbacks.deployment_hooks().is_empty() {
-                transforms.push(LoggerTransforms {
-                    kind: CallbackKind::Custom,
-                    overridden_hooks: &[RequestHook::DeploymentCall],
-                });
+                transforms.push(custom(&[RequestHook::DeploymentCall]));
             }
         }
         transforms

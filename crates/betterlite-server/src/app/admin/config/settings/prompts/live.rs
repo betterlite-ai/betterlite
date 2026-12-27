@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use arc_swap::ArcSwapOption;
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -23,11 +24,10 @@ pub(super) struct Predictions {
     pub(super) resources: Arc<Resources>,
     pub(super) aliases: DeploymentView,
     pub(super) listing: Arc<RequestsState<Prices>>,
-    pub(super) mounted: Mutex<Option<Mounted>>,
+    pub(super) mounted: ArcSwapOption<Mounted>,
 }
 
 // PredictionHost lends its deployments to both arms, so keep their router until the last comparison finishes.
-#[derive(Clone)]
 pub(super) struct Mounted {
     catalog: Option<Arc<DeploymentCatalog>>,
     app: Router,
@@ -55,19 +55,14 @@ impl Predictions {
             .routers
             .current()
             .map(|view| view.router.catalog_snapshot());
-        let installed = self
-            .mounted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(previous) = installed {
+        if let Some(previous) = self.mounted.load().as_ref() {
             let same = match (&catalog, &previous.catalog) {
                 (Some(new), Some(old)) => Arc::ptr_eq(new, old),
                 (None, None) => true,
                 (None, Some(_)) | (Some(_), None) => false,
             };
             if same {
-                return Ok(previous.app);
+                return Ok(previous.app.clone());
             }
         }
         let mut access = self.aliases.clone();
@@ -84,11 +79,10 @@ impl Predictions {
             access,
         };
         let app = prompt_cache_routes::router(Arc::new(host), Arc::clone(&self.listing));
-        let next = Mounted {
+        self.mounted.store(Some(Arc::new(Mounted {
             catalog,
             app: app.clone(),
-        };
-        *self.mounted.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+        })));
         Ok(app)
     }
 }
