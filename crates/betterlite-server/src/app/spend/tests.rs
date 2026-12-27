@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use axum::body::{Body, Bytes};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{Method, Request, StatusCode};
 use axum::routing::post;
+use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
@@ -23,6 +24,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::routing_budget_state::spend_redis::set_local_spend;
 use chrono::{DateTime, Utc};
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -38,7 +40,7 @@ use crate::alerting::budget_alerts::CustomerSpend;
 use crate::alerting::runtime::AlertRuntime;
 use crate::alerting::runtime::options::RuntimeOptions;
 use crate::app::callbacks::alerting::spend::SpendSender;
-use crate::auth::route_match::spend::{logs, report_users};
+use crate::auth::route_match::spend::{handles, logs, report_users};
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
 use crate::budget_services::tests::support::{counter, seed_spend};
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
@@ -46,12 +48,14 @@ use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{
     ReplicaPair, empty_config, executor_and_shared, router, state_for, state_in, state_over,
 };
+use crate::routing::routing_budgets::tests::{install_local, shutdown};
 use crate::spend::activity::deployments::estimates;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
 use crate::spend::capture_rate::credentials::BillingCredentials as _;
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
+use crate::spend_cache_update::cache::SpendCache;
 use crate::state::ServerState;
 
 fn master_key_config() -> Config {
@@ -211,7 +215,7 @@ fn reports_capture_uses_the_shared_billing_secret() {
     let environment = BTreeMap::from([("OPENAI_ADMIN_KEY".to_owned(), "billing".to_owned())]);
     let state = state_in(&config, environment);
     let key = state.shared.admin_key().unwrap().unwrap();
-    assert!(!key.expose_secret().is_empty());
+    assert_eq!(key.expose_secret(), "billing");
 }
 
 #[tokio::test]
@@ -331,7 +335,9 @@ litellm_settings:
         shared.db.as_ref().unwrap()
     ));
     assert!(Arc::ptr_eq(&inputs.settlement, &shared.budget.settlement()));
-    assert!(inputs.parts.is_some());
+    let ports = inputs.parts.as_ref().unwrap();
+    let cache: Arc<dyn SpendCache> = Arc::<AuthCache<_>>::clone(&shared.auth_cache);
+    assert!(Arc::ptr_eq(&ports.cache, &cache));
     assert!(inputs.picker.tracebacks.same_channel(&runtime.tracebacks));
     assert_eq!(inputs.picker.spend_updates, SpendUpdates::Disabled);
     assert!(inputs.picker.store_bodies);
@@ -430,10 +436,8 @@ async fn reports_writer_charges_the_installed_runtime() {
     let inputs = startup_inputs(&state, runtime, &mut registry);
     assert!(!inputs.picker.store_bodies);
     assert_eq!(inputs.picker.spend_updates, SpendUpdates::Allowed);
-    assert_eq!(
-        inputs.picker.end_user,
-        EndUserCostTrackingSettings::default()
-    );
+    let defaults = EndUserCostTrackingSettings::default();
+    assert_eq!(inputs.picker.end_user, defaults);
     let writer = inputs.parts.unwrap().write;
     let kwargs: JsonObject = serde_json::from_str(r#"{"model": "gpt-4o"}"#).unwrap();
     let stamp = SpendTimestamp::Aware(DateTime::<Utc>::UNIX_EPOCH.fixed_offset());
@@ -474,6 +478,7 @@ async fn reports_increments_reach_the_auth_counter_cache() {
     let ports = inputs.parts.unwrap();
     let key = "spend:user:u1";
     seed_spend(&shared.spend_counter_cache, key, 2.0_f64);
+    let _batch = ports.batch.open(&BTreeSet::from([key.to_owned()]));
     let input = SpendIncrementInput {
         token: None,
         team_id: None,
@@ -606,4 +611,80 @@ async fn reports_failures_resolve_key_and_team_from_auth_stores() {
     assert_eq!(alias.as_deref(), Some("research"));
     drop(state);
     db.close().await;
+}
+
+#[tokio::test]
+async fn reports_keep_activity_and_analytics_behind_their_guards() {
+    let state = state_for(&master_key_config());
+    let analytics = mount_public(Router::new(), &state);
+    let status = status_of(analytics, "/tag/distinct", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let application = router(state, Router::new(), Router::new());
+    for path in [
+        "/gateway/daily/activity",
+        "/provider/budgets",
+        "/global/spend/report",
+    ] {
+        let reply = status_of(application.clone(), path, None).await;
+        assert_eq!(reply, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    admit("/global/predict/spend/logs", "GET").unwrap_err();
+    admit("/global/activity/exceptions/other", "GET").unwrap_err();
+}
+
+#[rstest]
+#[case::connected(true)]
+#[case::disconnected(false)]
+#[tokio::test]
+async fn reports_handles_follow_the_shared_database(#[case] connected: bool) {
+    let state = with_runtime(&empty_config(), BTreeMap::new(), connected);
+    let prices = estimates(&state).unwrap();
+    let ports = handles(&state, report_users(&state), Arc::clone(&prices));
+    assert!(Arc::ptr_eq(&ports.estimates, &prices));
+    assert!(ports.activity.deployments.is_some());
+    assert_eq!(ports.activity.store.is_some(), connected);
+    assert_eq!(ports.diagnostics.store.is_some(), connected);
+    assert_eq!(ports.totals.store.is_some(), connected);
+    assert_eq!(ports.capture.spend.is_some(), connected);
+    assert_eq!(ports.global_report.is_some(), connected);
+    assert_eq!(ports.reports.is_some(), connected);
+    assert_eq!(ports.tag_reports.is_some(), connected);
+    assert_eq!(ports.log_payload.visibility.is_some(), connected);
+    assert_eq!(ports.log_list.store.is_some(), connected);
+    assert_eq!(ports.sessions.store.is_some(), connected);
+    assert_eq!(ports.log_results.store.is_some(), connected);
+}
+
+#[tokio::test]
+async fn reports_provider_budget_reads_the_installed_router_counter() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "model_list:
+  - model_name: gpt
+    model_info: {id: first}
+    litellm_params: {model: openai/gpt-4o, api_key: k}
+router_settings:
+  provider_budget_config:
+    openai: {budget_limit: 10, time_period: 1d}",
+    )
+    .unwrap();
+    let state = state_for(&config);
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&config, false))
+    );
+    let tasks = install_local(&state).await;
+    let service = estimates(&state).unwrap();
+    let budgets = service.router.as_ref().unwrap().budget_limiter().unwrap();
+    let installed = state.routing_budgets.get().unwrap();
+    let cache = installed.runtime.increments.cache.as_ref();
+    set_local_spend(cache, "provider_spend:openai:1d", Decimal::TWO).unwrap();
+    let current = budgets.current_provider_spend("openai").await.unwrap();
+    assert_eq!(current, Some(Decimal::TWO));
+    assert_eq!(budgets.current_provider_spend("other").await.unwrap(), None);
+    shutdown(&tasks).await;
 }
