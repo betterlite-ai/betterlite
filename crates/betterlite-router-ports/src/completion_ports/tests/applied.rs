@@ -578,6 +578,9 @@ async fn failed_retry(error: RouterError, chain: &str) -> Result<AsyncAnswer, Ro
         &[("num_retries", "0"), ("enable_weighted_failover", "true")],
     );
     let mut run = bare_run();
+    // A re-entered hop carries the set the weighted walk and the backup must share.
+    run.request
+        .insert(String::from(ATTEMPTED_TARGETS), Json::List(Vec::new()));
     run.request.insert(
         String::from("max_fallbacks"),
         Json::Number(Number::from(1_i64)),

@@ -20,11 +20,13 @@ use betterlite_sdk::router_completion::types::{
 use rstest::rstest;
 use serde_json::Number;
 
+use super::applied::install_applied;
 use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
 use crate::completion_ports::chains::{ParsedChains, resolve};
+use crate::completion_ports::errors::integer;
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
 use crate::proxy_router::router::ProxyRouter;
@@ -119,14 +121,20 @@ async fn walk(
         .run(Box::new(run), handed)
         .await;
     let seen = lock(&attempt.seen).clone();
-    let models = seen
-        .iter()
-        .map(|request| request.get("model").cloned().unwrap_or(Json::Null))
-        .collect();
-    Walked {
-        models,
-        seen,
-        answer,
+    Walked::record(seen, answer)
+}
+
+impl Walked {
+    fn record(seen: Vec<RequestMap>, answer: Result<AsyncAnswer, RouterError>) -> Self {
+        let models = seen
+            .iter()
+            .map(|request| request.get("model").cloned().unwrap_or(Json::Null))
+            .collect();
+        Self {
+            models,
+            seen,
+            answer,
+        }
     }
 }
 
@@ -155,6 +163,106 @@ fn first_order_fails(request: &RequestMap) -> Option<ErrorClass> {
 }
 
 const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
+
+struct WeightedFailures {
+    seen: Mutex<Vec<RequestMap>>,
+    recover_at: Option<i64>,
+}
+
+#[async_trait]
+impl AsyncAttempt for WeightedFailures {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.seen).push(request.clone());
+        let (class, id) = if request.get("model") == Some(&text("backup")) {
+            let depth = request.get("fallback_depth").and_then(integer).unwrap();
+            if self.recover_at == Some(depth) {
+                return Ok(AsyncAnswer::Response(Box::new(text("recovered"))));
+            }
+            (server_error(), "dep-c")
+        } else if request.contains_key("_excluded_deployment_ids") {
+            (
+                ErrorClass::BadGateway(Box::new(context("retry failed"))),
+                "dep-b",
+            )
+        } else {
+            (rate_limited(), "dep-a")
+        };
+        let mut failure = RouterError::from(class);
+        failure.failed_deployment_id = Some(id.to_owned());
+        Err(failure)
+    }
+}
+
+async fn weighted_failure_walk(request: RequestMap, recover_at: Option<i64>) -> Walked {
+    let router = with_backup();
+    install_applied(
+        &router,
+        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
+    );
+    let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
+    let attempt = Arc::new(WeightedFailures {
+        seen: Mutex::default(),
+        recover_at,
+    });
+    let handed: Arc<dyn AsyncAttempt> = Arc::<WeightedFailures>::clone(&attempt);
+    let answer = cooled_walk(router, Arc::new(Services))
+        .run(Box::new(run), handed)
+        .await;
+    let seen = lock(&attempt.seen).clone();
+    Walked::record(seen, answer)
+}
+
+#[tokio::test]
+async fn applied_flags_failed_backup_returns_the_primary_rate_limit() {
+    let mut request = chat_request("chat");
+    request.insert(String::from("max_fallbacks"), json("1"));
+    let walked = weighted_failure_walk(request, None).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
+    let Err(error) = walked.answer else {
+        panic!("all three deployments failed");
+    };
+    assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
+    assert_eq!(error.class.metadata().status_code, 429);
+    assert!(matches!(error.class, ErrorClass::RateLimit(_)));
+}
+
+#[tokio::test]
+async fn applied_flags_fresh_walk_retries_the_backup_at_original_depth() {
+    let mut request = chat_request("chat");
+    request.insert(String::from("max_fallbacks"), json("2"));
+    let walked = weighted_failure_walk(request, Some(1)).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "backup", "backup"]));
+    let [_, _, nested, resumed] = walked.seen.as_slice() else {
+        panic!("the backup should run at both depths");
+    };
+    assert_eq!(nested.get("fallback_depth"), Some(&json("2")));
+    assert_eq!(resumed.get("fallback_depth"), Some(&json("1")));
+    assert_eq!(resumed.get(ATTEMPTED_TARGETS), Some(&json(r#"["chat"]"#)));
+    let AsyncAnswer::Response(body) = walked.answer.unwrap() else {
+        panic!("expected the recovered backup response");
+    };
+    assert_eq!(*body, text("recovered"));
+}
+
+#[tokio::test]
+async fn applied_flags_nested_walk_shares_the_carried_targets() {
+    let mut request = chat_request("chat");
+    request.insert(String::from("max_fallbacks"), json("3"));
+    request.insert(String::from("fallback_depth"), json("1"));
+    request.insert(String::from(ATTEMPTED_TARGETS), json(r#"["earlier"]"#));
+    let walked = weighted_failure_walk(request, Some(2)).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
+    let backup = walked.seen.last().unwrap();
+    assert_eq!(backup.get("fallback_depth"), Some(&json("3")));
+    let Some(Json::List(attempted)) = backup.get(ATTEMPTED_TARGETS) else {
+        panic!("the nested backup must retain its parent's attempts");
+    };
+    assert!(attempted.contains(&text("earlier")));
+    let Err(error) = walked.answer else {
+        panic!("a carried attempt must prevent another backup call");
+    };
+    assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
+}
 
 #[test]
 fn policy_receives_backup_target() {

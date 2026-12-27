@@ -1,19 +1,16 @@
+mod walk;
 mod weighted;
 
 use std::sync::Arc;
 
-use crate::proxy_router::indexes::RouterIndexes;
-use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
-use betterlite_router::fallback_attempts::engine::{ChainHop, FailedHop, FallbackSuccessors, Walk};
+use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
-use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
     FallbackFailure, FallbackSuccessor, FallbackTarget as PolicyTarget, MetadataBucket,
@@ -23,16 +20,14 @@ use betterlite_router::fallback_categories::decide::decide;
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request, get_pre_routing_selection,
 };
-use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
-use rand::Rng;
 
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{EXCLUDED_IDS, integer, object, text};
 use super::fallback_support::provider_failure;
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) struct Successors {
@@ -45,7 +40,8 @@ pub(super) struct Successors {
 // the targets common_utils hands run_async_fallback, owned so the walk can borrow the request again
 enum Next {
     Stop,
-    Run(Vec<FallbackTarget>),
+    Ordinary(Vec<FallbackTarget>),
+    Order(Vec<FallbackTarget>),
     Weighted(Vec<FallbackTarget>),
 }
 
@@ -204,10 +200,10 @@ impl Successors {
                 } else {
                     run.extend(resolved.ordinary.targets().iter().copied().cloned());
                 }
-                run
+                return Ok(Next::Order(run));
             }
         };
-        Ok(Next::Run(targets))
+        Ok(Next::Ordinary(targets))
     }
 }
 
@@ -240,59 +236,4 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
         run.push(entry);
     }
     Ok(run)
-}
-
-// attempted_targets: the keys this request already walked, which the next hop's content-policy gate reads
-fn stamp_attempted(request: &mut JsonMap, walk: &Walk<'_, '_>, group: Option<&str>) {
-    let mut keys = walk.state.attempted.keys.clone();
-    let state = request_metadata(request);
-    if let Some(failed) = get_pre_routing_selection(&state).or(group) {
-        keys.insert(failed.to_owned());
-    }
-    let listed = keys.into_iter().map(Json::Text).collect();
-    request.insert(String::from(ATTEMPTED_TARGETS), Json::List(listed));
-}
-
-#[async_trait]
-impl FallbackSuccessors for Successors {
-    async fn fallback_after_failure<S, R>(
-        &mut self,
-        source: &mut S,
-        walk: &mut Walk<'_, '_>,
-        mut failed: FailedHop<'_>,
-        random: &mut R,
-    ) -> Result<Response, FallbackError>
-    where
-        S: HopSource + Send,
-        R: Rng + Send,
-    {
-        let targets = match self.next(&mut failed, walk).await? {
-            Next::Stop => return Err(failed.error),
-            Next::Run(targets) => targets,
-            Next::Weighted(targets) => {
-                stamp_attempted(failed.request, walk, failed.group.as_deref());
-                let Some(retry) = weighted::retry(&mut failed) else {
-                    return Err(failed.error);
-                };
-                let chain: Vec<&FallbackTarget> = targets.iter().collect();
-                let hop = ChainHop {
-                    failed: retry,
-                    chain: &chain,
-                };
-                match run_async_fallback(source, self, hop, walk, random).await {
-                    Err(error) if weighted::expected(&error) => {
-                        weighted::ordinary(self, &failed, walk)
-                    }
-                    outcome => return outcome,
-                }
-            }
-        };
-        stamp_attempted(failed.request, walk, failed.group.as_deref());
-        let chain: Vec<&FallbackTarget> = targets.iter().collect();
-        let hop = ChainHop {
-            failed,
-            chain: &chain,
-        };
-        run_async_fallback(source, self, hop, walk, random).await
-    }
 }

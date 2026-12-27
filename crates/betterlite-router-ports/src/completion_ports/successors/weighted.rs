@@ -136,21 +136,6 @@ const fn configured_strategy(strategy: Option<RoutingStrategy>) -> &'static str 
     }
 }
 
-// run_async_fallback owns the error. Keep the original hop for ordinary fallbacks if this retry fails.
-pub(super) fn retry<'hop>(original: &'hop mut FailedHop<'_>) -> Option<FailedHop<'hop>> {
-    let FallbackError::Provider(failure) = &original.error else {
-        return None;
-    };
-    Some(FailedHop {
-        request: original.request,
-        error: FallbackError::Provider(failure.clone()),
-        group: original.group.clone(),
-        depth: original.depth,
-        max_fallbacks: original.max_fallbacks,
-        include_fallback_errors: original.include_fallback_errors,
-    })
-}
-
 // The SDK maps router rate limits to plain exceptions. Only the basic RPM error lacks a type.
 fn provider_error(class: &ErrorClass) -> bool {
     match class {
@@ -200,7 +185,7 @@ pub(super) fn expected(error: &FallbackError) -> bool {
     }
 }
 
-// Resolve again against the shared attempt set, since a nested retry may already have tried a backup.
+// A nested retry may have used targets from the carried attempt set.
 pub(super) fn ordinary(
     successors: &Successors,
     failed: &FailedHop<'_>,
