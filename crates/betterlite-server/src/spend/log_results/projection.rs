@@ -2,22 +2,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize, Serializer};
-use serde_with::{As, SerializeAs};
+use serde::{Deserialize, Serialize};
+use serde_with::{As, FromIntoRef};
 
 use super::session::{
     SessionAggregate, SessionAggregateError, SessionAggregateReader, SessionLookup,
 };
 
-// Prisma query_raw interprets timestamp columns as UTC and uses RFC 3339 with a numeric offset.
-pub(crate) struct LogTime;
+pub(crate) type LogTime = FromIntoRef<UtcTimestamp>;
 
-impl SerializeAs<Timestamp> for LogTime {
-    fn serialize_as<S>(source: &Timestamp, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&source.utc().to_rfc3339())
+// Prisma query_raw interprets timestamp columns as UTC and uses RFC 3339 with a numeric offset.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct UtcTimestamp(String);
+
+impl From<&Timestamp> for UtcTimestamp {
+    fn from(source: &Timestamp) -> Self {
+        Self(source.utc().to_rfc3339())
     }
 }
 
