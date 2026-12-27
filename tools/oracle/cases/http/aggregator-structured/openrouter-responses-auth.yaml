@@ -43,7 +43,7 @@ steps:
       - {name: answer, pointer: /body/output/0/content/0/text}
     compare:
       body: whole
-      headers: [content-type]
+      headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type, http-referer, x-title]
       ignore:

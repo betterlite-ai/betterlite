@@ -38,7 +38,7 @@ steps:
       - {name: sentiment, pointer: /body/answers/sentiment/choice}
     compare:
       body: whole
-      headers: [content-type]
+      headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
@@ -75,7 +75,7 @@ steps:
       - {name: total_tokens, pointer: /body/usage/total_tokens}
     compare:
       body: whole
-      headers: [content-type]
+      headers: [content-type, x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
