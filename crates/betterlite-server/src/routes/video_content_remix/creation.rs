@@ -63,6 +63,20 @@ impl VideoGenerationProviders for Creators {
 }
 
 impl Creator {
+    // Queued providers need an asynchronous artifact fetch before they can return bytes.
+    fn direct_content(
+        &self,
+        response: &UpstreamResponse,
+        logging: &mut VideoLogging,
+    ) -> Result<Vec<u8>, Failure> {
+        match self {
+            Self::OpenAi(openai) | Self::Hosted(HostedVllm { openai, .. }) => {
+                openai.transform_video_content_response(response, logging)
+            }
+            Self::Queued(_) => Err(Failure::Operation),
+        }
+    }
+
     const fn openai(&self) -> &OpenAi {
         match self {
             Self::OpenAi(openai) => openai,
@@ -216,11 +230,7 @@ impl VideoHttpConfig for Creator {
         raw_response: &UpstreamResponse,
         logging_obj: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
-        if matches!(self, Self::Queued(_)) {
-            return Err(Failure::Operation);
-        }
-        self.openai()
-            .transform_video_content_response(raw_response, logging_obj)
+        self.direct_content(raw_response, logging_obj)
     }
     // ast-grep-ignore: no-long-names
     async fn async_transform_video_content_response(
@@ -231,7 +241,7 @@ impl VideoHttpConfig for Creator {
         if let Self::Queued(queue) = self {
             return queue.download(raw_response).await;
         }
-        self.transform_video_content_response(raw_response, logging_obj)
+        self.direct_content(raw_response, logging_obj)
     }
     fn error_facts(&self, error: &Failure) -> ErrorFacts {
         let mut facts = self.openai().error_facts(error);

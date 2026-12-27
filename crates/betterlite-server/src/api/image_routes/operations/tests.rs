@@ -712,7 +712,16 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     let mut optional = sized("1024x1024");
     optional.insert(String::from("style"), Json::Text(String::from("vivid")));
     let answer = generated(&route, &optional).await.expect("the generation");
-    assert_eq!(answer.body, body(OPENAI_ANSWER));
+    let expected = body(
+        r#"{
+            "created": 7, "background": null, "output_format": null, "quality": null, "size": null,
+            "data": [{"url": "https://images.example/1.png", "b64_json": null,
+                      "revised_prompt": null, "provider_specific_fields": null}],
+            "usage": {"input_tokens": 0, "input_tokens_details": {"image_tokens": 0, "text_tokens": 0},
+                      "output_tokens": 0, "total_tokens": 0}
+        }"#,
+    );
+    assert_eq!(answer.body, expected);
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
     let head = sent.head.to_lowercase();
