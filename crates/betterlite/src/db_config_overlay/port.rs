@@ -6,6 +6,7 @@ use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError::{PassThrough, Reload};
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
@@ -22,8 +23,10 @@ use super::reload::{finish_reload, prepare_reload, reload_stores, resolve_reload
 use super::rows::{apply_db_rows, fetch_db_rows};
 use super::runtime_sink::is_row_transport_failure;
 use super::source::{ConfigSource, read_config};
-use super::state::{OverlayDatabase, OverlayState};
+use super::state::{OverlayDatabase, OverlayState, STORE_SECTIONS};
 use super::tracebacks::follow_tracebacks;
+
+const RELOAD_ATTEMPTS: u32 = 3;
 
 pub struct OverlayParts {
     pub state: Arc<Mutex<OverlayState>>,
@@ -87,23 +90,51 @@ impl ConfigOverlayPort for OverlayPortAdapter {
     }
 }
 
-// get_config's turn, with every state guard confined to the synchronous step it protects
 async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayError> {
+    let state = parts.state.lock().await;
+    let live = state.live_config();
+    let policy = Arc::clone(&state.policy);
+    drop(state);
+    // Field writes bypass the overlay queue and can commit during either the row reads or secret lookups.
+    for _ in 0..RELOAD_ATTEMPTS {
+        let before = live.settings_snapshot().await;
+        let mut staged = before.settings_snapshot().await;
+        let finished = stage_reload(parts, &mut staged).await?;
+        let mut config = live.lock().await;
+        if settings_changed(&config, &before) {
+            continue;
+        }
+        *config = staged;
+        policy.publish(&config);
+        return Ok(finished);
+    }
+    Err(OverlayError::ConcurrentChange)
+}
+
+fn settings_changed(current: &ProxyConfigState, before: &ProxyConfigState) -> bool {
+    current.store_model_in_db != before.store_model_in_db
+        || current.config_file_path != before.config_file_path
+        || STORE_SECTIONS
+            .into_iter()
+            .any(|section| current.settings_store(section) != before.settings_store(section))
+        || current.snapshot != before.snapshot
+}
+
+async fn stage_reload(
+    parts: &OverlayParts,
+    staged: &mut ProxyConfigState,
+) -> Result<ConfigWithBaseline, OverlayError> {
     let initial = parts.environment.lock().await.clone();
     let file_config = read_config(&parts.source, &initial, &parts.workers).await?;
-    let live = parts.state.lock().await.live_config();
-    let store_model_in_db = live.lock().await.store_model_in_db;
-    let stored = match parts.database.as_ref().filter(|_| store_model_in_db) {
+    let stored = match parts.database.as_ref().filter(|_| staged.store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
     };
-    // Other writers can republish the live stores while database references are resolving.
-    let mut staged = live.settings_snapshot().await;
-    reload_stores(&mut staged, &file_config)?;
+    reload_stores(staged, &file_config)?;
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
-    let written = apply_db_rows(&mut state, &mut staged, stored, &mut shared);
-    let pending = prepare_reload(&mut state, &staged, &file_config, &parts.source, &shared);
+    let written = apply_db_rows(&mut state, staged, stored, &mut shared);
+    let pending = prepare_reload(&mut state, staged, &file_config, &parts.source, &shared);
     drop(state);
     let merged = {
         let mut current = parts.environment.lock().await;
@@ -112,17 +143,10 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
     };
     follow_tracebacks(&parts.tracebacks, &merged);
     let (resolved_config, oidc_cache) = resolve_reload(pending?, merged, &parts.workers).await?;
-    let finished = finish_reload(&mut staged, resolved_config);
     let settled = parts.state.lock().await;
     restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
-    let policy = Arc::clone(&settled.policy);
     drop(settled);
-    let mut config = live.lock().await;
-    staged.store_model_in_db = config.store_model_in_db;
-    *config = staged;
-    policy.publish(&config);
-    drop(config);
-    Ok(finished)
+    Ok(finish_reload(staged, resolved_config))
 }
 
 // _serve_pass_through_endpoints, with the state guard gone before the installer runs

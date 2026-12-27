@@ -441,6 +441,31 @@ async fn port_keeps_db_allowlist_while_fetching_replacement() {
 }
 
 #[tokio::test]
+async fn port_keeps_allowlist_from_field_write_during_secret_resolution() {
+    let row = r#"{"litellm_key_header_name":"os.environ/oidc/google/audience"}"#;
+    let app = Gateway::with_general_row(row).await;
+    let (oidc, started, release) = blocking_oidc();
+    let sync = &app.started.config_sync;
+    sync.overlay.lock().await.secrets.lookup.oidc_http = oidc;
+    let update = async {
+        timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap();
+        app.update_with_new_allowlist().await;
+        app.check_ip_policy("10.0.0.2", "10.0.0.1").await;
+        release.send(()).unwrap();
+    };
+    let (reload, ()) = tokio::join!(sync.shared.config_overlay.reload_config(), update);
+    let finished = reload.unwrap();
+    app.check_ip_policy("10.0.0.2", "10.0.0.1").await;
+    let general = &finished.values["general_settings"];
+    assert_eq!(general["allowed_ips"], json!(["10.0.0.2"]));
+    assert_eq!(general["max_parallel_requests"], json!(5));
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn port_keeps_db_allowlist_after_failed_fetch() {
     let app = Gateway::with_db_allowlist().await;
     let adapter = policy_port(&app, failing_database(acquisition_timeout)).await;

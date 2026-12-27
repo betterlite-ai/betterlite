@@ -43,6 +43,8 @@ pub enum OverlayError {
     ConfigEmpty,
     #[error("the config file {} does not hold a mapping", .path.display())]
     ConfigNotMapping { path: PathBuf },
+    #[error("live settings changed during every config reload attempt")]
+    ConcurrentChange,
     #[error(transparent)]
     Includes(#[from] IncludeError),
     #[error("the config rows could not be read")]
