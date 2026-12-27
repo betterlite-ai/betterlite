@@ -321,7 +321,7 @@ fn live_state() -> Arc<ServerState> {
         stored(
             "stored",
             "azure/other",
-            r#"{"id":"four","display_name":"Stored model","access_groups":["db"],"mode":"embedding"}"#,
+            r#"{"id":"four","display_name":"Stored model","access_groups":["db"],"base_model":"gpt-4o-mini","mode":"embedding"}"#,
         ),
         stored("gpt-4o", "gpt-4o", r#"{"id":"five"}"#),
         stored(
@@ -479,6 +479,26 @@ async fn full_listing_no_router() {
         answer(state, call).await,
         (500, r#"{"detail":"Router not initialized"}"#.to_owned())
     );
+}
+
+#[tokio::test]
+async fn full_listing_configured_mode_overrides_base_model() {
+    let state = live_state();
+    let live = Live::current(&state).unwrap();
+    let info = live.listing_info("stored").unwrap();
+    assert_eq!(info.cost_map_keys, ["gpt-4o-mini"]);
+    let sources = Sources {
+        state: &state,
+        live: Some(&live),
+    };
+    let base = sources.model_info("gpt-4o-mini").unwrap().unwrap();
+    assert_eq!(base.get("mode"), Some(&Json::Text("chat".to_owned())));
+    assert_eq!(live.configured_mode("stored").as_deref(), Some("embedding"));
+    assert_eq!(live.configured_mode("absent"), None);
+
+    let (status, body) = answer(state, request("/v1/models/stored", "{}")).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#""mode":"embedding""#));
 }
 
 #[rstest]
