@@ -89,7 +89,7 @@ impl RouterEmbedder {
 #[derive(Debug, Error)]
 pub(super) enum CallError {
     #[error(transparent)]
-    Provider(#[from] EmbeddingError),
+    Provider(#[from] Box<EmbeddingError>),
     #[error("invalid embedding timeout")]
     Timeout(#[from] TryFromFloatSecsError),
     #[error("invalid embedding reply")]
@@ -149,7 +149,7 @@ impl EmbeddingCalls for Calls<'_> {
             None,
             false,
         )
-        .map_err(EmbeddingError::from)?;
+        .map_err(|error| Box::new(EmbeddingError::from(error)))?;
         // The provider transport has neither retries nor a cache. Router metadata stays off the wire.
         let input = Json::Text(request.input.clone());
         let plan = EmbeddingPlan {
@@ -160,7 +160,9 @@ impl EmbeddingCalls for Calls<'_> {
             timeout: Duration::try_from_secs_f64(request.timeout)?,
             mode: Mode::Async,
         };
-        let reply = send_embedding(&self.settings.client, &plan).await?;
+        let reply = send_embedding(&self.settings.client, &plan)
+            .await
+            .map_err(Box::new)?;
         Ok(serde_json::from_value(serde_json::to_value(reply)?)?)
     }
 }

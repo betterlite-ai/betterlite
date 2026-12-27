@@ -485,6 +485,30 @@ impl QdrantTransport for Probe {
 }
 
 #[tokio::test]
+async fn backend_qdrant_failure_keeps_embedding_cause() {
+    let mut inputs = deps();
+    inputs.env.insert(
+        "SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS".to_owned(),
+        "0".to_owned(),
+    );
+    let kwargs =
+        serde_json::from_str(r#"{"messages":[{"role":"user","content":"read me"}]}"#).unwrap();
+    let backend = build(QDRANT, &inputs).bind(&kwargs).unwrap();
+    let read = backend.async_get_cache("key").await.unwrap_err();
+    let write = backend
+        .async_set_cache("key", CacheValue::Null, None)
+        .await
+        .unwrap_err();
+    for failure in [read, write] {
+        assert_eq!(failure.to_string(), "failed to access semantic cache");
+        assert_eq!(
+            failure.source().unwrap().to_string(),
+            "the embedding call did not finish within 0 seconds"
+        );
+    }
+}
+
+#[tokio::test]
 async fn backend_qdrant() {
     let (base, _server) = provider().await;
     let mut inputs = deps();
@@ -568,10 +592,10 @@ fn embedder_metadata_and_status() {
         r#"{"tenant":"alpha"}"#
     );
     assert_eq!(metadata_map(None).unwrap(), None);
-    let error = CallError::from(EmbeddingError::Status {
+    let error = CallError::from(Box::new(EmbeddingError::Status {
         status: 429,
         text: String::new(),
-    });
+    }));
     assert_eq!(error.status_code(), Some(429));
 }
 
