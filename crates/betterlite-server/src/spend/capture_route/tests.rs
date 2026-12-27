@@ -322,7 +322,8 @@ async fn invalid_calendar_dates_report_year_and_day_errors_before_billing() {
         FakeBilling::ok(String::from(r#"{"data":[]}"#)),
         FakeCredentials::with_key("admin"),
     );
-    let reply = call(&harness, Some(admin()), &window("0000-01-01", "2026-02-29")).await;
+    let query = include_str!("tests/fixtures/calendar-limits.txt").trim_end();
+    let reply = call(&harness, Some(admin()), query).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     let year = issue(
         "date_parsing",
@@ -363,19 +364,35 @@ async fn midnight_datetimes_keep_their_calendar_dates() {
     assert_spend_request(&harness);
 }
 
+#[rstest]
+#[case::both(
+    "start_date=2026-09-17T01:00:00Z&end_date=2026-09-18T00:00:00.000001Z",
+    &["start_date", "end_date"]
+)]
+#[case::end_only(
+    include_str!("tests/fixtures/midnight-and-fraction.txt"),
+    &["end_date"]
+)]
 #[tokio::test]
-async fn nonzero_hours_and_microseconds_are_inexact_dates() {
+async fn nonzero_hours_and_microseconds_are_inexact_dates(
+    #[case] query: &str,
+    #[case] fields: &[&str],
+) {
     let harness = empty_harness(
         FakeBilling::ok(String::from(r#"{"data":[]}"#)),
         FakeCredentials::with_key("admin"),
     );
-    let query = window("2026-09-17T01:00:00Z", "2026-09-18T00:00:00.000001Z");
-    let reply = call(&harness, Some(admin()), &query).await;
+    let reply = call(&harness, Some(admin()), query).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     let message = "Datetimes provided to dates should have zero time - e.g. be exact dates";
-    let start = issue("date_from_datetime_inexact", "start_date", message);
-    let end = issue("date_from_datetime_inexact", "end_date", message);
-    assert_eq!(reply.body, format!(r#"{{"detail":[{start},{end}]}}"#));
+    let issues: Vec<String> = fields
+        .iter()
+        .map(|field| issue("date_from_datetime_inexact", field, message))
+        .collect();
+    assert_eq!(
+        reply.body,
+        format!(r#"{{"detail":[{}]}}"#, issues.join(","))
+    );
     assert!(harness.billing.requests.lock().unwrap().is_empty());
 }
 
