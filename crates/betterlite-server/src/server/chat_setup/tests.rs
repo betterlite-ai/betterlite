@@ -283,6 +283,8 @@ fn family_deployments_keep_their_own_credentials(
     assert!(deployment.authorization.is_none());
 }
 
+const CHAIN_BASE: &str = "http://chain-user:chain-pass@openai-env/v1";
+
 // litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
 fn openai_chain_deployment(params: &str) -> ChatDeployment {
     let yaml = format!(
@@ -290,10 +292,7 @@ fn openai_chain_deployment(params: &str) -> ChatDeployment {
     );
     let environment = BTreeMap::from([
         ("OPENAI_API_KEY".to_owned(), "env-openai-key".to_owned()),
-        (
-            "OPENAI_API_BASE".to_owned(),
-            "http://chain-user:chain-pass@openai-env/v1".to_owned(),
-        ),
+        ("OPENAI_API_BASE".to_owned(), CHAIN_BASE.to_owned()),
         ("OPENAI_ORGANIZATION".to_owned(), "org-env".to_owned()),
     ]);
     let config = ConfigLoader {
@@ -306,29 +305,41 @@ fn openai_chain_deployment(params: &str) -> ChatDeployment {
 }
 
 #[rstest]
-#[case::azure("azure/m", "")]
-#[case::azure_text("azure_text/m", "")]
-#[case::azure_ai("azure_ai/m", "")]
-#[case::anthropic("anthropic/m", "")]
-#[case::anthropic_text("anthropic_text/m", "")]
-#[case::aiohttp_openai("aiohttp_openai/m", "https://api.openai.com")]
-#[case::bedrock("bedrock/m", "")]
-#[case::vertex_ai("vertex_ai/m", "")]
-#[case::vertex_ai_beta("vertex_ai_beta/m", "")]
-#[case::gemini("gemini/m", "")]
-#[case::xai("xai/m", "https://api.x.ai/v1")]
-#[case::mistral("mistral/m", "https://api.mistral.ai/v1")]
-#[case::codestral("codestral/m", "https://codestral.mistral.ai/v1")]
-#[case::perplexity("perplexity/m", "https://api.perplexity.ai")]
+#[case::azure("azure/m", "", None)]
+#[case::azure_text("azure_text/m", "", None)]
+#[case::azure_ai("azure_ai/m", "", None)]
+#[case::anthropic("anthropic/m", "", None)]
+#[case::anthropic_text("anthropic_text/m", "", None)]
+// _complete_aiohttp_openai has its own OpenAI base and key fallbacks, without the organization or HTTPX Basic auth.
+#[case::aiohttp_openai("aiohttp_openai/m", CHAIN_BASE, Some("litellm-openai-key"))]
+#[case::bedrock("bedrock/m", "", None)]
+#[case::vertex_ai("vertex_ai/m", "", None)]
+#[case::vertex_ai_beta("vertex_ai_beta/m", "", None)]
+#[case::gemini("gemini/m", "", None)]
+#[case::xai("xai/m", "https://api.x.ai/v1", None)]
+#[case::mistral("mistral/m", "https://api.mistral.ai/v1", None)]
+#[case::codestral("codestral/m", "https://codestral.mistral.ai/v1", None)]
+#[case::perplexity("perplexity/m", "https://api.perplexity.ai", None)]
 fn a_routed_provider_outside_the_openai_chain_starts_without_its_values(
     #[case] model: &str,
     #[case] api_base: &str,
+    #[case] api_key: Option<&str>,
 ) {
     let deployment = openai_chain_deployment(&format!("      model: {model}\n"));
     assert_eq!(deployment.api_base, api_base);
-    assert!(deployment.api_key.is_none());
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        api_key
+    );
     assert!(deployment.organization.is_none());
-    assert!(deployment.credential().is_none());
+    assert!(deployment.authorization.is_none());
+    assert_eq!(
+        deployment
+            .credential()
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        api_key.map(|key| format!("Bearer {key}")).as_deref()
+    );
 }
 
 #[test]
