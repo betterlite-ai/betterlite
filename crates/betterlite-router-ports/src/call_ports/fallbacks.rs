@@ -1,7 +1,7 @@
 use super::errors::{FallbackState, Frame, fallback_error, retry_skip_id};
-use crate::completion_ports::errors::{integer, text};
+use crate::completion_ports::errors::integer;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
-pub(super) use crate::completion_ports::routing::eligibility::{healthy_count, set_retry_counts};
+use crate::completion_ports::routing::eligibility::{CoolingRecorder, HealthLog, set_retry_counts};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
@@ -12,7 +12,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::retry_policy::eligibility::{Availability, RetryDecision, decide};
 use betterlite_router::retry_policy::policy::{RetryCounts, RetryPolicies, plan};
-use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_retries::attempt::Observed;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -45,8 +44,6 @@ struct BridgeAttempt {
     attempt: Arc<dyn GenericAttempt>,
     slot: Mutex<Option<GenericOutcome>>,
     failures: Mutex<FallbackState>,
-    router: Arc<ProxyRouter>,
-    services: Arc<dyn RouteServices>,
 }
 impl BridgeAttempt {
     fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
@@ -154,7 +151,6 @@ impl RetryBudget {
 impl AsyncAttempt for BridgeAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let request_num_retries = request.get("num_retries").and_then(integer);
-        let group = text(&request, "model").unwrap_or_default().to_owned();
         for key in RETRY_POP_KEYS.split_ascii_whitespace() {
             request.shift_remove(key);
         }
@@ -165,9 +161,8 @@ impl AsyncAttempt for BridgeAttempt {
         let outcome = match self.attempt.call(request).await {
             Ok(answer) => answer,
             Err(error) => {
-                let healthy = healthy_count(&self.router, self.services.as_ref(), &group).await;
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                return Err(failures.record_failed(frame, error, Some(healthy)));
+                return Err(failures.record_failed(frame, error));
             }
         };
         match outcome {
@@ -199,6 +194,21 @@ fn finish_run(
         }
     }
 }
+fn recorded_config(config: &FallbacksConfig, health: HealthLog) -> Arc<FallbacksConfig> {
+    Arc::new(FallbacksConfig {
+        policies: config.policies.clone(),
+        num_retries: config.num_retries,
+        backoff: config.backoff,
+        timeouts: config.timeouts,
+        max_fallbacks: config.max_fallbacks,
+        access: config.access.clone(),
+        budget: config.budget.clone(),
+        services: Arc::new(CoolingRecorder {
+            inner: Arc::clone(&config.services),
+            healthy: health,
+        }),
+    })
+}
 impl GenericFallbacksAdapter {
     pub async fn walk(
         &self,
@@ -208,17 +218,18 @@ impl GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
-        let state = FallbackState::new(&router, &run, failure.clone(), &self.config);
+        let health = Arc::new(Mutex::new(Vec::new()));
+        let mut state = FallbackState::new(&router, &run, failure.clone(), &self.config);
+        state.health = Arc::clone(&health);
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Mutex::new(None),
             failures: Mutex::new(state),
-            router,
-            services: Arc::clone(&self.config.services),
         });
+        let config = recorded_config(&self.config, health);
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),
-            config: Arc::clone(&self.config),
+            config,
         };
         let target = Arc::clone(&bridge);
         let walked = match failure {

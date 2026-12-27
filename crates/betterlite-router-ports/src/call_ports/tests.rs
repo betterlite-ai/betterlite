@@ -725,7 +725,7 @@ async fn fallback_keeps_upstream_status() {
     let run = fallback_run(chat_request("chat"), "null");
     let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
     let frame = state.begin(&run.request, None);
-    let retry = state.record_failed(frame, upstream_error(), None);
+    let retry = state.record_failed(frame, upstream_error());
     assert_eq!(retry.response_headers, mapped.response_headers);
     assert_eq!(class_status(&mapped.class), None);
     assert_eq!(class_name(&mapped.class), "Exception");
@@ -903,25 +903,25 @@ fn fallback_state_keeps_only_live_ancestry() {
     let live = Arc::new(AtomicUsize::new(0));
     let mut equal = fallback_request(&request, 1_u8);
     let first = state.begin(&equal, None);
-    let retry = state.record_failed(first, tracked_upstream(90_u8, &live), None);
+    let retry = state.record_failed(first, tracked_upstream(90_u8, &live));
     assert!(retry.response_headers.is_none());
-    equal.insert(String::from("metadata"), text("other"));
+    equal.insert(String::from("metadata"), json(r#"{"tag":"other"}"#));
     assert_eq!(state.begin(&equal, None), 0_usize);
     assert_eq!(live.load(Ordering::SeqCst), 0_usize);
     let terminal = (0_u8..32_u8)
         .fold(None, |_, index| {
             let frame = state.begin(&request, None);
             assert_eq!(live.load(Ordering::SeqCst), 0_usize);
-            Some(state.record_failed(frame, tracked_upstream(index, &live), None))
+            Some(state.record_failed(frame, tracked_upstream(index, &live)))
         })
         .unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 1_usize);
     let child = fallback_request(&request, 1_u8);
     let nested = state.begin(&child, None);
-    let _nested = state.record_failed(nested, tracked_upstream(1_u8, &live), None);
+    let _nested = state.record_failed(nested, tracked_upstream(1_u8, &live));
     let retried = state.begin(&child, None);
     assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    let _retried = state.record_failed(retried, tracked_upstream(2_u8, &live), None);
+    let _retried = state.record_failed(retried, tracked_upstream(2_u8, &live));
     assert_eq!(live.load(Ordering::SeqCst), 2_usize);
     check_siblings(&mut state, &request, &live);
     let restored = state.restore(terminal, None);
@@ -945,53 +945,54 @@ fn check_siblings(state: &mut FallbackState, request: &RequestMap, live: &Arc<At
         let mut order = vec![text("chat"), text("backup")];
         order.rotate_left(usize::from(index & 1_u8));
         sibling.insert(String::from(ATTEMPTED_TARGETS), Json::List(order));
-        sibling.insert(String::from("metadata"), Json::Number(Number::from(index)));
+        let metadata =
+            JsonObject::from([(String::from("index"), Json::Number(Number::from(index)))]);
+        sibling.insert(String::from("metadata"), Json::Object(metadata));
         (sibling, index.saturating_add(40))
     });
     for (sibling, byte) in siblings.chain(capped) {
         let frame = state.begin(&sibling, None);
         assert_eq!(frame, 1_usize);
         assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-        let retry = state.record_failed(frame, tracked_upstream(byte, live), None);
+        let retry = state.record_failed(frame, tracked_upstream(byte, live));
         assert!(retry.response_headers.is_none());
         assert_eq!(live.load(Ordering::SeqCst), 2_usize);
     }
 }
-struct WideChain(Arc<AtomicUsize>, AtomicUsize);
-#[async_trait]
-impl GenericAttempt for WideChain {
-    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        assert_eq!(self.0.load(Ordering::SeqCst), 0_usize);
-        let Json::Object(metadata) = &request["metadata"] else {
-            panic!("each target supplies metadata");
-        };
-        let index = integer(&metadata["index"]).unwrap();
-        let byte = u8::try_from(index).unwrap();
-        assert_eq!(self.1.fetch_add(1, Ordering::SeqCst), usize::from(byte));
-        Err(tracked_upstream(byte, &self.0))
-    }
-}
-#[tokio::test]
-async fn wide_chain_drops_completed_siblings() {
-    let adapter = generic_fallbacks(Arc::new(support::ordered_deployments()));
-    let mut request = chat_request("chat");
-    request.insert(String::from("_target_order"), json("2"));
-    request.insert(String::from("max_fallbacks"), json("10000"));
-    request.insert(String::from("num_retries"), json("0"));
-    let targets: Vec<String> = (0_u8..128)
-        .map(|index| format!(r#"{{"model":"backup","metadata":{{"index":{index}}}}}"#))
-        .collect();
-    let chain = format!(r#"[{{"chat":[{}]}},{{"backup":[]}}]"#, targets.join(","));
-    let run = Box::new(fallback_run(request, &chain));
+#[test]
+fn wide_chain_drops_completed_siblings() {
+    let run = fallback_run(chat_request("chat"), "null");
+    let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
     let live = Arc::new(AtomicUsize::new(0));
-    let attempt = Arc::new(WideChain(Arc::clone(&live), AtomicUsize::new(0)));
-    let outcome = adapter.walk(run, attempt, Some(server_error("down"))).await;
-    let GenericError::Failed(failure) = outcome.err().unwrap() else {
+    let mut latest = None;
+    for index in 0_u8..128 {
+        let depth = index.saturating_add(1);
+        let mut request = fallback_request(&chat_request("chat"), depth);
+        request.insert(String::from("model"), text("backup"));
+        request.insert(String::from("max_fallbacks"), json("10000"));
+        let metadata =
+            JsonObject::from([(String::from("index"), Json::Number(Number::from(index)))]);
+        request.insert(String::from("metadata"), Json::Object(metadata));
+        let frame = state.begin(&request, None);
+        latest = Some(state.record_failed(frame, tracked_upstream(index, &live)));
+        assert_eq!(state.frames.len(), 1_usize);
+        assert_eq!(live.load(Ordering::SeqCst), 1_usize);
+    }
+    let restored = state.restore(latest.unwrap(), None);
+    drop(state);
+    assert_eq!(live.load(Ordering::SeqCst), 1_usize);
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { headers, body, .. }) =
+        failure_cause(restored)
+    else {
         panic!("the last target failed");
     };
-    let headers = failure.response_headers.unwrap();
-    let detail = headers.get("x-detail").unwrap();
+    let detail = headers
+        .iter()
+        .find(|(name, _)| name == "x-detail")
+        .unwrap()
+        .1;
     assert_eq!(detail.len(), 8192_usize);
     assert!(detail.ends_with("127"));
-    assert_eq!(live.load(Ordering::SeqCst), 1_usize);
+    assert_eq!(body.len(), 0x0001_0000_usize);
+    assert!(body.iter().all(|byte| *byte == 127_u8));
 }

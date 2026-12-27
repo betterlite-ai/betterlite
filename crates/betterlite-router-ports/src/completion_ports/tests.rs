@@ -33,7 +33,7 @@ use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingG
 use betterlite_config::sections::{deployment_catalog::GroupAlias, local_ttl_cache};
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
-use betterlite_error::error::{ErrorClass, details::ResponseDetails};
+use betterlite_error::error::{ErrorClass, ErrorContext, details::ResponseDetails};
 use betterlite_error::{envelope::WireField, rate_limit::RateLimitCategory};
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
@@ -669,6 +669,18 @@ pub(crate) fn failure_cause(error: GenericError) -> FailureCause {
     };
     failed.cause
 }
+fn policy_details(error: GenericError) -> Box<ResponseDetails<400>> {
+    let FailureCause::Class(ErrorClass::ContentPolicyViolation(d)) = failure_cause(error) else {
+        panic!("the policy error survives the walk");
+    };
+    d
+}
+fn server_details(error: GenericError) -> Box<ErrorContext> {
+    let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
+        panic!("the server error survives the walk");
+    };
+    details
+}
 fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_body: &[u8]) {
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
         failure_cause(error)
@@ -721,10 +733,15 @@ async fn ordered_walk_tail(adapter: &Adapter) {
 }
 async fn ordered_chain_tail(adapter: &Adapter) {
     let chain: Json = serde_json::from_str(r#"[{"chat":["backup"]},{"backup":["late"]}]"#).unwrap();
-    let chain_run = fallback_run(chat_request("chat"), chain);
-    let (error, attempt) = scripted(adapter, CHAIN, chain_run).await;
+    let (error, attempt) =
+        scripted(adapter, CHAIN, fallback_run(chat_request("chat"), chain)).await;
     assert!(request_tags(&lock(&attempt.1)) == ORDERED_TAGS);
     assert_upstream_failure(error, 429, b"backup busy");
+    let empty: Json = serde_json::from_str(EMPTY_BACKUP_CHAIN).unwrap();
+    let (empty_error, empty_attempt) =
+        scripted(adapter, CHAIN, fallback_run(chat_request("chat"), empty)).await;
+    assert!(request_tags(&lock(&empty_attempt.1)) == ORDERED_TAGS);
+    assert_upstream_failure(empty_error, 503, b"late down");
 }
 async fn ordered_single_tail() {
     let single = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
@@ -739,8 +756,8 @@ async fn ordered_single_tail() {
 async fn ordered_max_fallbacks_reaches_second_backup() {
     let adapter = ordered_adapter(1_i64);
     let chain = fallback_chain("chat", vec![text("backup"), text("late")]);
-    let run = fallback_run(chat_request("chat"), chain);
-    let (error, attempt) = scripted(&adapter, CHAIN, run).await;
+    let (error, attempt) =
+        scripted(&adapter, CHAIN, fallback_run(chat_request("chat"), chain)).await;
     assert!(request_tags(&lock(&attempt.1)) == ORDERED_TAGS);
     assert_upstream_failure(error, 503, b"late down");
 }
@@ -750,63 +767,63 @@ async fn ancestor_internal_error_finalizes_planned_retry_counts() {
     let run = fallback_run(chat_request("chat"), backup_chain());
     let (error, attempt) = scripted(&adapter, INTERNAL, run).await;
     assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,backup:0");
-    let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
-        panic!("the ancestor server error survives");
-    };
+    let details = server_details(error);
     assert!(details.max_retries == Some(1_u32) && details.num_retries == Some(1_u32));
 }
-struct CoolingAfter(Arc<ScriptedAttempt>);
+struct CoolingAfter(Arc<AtomicUsize>);
 impl RouteServices for CoolingAfter {
     fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> CoolingFuture<'read> {
-        let cooled = match lock(&self.0.1).len() {
-            0_usize => Vec::new(),
-            1_usize => ids.first().cloned().into_iter().collect(),
-            _other => ids.to_vec(),
+        let turn = self.0.fetch_add(1, Ordering::Relaxed);
+        let cooled = if (turn & 1) == 0 {
+            Vec::new()
+        } else {
+            ids.to_vec()
         };
         Box::pin(ready(cooled))
     }
 }
 #[tokio::test]
-async fn cooled_retry_stop_keeps_primary_without_retry_stamps() {
+async fn cooldown_changes_between_reads_keep_primary_without_retry_stamps() {
     let mut adapter = generic_adapter(with_backup());
     let scripted = Arc::new(ScriptedAttempt(INTERNAL, Mutex::default()));
+    let reads = Arc::new(AtomicUsize::new(0));
     Arc::get_mut(&mut adapter.config).unwrap().services =
-        Arc::new(CoolingAfter(Arc::clone(&scripted)));
+        Arc::new(CoolingAfter(Arc::clone(&reads)));
     let run = fallback_run(chat_request("chat"), backup_chain());
     let error = failed_run(&adapter, run, Arc::<ScriptedAttempt>::clone(&scripted)).await;
+    assert_eq!(reads.load(Ordering::Relaxed), 3_usize);
     assert!(request_tags(&lock(&scripted.1)) == "chat:0,chat:0,backup:0");
-    let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
-        panic!("the early stopped primary server error survives");
-    };
+    let details = server_details(error);
     assert!(details.max_retries.is_none() && details.num_retries.is_none());
 }
 #[tokio::test]
-async fn mock_content_policy_keeps_the_policy_error() {
-    let adapter = generic_adapter(with_backup());
+async fn mock_content_policy_failures_survive_fallback_walks() {
+    let ordinary = generic_adapter(with_backup());
     let mut request = chat_request("chat");
     let switch = String::from("mock_testing_content_policy_fallbacks");
     request.insert(switch, Json::Bool(true));
-    let run = fallback_run(request, backup_chain());
-    let (error, attempt) = scripted(&adapter, EXHAUSTED, run).await;
-    assert!(request_tags(&lock(&attempt.1)) == "backup:0,backup:0");
-    let FailureCause::Class(ErrorClass::ContentPolicyViolation(details)) = failure_cause(error)
-    else {
-        panic!("the mock content policy error survives the walk");
-    };
-    assert!(details.status.0 == 400_u16 && details.message.contains("Context_Policy_Fallbacks=[]"));
-}
-#[tokio::test]
-async fn ordered_mock_content_policy_on_parameterized_backup_wins() {
-    let adapter = ordered_adapter(1_i64);
+    let ordinary_run = fallback_run(request, backup_chain());
+    let (ordinary_error, ordinary_attempt) = scripted(&ordinary, EXHAUSTED, ordinary_run).await;
+    assert!(request_tags(&lock(&ordinary_attempt.1)) == "backup:0,backup:0");
+    let details = policy_details(ordinary_error);
+    assert!(details.message.contains("Context_Policy_Fallbacks=[]"));
     let target: Json = serde_json::from_str(POLICY_TARGET).unwrap();
-    let run = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
-    let (error, attempt) = scripted(&adapter, ORDERED, run).await;
-    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,chat:2,chat:2");
-    let FailureCause::Class(ErrorClass::ContentPolicyViolation(details)) = failure_cause(error)
-    else {
-        panic!("the latest pre-dispatch policy error survives the walk");
-    };
-    assert_eq!(details.status.0, 400_u16);
+    let adapter = ordered_adapter(1_i64);
+    let target_chain = fallback_chain("chat", vec![target.clone()]);
+    let target_run = fallback_run(chat_request("chat"), target_chain);
+    let (target_error, target_attempt) = scripted(&adapter, ORDERED, target_run).await;
+    assert!(request_tags(&lock(&target_attempt.1)) == "chat:0,chat:0,chat:2,chat:2");
+    assert_eq!(policy_details(target_error).status.0, 400_u16);
+    let sibling = fallback_chain("chat", vec![text("backup"), target.clone()]);
+    let sibling_run = fallback_run(chat_request("chat"), sibling);
+    let (sibling_error, sibling_attempt) = scripted(&adapter, ORDERED, sibling_run).await;
+    assert!(request_tags(&lock(&sibling_attempt.1)) == SIBLING_MOCK_TAGS);
+    assert_eq!(policy_details(sibling_error).status.0, 400_u16);
+    let mut policy = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
+    policy.content_policy_fallbacks = fallback_chain("backup", vec![text("late")]);
+    let (policy_error, policy_attempt) = scripted(&ordered_adapter(5_i64), ORDERED, policy).await;
+    assert!(request_tags(&lock(&policy_attempt.1)).ends_with("late:0,late:0"));
+    assert_eq!(policy_details(policy_error).status.0, 400_u16);
 }
 #[tokio::test]
 async fn resumed_pre_routing_tier_order_survives_backup_failure() {
@@ -842,22 +859,22 @@ async fn early_stopped_retry_keeps_nonretryable_fields() {
 #[tokio::test]
 async fn ordinary_fallback_walks_restore_primary_upstream_status() {
     let adapter = generic_adapter(with_backup());
-    let run = fallback_run(chat_request("chat"), backup_chain());
-    let (error, attempt) = scripted(&adapter, EXHAUSTED, run).await;
-    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,backup:0,backup:0");
-    assert_upstream_failure(error, 429, b"primary latest");
+    let first_run = fallback_run(chat_request("chat"), backup_chain());
+    let (first_error, first_attempt) = scripted(&adapter, EXHAUSTED, first_run).await;
+    assert!(request_tags(&lock(&first_attempt.1)) == "chat:0,chat:0,backup:0,backup:0");
+    assert_upstream_failure(first_error, 429, b"primary latest");
     let entries = vec![
         entry("chat", "dep-a", "openai/gpt-4o"),
         ordered(entry("backup", "dep-c", "openai/gpt-4.1"), 1_u8),
         ordered(entry("backup", "dep-d", "openai/gpt-4.1-mini"), 2_u8),
     ];
     let nested = generic_adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
-    let run = fallback_run(chat_request("chat"), backup_chain());
-    let (error, attempt) = scripted(&nested, EXHAUSTED, run).await;
-    assert!(lock(&attempt.1).iter().any(|request| {
+    let nested_run = fallback_run(chat_request("chat"), backup_chain());
+    let (nested_error, nested_attempt) = scripted(&nested, EXHAUSTED, nested_run).await;
+    assert!(lock(&nested_attempt.1).iter().any(|request| {
         request.get("model") == Some(&text("backup")) && request.contains_key("_target_order")
     }));
-    assert_upstream_failure(error, 429, b"primary latest");
+    assert_upstream_failure(nested_error, 429, b"primary latest");
 }
 #[rstest]
 #[case::backup_fails((false, false))]
@@ -887,10 +904,7 @@ async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool
     assert!(seen.len() == if prepare_fails { 0_usize } else { 2_usize });
     let backup = text("backup");
     assert!(seen.iter().all(|row| row.get("model") == Some(&backup)));
-    let FailureCause::Class(ErrorClass::ContentPolicyViolation(details)) = failure_cause(error)
-    else {
-        panic!("the resumed policy error survives the walk");
-    };
+    let details = policy_details(error);
     assert!(details.message == "policy blocked" && details.status.0 == 400_u16);
 }
 #[tokio::test]
@@ -907,6 +921,8 @@ async fn retry_timeout_supersedes_a_primary_upstream_failure() {
 }
 const FILTER_METADATA: &str = r#"{"_routing_plugin_candidate_models":["openai/gpt-4o-mini"]}"#;
 const POLICY_TARGET: &str = r#"{"model":"backup","mock_testing_content_policy_fallbacks":true}"#;
+const EMPTY_BACKUP_CHAIN: &str = r#"[{"chat":["backup","late"]},{"backup":[]}]"#;
+const SIBLING_MOCK_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0";
 #[tokio::test]
 async fn routing_plugins_filter_and_refuse_blocking_selection() {
     let base = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
