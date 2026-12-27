@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::iter::once;
 use std::sync::Arc;
 
 use betterlite_config::sections::deployment_affinity::CheckNames;
@@ -200,13 +201,12 @@ fn pre_call_checks(
 }
 
 // A single saved value takes the same typed path as its entry under router_settings at startup.
-fn section<S: Section>(key: &str, value: &JsonValue) -> Result<S::Settings, AppliedValueError> {
-    let entry = JsonValue::Object([(key.to_owned(), value.clone())].into_iter().collect());
-    let root = JsonValue::Object(
-        [(String::from("router_settings"), entry)]
-            .into_iter()
-            .collect(),
-    );
+fn section<S>(key: &str, value: &JsonValue) -> Result<S::Settings, AppliedValueError>
+where
+    S: Section,
+{
+    let entry = JsonValue::from_iter(once((key, value.clone())));
+    let root = JsonValue::from_iter(once(("router_settings", entry)));
     let raw = serde_json::from_value::<S>(root)?;
     Ok(raw.convert(&BTreeMap::<String, String>::new())?)
 }

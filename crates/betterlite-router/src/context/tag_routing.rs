@@ -36,14 +36,9 @@ impl TagInputs {
             policy.routing_prefix.clone_from(prefix);
         }
         // Only the two metadata buckets and the request override cross into the prompt argument type.
-        let fields: BTreeMap<_, _> = request
-            .iter()
-            .filter(|(key, _)| {
-                matches!(
-                    key.as_str(),
-                    "metadata" | "litellm_metadata" | "enable_tag_filtering"
-                )
-            })
+        let fields: BTreeMap<_, _> = ["metadata", "litellm_metadata", "enable_tag_filtering"]
+            .into_iter()
+            .filter_map(|key| request.get(key).map(|value| (key, value)))
             .collect();
         let kwargs = if fields.is_empty() {
             RequestKwargs::default()
@@ -67,21 +62,39 @@ pub(super) fn apply(
     if route.policy.kind == RouteKind::Blocking {
         return ready(Ok(candidates));
     }
+    if let Some(tags) = route.policy.tags {
+        return ready(filter(
+            candidates,
+            route,
+            &tags.model,
+            &tags.router,
+            Some(&tags.kwargs),
+        ));
+    }
+    let startup = TagRouter {
+        policy: route.services.tag_policy().cloned().unwrap_or_default(),
+    };
     let kwargs = route
         .policy
         .prompt
         .request_kwargs
         .map(|object| RequestKwargs::from_object(object, route.request.model));
-    let startup;
-    let (model, router, arguments) = match route.policy.tags {
-        Some(tags) => (tags.model.as_str(), &tags.router, Some(&tags.kwargs)),
-        None => {
-            startup = TagRouter {
-                policy: route.services.tag_policy().cloned().unwrap_or_default(),
-            };
-            (route.request.model, &startup, kwargs.as_ref())
-        }
-    };
+    ready(filter(
+        candidates,
+        route,
+        route.request.model,
+        &startup,
+        kwargs.as_ref(),
+    ))
+}
+
+fn filter(
+    candidates: CandidateSet,
+    route: &RouteContext<'_>,
+    model: &str,
+    router: &TagRouter,
+    arguments: Option<&RequestKwargs>,
+) -> Result<CandidateSet, RoutingError> {
     let deployments = candidates.deployments;
     let tagged: Vec<TagDeployment> = deployments.iter().map(TagDeployment::from_spec).collect();
     // Overrides and known tags come from the name index, even when selection expanded a routing group.
@@ -97,17 +110,14 @@ pub(super) fn apply(
         healthy: &tagged,
         kwargs: arguments,
     };
-    let outcome = match router.route(&request) {
-        Ok(resolved) => resolved,
-        Err(error) => return ready(Err(RoutingError::TagRouting(error))),
-    };
+    let outcome = router.route(&request).map_err(RoutingError::TagRouting)?;
     let selected = deployments
         .into_iter()
         .enumerate()
         .filter(|(index, _deployment)| outcome.selected.contains(index))
         .map(|(_index, deployment)| deployment)
         .collect();
-    ready(Ok(CandidateSet {
+    Ok(CandidateSet {
         deployments: selected,
-    }))
+    })
 }
