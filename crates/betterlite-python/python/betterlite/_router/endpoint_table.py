@@ -8,7 +8,13 @@ from pydantic import BaseModel, JsonValue
 from typing_extensions import override
 
 from betterlite import _native
-from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
+from betterlite._completion.arguments import (
+    JSON,
+    JSON_OBJECT,
+    CallValue,
+    TimeoutValues,
+    timeout_value,
+)
 from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
@@ -98,6 +104,11 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
 
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
+    match kwargs.get("request_timeout"):
+        case TimeoutValues() as phases:
+            kwargs["request_timeout"] = timeout_value(phases)
+        case object():
+            pass
     for key in ("file", "image", "mask", "input_reference", "video"):
         if (file := kwargs.get(key)) is None:
             continue

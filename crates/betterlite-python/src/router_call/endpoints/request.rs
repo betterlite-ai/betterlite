@@ -4,11 +4,12 @@ use self::Call::{
 use super::{Error, provider::convert};
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_models::decisions::Json;
-use betterlite_openai::batches::sdk::Timeout;
+use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_types::RouterCallType;
 use serde_json::Number;
+use std::time::Duration;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Embedding(String, Json),
@@ -85,26 +86,36 @@ pub(in crate::router_call) fn prepare_args(
             )
         });
     }
-    if name == "acreate_batch" {
+    if matches!(name, "acreate_batch" | "acancel_batch" | "acreate_file") {
         for field in ["timeout", "request_timeout"] {
             let Some(Json::Object(phases)) = args.get(field) else {
                 continue;
             };
-            let timeout = create_timeout(phases, field)?;
+            let timeout = routing_timeout(phases, field)?;
             args.insert(field.to_owned(), Json::Number(timeout));
         }
     }
     Ok(())
 }
-fn create_timeout(phases: &RequestMap, field: &'static str) -> Result<Number, ConvertError> {
+fn routing_timeout(phases: &RequestMap, field: &'static str) -> Result<Number, ConvertError> {
     let invalid = || ConvertError::Field {
         field,
-        expected: "a timeout with a finite, non-negative read phase",
+        expected: "a timeout with finite, non-negative phases",
     };
-    let body = serde_json::to_vec(phases).map_err(|_encoding| invalid())?;
-    let timeout: Timeout = serde_json::from_slice(&body).map_err(|_decoding| invalid())?;
-    let deadline = timeout.duration().map_err(|_duration| invalid())?;
+    let timeout = convert(phases).map_err(|_decoding| invalid())?;
+    let deadline = pooled_deadline(&timeout).map_err(|_duration| invalid())?;
     Number::from_f64(deadline.as_secs_f64()).ok_or_else(invalid)
+}
+pub(super) fn pooled_deadline(timeout: &Timeout) -> Result<Duration, TimeoutError> {
+    if let Timeout::Phases(phases) = timeout {
+        let others = [phases.connect, phases.write, phases.pool];
+        for seconds in others.into_iter().flatten() {
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|_invalid| TimeoutError::Invalid { seconds })?;
+        }
+    }
+    // The shared client supports one request deadline, taken from the read phase.
+    timeout.duration()
 }
 fn check_destination(args: &RequestMap) -> Result<(), ConvertError> {
     for field in ["api_base", "base_url"] {

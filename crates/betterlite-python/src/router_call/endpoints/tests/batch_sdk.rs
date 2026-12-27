@@ -52,11 +52,38 @@ fn endpoint_batch_read_deadline() {
 #[rstest]
 #[case::read(r#"{"read":6,"connect":2}"#, "6.0")]
 #[case::default_read(r#"{"read":null,"connect":2}"#, "600.0")]
-fn endpoint_batch_creation_timeout(#[case] phases: &str, #[case] seconds: &str) {
-    let text = format!(r#"{{"model":"m","timeout":{phases}}}"#);
-    let request = Request::parse("acreate_batch", &text).unwrap();
+#[case::all_phases(r#"{"read":5.5,"connect":2,"write":3,"pool":4}"#, "5.5")]
+#[case::zero(r#"{"read":0}"#, "0.0")]
+fn endpoint_batch_creation_timeout(
+    #[case] phases: &str,
+    #[case] seconds: &str,
+    #[values("acreate_batch", "acancel_batch", "acreate_file")] name: &str,
+    #[values("timeout", "request_timeout")] field: &str,
+) {
+    let text = format!(r#"{{"model":"m","{field}":{phases}}}"#);
+    let request = Request::parse(name, &text).unwrap();
     let expected: Json = serde_json::from_str(seconds).unwrap();
-    assert_eq!(request.args.get("timeout"), Some(&expected));
+    assert_eq!(request.args.get(field), Some(&expected));
+}
+
+#[rstest]
+#[case::connect("connect")]
+#[case::write("write")]
+#[case::pool("pool")]
+#[case::read("read")]
+fn endpoint_bad_upload_phase(
+    #[case] phase: &str,
+    #[values("acreate_file", "acancel_batch", "acreate_batch")] name: &str,
+) {
+    let text = format!(r#"{{"model":"m","timeout":{{"{phase}":-1}}}}"#);
+    let error = Request::parse(name, &text).unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Convert(ConvertError::Field {
+            field: "timeout",
+            ..
+        })
+    ));
 }
 
 #[rstest]

@@ -1,3 +1,4 @@
+use crate::router_call::endpoints::request::pooled_deadline;
 use betterlite_core::api::batch_provider_cancel::{
     BatchCancelDispatch, CancelTarget,
     http::{DispatchFailure as CancelFailure, ProviderFailure, dispatch_failure, sdk_timeout},
@@ -22,7 +23,6 @@ use betterlite_openai::batches::{
 use betterlite_openai::files::error::StatusError;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
 macro_rules! openai_batch {
     ($transport:ident, $call:ident, $base:expr, $timeout:expr, $retries:expr, $op:expr) => {{
@@ -96,15 +96,8 @@ impl Transport<'_> {
 }
 
 fn set_deadline(settings: &mut ClientSettings) -> Result<(), SdkError> {
-    if let Some(timeout @ Timeout::Phases(phases)) = &settings.timeout {
-        let other_phases = [phases.connect, phases.write, phases.pool];
-        for seconds in other_phases.into_iter().flatten() {
-            Duration::try_from_secs_f64(seconds)
-                .map_err(|_invalid| SdkError::InvalidTimeout { seconds })?;
-        }
-        // The shared pooled client applies the read phase as a total deadline.
-        let deadline = timeout
-            .duration()
+    if let Some(timeout @ Timeout::Phases(_)) = &settings.timeout {
+        let deadline = pooled_deadline(timeout)
             .map_err(|TimeoutError::Invalid { seconds }| SdkError::InvalidTimeout { seconds })?;
         settings.timeout = Some(Timeout::Seconds(deadline.as_secs_f64()));
     }

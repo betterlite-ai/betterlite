@@ -401,7 +401,9 @@ def test_calls_batch_operations() -> None:
         ))
         page = JSON_OBJECT.validate_python(listed)
         assert MESSAGES.validate_python(page["data"])
-        asyncio.run(listing.acancel_batch("public", batch_id=BATCH_ID))
+        asyncio.run(listing.acancel_batch(
+            "public", batch_id=BATCH_ID, timeout=httpx.Timeout(6, connect=2),
+        ))
         assert [call["path"] for call in pages.calls] == [
             BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
         ]
@@ -464,7 +466,10 @@ def test_calls_batch_header_limit(operation: str, count: int, size: int, limit: 
 def test_calls_file_upload() -> None:
     with FileCallServer() as server:
         router = router_for(server.url, GOOD_MODEL)
-        asyncio.run(sdk_call(router, "file", extra_headers={"x-trace": "upload"}))
+        asyncio.run(sdk_call(
+            router, "file", extra_headers={"x-trace": "upload"},
+            timeout=httpx.Timeout(6, connect=2),
+        ))
         sent = server.last()
         assert sent["path"] == FILES_PATH
         assert b"rows.jsonl" in sent["body"]
@@ -473,6 +478,15 @@ def test_calls_file_upload() -> None:
         headers = {name.lower(): value for name, value in sent["headers"].items()}
         assert headers["x-trace"] == "upload"
         assert headers["authorization"] == f"Bearer {GOOD_KEY}"
+
+
+@pytest.mark.parametrize("operation", ["cancel", "file"])
+def test_calls_bad_phase(operation: str) -> None:
+    with FileCallServer() as server:
+        router = router_for(server.url, GOOD_MODEL)
+        with pytest.raises(ValueError, match="request_timeout"):
+            asyncio.run(sdk_call(router, operation, request_timeout=httpx.Timeout(6, pool=-1)))
+        assert not server.calls
 
 
 @pytest.mark.parametrize("purpose", ["batch", "assistants"])
