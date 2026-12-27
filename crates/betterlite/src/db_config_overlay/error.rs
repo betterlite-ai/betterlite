@@ -7,6 +7,7 @@ use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_ops::plugin_routes::error::PluginError;
+use tokio::sync::AcquireError;
 
 use crate::cleanup_schedule::error::CleanupScheduleError;
 use crate::config_boot::raw_secret_manager::RawSecretManagerError;
@@ -69,6 +70,11 @@ pub enum OverlayError {
     WorkerStart {
         #[source]
         source: io::Error,
+    },
+    #[error("the off-runtime config worker pool is closed")]
+    WorkersClosed {
+        #[source]
+        source: AcquireError,
     },
     #[error("the off-runtime config worker is unavailable")]
     WorkerUnavailable,

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io;
 use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -89,7 +90,7 @@ where
     Output: Send + 'static,
 {
     let acquired = Arc::clone(&workers.slots).acquire_owned().await;
-    let slot = acquired.map_err(|_closed| OverlayError::WorkerUnavailable)?;
+    let slot = acquired.map_err(|source| OverlayError::WorkersClosed { source })?;
     let (sender, answer) = oneshot::channel();
     let thread = thread::Builder::new()
         .name("config-overlay-worker".to_owned())
@@ -119,11 +120,26 @@ impl CoordSecretLookup for SettingsSecrets {
             SecretLookup::get_secret(&lookup, &environment, &key, None)
         })
         .await
-        .map_err(|error| {
-            tracing::error!(%error, "settings secret worker failed");
-            CoordRedisError::LookupMissing
-        })?
+        .map_err(lookup_error)?
         .map_err(CoordRedisError::Secrets)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("settings secret lookup failed: {source}")]
+struct LookupFailure {
+    #[source]
+    source: OverlayError,
+}
+
+pub(super) fn lookup_error(source: OverlayError) -> CoordRedisError {
+    tracing::error!(error = ?source, "settings secret worker failed");
+    if matches!(source, OverlayError::WorkerUnavailable) {
+        return CoordRedisError::LookupMissing;
+    }
+    // The Redis settings reader carries I/O failures through serde_json's error source.
+    CoordRedisError::Settings {
+        source: serde_json::Error::io(io::Error::other(LookupFailure { source })),
     }
 }
 

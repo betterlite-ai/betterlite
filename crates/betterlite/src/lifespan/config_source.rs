@@ -13,6 +13,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_redact::setting_redaction::dump_redacted_config;
 use betterlite_redact::structured::Payload;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rust_decimal::Decimal;
@@ -144,7 +145,7 @@ pub async fn load(
         config: mut resolved_config,
         environment: loader_environment,
     } = prepared;
-    strip_plugins(&mut resolved_config);
+    let had_plugins = strip_plugins(&mut resolved_config);
     let source_text = serde_json::to_string(&resolved_config)
         .map_err(|source| LoadError::Serialize { source })
         .map_err(|source| config_file_error(path, location, source))?;
@@ -154,20 +155,24 @@ pub async fn load(
             home: home_dir(),
         }),
     };
-    loader
+    let mut loaded = loader
         .load(&source_text)
-        .map_err(|source| config_file_error(path, location, LoadError::Config { source }))
+        .map_err(|source| config_file_error(path, location, LoadError::Config { source }))?;
+    // Master-key selection needs a populated section even when its only value was stripped.
+    let general = &mut loaded.document.general_settings;
+    if had_plugins && general.is_empty() {
+        general.insert(PLUGINS.to_owned(), ConfigValue::Null);
+    }
+    Ok(loaded)
 }
 
 // general_settings.plugins belongs to startup's file state, which load_config reads after resolving its references
-fn strip_plugins(config: &mut ConfigMap) {
-    let Some(general) = config
+fn strip_plugins(config: &mut ConfigMap) -> bool {
+    config
         .get_mut(GENERAL_SETTINGS)
         .and_then(JsonValue::as_object_mut)
-    else {
-        return;
-    };
-    drop(general.remove(PLUGINS));
+        .and_then(|general| general.remove(PLUGINS))
+        .is_some()
 }
 
 fn config_file_error(path: &str, location: &Path, source: LoadError) -> LifespanError {

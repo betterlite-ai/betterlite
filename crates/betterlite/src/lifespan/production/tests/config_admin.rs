@@ -430,15 +430,33 @@ async fn oneshot_exports_storage_reference_before_reading_the_running_flag(
     app.stop().await;
 }
 
+#[rstest]
+#[case::absent("", false)]
+#[case::empty("general_settings: {}\n", false)]
+#[case::plugins_only(
+    "general_settings:\n  plugins: [{name: docs, url: 'http://plugin.test'}]\n",
+    true
+)]
 #[tokio::test]
-async fn oneshot_file_exports_do_not_replace_the_process_key_without_general_settings() {
-    let yaml = "model_list: []\nenvironment_variables:\n  LITELLM_MASTER_KEY: sk-file-master\n";
-    let app = Gateway::start(yaml, &[("LITELLM_MASTER_KEY", "sk-config-master")]).await;
-    let cached = app.startup.cached_master_key(&app.launch.config).unwrap();
-    assert_eq!(cached.expose_secret(), "sk-config-master");
+async fn oneshot_auth_and_database_use_the_exported_key_only_for_populated_settings(
+    #[case] general: &str,
+    #[case] use_export: bool,
+) {
+    let accepted = "sk-config-master";
+    let rejected = "sk-file-master";
+    let (process, file) = if use_export {
+        (rejected, accepted)
+    } else {
+        (accepted, rejected)
+    };
+    let yaml =
+        format!("model_list: []\n{general}environment_variables:\n  LITELLM_MASTER_KEY: {file}\n");
+    let app = Gateway::start(&yaml, &[("LITELLM_MASTER_KEY", process)]).await;
+    let cached = app.startup.master_key.lock().unwrap().clone().unwrap();
+    assert!(cached.expose_secret() == accepted);
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     let request = Request::get(PLUGINS)
-        .header(header::AUTHORIZATION, "Bearer sk-file-master")
+        .header(header::AUTHORIZATION, format!("Bearer {rejected}"))
         .body(Body::empty())
         .unwrap();
     let response = app.router.clone().oneshot(request).await.unwrap();
