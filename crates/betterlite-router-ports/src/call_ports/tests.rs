@@ -972,8 +972,7 @@ fn large_upstream_error(byte: u8) -> GenericError {
 #[test]
 fn fallback_state_keeps_only_live_ancestry() {
     let router = two_deployments();
-    let mut request = chat_request("chat");
-    request.insert(String::from("num_retries"), json("300"));
+    let request = chat_request("chat");
     let mut state = FallbackState::new(&router, &request, None);
     let mut terminal = None;
     for index in 0_u8..32_u8 {
@@ -989,11 +988,14 @@ fn fallback_state_keeps_only_live_ancestry() {
     let mut sibling = child.clone();
     sibling.insert(String::from("api_key"), text("sk-other"));
     let other = state.begin(&sibling, &router);
-    terminal = Some(state.record_failed(other, large_upstream_error(2_u8)));
+    let branch = state.record_failed(other, GenericError::from(server_error("branch")));
+    let ErrorClass::InternalServer(details) = branch.class else {
+        panic!("the branch failure stays mapped");
+    };
+    assert!(details.max_retries.is_none());
     assert_eq!(state.retained_frames(), 2_usize);
-    let error = state.restore(terminal.unwrap(), None);
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { body, .. }) =
-        failure_cause(error)
+        failure_cause(state.restore(terminal.unwrap(), None))
     else {
         panic!("the latest upstream status survives");
     };

@@ -119,12 +119,6 @@ enum FrameMode {
     LiveOrdered,
     LiveMultiSkipped,
 }
-const fn seeded(mode: FrameMode) -> bool {
-    matches!(mode, FrameMode::SeededOrdinary | FrameMode::SeededOrdered)
-}
-const fn ordered(mode: FrameMode) -> bool {
-    matches!(mode, FrameMode::SeededOrdered | FrameMode::LiveOrdered)
-}
 struct Frame {
     depth: i64,
     target: RequestMap,
@@ -140,11 +134,6 @@ fn depth_of(request: &RequestMap) -> i64 {
         .get("fallback_depth")
         .and_then(integer)
         .unwrap_or(0_i64)
-}
-fn retry_target(request: &RequestMap) -> RequestMap {
-    let mut target = request.clone();
-    target.shift_remove(RETRY_SKIPPED);
-    target
 }
 impl FallbackState {
     pub(super) fn new(
@@ -180,7 +169,7 @@ impl FallbackState {
     fn retry_frame(&mut self, depth: i64, target: &RequestMap) -> Option<usize> {
         let last = self.frames.len().checked_sub(1)?;
         let frame = self.frames.get_mut(last)?;
-        if seeded(frame.mode) || frame.depth != depth || frame.target != *target {
+        if frame.depth != depth || frame.target != *target {
             return None;
         }
         frame.attempts = frame.attempts.saturating_add(1);
@@ -189,7 +178,8 @@ impl FallbackState {
     }
     pub(super) fn begin(&mut self, request: &RequestMap, router: &ProxyRouter) -> usize {
         let depth = depth_of(request);
-        let target = retry_target(request);
+        let mut target = request.clone();
+        target.shift_remove(RETRY_SKIPPED);
         if let Some(id) = self.retry_frame(depth, &target) {
             return id;
         }
@@ -231,17 +221,15 @@ impl FallbackState {
             return mapped;
         };
         let mode = slot.mode;
-        if !seeded(mode) {
-            if matches!(mode, FrameMode::LiveOrdered | FrameMode::LiveMultiSkipped) {
-                slot.mode = if skips_order {
-                    FrameMode::LiveMultiSkipped
-                } else {
-                    FrameMode::LiveOrdered
-                };
-            }
-            if let Some(count) = slot.attempts.checked_sub(1).filter(|count| *count > 0) {
-                stamp_retries(&mut mapped.class, count);
-            }
+        if matches!(mode, FrameMode::LiveOrdered | FrameMode::LiveMultiSkipped) {
+            slot.mode = if skips_order {
+                FrameMode::LiveMultiSkipped
+            } else {
+                FrameMode::LiveOrdered
+            };
+        }
+        if let Some(count) = slot.attempts.checked_sub(1).filter(|count| *count != 0) {
+            stamp_retries(&mut mapped.class, count);
         }
         slot.failure = Some(BridgeFailure {
             original: passthrough.then_some(error),
@@ -255,7 +243,12 @@ impl FallbackState {
             self.frames
                 .iter()
                 .take(leaf)
-                .take_while(|frame| ordered(frame.mode))
+                .take_while(|frame| {
+                    matches!(
+                        frame.mode,
+                        FrameMode::SeededOrdered | FrameMode::LiveOrdered
+                    )
+                })
                 .count(),
         )
     }

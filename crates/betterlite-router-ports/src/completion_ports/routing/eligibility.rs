@@ -143,7 +143,10 @@ fn verdict(group: &str, error: &RouterError) -> EligibilityError {
 
 #[cfg(test)]
 mod tests {
-    use super::{LeastBusy, ModelGeneralizations, RouteServices, RoutingGroup, SyncRouteServices};
+    use super::{
+        CoolingDeploymentsFuture, HealthInputsFuture, LeastBusy, ModelGeneralizations,
+        RouteServices, RoutingGroup, RpmUsage, SyncRouteServices,
+    };
     use crate::completion_ports::tests::support::{Services, entry, parts, text, two_deployments};
     use crate::completion_ports::tests::{Candidates, routed, weighted_request, weights_json};
     use crate::proxy_router::router::ProxyRouter;
@@ -151,12 +154,15 @@ mod tests {
     use betterlite_config::sections::local_ttl_cache;
     use betterlite_models::decisions::Json;
     use betterlite_models::model_registration::JsonObject;
+    use betterlite_router::cooldown_state::filter::HealthInputs;
     use betterlite_router::routing_plugins::error::PluginCallError;
     use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
     use betterlite_router::routing_value_store::{Clock, local_store};
     use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
     use betterlite_sdk::router_completion::ports::Routing as _;
     use betterlite_sdk::router_completion::types::Selection;
+    use std::collections::BTreeSet;
+    use std::future::ready;
     use std::ptr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -215,18 +221,35 @@ mod tests {
         fn cooldown_list(&self) -> Vec<String> {
             vec![String::from("dep-a")]
         }
+        fn cooling_deployments<'read>(
+            &'read self,
+            _model_ids: &'read [String],
+        ) -> CoolingDeploymentsFuture<'read> {
+            Box::pin(ready(vec![String::from("cooled")]))
+        }
+        fn health_inputs(&self) -> HealthInputsFuture<'_> {
+            Box::pin(ready(HealthInputs {
+                enabled: true,
+                has_allowed_fails_policy: false,
+                scoped_groups: None,
+                unhealthy: BTreeSet::new(),
+            }))
+        }
         fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
             Some(&self.generalizations)
         }
         fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
             Some(&self.group)
         }
+        fn rpm_counts(&self, _model_id: &str, _group: &str) -> RpmUsage {
+            RpmUsage::Skipped
+        }
         fn least_busy(&self) -> Option<Arc<LeastBusy>> {
             Some(Arc::clone(&self.busy))
         }
     }
-    #[test]
-    fn synchronous_services_delegate_blocking_reads() {
+    #[tokio::test]
+    async fn synchronous_services_delegate_blocking_reads() {
         let clock: Clock = Arc::new(|| 0.0_f64);
         let local = local_store(&local_ttl_cache::Settings::default(), clock).unwrap();
         let supplied = Arc::new(WiredSync {
@@ -241,6 +264,14 @@ mod tests {
         let sync = SyncRouteServices(wired);
         assert_eq!(sync.min_cooldown(&[]), supplied.min_cooldown(&[]));
         assert_eq!(sync.cooldown_list(), supplied.cooldown_list());
+        let ids: Vec<String> = Vec::new();
+        let cooling = supplied.cooling_deployments(&ids).await;
+        assert_eq!(sync.cooling_deployments(&ids).await, cooling);
+        let health = supplied.health_inputs().await;
+        assert_eq!(sync.health_inputs().await, health);
+        let rpm = supplied.rpm_counts("dep-a", "g");
+        assert_eq!(sync.rpm_counts("dep-a", "g"), rpm);
+        assert_eq!(rpm, RpmUsage::Skipped);
         let general = sync.model_generalizations().unwrap();
         assert!(ptr::eq(general, supplied.model_generalizations().unwrap()));
         let group = sync.routing_group("g").unwrap();
