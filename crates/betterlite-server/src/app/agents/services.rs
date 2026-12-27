@@ -3,6 +3,7 @@ pub mod access_groups;
 pub mod agent_table;
 pub mod callers;
 pub mod grants;
+pub mod humans;
 pub mod targets;
 pub(crate) mod tests;
 
@@ -15,12 +16,12 @@ use betterlite_auth::agent_permission_handler::AgentGrants;
 use betterlite_auth::agent_store::AgentIdentityStore;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_config::types::Config;
-use betterlite_db::database_replica::stores::RoutedStores;
 
 use self::access_groups::ServerAccessGroupReads;
 use self::agent_table::ServerAgentTable;
 use self::callers::ServerCallerReads;
 use self::grants::ServerGrantSources;
+use self::humans::ServerHumanSources;
 use self::targets::{StoreTargets, identity_store};
 use super::auth_ports::subjects::DelegatedSubjects;
 use super::auth_ports::subjects::reads::{AgentOnly, SubjectReads};
@@ -29,12 +30,18 @@ use crate::registry_read_through::resyncs::AgentResync;
 use crate::shared_ports::agents::{ProxyDbObjects, RegistryAgentSync, SharedAgents};
 use crate::state::central_auth_checks::CentralPorts;
 use crate::state::end_user_identity::{ResolverSettings, user_lookup};
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, shared_stores};
 
 // the resync behind shared.agents' read-through, the one of the process
 pub type SharedResync = AgentResync<RegistryAgentSync, ProxyDbObjects>;
 pub type SharedAccessGroups = ServerAccessGroupReads<SharedResync>;
 pub type SharedGrants = AgentGrants<SharedAccessGroups, ServerAgentTable, SharedAccessGroups>;
+
+pub type ServerAccess = AgentAccessResolver<
+    ServerGrantSources<SharedGrants, SharedAccessGroups>,
+    StoreTargets,
+    ServerHumanSources,
+>;
 
 pub(crate) type DelegatedAccess = AgentAccessResolver<
     ServerGrantSources<SharedGrants, SharedAccessGroups>,
@@ -44,6 +51,7 @@ pub(crate) type DelegatedAccess = AgentAccessResolver<
 
 #[derive(Clone)]
 pub struct AgentServices {
+    pub access: Arc<ServerAccess>,
     pub agents: Arc<SharedAgents>,
     // resolve_managed_agent builds no store without a database client
     pub store: Option<AgentIdentityStore>,
@@ -57,7 +65,7 @@ impl AgentServices {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         let settings = ResolverSettings::new(config, shared);
         let teams = Arc::new(team_lookup(config, shared, &settings));
-        let routed = shared.db.clone().map(RoutedStores::writer_only);
+        let routed = shared_stores(shared);
         let users = user_lookup(
             routed.as_ref(),
             &shared.auth_cache,
@@ -71,12 +79,24 @@ impl AgentServices {
             has_database: shared.db.is_some(),
             teams: Arc::clone(&teams),
         };
+        let store = identity_store(shared);
+        let grants = grant_sources(&access_groups, &teams, shared);
+        let callers = ServerCallerReads::new(teams, users);
+        let access = Arc::new(AgentAccessResolver {
+            registry: Arc::clone(&agents.registry),
+            grants: grants.clone(),
+            targets: StoreTargets {
+                store: store.clone(),
+            },
+            humans: ServerHumanSources::new(config, shared, &callers, &access_groups),
+        });
         Self {
-            store: identity_store(shared),
-            grants: grant_sources(&access_groups, &teams, shared),
-            callers: ServerCallerReads { teams, users },
-            access_groups,
+            access,
             agents,
+            store,
+            access_groups,
+            callers,
+            grants,
         }
     }
 
