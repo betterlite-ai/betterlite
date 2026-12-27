@@ -21,6 +21,7 @@ use betterlite_server_mcp::mcp::outbound_credentials::{
     token_endpoint::{TokenEndpointClient as EndpointClient, post::HttpTokenPost},
     token_exchange_provider::{BuiltTokenExchanger, TokenExchangeTunables, build_token_exchanger},
 };
+use futures_util::{FutureExt as _, TryFutureExt as _};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::per_user::UserStore;
@@ -43,26 +44,18 @@ struct Exchange(BuiltTokenExchanger<ProxiedClient>);
 
 impl TokenExchanger for Exchange {
     fn exchange<'call>(&'call self, request: ExchangeRequest<'call>) -> Grant<'call> {
-        Box::pin(async move {
-            self.0
-                .exchange(
-                    request.subject_token.expose_secret(),
-                    request.server,
-                    request.config,
-                    request.tenant_id,
-                )
-                .await
-                .map(bearer)
-        })
+        let subject = request.subject_token.expose_secret();
+        self.0
+            .exchange(subject, request.server, request.config, request.tenant_id)
+            .map_ok(bearer)
+            .boxed()
     }
 
     fn invalidate<'call>(&'call self, request: ExchangeRequest<'call>) -> BoxFuture<'call, ()> {
-        Box::pin(self.0.invalidate(
-            request.subject_token.expose_secret(),
-            request.server,
-            request.config,
-            request.tenant_id,
-        ))
+        let subject = request.subject_token.expose_secret();
+        self.0
+            .invalidate(subject, request.server, request.config, request.tenant_id)
+            .boxed()
     }
 }
 
@@ -70,12 +63,10 @@ struct Clients(ClientCredentialsTokenSource);
 
 impl ClientCredentialsSource for Clients {
     fn get<'call>(&'call self, request: CredentialRequest<'call>) -> Grant<'call> {
-        Box::pin(async move {
-            self.0
-                .get(request.server_id, request.config)
-                .await
-                .map(bearer)
-        })
+        self.0
+            .get(request.server_id, request.config)
+            .map_ok(bearer)
+            .boxed()
     }
 
     fn refetch<'call>(
@@ -83,10 +74,9 @@ impl ClientCredentialsSource for Clients {
         request: CredentialRequest<'call>,
         failed_access_token: &'call SecretString,
     ) -> BoxFuture<'call, Option<SecretString>> {
-        Box::pin(
-            self.0
-                .refetch(request.server_id, request.config, failed_access_token),
-        )
+        self.0
+            .refetch(request.server_id, request.config, failed_access_token)
+            .boxed()
     }
 }
 
@@ -100,16 +90,13 @@ impl TokenEndpointClient for Endpoint {
         grant_params: &'call BTreeMap<String, String>,
         client_auth: &'call ClientAuth,
     ) -> ExchangeLeg<'call> {
-        Box::pin(async move {
-            let token = self
-                .0
-                .fetch(endpoint, client_id, grant_params, client_auth)
-                .await?;
-            Ok(ExchangedToken {
+        self.0
+            .fetch(endpoint, client_id, grant_params, client_auth)
+            .map_ok(|token| ExchangedToken {
                 access_token: SecretString::from(token.access_token),
                 expires_in: token.expires_in,
             })
-        })
+            .boxed()
     }
 }
 
