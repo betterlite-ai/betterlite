@@ -2,6 +2,7 @@ use axum::http::HeaderMap;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::helpers::RESPONSE_COST_HEADER;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::state::{DispatchAnswer, PreparedDecision};
@@ -46,7 +47,12 @@ fn header_input(
         api_base: hidden_text(before, "api_base"),
         version: prepared.version.clone(),
         model_region: prepared.key.allowed_model_region.clone(),
-        response_cost: before.get("response_cost").cloned(),
+        // The provider can report a cost before the proxy has recorded one on the call.
+        response_cost: before
+            .get("response_cost")
+            .filter(|cost| !cost.is_null())
+            .or_else(|| before.get("additional_headers")?.get(RESPONSE_COST_HEADER))
+            .cloned(),
         hidden_params: after.clone(),
         fastest_batch: before
             .get("fastest_response_batch_completion")
