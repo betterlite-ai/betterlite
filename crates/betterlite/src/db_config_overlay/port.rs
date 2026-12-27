@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_config::collector::TracebackPolicy;
@@ -97,11 +98,14 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
     drop(state);
     // Field writes bypass the overlay queue and can commit during either the row reads or secret lookups.
     for _ in 0..RELOAD_ATTEMPTS {
+        let revision = policy.field_revision.load(Ordering::Acquire);
         let before = live.settings_snapshot().await;
         let mut staged = before.settings_snapshot().await;
         let finished = stage_reload(parts, &mut staged).await?;
         let mut config = live.lock().await;
-        if settings_changed(&config, &before) {
+        if policy.field_revision.load(Ordering::Acquire) != revision
+            || settings_changed(&config, &before)
+        {
             continue;
         }
         *config = staged;

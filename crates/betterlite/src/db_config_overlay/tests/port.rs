@@ -12,6 +12,7 @@ use axum::{
     routing,
 };
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::RowError;
@@ -19,6 +20,7 @@ use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use rstest::rstest;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -442,27 +444,41 @@ async fn port_keeps_db_allowlist_while_fetching_replacement() {
     app.stop().await;
 }
 
+#[rstest]
+#[case::changed_allowlist("10.0.0.2", "10.0.0.1")]
+#[case::identical_field_write("10.0.0.1", "10.0.0.2")]
 #[tokio::test]
-async fn port_keeps_allowlist_from_field_write_during_secret_resolution() {
+async fn port_keeps_allowlist_from_field_write_during_secret_resolution(
+    #[case] allowed: &str,
+    #[case] blocked: &str,
+) {
+    let app = Gateway::with_db_allowlist().await;
+    app.update_with_allowlist("10.0.0.1").await;
     let row = r#"{"litellm_key_header_name":"os.environ/oidc/google/audience"}"#;
-    let app = Gateway::with_general_row(row).await;
+    app.set_general_row(row).await;
     let (oidc, started, release) = blocking_oidc();
     let sync = &app.started.config_sync;
+    let live = &sync.shared.live_config;
+    let before = live.settings_snapshot().await;
     sync.overlay.lock().await.secrets.lookup.oidc_http = oidc;
     let update = async {
         timeout(Duration::from_secs(5), started)
             .await
             .unwrap()
             .unwrap();
-        app.update_with_new_allowlist().await;
-        app.check_ip_policy("10.0.0.2", "10.0.0.1").await;
+        app.update_with_allowlist(allowed).await;
+        let current = live.lock().await;
+        assert_eq!(settings_changed(&current, &before), allowed != "10.0.0.1");
+        drop(current);
+        app.check_ip_policy(allowed, blocked).await;
         release.send(()).unwrap();
     };
     let (reload, ()) = tokio::join!(sync.shared.config_overlay.reload_config(), update);
     let finished = reload.unwrap();
-    app.check_ip_policy("10.0.0.2", "10.0.0.1").await;
+    app.check_ip_policy(allowed, blocked).await;
     let general = &finished.values["general_settings"];
-    assert_eq!(general["allowed_ips"], json!(["10.0.0.2"]));
+    let ips = general["allowed_ips"].as_array().unwrap();
+    assert_eq!(ips, &[JsonValue::from(allowed)]);
     assert_eq!(general["max_parallel_requests"], json!(5));
     app.stop().await;
 }

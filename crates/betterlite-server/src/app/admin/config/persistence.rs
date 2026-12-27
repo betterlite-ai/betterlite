@@ -160,6 +160,7 @@ struct FieldWriter {
 impl ConfigStateDatabase for FieldWriter {
     async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
         self.inner.insert_config(rows).await?;
+        self.policy.field_revision.fetch_add(1, Ordering::Release);
         // Field writes hold the live lock and apply this same row before yielding to the installer.
         for (name, value) in rows {
             if name == GENERAL_SETTINGS
@@ -182,7 +183,9 @@ impl ConfigStateDatabase for FieldWriter {
         &self,
         write: &SectionWrite,
     ) -> Result<Option<ConfigMap>, ConfigStateError> {
-        self.inner.merge_section(write).await
+        let written = self.inner.merge_section(write).await?;
+        self.policy.field_revision.fetch_add(1, Ordering::Release);
+        Ok(written)
     }
 
     async fn merge_environment_variables(

@@ -176,23 +176,22 @@ impl Gateway {
         serde_json::from_slice(&body).unwrap()
     }
 
-    pub(crate) async fn with_general_row(row: &str) -> Self {
-        let app = Self::start(CONFIG, &[]).await;
-        let db = &app.started.database.as_ref().unwrap().store;
+    pub(crate) async fn set_general_row(&self, row: &str) {
+        let db = &self.started.database.as_ref().unwrap().store;
         set_general_settings(db, row).await;
-        app
     }
 
     pub(crate) async fn with_db_allowlist() -> Self {
-        let app = Self::with_general_row(r#"{"allowed_ips":["10.0.0.1"]}"#).await;
+        let app = Self::start(CONFIG, &[]).await;
+        app.set_general_row(r#"{"allowed_ips":["10.0.0.1"]}"#).await;
         let overlay = &app.started.config_sync.shared.config_overlay;
         overlay.reload_config().await.unwrap();
         app
     }
 
-    pub(crate) async fn update_with_new_allowlist(&self) {
-        let db = &self.started.database.as_ref().unwrap().store;
-        set_general_settings(db, r#"{"allowed_ips":["10.0.0.2"]}"#).await;
+    pub(crate) async fn update_with_allowlist(&self, allowed: &str) {
+        let row = format!(r#"{{"allowed_ips":["{allowed}"]}}"#);
+        self.set_general_row(&row).await;
         let update = r#"{"field_name":"max_parallel_requests","field_value":5,"config_type":"general_settings"}"#;
         self.request(FIRST, UPDATE, update, StatusCode::OK).await;
     }
@@ -352,7 +351,7 @@ async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     app.request("10.0.0.3", PLUGINS, "", StatusCode::FORBIDDEN)
         .await;
-    app.update_with_new_allowlist().await;
+    app.update_with_allowlist(SECOND).await;
     app.request(FIRST, PLUGINS, "", StatusCode::FORBIDDEN).await;
     app.request(SECOND, PLUGINS, "", StatusCode::OK).await;
     set_general_settings(

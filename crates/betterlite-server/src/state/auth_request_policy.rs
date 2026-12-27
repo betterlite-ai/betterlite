@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use betterlite_auth::request_body_safety::{ModelGrantLookup, ModelGrants};
@@ -26,6 +26,8 @@ pub struct RunningSettings {
     pub(crate) seed: Once,
     pub(crate) committed: Mutex<SettingsStore>,
     pub(crate) storage: AtomicBool,
+    // A field write can restore the same live values after a reload read a different database row.
+    pub field_revision: AtomicU64,
 }
 
 impl From<&ProxyConfigState> for RunningSettings {
@@ -34,6 +36,7 @@ impl From<&ProxyConfigState> for RunningSettings {
             seed: Once::new(),
             committed: Mutex::new(config.general_settings.clone()),
             storage: AtomicBool::new(config.store_model_in_db),
+            field_revision: AtomicU64::new(0),
         }
     }
 }
