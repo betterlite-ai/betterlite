@@ -7,6 +7,7 @@ use betterlite_bedrock::{
 use betterlite_models::{
     cost_breakdown::CostBreakdown, decisions::Json, model_registration::JsonObject,
 };
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
     wire::{StreamDelta, StreamReply},
@@ -19,7 +20,9 @@ use betterlite_streaming::stream_chunk_shaping::{
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
-use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
+use betterlite_streaming::streamed_response_assembly::records::{
+    Chunk as StreamRecord, Delta as ObservedDelta,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Number;
@@ -107,10 +110,7 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
     let mut chunk: StreamChunk =
         serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?)
             .map_err(Failure::Decode)?;
-    let finishes = reply
-        .choices
-        .iter()
-        .any(|choice| choice.finish_reason.is_some());
+    let finishes = reply.choices.iter().any(|row| row.finish_reason.is_some());
     let emit = finishes
         || chunk.choices.first().is_some_and(|choice| {
             let response = ChunkResponseObject::default();
@@ -139,10 +139,7 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
         cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
         cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
     };
-    let earlier = shaper
-        .chunks
-        .first()
-        .and_then(|summary| summary.usage.as_ref());
+    let earlier = shaper.chunks.first().and_then(|first| first.usage.as_ref());
     let counts = absorb_usage_counts(
         earlier.map(reported).unwrap_or_default(),
         chunk.usage.as_ref().map(reported).unwrap_or_default(),
@@ -190,9 +187,9 @@ pub enum UsageMode {
     Grafted,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-enum ReportedCost {
+pub(crate) enum ReportedCost {
     Text(#[serde(with = "serde_with::As::<serde_with::DisplayFromStr>")] Decimal),
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
@@ -213,10 +210,12 @@ pub fn frame(
     mode: UsageMode,
 ) -> Result<Option<Json>, ChunkError> {
     let mut state = StreamUsageState::default();
-    let fill_bedrock = UsageRecord::fill_completion_details;
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => project(event, model, include_usage, fill_bedrock),
+        UsageMode::Grafted => project::<UsageRecord, _>(event, model, include_usage, |mut row| {
+            row.tokens.fill_completion_details();
+            Some(row)
+        }),
     }
 }
 
@@ -228,48 +227,34 @@ pub fn typed_frame(
 ) -> Result<Option<Json>, ChunkError> {
     let observed: StreamRecord = serde_json::from_slice(event)?;
     state.observe(&observed);
-    project(event, model, include_usage, |usage| state.apply(usage))
+    let mut deltas = observed.choices.iter().filter_map(|row| row.delta.as_ref());
+    if deltas.any(|delta| delta != &ObservedDelta::default()) {
+        return project::<JsonObject, _>(event, model, include_usage, |usage| {
+            if let Some(cost) = usage.cost {
+                state.cost = Some(cost);
+            }
+            None
+        });
+    }
+    project::<ChatUsage, _>(event, model, include_usage, |mut usage| {
+        state.apply(&mut usage.tokens);
+        usage.cost = usage.cost.or_else(|| state.cost.take());
+        Some(usage)
+    })
 }
 
 fn project<Tokens, Fill>(
     event: &[u8],
     model: &str,
     include_usage: bool,
-    fill_details: Fill,
+    emit_usage: Fill,
 ) -> Result<Option<Json>, ChunkError>
 where
     Tokens: DeserializeOwned + Serialize,
-    Fill: FnOnce(&mut Tokens),
+    Fill: FnOnce(ReportedUsage<Tokens>) -> Option<ReportedUsage<Tokens>>,
 {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage").filter(|_| include_usage);
-    let Some(mut reply) = parse_body(body, model, include_usage)? else {
-        return Ok(None);
-    };
-    if let Some(raw @ Json::Object(_)) = usage {
-        let mut parsed: ReportedUsage<Tokens> = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
-        fill_details(&mut parsed.tokens);
-        let projected = serde_json::from_slice(&serde_json::to_vec(&parsed)?)?;
-        reply.insert(String::from("usage"), projected);
-    }
-    Ok(Some(Json::Object(reply)))
-}
-
-fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
-    let Json::Object(fields) = choice else {
-        return None;
-    };
-    let Json::Object(delta) = fields.get_mut("delta")? else {
-        return None;
-    };
-    Some(delta)
-}
-
-fn parse_body(
-    mut body: JsonObject,
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<JsonObject>, ChunkError> {
     let mut provider_fields = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for (position, choice) in choices.iter_mut().enumerate() {
@@ -294,5 +279,22 @@ fn parse_body(
             }
         }
     }
-    Ok(Some(reply))
+    if let Some(raw @ Json::Object(_)) = usage {
+        let parsed = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
+        if let Some(output) = emit_usage(parsed) {
+            let projected = serde_json::from_slice(&serde_json::to_vec(&output)?)?;
+            reply.insert(String::from("usage"), projected);
+        }
+    }
+    Ok(Some(Json::Object(reply)))
+}
+
+fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
+    let Json::Object(fields) = choice else {
+        return None;
+    };
+    let Json::Object(delta) = fields.get_mut("delta")? else {
+        return None;
+    };
+    Some(delta)
 }

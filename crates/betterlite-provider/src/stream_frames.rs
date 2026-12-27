@@ -3,15 +3,14 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_openai::chat::{ChatRequest, response::ChatUsage};
 use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
-use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
-use betterlite_streaming::provider_chunk_decode::wrapper::{
-    StreamSetup, StreamWrapper, WrapperError,
+use betterlite_streaming::provider_chunk_decode::{
+    chunk::{ProviderChunk, ProviderKind},
+    error::ProviderChunkError,
+    wrapper::{StreamSetup, StreamWrapper, WrapperError},
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -22,7 +21,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
 use uuid::Uuid;
 
-use crate::bedrock_dispatch::frames::projection::typed_frame;
+use crate::bedrock_dispatch::frames::projection::{ReportedCost, typed_frame};
 
 mod reasoning;
 
@@ -195,20 +194,14 @@ fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -
 pub struct StreamUsageState {
     non_text: bool,
     reasoning: String,
+    pub(crate) cost: Option<ReportedCost>,
 }
 
 impl StreamUsageState {
     pub fn observe(&mut self, chunk: &StreamRecord) {
-        let first_reasoning = chunk
-            .choices
-            .first()
-            .and_then(|choice| choice.delta.as_ref())
-            .and_then(|delta| delta.reasoning_content.as_deref())
-            .is_some();
-        for choice in &chunk.choices {
-            let Some(delta) = choice.delta.as_ref() else {
-                continue;
-            };
+        let first = chunk.choices.first().and_then(|row| row.delta.as_ref());
+        let first_reasoning = first.is_some_and(|delta| delta.reasoning_content.is_some());
+        for delta in chunk.choices.iter().filter_map(|row| row.delta.as_ref()) {
             if delta.carries_more_than_text() {
                 self.non_text = true;
             }
@@ -273,5 +266,34 @@ impl ProviderOrigin {
             include_usage,
             &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProviderOrigin;
+
+    #[test]
+    fn last_cost_per_stream() {
+        let origin = ProviderOrigin::new("openai");
+        let content = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi","provider_specific_fields":{"search_results":[]}}}],"usage":{"cost":"0.001"}}"#;
+        let first = origin.project_frame(content, "m", true).unwrap().unwrap();
+        let text = serde_json::to_string(&first).unwrap();
+        assert!(text.contains(r#""provider_specific_fields":{"search_results":[]}"#));
+        assert!(!text.contains("usage"));
+        let update = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"!"}}],"usage":{"cost":0}}"#;
+        origin.project_frame(update, "m", true).unwrap().unwrap();
+        let totals = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":null}}"#;
+        let last = origin.project_frame(totals, "m", true).unwrap().unwrap();
+        let summary = serde_json::to_string(&last).unwrap();
+        assert!(summary.contains(r#""cost":0}"#));
+        assert!(summary.contains(r#""total_tokens":6"#));
+        let other = ProviderOrigin::new("openai");
+        let fresh = other.project_frame(totals, "m", true).unwrap().unwrap();
+        assert!(!serde_json::to_string(&fresh).unwrap().contains("cost"));
+        other.project_frame(content, "m", true).unwrap().unwrap();
+        let priced = other.project_frame(totals, "m", true).unwrap().unwrap();
+        let reported = serde_json::to_string(&priced).unwrap();
+        assert!(reported.contains(r#""cost":"0.001""#));
     }
 }
