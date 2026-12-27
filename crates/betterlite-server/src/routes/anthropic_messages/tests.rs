@@ -66,18 +66,18 @@ async fn db_override_user_url_allowed_hosts_advisor() {
 }
 
 #[rstest]
-#[case::disabled(false, "", true)]
-#[case::enabled(true, "", false)]
-#[case::environment_disables(true, "false", true)]
-#[case::environment_enables(false, "true", false)]
+#[case::disabled(VerifySetting::Bool(false), "", true)]
+#[case::enabled(VerifySetting::Bool(true), "", false)]
+#[case::environment_disables(VerifySetting::Bool(true), "false", true)]
+#[case::environment_enables(VerifySetting::Bool(false), "true", false)]
 #[tokio::test]
 async fn db_override_user_url_allowed_hosts_https_pinning(
-    #[case] configured: bool,
+    #[case] configured: VerifySetting,
     #[case] environment: &str,
     #[case] pinned: bool,
 ) {
     let mut config = empty_config();
-    config.litellm_settings.ssl_verify = Some(VerifySetting::Bool(configured));
+    config.litellm_settings.ssl_verify = Some(configured);
     let state = state_in(
         &config,
         BTreeMap::from([("SSL_VERIFY".to_owned(), environment.to_owned())]),
