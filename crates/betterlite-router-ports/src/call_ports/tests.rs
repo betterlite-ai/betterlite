@@ -912,13 +912,16 @@ async fn wide_chain_drops_completed_siblings() {
     let live = Arc::new(Live(AtomicUsize::new(0), AtomicUsize::new(0)));
     let handler = Arc::new(TrackedWalk(Arc::clone(&live), AtomicUsize::new(0)));
     let attempt: Arc<dyn GenericAttempt> = Arc::<TrackedWalk>::clone(&handler);
+    let retained = WalkEvents("retained_fallback_headers", Arc::default());
     let mut run = fallback_run(chat_request("chat"), "null");
     run.fallbacks = distinct_targets(64_usize, None);
     let error = GenericFallbacks::run(&adapter, Box::new(run), attempt)
+        .with_subscriber(Registry::default().with(retained.clone()))
         .await
         .err()
         .unwrap();
     assert_eq!(handler.1.load(Ordering::SeqCst), 65_usize);
+    assert_eq!(retained.1.load(Ordering::Relaxed), 0_usize);
     assert!(live.1.load(Ordering::SeqCst) <= 2_usize);
     assert_eq!(live.0.load(Ordering::SeqCst), 1_usize);
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
@@ -933,13 +936,13 @@ async fn wide_chain_drops_completed_siblings() {
     assert!(status == 429_u16 && body.iter().all(|byte| *byte == 0_u8));
     assert!(detail.1.len() == 8192_usize && detail.1.ends_with('0'));
 }
-#[derive(Clone, Default)]
-struct MockErrors(Arc<AtomicUsize>);
+#[derive(Clone)]
+struct WalkEvents(&'static str, Arc<AtomicUsize>);
 
-impl Layer<Registry> for MockErrors {
+impl Layer<Registry> for WalkEvents {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
-        if event.metadata().target() == "mock_fallback_error" {
-            self.0.fetch_add(1, Ordering::Relaxed);
+        if event.metadata().target() == self.0 {
+            self.1.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -947,7 +950,7 @@ impl Layer<Registry> for MockErrors {
 #[tokio::test]
 async fn successful_primary_skips_large_mock_fallback_list() {
     let adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let skipped = MockErrors::default();
+    let skipped = WalkEvents("mock_fallback_error", Arc::default());
     let attempt = PlannedAttempt::new();
     lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(text("primary"))));
     let handed: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&attempt);
@@ -958,8 +961,8 @@ async fn successful_primary_skips_large_mock_fallback_list() {
         .await
         .unwrap();
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
-    assert_eq!(skipped.0.load(Ordering::Relaxed), 0_usize);
-    let constructed = MockErrors::default();
+    assert_eq!(skipped.1.load(Ordering::Relaxed), 0_usize);
+    let constructed = WalkEvents("mock_fallback_error", Arc::default());
     let mut control = fallback_run(chat_request("chat"), "null");
     control
         .request
@@ -969,7 +972,7 @@ async fn successful_primary_skips_large_mock_fallback_list() {
         .with_subscriber(Registry::default().with(constructed.clone()))
         .await;
     assert!(failure.is_err());
-    assert_eq!(constructed.0.load(Ordering::Relaxed), 1_usize);
+    assert_eq!(constructed.1.load(Ordering::Relaxed), 1_usize);
     let seen = lock(&attempt.seen);
     assert!(seen.len() == 1_usize && seen[0].get("model") == Some(&text("chat")));
 }

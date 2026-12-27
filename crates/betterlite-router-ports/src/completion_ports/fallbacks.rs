@@ -167,11 +167,17 @@ impl FallbacksAdapter {
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),
         };
+        let client_targets = chains
+            .client_format
+            .then(|| chains.client_targets())
+            .unwrap_or_default();
+        let client_chain: Vec<_> = client_targets.iter().collect();
         let mut next = Successors {
             chains,
             router,
             snapshot,
             errors,
+            client_targets: &client_chain,
         };
         let walked = walk_hops(&mut source, &mut next, &mut run.request, &engine, resumed);
         let response = walked

@@ -23,12 +23,12 @@ use betterlite_router::fallback_plans::groups::{
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::weighted_failover::FailoverInputs;
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, object, text};
+use super::fallback_helpers::{retain_failure, stamp_attempted};
 use super::fallback_support::provider_failure;
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::proxy_router::router::ProxyRouter;
@@ -38,13 +38,15 @@ pub(super) struct Successors<'walk> {
     pub(super) router: Arc<ProxyRouter>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) errors: Option<&'walk Mutex<WalkErrors>>,
+    pub(super) client_targets: &'walk [&'walk FallbackTarget],
 }
 
 // the targets common_utils hands run_async_fallback, owned so the walk can borrow the request again
 enum Next {
     Stop,
     Run(Vec<FallbackTarget>),
-    Ordered(Vec<FallbackTarget>),
+    Client,
+    Ordered(Vec<FallbackTarget>, bool),
     WeightedFailover,
 }
 
@@ -172,7 +174,7 @@ impl Successors<'_> {
         let targets = match decision {
             FallbackSuccessor::Stop(_) => return Ok(Next::Stop),
             FallbackSuccessor::RunWeightedFailover { .. } => return Ok(Next::WeightedFailover),
-            FallbackSuccessor::RunClientFallbacks => self.chains.client_targets(),
+            FallbackSuccessor::RunClientFallbacks => return Ok(Next::Client),
             FallbackSuccessor::RunTargets { source, .. } => {
                 let chain = resolved.source(source).targets();
                 chain.iter().copied().cloned().collect()
@@ -182,12 +184,10 @@ impl Successors<'_> {
                 client_fallbacks_after,
             } => {
                 let mut run = order_targets(&targets)?;
-                if client_fallbacks_after {
-                    run.extend(self.chains.client_targets());
-                } else {
+                if !client_fallbacks_after {
                     run.extend(resolved.ordinary.targets().iter().copied().cloned());
                 }
-                return Ok(Next::Ordered(run));
+                return Ok(Next::Ordered(run, client_fallbacks_after));
             }
         };
         Ok(Next::Run(targets))
@@ -241,17 +241,6 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
     Ok(run)
 }
 
-// attempted_targets: the keys this request already walked, which the next hop's content-policy gate reads
-fn stamp_attempted(request: &mut JsonMap, walk: &Walk<'_, '_>, group: Option<&str>) {
-    let mut keys = walk.state.attempted.keys.clone();
-    let state = request_metadata(request);
-    if let Some(failed) = get_pre_routing_selection(&state).or(group) {
-        keys.insert(failed.to_owned());
-    }
-    let listed = keys.into_iter().map(Json::Text).collect();
-    request.insert(String::from(ATTEMPTED_TARGETS), Json::List(listed));
-}
-
 #[async_trait]
 impl FallbackSuccessors for Successors<'_> {
     async fn fallback_after_failure<S, R>(
@@ -266,32 +255,37 @@ impl FallbackSuccessors for Successors<'_> {
         R: Rng + Send,
     {
         let decision = self.next(&failed, walk);
-        let original = self.errors.and_then(|errors| {
+        let retain = matches!(&decision, Ok(Next::Run(_) | Next::Client));
+        let was_retaining = self.errors.is_some_and(|errors| {
             let mut held = errors.lock().unwrap_or_else(PoisonError::into_inner);
-            held.select(&mut failed.error, matches!(&decision, Ok(Next::Run(_))))
+            held.select(&failed.error, retain)
         });
-        let targets = match decision? {
+        let (targets, client) = match decision? {
             Next::Stop => return Err(failed.error),
             Next::WeightedFailover => {
                 return Err(FallbackError::Unsupported {
                     feature: "weighted failover",
                 });
             }
-            Next::Run(targets) | Next::Ordered(targets) => targets,
+            Next::Run(targets) => (targets, false),
+            Next::Client => (Vec::new(), true),
+            Next::Ordered(targets, append_client) => (targets, append_client),
         };
+        let original = retain.then(|| retain_failure(&mut failed.error));
         stamp_attempted(failed.request, walk, failed.group.as_deref());
-        let chain: Vec<&FallbackTarget> = targets.iter().collect();
-        let hop = ChainHop {
-            failed,
-            chain: &chain,
+        let shared = if client { self.client_targets } else { &[] };
+        let combined;
+        let chain = if targets.is_empty() {
+            shared
+        } else {
+            combined = targets
+                .iter()
+                .chain(shared.iter().copied())
+                .collect::<Vec<_>>();
+            &combined
         };
+        let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
-        if let (Some(errors), Some(failure)) = (self.errors, original) {
-            return errors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .finish_chain(result, failure);
-        }
-        result
+        WalkErrors::finish_chain(self.errors, result, original, was_retaining)
     }
 }

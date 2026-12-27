@@ -11,7 +11,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::router_core::headers::Response;
-use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
@@ -22,7 +21,6 @@ use betterlite_sdk::router_completion::types::{
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
-use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
@@ -75,13 +73,9 @@ impl WalkErrors {
         mapped
     }
 
-    pub(crate) fn select(
-        &mut self,
-        error: &mut FallbackError,
-        retain: bool,
-    ) -> Option<FallbackError> {
+    pub(crate) fn select(&mut self, error: &FallbackError, retain: bool) -> bool {
         if self.retaining {
-            return None;
+            return true;
         }
         let latest = self.latest.take();
         self.selected = match &*error {
@@ -92,18 +86,8 @@ impl WalkErrors {
             | FallbackError::InvalidField { .. }
             | FallbackError::Unsupported { .. } => None,
         };
-        if !retain {
-            return None;
-        }
-        // The chain reads its parent's class for events. The original error still owns the return path.
-        let event = FallbackError::Provider(Box::new(ProviderFailure {
-            error: error.class(),
-            deployment_id: None,
-            deployment_num_retries: None,
-            retry_after: None,
-        }));
-        self.retaining = true;
-        Some(mem::replace(error, event))
+        self.retaining = retain;
+        false
     }
 
     pub(super) fn restore(
@@ -131,11 +115,18 @@ impl WalkErrors {
     }
 
     pub(crate) fn finish_chain(
-        &mut self,
+        errors: Option<&Mutex<Self>>,
         result: Result<Response, FallbackError>,
-        failure: FallbackError,
+        original: Option<FallbackError>,
+        was_retaining: bool,
     ) -> Result<Response, FallbackError> {
-        self.retaining = false;
+        let Some(failure) = original else {
+            return result;
+        };
+        if let Some(errors) = errors {
+            let mut held = errors.lock().unwrap_or_else(PoisonError::into_inner);
+            held.retaining = was_retaining;
+        }
         result.or(Err(failure))
     }
 }
