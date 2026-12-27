@@ -88,36 +88,39 @@ VALUES ('alice','internal_user','{ops}'), ('bob','internal_user','{ops}');
 INSERT INTO "LiteLLM_TeamTable" (team_id, members_with_roles)
 VALUES ('ops','[{"role":"admin","user_id":"alice"},{"role":"user","user_id":"bob"}]');"#;
 
+#[rstest]
+#[case::member(
+    r#"{"user_id":"bob","user_role":"internal_user"}"#,
+    StatusCode::FORBIDDEN
+)]
+#[case::team_admin(OWNER, StatusCode::OK)]
+#[case::proxy_admin(ADMIN, StatusCode::BAD_REQUEST)]
 #[tokio::test]
-async fn team_admin_exemption() {
+async fn team_admin_exemption(#[case] fields: &str, #[case] status: StatusCode) {
     let database = ReplicaPair::open().await;
     database.seed(ROSTER).await;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }.load("general_settings: {disable_agents_for_internal_users: true, allow_agents_for_team_admins: true}").unwrap();
     let state = state_over(&config, Some(database.stores.clone()));
-    let app = mount(Router::new(), &state);
-    for (fields, status) in [
-        (
-            r#"{"user_id":"bob","user_role":"internal_user"}"#,
-            StatusCode::FORBIDDEN,
-        ),
-        (OWNER, StatusCode::OK),
-        (ADMIN, StatusCode::BAD_REQUEST),
-    ] {
-        let response = app
-            .clone()
-            .layer(Extension(caller_through_key_stage(fields)))
-            .oneshot(Request::get(PATH).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), status, "{fields}");
-    }
+    let app = mount(Router::new(), &state).layer(Extension(caller_through_key_stage(fields)));
+    let response = app
+        .oneshot(Request::get(PATH).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
     database.close().await;
 }
 
+#[rstest]
+#[case::plain("")]
+#[case::aggregate("/aggregated")]
+#[case::keys("/aggregated/keys")]
+#[case::top_keys("/aggregated/model_top_keys")]
+#[case::search("/aggregated/search")]
+#[case::export("/export")]
 #[tokio::test]
-async fn all_reports_check_agents() {
+async fn all_reports_check_agents(#[case] suffix: &str) {
     let database = ReplicaPair::open().await;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -126,55 +129,43 @@ async fn all_reports_check_agents() {
     .unwrap();
     let state = state_over(&config, Some(database.stores.clone()));
     let app = mount(Router::new(), &state).layer(Extension(caller_through_key_stage(OWNER)));
-    for suffix in [
-        "",
-        "/aggregated",
-        "/aggregated/keys",
-        "/aggregated/model_top_keys",
-        "/aggregated/search",
-        "/export",
-    ] {
-        let uri = format!(
-            "{PATH}{suffix}?start_date=2026-03-01&end_date=2026-03-01&search=alias&model_group=gpt-4"
-        );
-        let response = app
-            .clone()
-            .oneshot(Request::get(&uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
-        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-        assert_eq!(&bytes[..], br#"{"detail":{"error":"Access to agents is disabled for your role. Contact your proxy admin."}}"#, "{uri}");
-    }
+    let uri = format!(
+        "{PATH}{suffix}?start_date=2026-03-01&end_date=2026-03-01&search=alias&model_group=gpt-4"
+    );
+    let response = app
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(&bytes[..], br#"{"detail":{"error":"Access to agents is disabled for your role. Contact your proxy admin."}}"#);
     database.close().await;
 }
 
+#[rstest]
+#[case::dates("", StatusCode::BAD_REQUEST, "Please provide start_date and end_date")]
+#[case::size(
+    "?start_date=2026-03-01&end_date=2026-03-01&page_size=0",
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "Failed to fetch analytics: pagination arithmetic is out of range"
+)]
 #[tokio::test]
-async fn page_errors_pass_through() {
+async fn page_errors_pass_through(
+    #[case] query: &str,
+    #[case] status: StatusCode,
+    #[case] message: &str,
+) {
     let database = ReplicaPair::open().await;
     let state = state_over(&empty_config(), Some(database.stores.clone()));
     let app = mount(Router::new(), &state).layer(Extension(caller_through_key_stage(ADMIN)));
-    for (query, status, message) in [
-        (
-            "",
-            StatusCode::BAD_REQUEST,
-            "Please provide start_date and end_date",
-        ),
-        (
-            "?start_date=2026-03-01&end_date=2026-03-01&page_size=0",
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to fetch analytics: pagination arithmetic is out of range",
-        ),
-    ] {
-        let uri = format!("{PATH}{query}");
-        let response = app
-            .clone()
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), status);
-        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-        assert_eq!(bytes, format!(r#"{{"detail":{{"error":"{message}"}}}}"#));
-    }
+    let uri = format!("{PATH}{query}");
+    let response = app
+        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), status);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(body, format!(r#"{{"detail":{{"error":"{message}"}}}}"#));
     database.close().await;
 }

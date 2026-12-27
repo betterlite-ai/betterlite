@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Extension;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_analytics::daily_metrics::{DailySpendMetadata, DailySpendPage};
 use betterlite_auth::agent_access_groups::access::AgentAccess;
@@ -170,15 +170,14 @@ async fn empty_page_skips_spend() {
     let pages = Arc::new(Pages::default());
     let (status, body) = get(&scope, Some(&pages), Some(user()), "agent_ids=,&page=-7").await;
     assert_eq!(status, StatusCode::OK);
-    let expected = DailySpendPage {
-        results: Vec::new(),
-        metadata: DailySpendMetadata {
-            page: -7,
-            total_pages: 0,
-            ..DailySpendMetadata::default()
-        },
-    };
-    assert_eq!(body, serde_json::to_string(&expected).unwrap());
+    let mut result: DailySpendPage = serde_json::from_str(&body).unwrap();
+    assert!(result.results.is_empty());
+    assert_eq!(result.metadata.page, -7);
+    assert_eq!(result.metadata.total_pages, 0);
+    let defaults = DailySpendMetadata::default();
+    result.metadata.page = defaults.page;
+    result.metadata.total_pages = defaults.total_pages;
+    assert_eq!(result.metadata, defaults);
     assert!(pages.calls.lock().unwrap().is_empty());
     assert_eq!(*scope.features.calls.lock().unwrap(), 2);
 }
@@ -256,20 +255,22 @@ async fn row_failure_keeps_detail() {
     assert!(pages.calls.lock().unwrap().is_empty());
 }
 
+#[rstest]
+#[case::head(Method::HEAD)]
+#[case::post(Method::POST)]
 #[tokio::test]
-async fn only_get_runs_the_handler() {
+async fn only_get_runs_the_handler(#[case] method: Method) {
     let scope = Arc::new(resolver(None));
     let app = router::<Grants, Rows, Gate, Pages>(None)
         .layer(Extension(Arc::clone(&scope)))
         .layer(Extension(user()));
-    for request in [Request::head(PATH), Request::post(PATH)] {
-        let response = app
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(response.headers()["allow"], "GET");
-    }
+    let request = Request::builder()
+        .method(method)
+        .uri(PATH)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()["allow"], "GET");
     assert_eq!(*scope.features.calls.lock().unwrap(), 0);
 }

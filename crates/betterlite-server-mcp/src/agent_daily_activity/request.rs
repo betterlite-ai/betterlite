@@ -164,14 +164,13 @@ async fn get_agent_daily_activity<
         .await
         .map_err(AgentActivityError::into_response)?;
     if matches!(scope.agent_ids.as_deref(), Some([])) {
-        return Ok(Json(DailySpendPage {
+        let mut empty = DailySpendPage {
             results: Vec::new(),
-            metadata: DailySpendMetadata {
-                page: query.page,
-                total_pages: 0,
-                ..DailySpendMetadata::default()
-            },
-        }));
+            metadata: DailySpendMetadata::default(),
+        };
+        empty.metadata.page = query.page;
+        empty.metadata.total_pages = 0;
+        return Ok(Json(empty));
     }
     query.agent_ids = scope.agent_ids;
     source
