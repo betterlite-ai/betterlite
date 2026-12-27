@@ -82,7 +82,7 @@ pub(super) fn sdk_answer(mut reply: TranscriptionReply) -> TranscriptionAnswer {
         .or_insert_with(Default::default);
     if let Json::Object(dump) = &reply.original_response {
         for field in ["language", "task", "duration", "words", "segments"] {
-            if let Some(Json::Null) = dump.get(field) {
+            if matches!(dump.get(field), Some(Json::Null)) {
                 extra
                     .entry(field.to_owned())
                     .or_insert_with(Default::default);

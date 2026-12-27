@@ -83,12 +83,9 @@ pub(super) fn decode_reply(
     bytes: &[u8],
     next_id: &dyn Fn() -> Uuid,
 ) -> Result<RerankResponse, TogetherRouteError> {
-    serde_json::from_slice(bytes)
-        .map_err(TogetherRouteError::Json)
-        .and_then(|body| {
-            together_ai_rerank::transform_response(&body, next_id)
-                .map_err(TogetherRouteError::Transform)
-        })
+    let json_reply = serde_json::from_slice(bytes)?;
+    together_ai_rerank::transform_response(&json_reply, next_id)
+        .map_err(TogetherRouteError::Transform)
 }
 
 fn prepare(

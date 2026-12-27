@@ -185,10 +185,12 @@ fn replays_the_together_rerank_reply_corpus(
 ) {
     let bytes = fs::read(&path).unwrap();
     let outcome = decode_reply(&bytes, &Uuid::nil);
-    let name = path.file_name().unwrap().as_encoded_bytes();
-    if name.starts_with(b"valid-") {
-        assert!(outcome.unwrap().results.is_some());
-    } else if name.starts_with(b"invalid-") {
-        outcome.unwrap_err();
+    match path.file_name().unwrap().as_encoded_bytes() {
+        name if name.starts_with(b"valid-") => assert!(outcome.unwrap().results.is_some()),
+        name if name.starts_with(b"invalid-") => {
+            outcome.unwrap_err();
+        }
+        // Fuzzer-generated seeds are replayed for panic coverage.
+        _ => drop(outcome),
     }
 }
