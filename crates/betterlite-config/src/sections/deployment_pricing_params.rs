@@ -2,9 +2,10 @@ use std::{collections::BTreeSet, mem};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_with::{VecSkipError, serde_as};
 
 use betterlite_models::decisions::Json;
-use betterlite_models::price_fields::nested::{HoursUtc, PriceWindow};
+use betterlite_models::price_fields::nested::{HoursUtc, Weekday};
 use betterlite_models::token_rates::deployment::{DeploymentPricing, DeploymentPricingInput};
 
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
@@ -36,12 +37,23 @@ struct RawInfo {
     off_peak_pricing: Option<Schedule<String>>,
 }
 
+#[serde_as]
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct OffPeakWindow {
+    hours_utc: Option<HoursUtc>,
+    // An empty list matches no day, while an absent list matches every day.
+    #[serde_as(as = "Option<VecSkipError<_>>")]
+    weekdays: Option<Vec<Weekday>>,
+}
+
 // The default cache rate applies only when the cache-read key is absent.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Schedule<Rate> {
     hours_utc: Option<HoursUtc>,
-    windows: Option<Vec<PriceWindow>>,
+    windows: Option<Vec<OffPeakWindow>>,
     weekday_timezone: Option<String>,
     input_cost_per_token: Option<Rate>,
     output_cost_per_token: Option<Rate>,
@@ -78,10 +90,10 @@ impl Schedule<String> {
         if let Some(hours) = &mut self.hours_utc {
             resolve_hours(hours, &format!("{base}.hours_utc"), lookup)?;
         }
-        if let Some(windows) = &mut self.windows {
-            for (slot, window) in windows.iter_mut().enumerate() {
+        for (slot, window) in self.windows.iter_mut().flatten().enumerate() {
+            if let Some(hours) = &mut window.hours_utc {
                 let path = format!("{base}.windows.{slot}.hours_utc");
-                resolve_hours(&mut window.hours_utc, &path, lookup)?;
+                resolve_hours(hours, &path, lookup)?;
             }
         }
         let rate = |name: &str, value: Option<String>| {

@@ -122,10 +122,19 @@ config: |
         off_peak_pricing:
           windows: [{hours_utc: "00:00-00:00"}]
           input_cost_per_token: 0
-      litellm_params:
+      litellm_params: &mini_backend
         model: openai/gpt-4o-mini
         api_base: "{{upstream}}/v1"
         api_key: oracle-metered-key
+    - model_name: standard-mini
+      model_info:
+        id: inactive-windows
+        off_peak_pricing:
+          windows:
+            - {}
+            - {hours_utc: "00:00-00:00", weekdays: [8]}
+          input_cost_per_token: 0
+      litellm_params: *mini_backend
     - model_name: base-priced
       model_info: {base_model: gpt-4.1-mini}
       litellm_params:
@@ -494,6 +503,17 @@ steps:
     upstream: *text_result
     capture:
       - {name: night_output_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # Neither rule waives input, so 12 input and 2 output tokens cost 3e-06 at the standard rates.
+  - name: missing-hours-and-invalid-weekday-keep-standard-rates
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: standard-mini, input: Name a river animal.}
+    upstream: *text_result
+    capture:
+      - {name: standard_cost, pointer: /headers/x-litellm-response-cost}
     compare: *priced
   - name: base-model-precedes-response-model
     request:

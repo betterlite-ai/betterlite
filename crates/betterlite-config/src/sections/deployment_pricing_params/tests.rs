@@ -7,14 +7,14 @@ use std::path::PathBuf;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::price_fields::nested::{HoursUtc, PriceWindow, Weekday};
+use betterlite_models::price_fields::nested::{HoursUtc, Weekday};
 use betterlite_models::token_rates::deployment::DeploymentPricing;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::deployment_pricing_params::Settings;
+use crate::sections::deployment_pricing_params::{OffPeakWindow, Settings};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -292,8 +292,11 @@ fn keeps_off_peak_rates_on_their_own_deployment() {
     assert_eq!(schedule.weekday_timezone.as_deref(), Some("Asia/Tokyo"));
     assert_eq!(
         schedule.windows.as_deref().unwrap(),
-        [PriceWindow {
-            hours_utc: HoursUtc::Many(vec!["22:00-00:00".to_owned(), "01:00-03:00".to_owned()]),
+        [OffPeakWindow {
+            hours_utc: Some(HoursUtc::Many(vec![
+                "22:00-00:00".to_owned(),
+                "01:00-03:00".to_owned()
+            ])),
             weekdays: Some(vec![Weekday::Saturday, Weekday::Sunday]),
         }]
     );
@@ -398,6 +401,30 @@ model_list:
 }
 
 #[test]
+fn nonmatching_windows_keep_the_standard_rate() {
+    let source = "
+model_list:
+  - model_name: standard
+    litellm_params: {input_cost_per_token: 0.000001}
+    model_info:
+      off_peak_pricing:
+        input_cost_per_token: 0
+        windows:
+          - {}
+          - {hours_utc: os.environ/HOURS, weekdays: [8, Someday]}
+";
+    let loaded = settings(source, &[("HOURS", "00:00-00:00")]).unwrap();
+    let prices = loaded.configured_prices(0, None).unwrap();
+    assert_eq!(prices.params.input_token, Some(money("0.000001")));
+    let schedule = prices.off_peak_pricing.unwrap();
+    assert_eq!(schedule.input_cost_per_token, Some(Decimal::ZERO));
+    assert_eq!(
+        serde_json::to_string(&schedule.windows).unwrap(),
+        r#"[{},{"hours_utc":"00:00-00:00","weekdays":[]}]"#
+    );
+}
+
+#[test]
 fn resolves_hours_and_timezone_in_flat_and_weekday_windows() {
     let source = "
 model_list:
@@ -408,7 +435,7 @@ model_list:
         weekday_timezone: os.environ/ZONE
         windows:
           - hours_utc: [os.environ/NIGHT, '13:00-14:00']
-            weekdays: [Monday]
+            weekdays: [8, Monday, Someday]
 ";
     let hours = "01:00-04:00";
     let variables = [("NIGHT", hours), ("ZONE", "Asia/Seoul")];
@@ -416,9 +443,14 @@ model_list:
     let schedule = loaded.off_peak[0].as_ref().unwrap();
     assert_eq!(schedule.hours_utc, Some(HoursUtc::One(hours.to_owned())));
     assert_eq!(schedule.weekday_timezone.as_deref(), Some("Asia/Seoul"));
+    let window = &schedule.windows.as_deref().unwrap()[0];
+    assert_eq!(window.weekdays, Some(vec![Weekday::Monday]));
     assert_eq!(
-        schedule.windows.as_deref().unwrap()[0].hours_utc,
-        HoursUtc::Many(vec![hours.to_owned(), "13:00-14:00".to_owned()])
+        window.hours_utc,
+        Some(HoursUtc::Many(vec![
+            hours.to_owned(),
+            "13:00-14:00".to_owned()
+        ]))
     );
 }
 
