@@ -90,10 +90,7 @@ impl Decoder<'_> {
     }
 
     fn draw_single(&mut self, mark: u8, byte: u8) -> Option<usize> {
-        let ch = match single_char(mark, byte) {
-            Some(ch) => ch,
-            None => self.mode.invalid()?,
-        };
+        let ch = single_char(mark, byte).or_else(|| self.mode.invalid())?;
         self.output.push(ch);
         Some(1_usize)
     }
