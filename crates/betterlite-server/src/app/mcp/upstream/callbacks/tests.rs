@@ -142,6 +142,9 @@ async fn sampling_state() -> Arc<ServerState> {
   user_header_name: X-User
   user_header_mappings:
     - {header_name: X-Customer, litellm_user_role: customer}
+litellm_settings:
+  model_group_settings:
+    forward_client_headers_to_llm_api: [chat]
 ",
     );
     let (_router, state) = Box::pin(booted(&yaml)).await;
@@ -220,12 +223,13 @@ async fn sampling_metadata() {
     assert!(!intake.headers.contains_key("x-client-key"));
     assert!(!intake.headers.contains_key("host"));
     let data_for_hooks = gateway.enrich(data, &request, &token).await.unwrap();
-    let chosen = gateway
-        .target
-        .get()
-        .unwrap()
-        .pick(&attempt("new-row"))
-        .unwrap();
+    let target = gateway.target.get().unwrap();
+    let forwarded = target.intake.backend.headers.as_ref().unwrap();
+    assert_eq!(forwarded["x-api-key"].expose(), "sk-provider");
+    assert!(!forwarded.contains_key("x-docs-token"));
+    assert!(!forwarded.contains_key("x-proxy-key"));
+    assert!(target.intake.secret_fields.raw_headers.is_empty());
+    let chosen = target.pick(&attempt("new-row")).unwrap();
     assert_eq!(
         chosen.api_key.as_ref().unwrap().expose_secret(),
         "sk-provider"
@@ -235,6 +239,7 @@ async fn sampling_metadata() {
     let guarded = gateway.guardrails(data_for_hooks, &token).await.unwrap();
     let prepared = serde_json::to_value(guarded).unwrap();
     assert!(prepared.get("api_key").is_none());
+    assert!(prepared.get("headers").is_none());
     assert!(prepared.get("secret_fields").is_none());
     assert_eq!(prepared["timeout"].as_f64(), Some(17.0_f64));
     let proxy = &prepared["proxy_server_request"];

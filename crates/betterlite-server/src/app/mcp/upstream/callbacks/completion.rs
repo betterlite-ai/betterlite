@@ -5,20 +5,26 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts as _, OriginalUri};
+use betterlite_auth::auth_common_checks::context::team_aliases;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::api::request_headers::{HeaderValue, RequestHeaders};
+use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_mcp::server_utils::synthetic::SyntheticMcpRequest;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_mcp::mcp::sampling_handler::ports::SamplingCallError::{Failed, Propagated};
 use betterlite_server_mcp::mcp::sampling_handler::ports::{SamplingCallError, SamplingPipeline};
-use chrono::Utc;
 use http::{Request, Uri};
+use secrecy::SecretString;
 
 use super::{Gateway, Target};
 use crate::api::request_intake::IntakeCaller;
@@ -56,13 +62,48 @@ pub(super) fn chat_request(
 }
 
 pub(super) fn hook_error(error: ProxyHookError) -> SamplingCallError {
-    if matches!(
-        error,
-        ProxyHookError::Http { .. } | ProxyHookError::Proxy(_)
-    ) {
-        return SamplingCallError::Propagated(Box::new(hook_exception(error, RaisedAt::Handler)));
+    if let ProxyHookError::Http { .. } | ProxyHookError::Proxy(_) = error {
+        return Propagated(Box::new(hook_exception(error, RaisedAt::Handler)));
     }
-    SamplingCallError::Failed(error.to_string())
+    Failed(error.to_string())
+}
+
+fn forward_headers(
+    gateway: &Gateway,
+    output: &mut RequestIntakeResult,
+    token: &UserAPIKeyAuth,
+) -> Result<(), SamplingCallError> {
+    let raw = mem::take(&mut output.secret_fields.raw_headers);
+    let settings = &gateway.state.config.sections.request_headers;
+    if settings.model_group_forwarding.is_none() || settings.forward_client_headers {
+        return Ok(());
+    }
+    // Intake filters names before logging and masks credential values in the snapshot.
+    let Some(Json::Object(proxy)) = output.data.get("proxy_server_request") else {
+        return Err(Failed("Missing sampling request snapshot".to_owned()));
+    };
+    let Some(Json::Object(approved)) = proxy.get("headers") else {
+        return Err(Failed("Missing sampling header snapshot".to_owned()));
+    };
+    let headers = raw
+        .into_iter()
+        .filter(|(name, _)| approved.contains_key(name))
+        .map(|(name, value)| (name, HeaderValue::Credential(SecretString::from(value))))
+        .collect();
+    let mut fields: RequestData = convert(token).map_err(hook_error)?;
+    fields.retain(|_, value| !matches!(value, Json::Null));
+    let principal = convert(&fields).map_err(hook_error)?;
+    let service = RequestHeaders {
+        settings,
+        model_access: &gateway.model_access(),
+        limits: ApiLimits::default(),
+        otel_enabled: false,
+    };
+    let aliases = team_aliases(Some(token));
+    output.backend.headers = service
+        .model_group_headers(&output.data, &headers, &principal, &aliases)
+        .map_err(|error| Failed(error.to_string()))?;
+    Ok(())
 }
 
 type RequestStep = Result<RequestData, SamplingCallError>;
@@ -76,28 +117,25 @@ impl SamplingPipeline for Gateway {
         token: &UserAPIKeyAuth,
     ) -> RequestStep {
         let caller = intake(&self.state, token, request).await?;
-        let bytes = serde_json::to_vec(&data)
-            .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
+        let bytes = serde_json::to_vec(&data).map_err(|error| Failed(error.to_string()))?;
         // Public chat defaults could replace the model already authorized for sampling.
         let mut output = request_setup::prepare(&self.state, &caller, &bytes).map_err(|error| {
-            SamplingCallError::Propagated(Box::new(exception(error.message, error.status.as_u16())))
+            Propagated(Box::new(exception(error.message, error.status.as_u16())))
         })?;
+        forward_headers(self, &mut output, token)?;
         let mut enriched = mem::take(&mut output.data);
         enriched.shift_remove("secret_fields");
-        output.secret_fields.raw_headers.clear();
-        let router = router_completion(&self.state)
-            .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
-        // Intake applies model-group forwarding after global forwarding. Keep the final decision off the log.
+        enriched.shift_remove("headers");
+        let router = router_completion(&self.state).map_err(|error| Failed(error.to_string()))?;
         let target = Target {
             state: Arc::clone(&self.state),
             clock: Arc::clone(&router.completion.parts.clock),
-            headers: convert(&enriched.shift_remove("headers")).map_err(hook_error)?,
             key: convert(&enriched.shift_remove("api_key")).map_err(hook_error)?,
             intake: output,
         };
-        self.target.set(Arc::new(target)).map_err(|_| {
-            SamplingCallError::Failed("sampling request already prepared".to_owned())
-        })?;
+        self.target
+            .set(Arc::new(target))
+            .map_err(|_| Failed("sampling request already prepared".to_owned()))?;
         Ok(enriched)
     }
 
@@ -116,15 +154,14 @@ impl SamplingPipeline for Gateway {
 
     async fn complete(&self, data: RequestData) -> Result<ChatResponse, SamplingCallError> {
         // A sampling call needs the same independent log and shared completion as a judge call.
-        let mut routers = shadow_routers(&self.state)
-            .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
+        let mut routers = shadow_routers(&self.state).map_err(|error| Failed(error.to_string()))?;
         if let Some(target) = self.target.get() {
             bind(target, &mut routers.completion);
         }
-        let handle = routers
-            .logging
+        let logging = &routers.logging;
+        let handle = logging
             .start(&data)
-            .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
+            .map_err(|error| Failed(error.to_string()))?;
         let completion = &routers.completion;
         let call = completion.acompletion(data, Some(&handle), self.caller.as_ref());
         let answer = Box::pin(call).await.map_err(|error| classify(&error))?;
@@ -132,17 +169,15 @@ impl SamplingPipeline for Gateway {
             AsyncAnswer::Response(body) => *body,
             AsyncAnswer::Stream(mut stream) => {
                 stream.close().await;
-                return Err(SamplingCallError::Failed(
-                    "Expected a buffered chat completion".to_owned(),
-                ));
+                return Err(Failed("Unexpected stream".to_owned()));
             }
         };
         let reply = FullReply {
             result: SuccessResult::Chat(body.clone()),
-            answered_at: Utc::now().fixed_offset(),
+            answered_at: completion.parts.clock.now(),
         };
-        routers.logging.success.log_full_reply(&handle.state, reply);
-        convert(&body).map_err(|error| SamplingCallError::Failed(error.to_string()))
+        logging.success.log_full_reply(&handle.state, reply);
+        convert(&body).map_err(|error| Failed(error.to_string()))
     }
 }
 
@@ -151,8 +186,8 @@ pub(super) async fn intake(
     caller: &UserAPIKeyAuth,
     synthetic: &SyntheticMcpRequest,
 ) -> Result<IntakeCaller, SamplingCallError> {
-    let request = chat_request(state, caller, synthetic)
-        .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
+    let request =
+        chat_request(state, caller, synthetic).map_err(|error| Failed(error.to_string()))?;
     let (mut parts, _) = request.into_parts();
     let Ok(mut intake) = IntakeCaller::from_request_parts(&mut parts, &()).await;
     // The synthetic server belongs to the URL only. A Host header would reach the guardrails.
@@ -196,7 +231,7 @@ fn classify(error: &RouterError) -> SamplingCallError {
             | ErrorClass::ServiceUnavailable(_)
     ) {
         let status = error.class.metadata().status_code;
-        return SamplingCallError::Propagated(Box::new(exception(error.to_string(), status)));
+        return Propagated(Box::new(exception(error.to_string(), status)));
     }
-    SamplingCallError::Failed(error.to_string())
+    Failed(error.to_string())
 }

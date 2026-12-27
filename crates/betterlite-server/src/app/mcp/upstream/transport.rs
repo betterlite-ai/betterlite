@@ -30,8 +30,7 @@ use betterlite_sdk::completion_call::request::{
 };
 use betterlite_sdk::completion_request::{call::PreparedCompletion, prepare_acompletion};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
-use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde_json::Number;
 
 use crate::api::request_intake::apply_edge_overrides;
@@ -52,7 +51,6 @@ pub(super) struct Target {
     pub(super) state: Arc<ServerState>,
     pub(super) clock: Arc<dyn WrapperClock>,
     pub(super) key: Option<SecretString>,
-    pub(super) headers: Option<IndexMap<String, SecretString>>,
     pub(super) intake: RequestIntakeResult,
 }
 
@@ -81,9 +79,8 @@ impl Target {
         let deadline = Deadline(deployment.timeout);
         let bridge = client.bridge();
         let calls = Arc::clone(&client.calls);
-        let target = client
-            .target(deployment, &bridge, &deadline, calls)
-            .map_err(CallError::from)?;
+        let built = client.target(deployment, &bridge, &deadline, calls);
+        let target = built.map_err(CallError::from)?;
         let args = serde_json::from_value(serde_json::to_value(request)?)?;
         let prepared =
             Box::pin(prepare_acompletion(&args, &target.settings, &target.ports)).await?;
@@ -116,10 +113,15 @@ impl Target {
             let body = serde_json::from_slice::<RawExceptionBody>(&response.body).ok();
             let message = extract_facts(&response.body, status_code).message;
             let mut error_str = message.unwrap_or_else(|| error.to_string());
-            if let Some(detail) = body.as_ref().and_then(|fields| fields.error.as_ref()) {
-                let kind = detail.kind.as_deref().unwrap_or_default();
-                let code = detail.code.as_deref().unwrap_or_default();
-                error_str = format!("{error_str} {kind} {code}");
+            if let Some(fields) = &body {
+                let markers = match &fields.error {
+                    Some(detail) => [&detail.kind, &detail.code],
+                    None => [&fields.kind, &fields.code],
+                };
+                for marker in markers.into_iter().flatten() {
+                    error_str.push(' ');
+                    error_str.push_str(marker);
+                }
             }
             let raw = RawException {
                 model: model.to_owned(),
@@ -189,16 +191,13 @@ impl Target {
     fn services(&self) -> Result<Arc<Services>, CallError> {
         let state = &self.state;
         let mcp = McpState::shared(state);
-        let upstream = mcp
-            .upstream
-            .as_ref()
-            .map_err(|err| plain_error(&err.to_string()))?;
-        let calls = state
-            .chat_calls()
-            .map_err(|err| plain_error(&err.to_string()))?;
+        let runtime = mcp.upstream.as_ref();
+        let upstream = runtime.map_err(|err| plain_error(&err.to_string()))?;
+        let calls = state.chat_calls();
+        let calls_for_client = calls.map_err(|err| plain_error(&err.to_string()))?;
         Ok(Arc::clone(upstream.transport.get_or_init(|| {
             Arc::new(Services {
-                client: Client::over_calls(state, calls),
+                client: Client::over_calls(state, calls_for_client),
                 rows: RowInputs::new(
                     &state.config,
                     state.shared.environment.clone(),
@@ -224,10 +223,10 @@ impl CallTarget for Target {
         let deployment = self.pick(&request)?;
         let provider = Provider::slug(&deployment).to_owned();
         let timeout = deployment.timeout;
-        if let Some(headers) = &self.headers {
+        if let Some(headers) = &self.intake.backend.headers {
             let forwarded = headers
                 .iter()
-                .map(|(name, value)| (name.clone(), Json::Text(value.expose_secret().to_owned())));
+                .map(|(name, value)| (name.clone(), Json::Text(value.expose().to_owned())));
             request.insert("headers".to_owned(), Json::Object(forwarded.collect()));
         }
         let start_time = self.clock.now();

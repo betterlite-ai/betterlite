@@ -41,6 +41,7 @@ use crate::state::{ServerState, logging_wiring};
 const ANSWER: &str = r#"{"id":"chatcmpl-sample","object":"chat.completion","created":7,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
 const CONTEXT: &str = r#"{"error":{"message":"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}}"#;
 const POLICY: &str = r#"{"error":{"message":"Request rejected","type":"invalid_request_error","code":"content_policy_violation"}}"#;
+const FLAT_POLICY: &str = r#"{"message":"Request rejected","type":"invalid_request_error","code":"content_policy_violation"}"#;
 const LIMIT: &str =
     r#"{"error":{"message":"slow down","type":"rate_limit_error","code":"rate_limit_exceeded"}}"#;
 const DENIED: &str =
@@ -99,6 +100,8 @@ async fn provider_reply(path: &str) -> (StatusCode, &'static str) {
         (StatusCode::BAD_REQUEST, CONTEXT)
     } else if path.starts_with("/policy/") {
         (StatusCode::BAD_REQUEST, POLICY)
+    } else if path.starts_with("/flat/") {
+        (StatusCode::BAD_REQUEST, FLAT_POLICY)
     } else if path.starts_with("/v1/messages") {
         (StatusCode::FORBIDDEN, DENIED)
     } else if path.starts_with("/timeout/") {
@@ -157,10 +160,10 @@ fn settings(address: SocketAddr, extra: &str) -> String {
     model_info: {{id: public}}
     litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/public/v1'}}
   - model_name: sample
-    model_info: {{id: sample}}
+    model_info: {{id: sample, access_groups: [basic]}}
     litellm_params: {{model: openai/gpt-4o-mini, api_key: sk-config, api_base: 'http://{address}/sample/v1'}}
   - model_name: limited
-    model_info: {{id: limited}}
+    model_info: {{id: limited, access_groups: [premium]}}
     litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/limited/v1'}}
   - model_name: context
     model_info: {{id: context}}
@@ -168,6 +171,9 @@ fn settings(address: SocketAddr, extra: &str) -> String {
   - model_name: policy
     model_info: {{id: policy}}
     litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/policy/v1'}}
+  - model_name: flat
+    model_info: {{id: flat}}
+    litellm_params: {{model: openai/gpt-4o, api_key: sk-config, api_base: 'http://{address}/flat/v1'}}
   - model_name: claude
     model_info: {{id: claude}}
     litellm_params: {{model: anthropic/claude-3-haiku-20240307, api_key: sk-config, api_base: 'http://{address}'}}
@@ -381,6 +387,7 @@ general_settings:
 #[case::terminal("context", None)]
 #[case::fallback("context", Some("context_window_fallbacks"))]
 #[case::policy("policy", Some("content_policy_fallbacks"))]
+#[case::flat_policy("flat", Some("content_policy_fallbacks"))]
 #[tokio::test]
 async fn context_limit(#[case] primary: &str, #[case] fallback: Option<&str>) {
     let policy = fallback
@@ -461,6 +468,8 @@ async fn deployment_headers_win() {
 #[case::off_pattern("false", "['lim*']", true)]
 #[case::on_empty("true", "[]", true)]
 #[case::on_pattern("true", "['lim*']", true)]
+#[case::access_group("false", "[premium]", true)]
+#[case::fallback_group_only("false", "[basic]", false)]
 #[tokio::test]
 async fn trace_header(#[case] global: &str, #[case] groups: &str, #[case] forward: bool) {
     let extra = format!(
