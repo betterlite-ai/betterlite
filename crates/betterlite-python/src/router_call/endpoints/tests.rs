@@ -246,6 +246,7 @@ fn endpoint_transport(
         );
     }
     if args.contains("input_type") {
+        assert!(request.head.contains("openai-organization: org-test"));
         check_embedding_fields(&request.body);
     }
 }

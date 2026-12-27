@@ -90,6 +90,13 @@ impl Resources {
     ) -> Answer {
         let mut headers = take_text_map(&mut args, "headers")?;
         headers.extend(take_text_map(&mut args, "extra_headers")?);
+        if let Some(Json::Text(organization)) = args.get("organization")
+            && !headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("openai-organization"))
+        {
+            headers.insert("openai-organization".to_owned(), organization.clone());
+        }
         let mut arguments: EmbeddingArguments = convert(&args)?;
         arguments.headers = Some(headers);
         let wire = EmbeddingCallWire {
