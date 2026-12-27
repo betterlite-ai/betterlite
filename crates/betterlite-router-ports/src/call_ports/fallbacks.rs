@@ -51,10 +51,6 @@ impl BridgeAttempt {
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         AsyncAnswer::Response(Box::new(Json::Text(String::new())))
     }
-    fn clear_failures(&self) {
-        *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.primary.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    }
     fn record_failed(&self, depth: i64, error: GenericError) -> RouterError {
         let mapped = match &error {
             GenericError::UnknownCallType(call_type) => RouterError::from(format!(
@@ -118,7 +114,7 @@ impl AsyncAttempt for BridgeAttempt {
         let called = self.attempt.call(request);
         let outcome = match called.await {
             Ok(answer) => {
-                self.clear_failures();
+                *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 answer
             }
             Err(error) => return Err(self.record_failed(depth, error)),

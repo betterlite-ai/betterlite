@@ -930,6 +930,31 @@ fn seen_models(seen: &[RequestMap]) -> Vec<String> {
         .collect()
 }
 
+fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_body: &[u8]) {
+    let GenericError::Failed(failed) = error else {
+        panic!("the walk keeps the generic failure");
+    };
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
+        failed.cause
+    else {
+        panic!("the upstream status survives the walk");
+    };
+    assert_eq!(status, expected_status);
+    assert_eq!(&*body, expected_body);
+}
+
+async fn resumed_walk_failure(
+    adapter: &GenericFallbacksAdapter,
+    run: FallbackRun,
+    attempt: Arc<dyn GenericAttempt>,
+) -> GenericError {
+    adapter
+        .walk(Box::new(run), attempt, Some(server_error()))
+        .await
+        .err()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn exhausted_fallback_restores_primary_upstream_status() {
     let router = with_backup();
@@ -954,6 +979,7 @@ async fn exhausted_fallback_restores_primary_upstream_status() {
         include_fallback_errors: false,
         caller: None,
     };
+    let resumed = run.clone();
     let error = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
         .err()
@@ -961,14 +987,7 @@ async fn exhausted_fallback_restores_primary_upstream_status() {
     let models = seen_models(&lock(&attempt.1));
     assert!(models.iter().any(|model| model.as_str() == "chat"));
     assert!(models.iter().any(|model| model.as_str() == "backup"));
-    let GenericError::Failed(failed) = error else {
-        panic!("the walk keeps the generic failure");
-    };
-    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
-        failed.cause
-    else {
-        panic!("the primary upstream status survives the walk");
-    };
-    assert_eq!(status, 429);
-    assert_eq!(&*body, b"primary busy".as_slice());
+    assert_upstream_failure(error, 429, b"primary busy");
+    let failure = resumed_walk_failure(&adapter, resumed, Arc::clone(&attempt)).await;
+    assert_upstream_failure(failure, 503, b"backup down");
 }

@@ -986,4 +986,10 @@ async fn fallback_keeps_upstream_status() {
     let mut changed_id = mapped_api.clone();
     changed_id.failed_deployment_id = Some(String::from("dep-a"));
     assert!(!same_failure(&mapped_api, &changed_id));
+    let routing = router_from_generic(GenericError::from(PassthroughCallError::Routing {
+        status: 418,
+        message: String::from("refused"),
+    }));
+    assert_eq!(class_name(&routing.class), "APIError");
+    assert_eq!(class_status(&routing.class), Some(418));
 }
