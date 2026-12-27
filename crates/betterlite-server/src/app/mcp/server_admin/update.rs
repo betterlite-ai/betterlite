@@ -104,6 +104,8 @@ pub struct Issue {
 pub enum UpdateError {
     #[error("Invalid MCP server update body")]
     Body(#[from] BodyError),
+    #[error("There was an error parsing the body")]
+    IntegerTooLong,
     #[error("Invalid MCP server update")]
     Model(#[source] RequestError),
     #[error("Invalid MCP server update field")]
@@ -141,6 +143,13 @@ impl IntoResponse for UpdateError {
         let message = self.to_string();
         let (kind, loc) = match self {
             Self::Body(error) => return error.into_response(),
+            Self::IntegerTooLong => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(DetailBody { detail: message }),
+                )
+                    .into_response();
+            }
             Self::Model(_) => return BodyError::value_error(&["body"], message).into_response(),
             Self::Encoding(_) => {
                 return json_error(

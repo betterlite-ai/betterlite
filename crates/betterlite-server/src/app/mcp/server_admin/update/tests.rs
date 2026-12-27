@@ -337,6 +337,39 @@ async fn nested_errors_keep_indices_and_literal_field_names(
 }
 
 #[rstest]
+#[case::at_limit("", 4_300, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::over_limit("", 4_301, StatusCode::BAD_REQUEST)]
+#[case::negative_at_limit("-", 4_300, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::negative_over_limit("-", 4_301, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn json_integer_limit_excludes_the_sign(
+    #[case] sign: &str,
+    #[case] digits: usize,
+    #[case] status: StatusCode,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let value = "9".repeat(digits);
+    let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":{sign}{value}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, status).await;
+    let message = str::from_utf8(&reply).unwrap();
+    if status == StatusCode::BAD_REQUEST {
+        assert_eq!(
+            message,
+            r#"{"detail":"There was an error parsing the body"}"#
+        );
+    } else {
+        assert!(message.contains("Database not connected"));
+    }
+}
+
+#[tokio::test]
+async fn oversized_nested_integer_precedes_missing_server_id() {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let body = format!(r#"{{"mcp_info":{{"values":[{}]}}}}"#, "9".repeat(4_301));
+    send(&app, "PUT", SERVER, &body, StatusCode::BAD_REQUEST).await;
+}
+
+#[rstest]
 #[case::at_limit("", 4_300, None)]
 #[case::over_limit("", 4_301, Some("int_parsing_size"))]
 #[case::negative("-", 4_300, Some("int_parsing_size"))]

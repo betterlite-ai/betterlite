@@ -15,6 +15,16 @@ struct Entries<'input>(
     Vec<(String, &'input RawValue)>,
 );
 
+fn check_integer(text: &str) -> Result<(), UpdateError> {
+    // Python's JSON decoder counts digits only, before Pydantic sees the value.
+    const MAX_JSON_DIGITS: usize = 4_300;
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.len() > MAX_JSON_DIGITS && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(UpdateError::IntegerTooLong);
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     raw: &RawValue,
     loc: &mut Vec<Location>,
@@ -22,7 +32,7 @@ pub(super) fn check(
 ) -> Result<(), UpdateError> {
     let text = raw.get();
     if !matches!(text.as_bytes().first(), Some(b'{' | b'[')) {
-        return Ok(());
+        return check_integer(text);
     }
     let remaining = depth
         .checked_sub(1)
