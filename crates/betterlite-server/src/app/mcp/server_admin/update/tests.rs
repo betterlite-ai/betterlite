@@ -78,6 +78,7 @@ async fn required_update_fields_are_named_at_their_full_path(
 )]
 #[case::dcr(r#"{"auth_type":"private","dcr_bridge":true}"#)]
 #[case::raw_flag(r#"{"auth_type":"oauth2","dcr_bridge":"false"}"#)]
+#[case::object_flag(r#"{"auth_type":"oauth2","dcr_bridge":{"$serde_json::private::Number":"0"}}"#)]
 #[case::discovery(r#"{"auth_type":"private","per_server_oauth_discovery":true}"#)]
 #[case::stdio(r#"{"transport":"stdio","command":"python","args":["private"]}"#)]
 #[tokio::test]
@@ -255,6 +256,21 @@ async fn invalid_credentials_name_the_field_without_echoing_the_value() {
     r#"{"server_id":"docs","mcp_info":"private"}"#,
     r#""mcp_info""#,
     "dict_type"
+)]
+#[case::number_marker_flag(
+    r#"{"server_id":"docs","allow_all_keys":{"$serde_json::private::Number":"1"}}"#,
+    r#""allow_all_keys""#,
+    "bool_type"
+)]
+#[case::number_marker_integer(
+    r#"{"server_id":"docs","max_concurrent_requests":{"\u0024serde_json::private::Number":"1"}}"#,
+    r#""max_concurrent_requests""#,
+    "int_type"
+)]
+#[case::number_marker_timeout(
+    r#"{"server_id":"docs","timeout":{"$serde_json::private::Number":"1.0"}}"#,
+    r#""timeout""#,
+    "float_type"
 )]
 #[case::positive_boolean(
     r#"{"server_id":"docs","allow_all_keys":2}"#,
