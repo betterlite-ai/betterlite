@@ -159,7 +159,7 @@ impl FallbacksAdapter {
         let retry = self.retry_settings(&applied, &policies, &plan);
         let mut engine = self.engine_run(&settings, &names, retry);
         engine.caller = run.caller.as_deref();
-        let mut source = Source {
+        let source = Source {
             kind,
             snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
@@ -180,7 +180,7 @@ impl FallbacksAdapter {
             errors,
             client_targets: &client_chain,
         };
-        let walked = walk_hops(&mut source, &mut next, &mut run.request, &engine, resumed);
+        let walked = walk_hops(&source, &mut next, &mut run.request, &engine, resumed);
         let response = walked
             .await
             .map_err(|error| source.with_held_facts(error))?;
@@ -217,7 +217,7 @@ fn attempt_state(request: &mut RequestMap, resumed: bool) -> AttemptState {
 
 // a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
 async fn walk_hops(
-    source: &mut Source,
+    source: &Source,
     successors: &mut Successors<'_>,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,

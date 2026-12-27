@@ -157,16 +157,17 @@ impl HopSource for Source {
     }
 
     fn model_group_size(&self, model_group: &str) -> usize {
-        self.snapshot
-            .name_index
-            .get(model_group)
-            .map_or(0, Vec::len)
+        let direct = WalkSource {
+            source: self,
+            retain_facts: true,
+        };
+        direct.model_group_size(model_group)
     }
 }
 
 // Generic walks keep the selected upstream facts in their own error store.
 pub(super) struct WalkSource<'source> {
-    pub(super) source: &'source mut Source,
+    pub(super) source: &'source Source,
     pub(super) retain_facts: bool,
 }
 
@@ -177,13 +178,19 @@ impl HopSource for WalkSource<'_> {
         Self: 'hop;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
-        let mut dispatch = self.source.dispatch(hop);
-        dispatch.retain_facts = self.retain_facts;
-        dispatch
+        Dispatch {
+            source: self.source,
+            hop,
+            retain_facts: self.retain_facts,
+        }
     }
 
     fn model_group_size(&self, model_group: &str) -> usize {
-        self.source.model_group_size(model_group)
+        self.source
+            .snapshot
+            .name_index
+            .get(model_group)
+            .map_or(0, Vec::len)
     }
 }
 
