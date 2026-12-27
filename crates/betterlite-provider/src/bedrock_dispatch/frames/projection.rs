@@ -28,6 +28,7 @@ use std::{collections::BTreeMap, io};
 
 use crate::openai_dispatch::Options;
 use crate::stream_frames::{ReportedUsage, StreamUsageState, Totals, UsageEvent};
+use crate::stream_frames::{assemble_usage, delta_fields};
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -50,6 +51,22 @@ pub(super) struct TextDelta {
     tool_calls: Option<[JsonValue; 1]>,
 }
 
+impl<Delta, Tokens> Frame<Delta, Tokens> {
+    const fn new(
+        id: Option<String>,
+        model: Option<String>,
+        choice: Choice<Delta>,
+        usage: Option<Tokens>,
+    ) -> Self {
+        Self {
+            id,
+            model,
+            choices: [choice],
+            usage,
+        }
+    }
+}
+
 impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
     fn from(chunk: ConverseChunk) -> Self {
         let choice = Choice {
@@ -57,12 +74,7 @@ impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
             index: chunk.index,
             finish_reason: chunk.finish_reason,
         };
-        Self {
-            id: Some(chunk.id),
-            model: Some(chunk.model),
-            choices: [choice],
-            usage: chunk.usage,
-        }
+        Self::new(Some(chunk.id), Some(chunk.model), choice, chunk.usage)
     }
 }
 
@@ -72,30 +84,28 @@ impl From<GenericChunk> for Frame<TextDelta, Usage> {
             content: chunk.text,
             tool_calls: chunk.tool_use.map(|tool| [tool]),
         };
-        Self {
-            id: None,
-            model: None,
-            choices: [Choice {
-                index: chunk.index.unwrap_or_default(),
-                finish_reason: chunk.is_finished.then_some(chunk.finish_reason),
+        let index = chunk.index.unwrap_or_default();
+        let finish_reason = chunk.is_finished.then_some(chunk.finish_reason);
+        Self::new(
+            None,
+            None,
+            Choice {
                 delta,
-            }],
-            usage: chunk.usage,
-        }
+                index,
+                finish_reason,
+            },
+            chunk.usage,
+        )
     }
 }
 
 pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Failure> {
-    let frame = Frame {
-        id: None,
-        model: Some(model),
-        choices: [Choice {
-            delta: StreamDelta::default(),
-            index: 0,
-            finish_reason: Some(String::from("stop")),
-        }],
-        usage: None::<Usage>,
+    let choice = Choice {
+        delta: StreamDelta::default(),
+        index: 0,
+        finish_reason: Some(String::from("stop")),
     };
+    let frame = Frame::<_, Usage>::new(None, Some(model), choice, None);
     let raw = serde_json::to_value(frame).map_err(Failure::Encode)?;
     chunk_parser(&raw, clock.next_id, clock.now).map_err(Failure::Chunk)
 }
@@ -111,8 +121,7 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
     let mut chunk: StreamChunk =
         serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?)
             .map_err(Failure::Decode)?;
-    let finishes = reply.choices.iter().any(|row| row.finish_reason.is_some());
-    let emit = finishes
+    let emit = reply.choices.iter().any(|row| row.finish_reason.is_some())
         || chunk.choices.first().is_some_and(|choice| {
             let response = ChunkResponseObject::default();
             is_chunk_non_empty(shaper, &choice.delta, &chunk, &response)
@@ -247,7 +256,7 @@ pub fn consolidate(
             yield encode(&last).map_err(io::Error::other)?;
             if include {
                 last.choices.clear();
-                last.usage = Some(options.totals(&chunks, cost)?);
+                last.usage = Some(assemble_usage(&options, &chunks, cost)?);
                 yield encode(&last).map_err(io::Error::other)?;
             }
         }
@@ -288,13 +297,4 @@ fn project<Tokens: DeserializeOwned + Serialize, Fill: FnOnce(&mut Tokens)>(
         reply.insert(String::from("usage"), projected);
     }
     Ok(Some(Json::Object(reply)))
-}
-
-fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
-    if let Json::Object(fields) = choice
-        && let Some(Json::Object(delta)) = fields.get_mut("delta")
-    {
-        return Some(delta);
-    }
-    None
 }

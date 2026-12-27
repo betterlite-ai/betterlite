@@ -19,23 +19,20 @@ use betterlite_streaming::provider_chunk_decode::{
     error::ProviderChunkError,
     wrapper::{StreamSetup, StreamWrapper, WrapperError},
 };
-use betterlite_streaming::stream_chunk_shaping::records::{
-    ChunkResponseObject, StreamChoice, StreamChunk, StreamOptions, Usage,
-};
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     creation::system_instant,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     extras::has_special_delta_content,
+    records::{ChunkResponseObject, StreamChoice, StreamChunk, StreamOptions, Usage},
 };
 use betterlite_streaming::stream_usage_assembly::wire;
-use betterlite_streaming::streamed_response_assembly::{
-    records::Chunk as StreamRecord, response::Response,
-};
+use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
+use betterlite_streaming::streamed_response_assembly::response::Response;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_with::{As, FromInto};
+use serde_with::{As, FromInto, skip_serializing_none};
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
@@ -163,6 +160,7 @@ pub(crate) struct Totals {
     cache_creation_input_tokens: Option<i64>,
 }
 
+#[skip_serializing_none]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct UsageEvent {
@@ -171,9 +169,7 @@ pub(crate) struct UsageEvent {
     pub(crate) created: i64,
     pub(crate) model: String,
     pub(crate) choices: Vec<StreamChoice>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) usage: Option<ReportedUsage<Usage>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<Json>,
     #[serde(flatten)]
     pub(crate) extra: JsonObject,
@@ -200,27 +196,34 @@ impl UsageEvent {
     }
 }
 
-impl Options {
-    pub(crate) fn totals(
-        &self,
-        chunks: &[StreamRecord],
-        cost: Option<ReportedCost>,
-    ) -> io::Result<ReportedUsage<Usage>> {
-        let counter = CollectedCounter::bundled()
-            .ok_or_else(|| io::Error::other("missing chat tokenizer"))?;
-        let built = assemble_collected(chunks, &counter, 0).map_err(io::Error::other)?;
-        let Some(Response::Chat(mut chat)) = built else {
-            return Err(io::Error::other("missing streamed chat reply"));
-        };
-        if chunks.iter().all(|chunk| chunk.usage.is_none()) {
-            let prompt =
-                count_messages(&counter, &chat.model, self.messages.as_deref()).unwrap_or(0);
-            chat.usage.prompt_tokens = prompt;
-            chat.usage.total_tokens = prompt.saturating_add(chat.usage.completion_tokens);
-        }
-        let tokens = serde_json::from_slice(&serde_json::to_vec(&chat.usage)?)?;
-        Ok(ReportedUsage { tokens, cost })
+pub(crate) fn assemble_usage(
+    options: &Options,
+    chunks: &[StreamRecord],
+    cost: Option<ReportedCost>,
+) -> io::Result<ReportedUsage<Usage>> {
+    let counter =
+        CollectedCounter::bundled().ok_or_else(|| io::Error::other("missing chat tokenizer"))?;
+    let built = assemble_collected(chunks, &counter, 0).map_err(io::Error::other)?;
+    let Some(Response::Chat(mut chat)) = built else {
+        return Err(io::Error::other("missing streamed chat reply"));
+    };
+    if chunks.iter().all(|chunk| chunk.usage.is_none()) {
+        let prompt =
+            count_messages(&counter, &chat.model, options.messages.as_deref()).unwrap_or(0);
+        chat.usage.prompt_tokens = prompt;
+        chat.usage.total_tokens = prompt.saturating_add(chat.usage.completion_tokens);
     }
+    let tokens = serde_json::from_slice(&serde_json::to_vec(&chat.usage)?)?;
+    Ok(ReportedUsage { tokens, cost })
+}
+
+pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
+    if let Json::Object(fields) = choice
+        && let Some(Json::Object(delta)) = fields.get_mut("delta")
+    {
+        return Some(delta);
+    }
+    None
 }
 
 #[derive(Debug, Default)]
@@ -234,9 +237,7 @@ impl StreamUsageState {
         let first = chunk.choices.first().and_then(|row| row.delta.as_ref());
         let first_reasoning = first.is_some_and(|delta| delta.reasoning_content.is_some());
         for delta in chunk.choices.iter().filter_map(|row| row.delta.as_ref()) {
-            if delta.carries_more_than_text() {
-                self.non_text = true;
-            }
+            self.non_text |= delta.carries_more_than_text();
             if first_reasoning && let Some(text) = delta.reasoning_content.as_deref() {
                 self.reasoning.push_str(text);
             }
