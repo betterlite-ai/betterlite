@@ -90,9 +90,6 @@ where
         return Err(failed.error);
     }
     let mut level = Level::new(&failed);
-    if let Some(field) = walk.state.attempted_field {
-        failed.request.shift_remove(field);
-    }
     if let Some(failed_group) = &level.failed_model_group {
         walk.state.attempted.keys.insert(failed_group.clone());
     }
@@ -110,16 +107,13 @@ where
     let mut latest = error;
     let mut depth = start_depth;
     for target in chain {
-        let Some((next, key)) =
+        let Some(next) =
             prepare_target(target, request, depth.saturating_add(1), &level, walk).await?
         else {
             continue;
         };
         depth = depth.saturating_add(1);
-        let parent = walk.state.current_target.replace(key);
-        let outcome = try_target(&mut runner, next, depth, &mut level, walk).await;
-        walk.state.current_target = parent;
-        match outcome {
+        match try_target(&mut runner, next, depth, &mut level, walk).await {
             Ok(response) => return Ok(response),
             Err(failure) => latest = failure,
         }
@@ -137,7 +131,7 @@ struct Runner<'run, S, D, R> {
 // One target's recursive call, with the fallback headers and the event every attempt reports.
 async fn try_target<S, D, R>(
     runner: &mut Runner<'_, S, D, R>,
-    mut next: JsonMap,
+    target: (JsonMap, String),
     depth: i64,
     level: &mut Level,
     walk: &mut Walk<'_, '_>,
@@ -147,6 +141,8 @@ where
     D: FallbackSuccessors,
     R: Rng + Send,
 {
+    let (mut next, key) = target;
+    let parent = walk.state.current_target.replace(key);
     let answer = async_function_with_fallbacks(
         &mut *runner.source,
         &mut *runner.successors,
@@ -155,6 +151,7 @@ where
         &mut *runner.random,
     )
     .await;
+    walk.state.current_target = parent;
     match answer {
         Ok(response) => {
             let errors = level.include.then_some(level.errors.as_slice());
@@ -222,6 +219,9 @@ async fn prepare_target(
     };
     let mut next = request.clone();
     apply_target(&mut next, target)?;
+    if let Some(field) = walk.state.attempted_field {
+        next.shift_remove(field);
+    }
     stamp_hop_metadata(
         &mut next,
         level.metadata_key,

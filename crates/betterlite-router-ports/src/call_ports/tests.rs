@@ -70,7 +70,7 @@ use rust_decimal::Decimal;
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::alloc::System;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[global_allocator]
 static FALLBACK_ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -904,7 +904,7 @@ fn distinct_targets(count: usize, switch: Option<&str>) -> Json {
 struct TrackedWalk {
     bodies: Arc<Live>,
     calls: AtomicUsize,
-    baseline: OnceLock<usize>,
+    baseline: Mutex<Option<usize>>,
     peak_growth: AtomicUsize,
 }
 #[async_trait]
@@ -916,9 +916,9 @@ impl GenericAttempt for TrackedWalk {
         let live = stats
             .bytes_allocated
             .saturating_sub(stats.bytes_deallocated);
-        let baseline = self.baseline.get_or_init(|| live);
+        let baseline = *lock(&self.baseline).get_or_insert(live);
         self.peak_growth
-            .fetch_max(live.saturating_sub(*baseline), Ordering::SeqCst);
+            .fetch_max(live.saturating_sub(baseline), Ordering::SeqCst);
         let byte = u8::from(request.get("model") != Some(&text("chat")));
         Err(tracked_upstream(byte, &self.bodies))
     }

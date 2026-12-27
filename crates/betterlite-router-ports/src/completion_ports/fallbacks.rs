@@ -197,6 +197,7 @@ fn attempt_state(request: &mut RequestMap, resumed: bool) -> AttemptState {
         "content_policy_fallbacks",
         "messages",
         "input",
+        ATTEMPTED_TARGETS,
     ]
     .into_iter()
     .filter_map(|key| {
