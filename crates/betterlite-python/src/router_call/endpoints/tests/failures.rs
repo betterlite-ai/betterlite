@@ -95,3 +95,28 @@ fn endpoint_provider_failure(
     }
     server.finish().unwrap();
 }
+
+#[test]
+fn endpoint_image_bad_request_type() {
+    let response =
+        r#"{"error":{"message":"rejected","type":"bad_input","param":"input","code":"denied"}}"#;
+    let (result, line, _body) = resource(
+        "image_generation",
+        r#"{"model":"openai/dall-e-3","prompt":"cat"}"#,
+        response,
+        "400 Bad Request",
+    );
+    assert!(line.starts_with("POST /v1/images/generations "));
+    let Err(error) = result else {
+        panic!("expected an image provider rejection");
+    };
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.status_code, Some(400));
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("missing image provider fields");
+    };
+    assert_eq!(
+        fields.get("type"),
+        Some(&Json::Text("bad_input".to_owned()))
+    );
+}
