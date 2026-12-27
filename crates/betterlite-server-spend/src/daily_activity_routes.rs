@@ -53,11 +53,14 @@ pub(crate) struct ReportRoute {
 }
 
 // The routes one resolver answers, in LiteLLM's per-prefix order: key page, model leaders and, for the user entity, cache leakage
-pub fn routes<Agents: AgentScopes>(
+pub fn routes<Agents>(
     resolver: &'static EntityScopeResolver,
     state: DailyActivityRouteState,
     agents: Arc<Agents>,
-) -> Router {
+) -> Router
+where
+    Agents: AgentScopes,
+{
     let mut router: Router<DailyActivityRouteState> = Router::new();
     for prefix in resolver.route_prefixes {
         let aggregated = format!("{prefix}/daily/activity/aggregated");

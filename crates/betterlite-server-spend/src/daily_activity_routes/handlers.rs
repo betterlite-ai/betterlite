@@ -24,13 +24,16 @@ use crate::daily_activity_scopes::query::EntityQuery;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
 
 // One handler serves all three reports: the ReportRoute extension names the resolver, the report and the management operation, and everything after the parameter step is shared
-pub(super) async fn key_report<Agents: AgentScopes>(
+pub(super) async fn key_report<Agents>(
     Extension(agents): Extension<Arc<Agents>>,
     State(state): State<DailyActivityRouteState>,
     Extension(route): Extension<ReportRoute>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let request = decode_report(route.kind, route.resolver, raw_query.as_deref());
     let failure = route.kind.failure_line();
     let prepared = match prepare(caller, &state, failure) {
@@ -57,13 +60,16 @@ pub(super) async fn key_report<Agents: AgentScopes>(
     manage(route.operation, failure, &auth, handler).await
 }
 
-async fn report_body<Agents: AgentScopes>(
+async fn report_body<Agents>(
     context: &EntityScopeContext<'_, Agents>,
     source: &RequestSource,
     entity_resolver: &EntityScopeResolver,
     query: &EntityQuery,
     params: ReportParams,
-) -> Result<KeyReportResponse, RouteError> {
+) -> Result<KeyReportResponse, RouteError>
+where
+    Agents: AgentScopes,
+{
     let repository = source.repository.repository();
     let resolved = resolved_scope(entity_resolver.entity, context, query, false).await?;
     Ok(match params {

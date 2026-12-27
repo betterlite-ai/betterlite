@@ -50,11 +50,10 @@ pub const TEAM_AGGREGATED_DESCRIPTION: &str = concat!(
 );
 
 // the aggregated report and its key search on every prefix the entity's resolver owns; /end_user is the customer alias
-pub fn routes<Agents: AgentScopes>(
-    entity: Entity,
-    state: AggregateActivityState,
-    agents: Arc<Agents>,
-) -> Router {
+pub fn routes<Agents>(entity: Entity, state: AggregateActivityState, agents: Arc<Agents>) -> Router
+where
+    Agents: AgentScopes,
+{
     let mut router = Router::new();
     for prefix in entity_resolver(entity).route_prefixes {
         router = router

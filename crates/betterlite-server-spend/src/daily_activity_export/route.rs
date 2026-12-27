@@ -67,7 +67,10 @@ pub fn export_routes(resolver: EntityScopeResolver) -> Router<ExportState> {
 }
 
 // One GET, plus a HEAD and every other method answering 405 like FastAPI does, for every prefix of one resolver.
-pub(crate) fn export_paths<Agents: AgentScopes>(prefixes: &[&str]) -> Router<ExportState> {
+pub(crate) fn export_paths<Agents>(prefixes: &[&str]) -> Router<ExportState>
+where
+    Agents: AgentScopes,
+{
     let mut router = Router::new();
     for prefix in prefixes {
         let path = format!("{prefix}/daily/activity/export");
@@ -79,13 +82,16 @@ pub(crate) fn export_paths<Agents: AgentScopes>(prefixes: &[&str]) -> Router<Exp
     router
 }
 
-async fn export<Agents: AgentScopes>(
+async fn export<Agents>(
     Extension(agents): Extension<Arc<Agents>>,
     State(state): State<ExportState>,
     Extension(resolver): Extension<EntityScopeResolver>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let decoded = query::decode(resolver.entity, raw_query.as_deref());
     let Some(Extension(context)) = caller else {
         return replies::no_credentials();
@@ -133,7 +139,10 @@ struct ExportCall<'caller, Agents> {
 }
 
 // The wrapper sees the response before the body streams. A later failure never reaches it.
-async fn wrapped<Agents: AgentScopes>(call: ExportCall<'_, Agents>) -> Response {
+async fn wrapped<Agents>(call: ExportCall<'_, Agents>) -> Response
+where
+    Agents: AgentScopes,
+{
     let auth = call.context.auth;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
@@ -180,9 +189,10 @@ fn management_failure(error: ExportError) -> ManagementFailure<ExportError> {
 }
 
 // The handler's own work, inside the try: the scope, the first row and the response before the body streams.
-async fn export_response<Agents: AgentScopes>(
-    call: ExportCall<'_, Agents>,
-) -> Result<Response, ExportError> {
+async fn export_response<Agents>(call: ExportCall<'_, Agents>) -> Result<Response, ExportError>
+where
+    Agents: AgentScopes,
+{
     let ExportCall {
         context,
         source,
@@ -214,11 +224,14 @@ async fn export_response<Agents: AgentScopes>(
     Ok(response)
 }
 
-async fn export_scope<Agents: AgentScopes>(
+async fn export_scope<Agents>(
     entity: Entity,
     context: &EntityScopeContext<'_, Agents>,
     params: &EntityQueryParams,
-) -> Result<DailyActivityScope, ExportError> {
+) -> Result<DailyActivityScope, ExportError>
+where
+    Agents: AgentScopes,
+{
     let query = parse_entity_query(params.clone());
     resolved_scope(entity, context, &query, false)
         .await

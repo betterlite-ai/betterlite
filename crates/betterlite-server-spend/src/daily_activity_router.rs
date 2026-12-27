@@ -79,12 +79,15 @@ pub fn is_registered_path(route: &str) -> bool {
 }
 
 // Every daily activity route of the six resolvers, then the analytics router's cache activity route, as proxy_server includes them
-pub fn routes<Agents: AgentScopes>(
+pub fn routes<Agents>(
     database: Option<RoutedStores>,
     users: &Arc<UserLookup>,
     cache_activity: Router,
     agents: &Arc<Agents>,
-) -> Router {
+) -> Router
+where
+    Agents: AgentScopes,
+{
     let aggregate = AggregateActivityState::new(database.clone(), Some(Arc::clone(users)));
     let keys = DailyActivityRouteState::new(database.clone(), Some(Arc::clone(users)));
     let export = ExportState {

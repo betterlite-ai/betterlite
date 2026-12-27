@@ -12,10 +12,13 @@ use crate::daily_activity_scopes::build::ResolvedScope;
 use crate::daily_activity_scopes::query::EntityQuery;
 
 // _resolve_organization: the administered organizations, their aliases, and B058's 403 passed through
-pub async fn resolve_organization<Agents: Sync>(
+pub async fn resolve_organization<Agents>(
     context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
-) -> Result<ResolvedScope, EntityScopeError> {
+) -> Result<ResolvedScope, EntityScopeError>
+where
+    Agents: Sync,
+{
     let stores = context.stores();
     let store = PostgresActivityStore {
         client: stores.client(),

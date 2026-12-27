@@ -117,11 +117,14 @@ pub fn parse_entity_query(params: EntityQueryParams) -> EntityQuery {
     }
 }
 
-pub async fn resolve_entity_scope<Agents: AgentScopes>(
+pub async fn resolve_entity_scope<Agents>(
     entity: Entity,
     context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
-) -> Result<ResolvedScope, EntityScopeError> {
+) -> Result<ResolvedScope, EntityScopeError>
+where
+    Agents: AgentScopes,
+{
     match entity {
         Entity::User => resolve_user(context.auth, query).map_err(EntityScopeError::from),
         // _resolve_team's collaborators: the user lookup and prisma_client.db

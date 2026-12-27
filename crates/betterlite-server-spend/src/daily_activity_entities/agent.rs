@@ -65,10 +65,13 @@ pub trait AgentScopes: Send + Sync + 'static {
     ) -> impl Future<Output = Result<AgentSelection, AgentReportError>> + Send;
 }
 
-pub(super) async fn resolve_agent<Agents: AgentScopes>(
+pub(super) async fn resolve_agent<Agents>(
     context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
-) -> Result<ResolvedScope, EntityScopeError> {
+) -> Result<ResolvedScope, EntityScopeError>
+where
+    Agents: AgentScopes,
+{
     let scope = context
         .agents
         .resolve_agents(query.entity_ids.clone(), context.auth)

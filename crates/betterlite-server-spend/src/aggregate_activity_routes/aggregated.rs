@@ -25,13 +25,16 @@ use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_entities::{EntityScopeContext, entity_resolver};
 use crate::daily_activity_scopes::resolvers::Entity;
 
-pub(super) async fn aggregated<Agents: AgentScopes>(
+pub(super) async fn aggregated<Agents>(
     Extension(agents): Extension<Arc<Agents>>,
     State(state): State<AggregateActivityState>,
     Extension(entity): Extension<Entity>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
@@ -55,12 +58,15 @@ pub(super) async fn aggregated<Agents: AgentScopes>(
     Box::pin(wrapped(entity, &inputs, &prepared, limit)).await
 }
 
-async fn wrapped<Agents: AgentScopes>(
+async fn wrapped<Agents>(
     entity: Entity,
     context: &EntityScopeContext<'_, Agents>,
     prepared: &Prepared<'_>,
     api_key_limit: i64,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let auth = context.auth;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
@@ -92,12 +98,15 @@ async fn wrapped<Agents: AgentScopes>(
     finish(Box::pin(result).await)
 }
 
-async fn report<Agents: AgentScopes>(
+async fn report<Agents>(
     entity: Entity,
     context: &EntityScopeContext<'_, Agents>,
     prepared: &Prepared<'_>,
     api_key_limit: i64,
-) -> Result<DailySpendPage, RouteError> {
+) -> Result<DailySpendPage, RouteError>
+where
+    Agents: AgentScopes,
+{
     let resolved = resolved_scope(entity, context, &prepared.query, entity == Entity::User)
         .await
         .map_err(|error| scope_failure(RouteKind::Aggregated, error))?;

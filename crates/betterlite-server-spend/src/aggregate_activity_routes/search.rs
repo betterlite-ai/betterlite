@@ -28,13 +28,16 @@ use crate::daily_activity_entities::{EntityScopeContext, entity_resolver};
 use crate::daily_activity_scopes::resolvers::Entity;
 use crate::usage_ai_chat::constants::USAGE_TOP_API_KEYS_DEFAULT;
 
-pub(super) async fn search<Agents: AgentScopes>(
+pub(super) async fn search<Agents>(
     Extension(agents): Extension<Arc<Agents>>,
     State(state): State<AggregateActivityState>,
     Extension(entity): Extension<Entity>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
@@ -68,12 +71,15 @@ pub(super) async fn search<Agents: AgentScopes>(
     Box::pin(wrapped(entity, &inputs, &prepared, &bounds)).await
 }
 
-async fn wrapped<Agents: AgentScopes>(
+async fn wrapped<Agents>(
     entity: Entity,
     context: &EntityScopeContext<'_, Agents>,
     prepared: &Prepared<'_>,
     bounds: &SearchBounds,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let auth = context.auth;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
@@ -105,12 +111,15 @@ async fn wrapped<Agents: AgentScopes>(
     finish(Box::pin(result).await)
 }
 
-async fn report<Agents: AgentScopes>(
+async fn report<Agents>(
     entity: Entity,
     context: &EntityScopeContext<'_, Agents>,
     prepared: &Prepared<'_>,
     bounds: &SearchBounds,
-) -> Result<DailyActivityKeySearchResponse, RouteError> {
+) -> Result<DailyActivityKeySearchResponse, RouteError>
+where
+    Agents: AgentScopes,
+{
     let resolved = resolved_scope(entity, context, &prepared.query, false)
         .await
         .map_err(|error| scope_failure(RouteKind::Search, error))?;
