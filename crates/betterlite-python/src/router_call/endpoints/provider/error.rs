@@ -125,29 +125,34 @@ pub(super) fn transport(error: TransportError) -> GenericError {
     }
 }
 pub(super) fn dispatch(error: DispatchError, model: &str, redactor: &Redactor) -> GenericError {
-    let status_code = match error {
-        DispatchError::Rejected {
-            status,
-            error_type,
+    let status_code = dispatch_code(&error);
+    let DispatchError::Rejected {
+        error_type,
+        param,
+        code,
+        message,
+        ..
+    } = error
+    else {
+        return status(Some(status_code), error.to_string());
+    };
+    provider_status(
+        StatusError {
+            status: status_code,
+            error_type: (!error_type.is_empty()).then_some(error_type),
             param,
-            code,
+            code: Some(code),
             message,
-        } => {
-            return provider_status(
-                StatusError {
-                    status,
-                    error_type: (!error_type.is_empty()).then_some(error_type),
-                    param,
-                    code: Some(code),
-                    message,
-                },
-                model,
-                redactor,
-                None,
-            );
-        }
+        },
+        model,
+        redactor,
+        None,
+    )
+}
+const fn dispatch_code(error: &DispatchError) -> u16 {
+    match error {
         DispatchError::DeadlineExpired { .. } => 408,
-        DispatchError::Native { status: code, .. } => code,
+        DispatchError::Native { status, .. } | DispatchError::Rejected { status, .. } => *status,
         DispatchError::MissingDeployment { .. }
         | DispatchError::Rules { .. }
         | DispatchError::NotBuilt { .. }
@@ -155,6 +160,5 @@ pub(super) fn dispatch(error: DispatchError, model: &str, redactor: &Redactor) -
         | DispatchError::MismatchedOperation { .. }
         | DispatchError::Chat { .. }
         | DispatchError::Embedding { .. } => 400,
-    };
-    status(Some(status_code), error.to_string())
+    }
 }
