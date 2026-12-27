@@ -235,6 +235,11 @@ use super::fal_artifact_text::decode_artifact;
 #[case::utf7_alias("utf7", b"+AFI-equest timed out", "Request timed out")]
 #[case::utf7_plus("utf-7", b"a+-b", "a+b")]
 #[case::utf7_twobyte("utf-7", b"+AOk-", "\u{e9}")]
+#[case::utf7_two_units("utf-7", b"+AOkA6Q-", "\u{e9}\u{e9}")]
+#[case::utf7_unterminated("utf-7", b"+AOk", "\u{e9}")]
+#[case::utf7_incomplete_shift("utf-7", b"+A", "\u{fffd}")]
+#[case::utf7_incomplete_after_char("utf-7", b"+AOkA", "\u{e9}\u{fffd}")]
+#[case::utf7_raw_high_byte("utf-7", b"R\x80q", "R\u{fffd}q")]
 #[case::ibm500_phrase(
     "ibm500",
     b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
@@ -246,6 +251,7 @@ use super::fal_artifact_text::decode_artifact;
     "Request timed out"
 )]
 #[case::latin1("latin-1", b"caf\xe9", "caf\u{e9}")]
+#[case::latin1_control("latin-1", b"\x80", "\u{80}")]
 #[case::utf8sig("utf_8_sig", b"\xef\xbb\xbfRequest timed out", "Request timed out")]
 #[case::utf8sig_plain("utf_8_sig", b"Request timed out", "Request timed out")]
 #[case::utf8_direct("utf-8", b"Request timed out", "Request timed out")]
