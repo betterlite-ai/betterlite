@@ -3,10 +3,10 @@ use std::str::FromStr;
 use betterlite_db::mcp_stored_contracts::{
     MCPAuth, MCPTokenEndpointAuthMethod, MCPTransport, MCPUpstreamProtocol,
 };
-use betterlite_prompts::arguments::json::Json;
+use betterlite_prompts::arguments::json::{Json, Object};
 
 use super::scalar::Scalar;
-use super::{Issue, IssueKind, Location};
+use super::{Issue, IssueKind, Location, UpdateError};
 
 enum Rule {
     RequiredText,
@@ -127,12 +127,14 @@ const CREDENTIALS: &[Field] = &[
 struct Validation {
     loc: Vec<Location>,
     issues: Vec<Issue>,
+    unsupported: Option<Vec<Location>>,
 }
 
-pub(super) fn validate(value: &mut Json, loc: Vec<Location>) -> Vec<Issue> {
+pub(super) fn validate(value: &mut Json, loc: Vec<Location>) -> Result<Vec<Issue>, UpdateError> {
     let mut state = Validation {
         loc,
         issues: Vec::new(),
+        unsupported: None,
     };
     let root = Container::Model(UPDATE, IssueKind::ModelAttributesType);
     Rule::Nested(root).check(value, &mut state);
@@ -141,7 +143,7 @@ pub(super) fn validate(value: &mut Json, loc: Vec<Location>) -> Vec<Issue> {
 
 impl Validation {
     // Pydantic accepts NaN and infinities. Only enforce standard JSON after model validation.
-    fn finish(mut self, timeout: Option<&Json>) -> Vec<Issue> {
+    fn finish(mut self, timeout: Option<&Json>) -> Result<Vec<Issue>, UpdateError> {
         let non_finite = match timeout {
             Some(Json::Text(_)) => true,
             Some(Json::Number(number)) => number.as_f64().is_none(),
@@ -151,7 +153,12 @@ impl Validation {
             self.loc.push(Location::Field("timeout".to_owned()));
             self.report(IssueKind::FiniteNumber);
         }
-        self.issues
+        if self.issues.is_empty()
+            && let Some(loc) = self.unsupported
+        {
+            return Err(UpdateError::Unsupported { loc });
+        }
+        Ok(self.issues)
     }
 
     fn report(&mut self, kind: IssueKind) {
@@ -186,10 +193,7 @@ impl Validation {
                 let Json::Object(object) = value else {
                     return Err(*mismatch);
                 };
-                for (name, rule) in *fields {
-                    let at = Location::Field((*name).to_owned());
-                    self.member(at, rule, object.get_mut(*name));
-                }
+                self.model(fields, object);
             }
             Container::StringMap => {
                 let Json::Object(entries) = value else {
@@ -207,6 +211,22 @@ impl Validation {
             }
         }
         Ok(())
+    }
+
+    fn model(&mut self, fields: &[Field], object: &mut Object) {
+        for (name, rule) in fields {
+            let at = Location::Field((*name).to_owned());
+            self.member(at, rule, object.get_mut(*name));
+        }
+        if self.unsupported.is_none()
+            && let Some(key) = object
+                .keys()
+                .find(|key| !fields.iter().any(|(name, _)| key.as_str() == *name))
+        {
+            let mut loc = self.loc.clone();
+            loc.push(Location::Field(key.clone()));
+            self.unsupported = Some(loc);
+        }
     }
 
     fn protocol(&mut self, version: &Json) {

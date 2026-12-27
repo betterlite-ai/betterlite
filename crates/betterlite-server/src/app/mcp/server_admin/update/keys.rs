@@ -38,8 +38,8 @@ pub(super) fn decode(raw: &RawValue, loc: &mut Vec<Location>) -> Result<Json, Up
         check_integer(text)?;
         return serde_json::from_str(text).map_err(invalid);
     }
-    // The path starts at body, so its length includes the current container.
-    if loc.len() > MAX_STORED_DEPTH {
+    // The request envelope is outside the stored field.
+    if loc.len().saturating_sub(1) > MAX_STORED_DEPTH {
         return Err(UpdateError::TooDeep { loc: loc.clone() });
     }
     if text.starts_with('{') {

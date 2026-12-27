@@ -62,13 +62,18 @@ async fn coerced_fields_are_persisted_without_defaults() {
     db.close().await;
 }
 
+#[rstest]
+#[case::large_metadata(format!(r#""mcp_info":{{"notes":"{}"}}"#, "x".repeat(MAX_STORED_BYTES)))]
+#[case::marker(r#""mcp_info":{"$serde_json::private::Number":"1"}"#.to_owned())]
+#[case::marker_header(r#""static_headers":{"$serde_json::private::Number":"1"}"#.to_owned())]
+#[case::wide_integer(r#""max_concurrent_requests":9223372036854775808"#.to_owned())]
+#[case::large_list(format!(r#""args":["{}"]"#, "x".repeat(MAX_STORED_BYTES)))]
 #[tokio::test]
-async fn large_metadata_reaches_the_non_admin_role_check() {
+async fn valid_fields_reach_the_non_admin_role_check(#[case] field: String) {
     let db = AgentDatabase::start().await;
     let app = router(database_state(&db), Router::new(), Router::new());
     let caller = caller_through_key_stage(r#"{"user_id":"reader","user_role":"internal_user"}"#);
-    let blob = "x".repeat(MAX_STORED_BYTES);
-    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{blob}"}}}}"#);
+    let body = format!(r#"{{"server_id":"docs",{field}}}"#);
     let request = Request::put(SERVER)
         .extension(caller)
         .header(header::CONTENT_TYPE, "application/json")
@@ -85,13 +90,113 @@ async fn large_metadata_reaches_the_non_admin_role_check() {
 }
 
 #[rstest]
-#[case::storage("", StatusCode::UNPROCESSABLE_ENTITY, "mcp_info")]
-#[case::invalid_name(r#""server_name":"bad-name","#, StatusCode::BAD_REQUEST, "error")]
+#[case::nested(r#"{"notes":[{"$serde_json::private::Number":"1"}]}"#)]
+#[case::root(r#"{"$serde_json::private::Number":"1"}"#)]
+#[case::numeric(r#"{"notes":[1,1.25,{"$serde_json::private::Number":"2"}]}"#)]
 #[tokio::test]
-async fn admin_writes_never_omit_oversized_metadata(
+async fn metadata_round_trips_as_supplied(#[case] metadata: &str) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let body = format!(r#"{{"server_id":"docs","mcp_info":{metadata}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::ACCEPTED).await;
+    let response = str::from_utf8(&reply).unwrap();
+    assert!(response.contains(r#""$serde_json::private::Number":""#));
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(serde_json::to_string(&row.mcp_info).unwrap(), metadata);
+    assert_eq!(row.description.as_deref(), Some("before"));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn supplied_columns_survive_reload_without_nested_defaults() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let body = r#"{"server_id":"docs","env_vars":[{"name":"REGION","description":null}],
+        "tool_name_to_display_name":{"lookup":"display"},
+        "tool_name_to_description":{"$serde_json::private::Number":"1"},
+        "credentials":{"scopes":["read"]}}"#;
+    send(&app, "PUT", SERVER, body, StatusCode::ACCEPTED).await;
+    let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(
+        row.tool_name_to_display_name
+            .unwrap()
+            .get("lookup")
+            .unwrap(),
+        "display"
+    );
+    assert_eq!(
+        row.tool_name_to_description
+            .unwrap()
+            .get("$serde_json::private::Number")
+            .unwrap(),
+        "1"
+    );
+    assert_eq!(row.credentials.unwrap().scopes.unwrap().unwrap(), ["read"]);
+    assert_eq!(
+        stored_variables(&db).await,
+        r#"[{"description":null,"name":"REGION"}]"#
+    );
+    db.close().await;
+}
+
+async fn stored_variables(db: &AgentDatabase) -> String {
+    let client = db.store().session().await.unwrap();
+    let row = client
+        .query_one(
+            r#"SELECT "env_vars" #>> '{}' FROM "LiteLLM_MCPServerTable" WHERE server_id = 'docs'"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    row.get(0)
+}
+
+#[rstest]
+#[case::wide_integer(
+    "",
+    "max_concurrent_requests",
+    "9223372036854775808",
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::storage("", "mcp_info", r#"{"notes":"X"}"#, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::aggregate(
+    "",
+    "mcp_info",
+    r#"{"a":"X","b":"X"}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::invalid_name(
+    r#""server_name":"bad-name","#,
+    "mcp_info",
+    r#"{"notes":"X"}"#,
+    StatusCode::BAD_REQUEST
+)]
+#[case::large_map(
+    "",
+    "tool_name_to_description",
+    r#"{"a":"X","b":"X"}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::large_list("", "allowed_tools", r#"["X","X"]"#, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::large_text("", "instructions", r#""X""#, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::credentials(
+    "",
+    "credentials",
+    r#"{"scopes":["X","X"]}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[tokio::test]
+async fn admin_writes_never_omit_oversized_fields(
     #[case] extra: &str,
+    #[case] field: &str,
+    #[case] template: &str,
     #[case] status: StatusCode,
-    #[case] reason: &str,
 ) {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);
@@ -99,12 +204,24 @@ async fn admin_writes_never_omit_oversized_metadata(
     let app = router(state, Router::new(), Router::new());
     send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
     let before = store.get_server("docs").await.unwrap().unwrap();
-    let blob = "x".repeat(MAX_STORED_BYTES);
-    let body = format!(
-        r#"{{"server_id":"docs","description":"changed",{extra}"mcp_info":{{"notes":"{blob}"}}}}"#
-    );
+    let length = MAX_STORED_BYTES
+        .checked_div(template.matches('X').count())
+        .unwrap_or_default();
+    let value = template.replace('X', &"x".repeat(length));
+    let body =
+        format!(r#"{{"server_id":"docs","description":"changed",{extra}"{field}":{value}}}"#);
     let reply = send(&app, "PUT", SERVER, &body, status).await;
-    assert!(str::from_utf8(&reply).unwrap().contains(reason));
+    let message = str::from_utf8(&reply).unwrap();
+    if status == StatusCode::BAD_REQUEST {
+        assert!(message.contains("error"));
+    } else {
+        assert_eq!(
+            message,
+            format!(
+                r#"{{"detail":[{{"type":"value_error","loc":["body","{field}"],"msg":"MCP server field exceeds the storage limit"}}]}}"#
+            )
+        );
+    }
     let row = store.get_server("docs").await.unwrap().unwrap();
     assert_eq!(row.description, before.description);
     assert_eq!(row.mcp_info, before.mcp_info);

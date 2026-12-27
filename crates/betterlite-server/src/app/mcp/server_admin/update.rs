@@ -1,6 +1,5 @@
 mod fields;
 mod keys;
-mod metadata;
 mod scalar;
 mod tests;
 
@@ -13,16 +12,16 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::mcp_env_values::{PayloadRules, StdioPolicy};
+use betterlite_config::sections::mcp_env_values::StdioPolicy;
+use betterlite_db::mcp_stored_contracts::MAX_STORED_BYTES;
 use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::server_payload::RequestError;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
-use betterlite_server_base::auth_context::AuthContext;
+use betterlite_prompts::arguments::json::{Json as RequestJson, Object};
 use betterlite_server_base::error_body::json_error;
 use betterlite_server_base::json_body::{BodyError, decode_body};
+use betterlite_server_mcp::mcp::server_admin::ports::ValidatedUpdate;
 use serde::Serialize;
-use serde_ignored::Path;
-use serde_json::Deserializer;
 use serde_json::value::RawValue;
 use thiserror::Error;
 
@@ -182,42 +181,6 @@ fn validation_response(detail: Vec<Issue>) -> Response {
         .into_response()
 }
 
-fn ignored_location(mut path: &Path<'_>) -> Vec<Location> {
-    let mut loc = Vec::new();
-    loop {
-        path = match path {
-            Path::Root => break,
-            Path::Seq { parent, index } => {
-                loc.push(Location::Index(*index));
-                parent
-            }
-            Path::Map { parent, key } => {
-                loc.push(Location::Field(key.clone()));
-                parent
-            }
-            Path::Some { parent }
-            | Path::NewtypeStruct { parent }
-            | Path::NewtypeVariant { parent } => parent,
-        };
-    }
-    loc.push(Location::Field("body".to_owned()));
-    loc.reverse();
-    loc
-}
-
-pub struct ValidatedUpdate {
-    body: Vec<u8>,
-    preflight: Option<metadata::Preflight>,
-}
-
-impl Debug for ValidatedUpdate {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ValidatedUpdate")
-            .finish_non_exhaustive()
-    }
-}
-
 pub fn validate_update_fields(
     bytes: &[u8],
     stdio: &StdioPolicy,
@@ -231,63 +194,67 @@ pub fn validate_update_fields(
         Err(RequestError::Shape(error)) => Some(error),
         Ok(_) => None,
     };
-    let detail = fields::validate(&mut value, loc);
-    if !detail.is_empty() {
-        return Err(UpdateError::Fields { detail, source });
+    let detail = fields::validate(&mut value, loc)?;
+    if detail.is_empty()
+        && let RequestJson::Object(fields) = value
+    {
+        return prepare(fields);
     }
-    // Preserve the supplied keys for partial updates. Serializing the typed model would add defaults.
-    let body = serde_json::to_vec(&value).map_err(UpdateError::Encoding)?;
-    let preflight = metadata::preflight(value)?;
-    let payload = supported_fields(preflight.as_deref().unwrap_or(&body))?;
-    Ok(ValidatedUpdate {
-        body,
-        preflight: preflight.map(|checks| metadata::Preflight {
-            checks,
-            payload: Box::new(payload),
-        }),
-    })
+    Err(UpdateError::Fields { detail, source })
 }
 
-fn supported_fields(bytes: &[u8]) -> Result<UpdateMCPServerRequest, UpdateError> {
-    let mut decoder = Deserializer::from_slice(bytes);
-    let mut unsupported = None;
-    let payload: UpdateMCPServerRequest = serde_ignored::deserialize(&mut decoder, |path| {
-        unsupported.get_or_insert_with(|| ignored_location(&path));
-    })
-    .map_err(|source| UpdateError::Invalid {
+fn prepare(mut fields: Object) -> Result<ValidatedUpdate, UpdateError> {
+    let fields_set = fields.keys().cloned().collect();
+    let mut oversized = None;
+    for (name, field) in &mut fields {
+        if exceeds_storage(name, field)? {
+            oversized.get_or_insert_with(|| name.clone());
+            // Only these fields have storage bounds in the typed model. The handler rejects the write.
+            if matches!(name.as_str(), "mcp_info" | "max_concurrent_requests") {
+                *field = RequestJson::Null;
+            }
+        }
+    }
+    let checked = serde_json::to_vec(&fields).map_err(UpdateError::Encoding)?;
+    let payload = serde_json::from_slice(&checked).map_err(|source| UpdateError::Invalid {
         kind: IssueKind::ValueError,
         loc: vec![Location::Field("body".to_owned())],
         source,
     })?;
-    if let Some(location) = unsupported {
-        return Err(UpdateError::Unsupported { loc: location });
-    }
-    Ok(payload)
+    Ok(ValidatedUpdate {
+        payload,
+        fields_set,
+        oversized,
+    })
 }
 
-// The handler maps every store error to a generic 500, so name unsupported fields at the body boundary.
+fn exceeds_storage(name: &str, value: &RequestJson) -> Result<bool, UpdateError> {
+    // Dumper builds env_vars separately and decodes each other complete field as one stored value.
+    if name == "env_vars" {
+        return Ok(false);
+    }
+    if name == "max_concurrent_requests"
+        && let RequestJson::Number(number) = value
+    {
+        return Ok(!number.is_i64());
+    }
+    let encoded = serde_json::to_vec(value).map_err(UpdateError::Encoding)?;
+    Ok(encoded.len() > MAX_STORED_BYTES)
+}
+
 pub(super) async fn check_update_fields(
     request: Request,
     next: Next,
-    rules: &PayloadRules,
-    has_database: bool,
+    stdio: &StdioPolicy,
 ) -> Response {
-    let (parts, bytes) = match <(Parts, Bytes)>::from_request(request, &()).await {
+    let (mut parts, bytes) = match <(Parts, Bytes)>::from_request(request, &()).await {
         Ok(buffered) => buffered,
         Err(response) => return response,
     };
-    let update = match validate_update_fields(&bytes, &rules.stdio) {
+    let update = match validate_update_fields(&bytes, stdio) {
         Ok(validated) => validated,
         Err(error) => return error.into_response(),
     };
-    let body = match update.preflight {
-        Some(checks) => {
-            match checks.into_body(parts.extensions.get::<AuthContext>(), rules, has_database) {
-                Ok(checked) => checked,
-                Err(error) => return error.into_response(),
-            }
-        }
-        None => update.body,
-    };
-    next.run(Request::from_parts(parts, Body::from(body))).await
+    parts.extensions.insert(update);
+    next.run(Request::from_parts(parts, Body::empty())).await
 }

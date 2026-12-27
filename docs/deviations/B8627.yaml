@@ -6,7 +6,7 @@ deviations:
   - what: MCP server administration requests that exceed the gateway's 30-second deadline return 408.
     why: Key authentication reads the body before dispatch. The deadline must cover stalled uploads, configuration reloads and registry access.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3119-L3145
-  - what: PUT /v1/mcp/server returns 422 and names a repeated update field or nested map key. It checks nesting up to the MCP storage depth limit of 64.
+  - what: PUT /v1/mcp/server returns 422 and names a repeated update field or nested map key. It counts the 64 levels of nesting from each stored field, excluding the request envelope.
     why: Decoding into a mapping would silently overwrite the earlier value before validation. Limiting depth bounds the check on untrusted metadata.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2941-L2952
   - what: PUT /v1/mcp/server reports invalid fields by location and omits the rejected value from validation errors.
@@ -15,7 +15,7 @@ deviations:
   - what: A PUT that otherwise passes model validation returns 422 at timeout if the value is NaN or infinite.
     why: Pydantic accepts non-finite floats. Forwarding them as standard JSON would fail with a server error or clear the setting as null.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1758
-  - what: An authorized PUT that would store an individual mcp_info value exceeding the stored MCP decoder's 1 MiB limit returns 422 at mcp_info.
-    why: The database reader cannot load such a value. Refusing the write protects the existing server and avoids persisting an unreadable record. The limit does not replace the database or non-admin authorization response.
+  - what: An authorized PUT returns 422 at the affected field if its complete encoded value exceeds 1 MiB or max_concurrent_requests cannot fit the request model's signed 64-bit integer.
+    why: The storage decoder reads each field as a single value, including all of mcp_info. It builds env_vars separately. Waiting until the write preserves earlier database, name, role and OAuth errors and avoids a partial write or silently clamping an integer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2973-L2987
 kept_bugs: []

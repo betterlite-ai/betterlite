@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use axum::Router;
 use axum::http::StatusCode;
 use betterlite_config::sections::mcp_env_values::PayloadRules;
+use betterlite_db::mcp_server_encoding::request::FieldsSet;
 use betterlite_db::mcp_stored_contracts::{MAX_STORED_BYTES, MAX_STORED_DEPTH};
+use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
 use rstest::rstest;
 
 use super::{UpdateError, validate_update_fields};
@@ -77,6 +79,7 @@ async fn required_update_fields_are_named_at_their_full_path(
     r#"{"server_id":"docs","transport":"http","mcp_info":{"protocol_version":"private"}}"#
 )]
 #[case::dcr(r#"{"auth_type":"private","dcr_bridge":true}"#)]
+#[case::overflow_discovery(r#"{"auth_type":"none","per_server_oauth_discovery":1e400}"#)]
 #[case::raw_flag(r#"{"auth_type":"oauth2","dcr_bridge":"false"}"#)]
 #[case::object_flag(r#"{"auth_type":"oauth2","dcr_bridge":{"$serde_json::private::Number":"0"}}"#)]
 #[case::discovery(r#"{"auth_type":"private","per_server_oauth_discovery":true}"#)]
@@ -84,6 +87,19 @@ async fn required_update_fields_are_named_at_their_full_path(
 #[tokio::test]
 async fn model_errors_precede_field_errors_without_echoing_input(#[case] body: &str) {
     let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        str::from_utf8(&reply).unwrap(),
+        r#"{"detail":[{"type":"value_error","loc":["body"],"msg":"Invalid MCP server update"}]}"#
+    );
+}
+
+#[tokio::test]
+async fn non_string_stdio_command_fails_the_model_check() {
+    let mut settings = config();
+    settings.sections.mcp_env_values.stdio.enabled = true;
+    let app = router(state_for(&settings), Router::new(), Router::new());
+    let body = r#"{"server_id":"docs","transport":"stdio","command":42,"args":["ok"]}"#;
     let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(
         str::from_utf8(&reply).unwrap(),
@@ -417,20 +433,79 @@ async fn integer_errors_keep_the_size_boundary_without_echoing_input(
 }
 
 #[rstest]
-#[case::exact_limit(MAX_STORED_BYTES - 2, false)]
-#[case::one_byte_over(MAX_STORED_BYTES - 1, true)]
-#[case::megabyte_string(MAX_STORED_BYTES, true)]
-fn metadata_size_does_not_change_the_validated_request(
-    #[case] length: usize,
+#[case::exact_limit("mcp_info", r#"{"notes":"X"}"#, 0, false)]
+#[case::one_byte_over("mcp_info", r#"{"notes":"X"}"#, 1, true)]
+#[case::two_entries("mcp_info", r#"{"a":"X","b":1}"#, 1, true)]
+#[case::large_key("mcp_info", r#"{"X":null}"#, 1, true)]
+#[case::text_at_limit("description", r#""X""#, 0, false)]
+#[case::text_over_limit("description", r#""X""#, 1, true)]
+#[case::list_at_limit("args", r#"["X","b"]"#, 0, false)]
+#[case::list_over_limit("args", r#"["X","b"]"#, 1, true)]
+#[case::headers("static_headers", r#"{"a":"X","b":"ok"}"#, 1, true)]
+#[case::credentials("credentials", r#"{"scopes":["X"]}"#, 1, true)]
+#[case::separate_env_vars("env_vars", r#"[{"name":"REGION","description":"X"}]"#, 1, false)]
+fn storage_checks_each_complete_encoded_value(
+    #[case] field: &str,
+    #[case] template: &str,
+    #[case] excess: usize,
     #[case] exceeds_storage: bool,
 ) {
-    let blob = "x".repeat(length);
-    let body = format!(r#"{{"server_id":"docs","mcp_info":{{"notes":"{blob}"}}}}"#);
+    let length = MAX_STORED_BYTES
+        .checked_sub(template.len())
+        .unwrap()
+        .checked_add(1)
+        .unwrap()
+        .checked_add(excess)
+        .unwrap();
+    let value = template.replace('X', &"x".repeat(length));
+    let body = format!(r#"{{"server_id":"docs","{field}":{value}}}"#);
     let validated =
         validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
-    assert_eq!(validated.body, body.as_bytes());
+    assert_eq!(
+        validated.oversized.as_deref(),
+        exceeds_storage.then_some(field)
+    );
+    assert!(validated.fields_set.contains(field));
     assert_eq!(format!("{validated:?}"), "ValidatedUpdate { .. }");
-    assert_eq!(validated.preflight.is_some(), exceeds_storage);
+}
+
+#[test]
+fn storage_counts_compact_json_per_field() {
+    let text = "x".repeat(MAX_STORED_BYTES - 2);
+    let body =
+        format!(r#"{{"server_id":"docs","description":   "{text}", "mcp_info":{{"n": 123}}}}"#);
+    let validated =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    assert_eq!(validated.oversized, None);
+    assert_eq!(
+        validated.payload.description.as_deref(),
+        Some(text.as_str())
+    );
+}
+
+#[test]
+fn timeout_size_uses_the_coerced_number() {
+    let zeros = "0".repeat(MAX_STORED_BYTES);
+    let body = format!(r#"{{"server_id":"docs","timeout":1.{zeros}}}"#);
+    let validated =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    assert_eq!(validated.oversized, None);
+    assert_eq!(validated.payload.timeout, Some(1.0_f64));
+}
+
+#[rstest]
+#[case::positive("9223372036854775808")]
+#[case::negative("-9223372036854775809")]
+#[case::text(r#""+18_446_744_073_709_551_616.00""#)]
+fn unrepresentable_integers_cannot_silently_saturate(#[case] value: &str) {
+    let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":{value}}}"#);
+    let validated =
+        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    assert_eq!(
+        validated.oversized.as_deref(),
+        Some("max_concurrent_requests")
+    );
+    assert!(validated.fields_set.contains("max_concurrent_requests"));
 }
 
 #[test]
@@ -466,7 +541,7 @@ async fn large_metadata_preserves_validation_and_database_errors(
 
 #[test]
 fn nested_maps_obey_the_mcp_depth_limit() {
-    let depth = MAX_STORED_DEPTH - 2;
+    let depth = MAX_STORED_DEPTH - 1;
     let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
     let at_limit = format!(r#"{{"server_id":"docs","mcp_info":{{"x":{nested}}}}}"#);
     validate_update_fields(at_limit.as_bytes(), &PayloadRules::default().stdio).unwrap();
@@ -554,6 +629,11 @@ fn replays_the_mcp_update_fields_corpus(#[files("fuzz/corpus/mcp_update_fields/*
 #[case::timeout_bool("timeout", "true", "1.0")]
 #[case::timeout_exponent("timeout", r#"" 1.25e1 ""#, "12.5")]
 #[case::timeout_separator("timeout", r#""1_0.5""#, "10.5")]
+#[case::map_marker(
+    "env",
+    r#"{"$serde_json::private::Number":"1"}"#,
+    r#"{"$serde_json::private::Number":"1"}"#
+)]
 #[case::nested_metadata("mcp_info", r#"{"x":[null,{"k":true}]}"#, r#"{"x":[null,{"k":true}]}"#)]
 #[case::credential_nulls(
     "credentials",
@@ -574,7 +654,16 @@ fn coercion_preserves_partial_updates(
     let validated =
         validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
     let normalized = format!(r#"{{"server_id":"docs","{field}":{expected}}}"#);
-    assert_eq!(str::from_utf8(&validated.body).unwrap(), normalized);
+    let model: UpdateMCPServerRequest = serde_json::from_str(&normalized).unwrap();
+    assert_eq!(
+        serde_json::to_string(&validated.payload).unwrap(),
+        serde_json::to_string(&model).unwrap()
+    );
+    assert_eq!(
+        validated.fields_set,
+        FieldsSet::from(["server_id".to_owned(), field.to_owned()])
+    );
+    assert_eq!(validated.oversized, None);
 }
 
 #[rstest]

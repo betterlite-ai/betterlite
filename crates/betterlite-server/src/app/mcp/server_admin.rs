@@ -60,7 +60,6 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
     let guard = WriteGuard {
         writer: Arc::new(Semaphore::new(1)),
         rules: Arc::clone(&mcp.core.payload),
-        has_database: shared.db.is_some(),
     };
     admin_routes(ServerAdmin {
         database: shared.db.clone(),
@@ -87,7 +86,6 @@ pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
 struct WriteGuard {
     writer: Arc<Semaphore>,
     rules: Arc<PayloadRules>,
-    has_database: bool,
 }
 
 async fn guard_write(State(guard): State<WriteGuard>, request: Request, next: Next) -> Response {
@@ -99,9 +97,7 @@ async fn guard_write(State(guard): State<WriteGuard>, request: Request, next: Ne
             };
             next.run(request).await
         }
-        ("PUT", "/v1/mcp/server") => {
-            check_update_fields(request, next, &guard.rules, guard.has_database).await
-        }
+        ("PUT", "/v1/mcp/server") => check_update_fields(request, next, &guard.rules.stdio).await,
         _ => next.run(request).await,
     }
 }

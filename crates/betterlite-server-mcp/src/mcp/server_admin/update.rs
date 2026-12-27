@@ -18,8 +18,9 @@ use betterlite_prompts::arguments::json::Json as RequestJson;
 
 use crate::mcp::server_writes::UpdatedServer;
 use betterlite_server_base::auth_context::AuthContext;
-use betterlite_server_base::json_body::decode_body;
+use betterlite_server_base::json_body::{BodyError, decode_body};
 
+use super::ports::ValidatedUpdate;
 use super::shared::{
     auth_repr, is_admin, redacted_row, registry_flow, require_database, touched_by,
     warn_outruns_sso,
@@ -32,18 +33,28 @@ struct Snapshot {
     read_failed: bool,
 }
 
-// PUT /v1/mcp/server: the raw body keeps the keys the caller sent, which the partial update needs
 pub(super) async fn edit_mcp_server(
     State(state): State<ServerAdmin>,
     caller: Option<Extension<AuthContext>>,
+    validated: Option<Extension<ValidatedUpdate>>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<McpServerTable>), AdminError> {
-    let value = decode_body::<RequestJson>(&body)?;
-    let fields_set = top_level_keys(&value);
-    let mut payload = UpdateMCPServerRequest::from_value(&value, &state.rules.stdio)?;
+    let mut update = match validated {
+        Some(Extension(request)) => request,
+        None => {
+            // The standalone router also accepts requests without the gateway's validation layer.
+            let value = decode_body::<RequestJson>(&body)?;
+            let payload = UpdateMCPServerRequest::from_value(&value, &state.rules.stdio)?;
+            ValidatedUpdate {
+                payload: Box::new(payload),
+                fields_set: top_level_keys(&value),
+                oversized: None,
+            }
+        }
+    };
     let routes = &state;
     let updated = manage(caller, EDIT_SERVER, move |auth| async move {
-        apply_update(routes, &auth, &mut payload, &fields_set).await
+        apply_update(routes, &auth, &mut update).await
     })
     .await?;
     Ok((StatusCode::ACCEPTED, Json(updated)))
@@ -58,9 +69,10 @@ fn top_level_keys(value: &RequestJson) -> BTreeSet<String> {
 async fn apply_update(
     state: &ServerAdmin,
     auth: &UserAPIKeyAuth,
-    payload: &mut UpdateMCPServerRequest,
-    fields_set: &BTreeSet<String>,
+    update: &mut ValidatedUpdate,
 ) -> Result<McpServerTable, AdminError> {
+    let payload = update.payload.as_mut();
+    let fields_set = &update.fields_set;
     require_database(state.database.as_deref(), DATABASE_WITH_DOCS_MESSAGE)?;
     validate_and_normalize_payload(payload, &state.rules)?;
     if !is_admin(auth) {
@@ -69,6 +81,12 @@ async fn apply_update(
     let snapshot = load_snapshot(state, &payload.server_id).await;
     check_discovery(payload, fields_set, &snapshot)?;
     check_dcr(payload, &snapshot)?;
+    if let Some(field) = &update.oversized {
+        return Err(AdminError::Body(BodyError::value_error(
+            &["body", field],
+            "MCP server field exceeds the storage limit".to_owned(),
+        )));
+    }
     let updated = write_update(state, payload, fields_set, &touched_by(auth)).await?;
     warn_outruns_sso(state, &updated);
     // unlike create, an error here is unhandled: LiteLLM has no try around these two calls

@@ -1,5 +1,5 @@
 use betterlite_prompts::arguments::json::Json;
-use betterlite_server_management::user_activity::query::{boolean, parse_int_text};
+use betterlite_server_management::user_activity::query::boolean;
 use num_traits::ToPrimitive as _;
 use serde_json::Number;
 
@@ -20,17 +20,15 @@ impl Scalar {
                 Json::Number(number) => numeric_flag(number)?,
                 Json::Null | Json::List(_) | Json::Object(_) => return Err(IssueKind::BoolType),
             }),
-            Self::Integer => Json::Number(Number::from(match value {
-                Json::Bool(flag) => i64::from(*flag),
+            Self::Integer => Json::Number(match value {
+                Json::Bool(flag) => Number::from(i64::from(*flag)),
                 Json::Number(number) if number.as_str().contains(['.', 'e', 'E']) => {
-                    whole_float(number)?
+                    Number::from(whole_float(number)?)
                 }
-                Json::Number(number) => {
-                    parse_int_text(number.as_str()).ok_or(IssueKind::IntParsing)?
-                }
+                Json::Number(_) => return Ok(()),
                 Json::Text(text) => integer_text(text)?,
                 Json::Null | Json::List(_) | Json::Object(_) => return Err(IssueKind::IntType),
-            })),
+            }),
             Self::Float => {
                 // Leave non-finite values for the wire check after all model errors.
                 let Some(number) = timeout_number(value)? else {
@@ -68,7 +66,7 @@ fn whole_float(number: &Number) -> Result<i64, IssueKind> {
         .ok_or(IssueKind::IntParsingSize)
 }
 
-fn integer_text(value: &str) -> Result<i64, IssueKind> {
+fn integer_text(value: &str) -> Result<Number, IssueKind> {
     const LIMIT: usize = 4_300;
     // Only the first, untrimmed JSON integer parse reports a size error. The retry reports parsing.
     if let Some(prefix) = value.get(..=LIMIT) {
@@ -96,10 +94,9 @@ fn integer_text(value: &str) -> Result<i64, IssueKind> {
     if cleaned.len() > LIMIT {
         return Err(IssueKind::IntParsing);
     }
-    let number = cleaned
+    cleaned
         .parse::<Number>()
-        .map_err(|_error| IssueKind::IntParsing)?;
-    parse_int_text(number.as_str()).ok_or(IssueKind::IntParsing)
+        .map_err(|_error| IssueKind::IntParsing)
 }
 
 fn clean_digits(text: &str) -> Result<String, IssueKind> {
@@ -128,7 +125,7 @@ fn timeout_number(value: &Json) -> Result<Option<Number>, IssueKind> {
     let seconds = match value {
         Json::Bool(flag) => f64::from(u8::from(*flag)),
         Json::Number(number) if number.as_str().contains(['.', 'e', 'E']) => {
-            return Ok(None);
+            return Ok(number.as_f64().and_then(Number::from_f64));
         }
         Json::Number(number) => number.as_f64().ok_or(IssueKind::FloatType)?,
         Json::Text(text) => timeout_text(text)?,
