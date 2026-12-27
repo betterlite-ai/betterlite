@@ -191,14 +191,16 @@ fn http(
     body: Vec<u8>,
 ) -> Result<PreparedHttp, OperationError> {
     let settings = FalImageSettings::default();
-    let mut supplied = match chat.request.supplied_headers().map_err(supplied_error)? {
-        Some(headers) => headers,
-        None => deployment
-            .legacy
-            .as_ref()
-            .map(|inputs| inputs.settings.headers.clone())
-            .unwrap_or_default(),
-    };
+    let mut supplied = chat
+        .request
+        .supplied_headers()
+        .map_err(supplied_error)?
+        .unwrap_or_else(|| {
+            deployment
+                .legacy
+                .as_ref()
+                .map_or_else(BTreeMap::new, |inputs| inputs.settings.headers.clone())
+        });
     supplied.retain(|name, _value| !name.eq_ignore_ascii_case("authorization"));
     let headers = validate_environment(&settings, &supplied, deployment.api_key.as_ref())
         .map_err(|error| rejected(&error))?;

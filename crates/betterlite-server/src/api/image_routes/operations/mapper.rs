@@ -44,7 +44,7 @@ pub(super) enum RouteMapper<'store> {
     Fal(Profile, &'store CatalogStore),
     // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
     Bedrock,
-    Media(MediaMapper),
+    Media(&'static MediaMapper),
 }
 
 impl<'store> RouteMapper<'store> {
@@ -73,18 +73,18 @@ impl<'store> RouteMapper<'store> {
             ImageGenerationConfigTag::FalAi(model) => {
                 Some(Self::Fal(Profile::select(model), store))
             }
-            ImageGenerationConfigTag::Recraft(_model) => Some(Self::Media(MediaMapper::Recraft)),
+            ImageGenerationConfigTag::Recraft(_model) => Some(Self::Media(&MediaMapper::Recraft)),
             ImageGenerationConfigTag::BlackForestLabs(_model) => {
-                Some(Self::Media(MediaMapper::BlackForestLabs))
+                Some(Self::Media(&MediaMapper::BlackForestLabs))
             }
             ImageGenerationConfigTag::Xinference(_model) => {
-                Some(Self::Media(MediaMapper::Xinference))
+                Some(Self::Media(&MediaMapper::Xinference))
             }
             ImageGenerationConfigTag::Aiml(_model) => {
-                Some(Self::Media(MediaMapper::Compatible(Host::Aiml)))
+                Some(Self::Media(&MediaMapper::Compatible(Host::Aiml)))
             }
             ImageGenerationConfigTag::CometApi(_model) => {
-                Some(Self::Media(MediaMapper::Compatible(Host::CometApi)))
+                Some(Self::Media(&MediaMapper::Compatible(Host::CometApi)))
             }
             ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
