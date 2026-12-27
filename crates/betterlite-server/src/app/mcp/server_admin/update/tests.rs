@@ -36,6 +36,12 @@ async fn key_auth_rejects_json_null_before_put_validation() {
 
 #[rstest]
 #[case::server_id("{}", r#""server_id""#)]
+#[case::not_a_number(r#"{"timeout":"NaN"}"#, r#""server_id""#)]
+#[case::infinity(r#"{"timeout":"-Infinity"}"#, r#""server_id""#)]
+#[case::wide_integer(
+    r#"{"max_concurrent_requests":18446744073709551616}"#,
+    r#""server_id""#
+)]
 #[case::http_spec_path(r#"{"transport":"http","spec_path":"doc"}"#, r#""server_id""#)]
 #[case::env_name(
     r#"{"server_id":"docs","env_vars":[{"name":"REGION"},{"value":"private"}]}"#,
@@ -62,6 +68,7 @@ async fn required_update_fields_are_named_at_their_full_path(
     r#"{"server_id":"docs","transport":"http","mcp_info":{"protocol_version":"private"}}"#
 )]
 #[case::dcr(r#"{"auth_type":"private","dcr_bridge":true}"#)]
+#[case::raw_flag(r#"{"auth_type":"oauth2","dcr_bridge":"false"}"#)]
 #[case::discovery(r#"{"auth_type":"private","per_server_oauth_discovery":true}"#)]
 #[case::stdio(r#"{"transport":"stdio","command":"python","args":["private"]}"#)]
 #[tokio::test]
@@ -88,18 +95,55 @@ async fn model_validation_uses_the_configured_stdio_policy() {
 }
 
 #[rstest]
-#[case::unsupported_date(r#"{"server_id":"docs","mcp_info":{"protocol_version":"2026-07-28"}}"#)]
-#[case::wrong_type(r#"{"server_id":"docs","mcp_info":{"protocol_version":false}}"#)]
+#[case::unsupported_date(
+    r#"{"server_id":"docs","mcp_info":{"protocol_version":"2026-07-28"}}"#,
+    ""
+)]
+#[case::wrong_type(r#"{"server_id":"docs","mcp_info":{"protocol_version":false}}"#, "")]
+#[case::null(r#"{"server_id":"docs","mcp_info":{"protocol_version":null}}"#, "")]
+#[case::missing_id(
+    r#"{"mcp_info":{"protocol_version":"2026-07-28"}}"#,
+    r#"{"type":"missing","loc":["body","server_id"],"msg":"Field required"},"#
+)]
 #[tokio::test]
-async fn invalid_protocol_reports_both_literal_branches(#[case] body: &str) {
+async fn invalid_protocol_reports_both_literal_branches(#[case] body: &str, #[case] prior: &str) {
     let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let alternatives = concat!(
+        r#"{"type":"literal_error","loc":["body","mcp_info","literal['2024-11-05','2025-03-26','2025-06-18','2025-11-25']"],"#,
+        r#""msg":"Input should be '2024-11-05', '2025-03-26', '2025-06-18' or '2025-11-25'"},{"type":"literal_error","loc":["body","mcp_info","literal['auto']"],"#,
+        r#""msg":"Input should be 'auto'"}"#
+    );
+    let expected = format!(r#"{{"detail":[{prior}{alternatives}]}}"#);
+    assert_eq!(str::from_utf8(&reply).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn errors_follow_model_then_container_order() {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let body = r#"{
+        "timeout":"private","env_vars":[{"scope":null,"value":null},[]],
+        "static_headers":{"z":false,"a":[]}, "allowed_tools":[null,"ok",{}],
+        "credentials":{"redirect_uris":[true],"scopes":[[]],"client_id":42},
+        "server_id":false
+    }"#;
     let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
     assert_eq!(
         str::from_utf8(&reply).unwrap(),
         concat!(
-            r#"{"detail":[{"type":"literal_error","loc":["body","mcp_info","literal['2024-11-05','2025-03-26','2025-06-18','2025-11-25']"],"#,
-            r#""msg":"Unsupported MCP protocol version"},{"type":"literal_error","loc":["body","mcp_info","literal['auto']"],"#,
-            r#""msg":"Unsupported MCP protocol version"}]}"#
+            r#"{"detail":[{"type":"string_type","loc":["body","server_id"],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","credentials","client_id"],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","credentials","scopes",0],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","credentials","redirect_uris",0],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","allowed_tools",0],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","allowed_tools",2],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","static_headers","z"],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"string_type","loc":["body","static_headers","a"],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"missing","loc":["body","env_vars",0,"name"],"msg":"Field required"},"#,
+            r#"{"type":"string_type","loc":["body","env_vars",0,"value"],"msg":"Input should be a valid string"},"#,
+            r#"{"type":"enum","loc":["body","env_vars",0,"scope"],"msg":"Input should be 'global' or 'user'"},"#,
+            r#"{"type":"model_attributes_type","loc":["body","env_vars",1],"msg":"Input should be a valid dictionary or object to extract fields from"},"#,
+            r#"{"type":"float_parsing","loc":["body","timeout"],"msg":"Input should be a valid number, unable to parse string as a number"}]}"#
         )
     );
 }
@@ -117,7 +161,7 @@ async fn invalid_credentials_name_the_field_without_echoing_the_value() {
     let message = str::from_utf8(&reply).unwrap();
     assert!(message.contains(r#""type":"dict_type""#));
     assert!(message.contains(r#""loc":["body","credentials"]"#));
-    assert!(message.contains(r#""msg":"Invalid MCP server update field: credentials""#));
+    assert!(message.contains(r#""msg":"Input should be a valid dictionary""#));
     assert!(!message.contains("sk-sensitive-placeholder"));
 }
 
@@ -281,26 +325,32 @@ async fn nested_errors_keep_indices_and_literal_field_names(
 }
 
 #[rstest]
-#[case::at_limit("", 4_300, "int_parsing")]
-#[case::over_limit("", 4_301, "int_parsing_size")]
-#[case::negative("-", 4_300, "int_parsing_size")]
-#[case::leading_zero("0", 4_300, "int_parsing")]
-#[case::malformed("x", 4_300, "int_parsing")]
+#[case::at_limit("", 4_300, None)]
+#[case::over_limit("", 4_301, Some("int_parsing_size"))]
+#[case::negative("-", 4_300, Some("int_parsing_size"))]
+#[case::leading_zero("0", 4_300, None)]
+#[case::malformed("x", 4_300, Some("int_parsing"))]
+#[case::retry_too_long("+", 4_301, Some("int_parsing"))]
 #[tokio::test]
 async fn integer_errors_keep_the_size_boundary_without_echoing_input(
     #[case] prefix: &str,
     #[case] digits: usize,
-    #[case] kind: &str,
+    #[case] kind: Option<&str>,
 ) {
     let value = "9".repeat(digits);
-    let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":"{prefix}{value}"}}"#);
-    let error =
-        validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap_err();
-    assert_eq!(format!("{error:?}"), "Invalid MCP server update field");
+    let body = format!(r#"{{"max_concurrent_requests":"{prefix}{value}"}}"#);
     let app = router(state_for(&config()), Router::new(), Router::new());
     let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let extra = kind.map_or_else(String::new, |name| {
+        let msg = if name == "int_parsing_size" {
+            "Unable to parse input string as an integer, exceeded maximum size"
+        } else {
+            "Input should be a valid integer, unable to parse string as an integer"
+        };
+        format!(r#",{{"type":"{name}","loc":["body","max_concurrent_requests"],"msg":"{msg}"}}"#)
+    });
     let expected = format!(
-        r#"{{"detail":[{{"type":"{kind}","loc":["body","max_concurrent_requests"],"msg":"Invalid MCP server update field: max_concurrent_requests"}}]}}"#
+        r#"{{"detail":[{{"type":"missing","loc":["body","server_id"],"msg":"Field required"}}{extra}]}}"#
     );
     assert_eq!(str::from_utf8(&reply).unwrap(), expected);
 }
@@ -327,4 +377,280 @@ fn replays_the_mcp_update_fields_corpus(#[files("fuzz/corpus/mcp_update_fields/*
     } else {
         result.unwrap_err();
     }
+}
+
+#[rstest]
+#[case::yes("allow_all_keys", r#""yes""#, "true")]
+#[case::one_text("allow_all_keys", r#""1""#, "true")]
+#[case::false_text("allow_all_keys", r#""FALSE""#, "false")]
+#[case::short_yes("allow_all_keys", r#""Y""#, "true")]
+#[case::short_no("allow_all_keys", r#""F""#, "false")]
+#[case::zero_text("available_on_public_internet", r#""0""#, "false")]
+#[case::true_text("delegate_auth_to_upstream", r#""true""#, "true")]
+#[case::mixed_case("oauth_passthrough", r#""oFf""#, "false")]
+#[case::short_true("dcr_bridge", r#""T""#, "true")]
+#[case::short_false("is_byok", r#""n""#, "false")]
+#[case::no("is_byok", r#""NO""#, "false")]
+#[case::on("is_byok", r#""ON""#, "true")]
+#[case::flag("is_byok", "true", "true")]
+#[case::one("per_server_oauth_discovery", "1", "true")]
+#[case::zero("is_byok", "0", "false")]
+#[case::whole_float("allow_all_keys", "1.0", "true")]
+#[case::negative_zero("allow_all_keys", "-0.0", "false")]
+#[case::optional_flag("dcr_bridge", "null", "null")]
+#[case::optional_text("description", "null", "null")]
+#[case::optional_list("allowed_tools", "null", "null")]
+#[case::optional_map("static_headers", "null", "null")]
+#[case::optional_credentials("credentials", "null", "null")]
+#[case::optional_integer("max_concurrent_requests", "null", "null")]
+#[case::optional_float("timeout", "null", "null")]
+#[case::method(
+    "credentials",
+    r#"{"token_endpoint_auth_method":"client_secret_post"}"#,
+    r#"{"token_endpoint_auth_method":"client_secret_post"}"#
+)]
+#[case::scope(
+    "env_vars",
+    r#"[{"name":"REGION","scope":"global"}]"#,
+    r#"[{"name":"REGION","scope":"global"}]"#
+)]
+#[case::auth("auth_type", r#""aws_sigv4""#, r#""aws_sigv4""#)]
+#[case::flow("oauth2_flow", r#""authorization_code""#, r#""authorization_code""#)]
+#[case::integer_true("max_concurrent_requests", "true", "1")]
+#[case::integer_prefix("max_concurrent_requests", r#""0__01""#, "1")]
+#[case::integer_zero_fraction("max_concurrent_requests", r#""-00.00""#, "0")]
+#[case::integer_min(
+    "max_concurrent_requests",
+    "-9223372036854775808",
+    "-9223372036854775808"
+)]
+#[case::integer_max(
+    "max_concurrent_requests",
+    "9223372036854775807",
+    "9223372036854775807"
+)]
+#[case::integer_inner_float(
+    "max_concurrent_requests",
+    "9223372036854774784.0",
+    "9223372036854774784"
+)]
+#[case::integer_bool("max_concurrent_requests", "false", "0")]
+#[case::integer_float("max_concurrent_requests", "-2.0", "-2")]
+#[case::integer_exponent("max_concurrent_requests", "1e2", "100")]
+#[case::integer_text("max_concurrent_requests", r#"" +001_2.00 ""#, "12")]
+#[case::negative_text("max_concurrent_requests", r#""-5""#, "-5")]
+#[case::integer_zero("max_concurrent_requests", r#""0""#, "0")]
+#[case::timeout_integer("timeout", "2", "2.0")]
+#[case::timeout_fraction("timeout", "0.5", "0.5")]
+#[case::timeout_bool("timeout", "true", "1.0")]
+#[case::timeout_exponent("timeout", r#"" 1.25e1 ""#, "12.5")]
+#[case::timeout_separator("timeout", r#""1_0.5""#, "10.5")]
+#[case::nested_metadata("mcp_info", r#"{"x":[null,{"k":true}]}"#, r#"{"x":[null,{"k":true}]}"#)]
+#[case::credential_nulls(
+    "credentials",
+    r#"{"scopes":null,"client_id":null}"#,
+    r#"{"scopes":null,"client_id":null}"#
+)]
+#[case::env_defaults(
+    "env_vars",
+    r#"[{"name":"REGION","description":null}]"#,
+    r#"[{"name":"REGION","description":null}]"#
+)]
+fn coercion_preserves_partial_updates(
+    #[case] field: &str,
+    #[case] raw: &str,
+    #[case] expected: &str,
+) {
+    let body = format!(r#"{{"server_id":"docs","{field}":{raw}}}"#);
+    let bytes = validate_update_fields(body.as_bytes(), &PayloadRules::default().stdio).unwrap();
+    let normalized = format!(r#"{{"server_id":"docs","{field}":{expected}}}"#);
+    assert_eq!(str::from_utf8(&bytes).unwrap(), normalized);
+}
+
+#[rstest]
+#[case::coerced(r#"{"server_id":"docs","allow_all_keys":"yes","timeout":"3.5","max_concurrent_requests":"2.0"}"#)]
+#[case::above_max(r#"{"server_id":"docs","max_concurrent_requests":9223372036854775808}"#)]
+#[case::below_min(r#"{"server_id":"docs","max_concurrent_requests":-9223372036854775809}"#)]
+#[case::large_text(r#"{"server_id":"docs","max_concurrent_requests":"18446744073709551616"}"#)]
+#[tokio::test]
+async fn valid_fields_reach_database_check(#[case] body: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(
+        str::from_utf8(&reply)
+            .unwrap()
+            .contains("Database not connected")
+    );
+}
+
+#[rstest]
+#[case::above_max(
+    "allow_all_keys",
+    "9223372036854775808",
+    "bool_type",
+    "Input should be a valid boolean"
+)]
+#[case::below_min(
+    "allow_all_keys",
+    "-9223372036854775809",
+    "bool_type",
+    "Input should be a valid boolean"
+)]
+#[case::float_overflow("is_byok", "1e30", "bool_type", "Input should be a valid boolean")]
+#[case::max(
+    "is_byok",
+    "9223372036854775807",
+    "bool_parsing",
+    "Input should be a valid boolean, unable to interpret input"
+)]
+#[case::min(
+    "is_byok",
+    "-9223372036854775808",
+    "bool_parsing",
+    "Input should be a valid boolean, unable to interpret input"
+)]
+#[case::space(
+    "is_byok",
+    r#"" yes ""#,
+    "bool_parsing",
+    "Input should be a valid boolean, unable to interpret input"
+)]
+#[case::flag_list(
+    "oauth_passthrough",
+    "[]",
+    "bool_type",
+    "Input should be a valid boolean"
+)]
+#[case::null_list(
+    "mcp_access_groups",
+    "null",
+    "list_type",
+    "Input should be a valid list"
+)]
+#[case::null_args("args", "null", "list_type", "Input should be a valid list")]
+#[case::null_descriptions(
+    "byok_description",
+    "null",
+    "list_type",
+    "Input should be a valid list"
+)]
+#[case::null_map("env", "null", "dict_type", "Input should be a valid dictionary")]
+#[case::optional_map(
+    "tool_name_to_description",
+    "[]",
+    "dict_type",
+    "Input should be a valid dictionary"
+)]
+#[case::optional_list("extra_headers", "{}", "list_type", "Input should be a valid list")]
+#[case::optional_string("source_url", "[]", "string_type", "Input should be a valid string")]
+#[case::bad_auth(
+    "auth_type",
+    "[]",
+    "literal_error",
+    "Input should be <MCPAuth.none: 'none'>, <MCPAuth.api_key: 'api_key'>, <MCPAuth.bearer_token: 'bearer_token'>, <MCPAuth.basic: 'basic'>, <MCPAuth.authorization: 'authorization'>, <MCPAuth.oauth2: 'oauth2'>, <MCPAuth.aws_sigv4: 'aws_sigv4'>, <MCPAuth.token: 'token'>, <MCPAuth.oauth2_token_exchange: 'oauth2_token_exchange'>, <MCPAuth.oauth2_id_jag: 'oauth2_id_jag'>, <MCPAuth.true_passthrough: 'true_passthrough'> or <MCPAuth.oauth_delegate: 'oauth_delegate'>"
+)]
+#[case::bad_flow(
+    "oauth2_flow",
+    "true",
+    "literal_error",
+    "Input should be 'client_credentials' or 'authorization_code'"
+)]
+#[case::bad_transport(
+    "transport",
+    "null",
+    "literal_error",
+    "Input should be <MCPTransport.sse: 'sse'>, <MCPTransport.http: 'http'> or <MCPTransport.stdio: 'stdio'>"
+)]
+#[case::integer_list(
+    "max_concurrent_requests",
+    "[]",
+    "int_type",
+    "Input should be a valid integer"
+)]
+#[case::fraction(
+    "max_concurrent_requests",
+    "1.5",
+    "int_from_float",
+    "Input should be a valid integer, got a number with a fractional part"
+)]
+#[case::fraction_text(
+    "max_concurrent_requests",
+    r#""1.5""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
+#[case::exponent_text(
+    "max_concurrent_requests",
+    r#""1e2""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
+#[case::integer_separator(
+    "max_concurrent_requests",
+    r#""1__2""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
+#[case::non_finite(
+    "max_concurrent_requests",
+    "1e400",
+    "finite_number",
+    "Input should be a finite number"
+)]
+#[case::zero_before_sign(
+    "max_concurrent_requests",
+    r#""0-01""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
+#[case::float_underscores(
+    "timeout",
+    r#"" 1_0 ""#,
+    "float_parsing",
+    "Input should be a valid number, unable to parse string as a number"
+)]
+#[case::float_min(
+    "max_concurrent_requests",
+    "-9223372036854775808.0",
+    "int_parsing_size",
+    "Unable to parse input string as an integer, exceeded maximum size"
+)]
+#[case::true_string(
+    "max_concurrent_requests",
+    r#""true""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
+#[case::empty_fraction(
+    "max_concurrent_requests",
+    r#""1.""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
+#[case::too_large_float(
+    "max_concurrent_requests",
+    "1e30",
+    "int_parsing_size",
+    "Unable to parse input string as an integer, exceeded maximum size"
+)]
+#[case::float_map("timeout", "{}", "float_type", "Input should be a valid number")]
+#[case::float_separator(
+    "timeout",
+    r#""1__2""#,
+    "float_parsing",
+    "Input should be a valid number, unable to parse string as a number"
+)]
+#[tokio::test]
+async fn field_errors_match_the_wire_model(
+    #[case] field: &str,
+    #[case] raw: &str,
+    #[case] kind: &str,
+    #[case] msg: &str,
+) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let body = format!(r#"{{"server_id":"docs","{field}":{raw}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let expected =
+        format!(r#"{{"detail":[{{"type":"{kind}","loc":["body","{field}"],"msg":"{msg}"}}]}}"#);
+    assert_eq!(str::from_utf8(&reply).unwrap(), expected);
 }
