@@ -24,7 +24,7 @@ use betterlite_sdk::router_video::executor::{VideoEntries, VideoEntry, video_exe
 use http::HeaderMap;
 use secrecy::SecretString;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, io::Read as _, str::FromStr as _, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 struct Video(Arc<SessionState>, Kind);
 pub(super) fn routes(state: &Arc<SessionState>) -> Vec<(String, Executor)> {
     let entry = |kind| Arc::new(Video(Arc::clone(state), kind));
@@ -144,7 +144,7 @@ fn choose(
             Some((head, tail)) if custom.is_none() || custom == Some(head) => {
                 (tail.to_owned(), Some(head.to_owned()))
             }
-            Some((_head, _tail)) | None => (raw.to_owned(), None),
+            Some(_) | None => (raw.to_owned(), None),
         };
         return Ok((provider_or_default(custom, prefix), wire));
     }
@@ -215,12 +215,18 @@ fn headers(
     configured.extend(secret_headers(caller));
     http_headers(configured)
 }
-fn json_body<T: Serialize>(value: &T) -> Result<RequestBody, GenericError> {
+fn json_body<T>(value: &T) -> Result<RequestBody, GenericError>
+where
+    T: Serialize,
+{
     Ok(RequestBody::Json(
         serde_json::to_vec(value).map_err(EndpointError::from)?,
     ))
 }
-fn field_parts<S: Serialize>(fields: &S) -> Result<Vec<HttpPart>, GenericError> {
+fn field_parts<S>(fields: &S) -> Result<Vec<HttpPart>, GenericError>
+where
+    S: Serialize,
+{
     let map: RequestMap = convert(fields)?;
     let mut parts = Vec::with_capacity(map.len());
     for (name, value) in map {
@@ -268,7 +274,7 @@ fn media_bytes(body: MediaBody<'_>) -> Result<Vec<u8>, GenericError> {
     match body {
         MediaBody::Bytes(bytes) => Ok(bytes.to_vec()),
         MediaBody::Text(text) => Ok(text.as_bytes().to_vec()),
-        MediaBody::Stream { mut reader, .. } => {
+        MediaBody::Stream { reader, .. } => {
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).map_err(internal)?;
             Ok(bytes)

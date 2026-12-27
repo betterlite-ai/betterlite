@@ -8,10 +8,10 @@ use betterlite_openai::video_edits::character::CharacterPart;
 use betterlite_openai::video_edits::edit::VideoEdit;
 use http::Method;
 
-pub(super) fn media_reference<'a>(
-    upload: Option<&'a VideoUpload>,
-    text: Option<&'a str>,
-) -> Option<MediaBody<'a>> {
+pub(super) fn media_reference<'source>(
+    upload: Option<&'source VideoUpload>,
+    text: Option<&'source str>,
+) -> Option<MediaBody<'source>> {
     match (upload, text) {
         (Some(file), _) => Some(MediaBody::Bytes(&file.bytes)),
         (None, Some(value)) => Some(MediaBody::Text(value)),

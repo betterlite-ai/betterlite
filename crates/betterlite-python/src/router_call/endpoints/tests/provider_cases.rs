@@ -236,11 +236,11 @@ fn endpoint_vector_mock_responses() {
         arguments(r#"{"name":"docs","mock_response":"anything"}"#),
         r#"{"ok":true}"#,
     );
-    let GenericOutcome::Json(Json::Object(create_fields)) = created_text.unwrap() else {
+    let GenericOutcome::Json(Json::Object(result_fields)) = created_text.unwrap() else {
         panic!("expected an HTTP text create")
     };
     assert_eq!(
-        create_fields,
+        result_fields,
         RequestMap::from([("ok".to_owned(), Json::Bool(true))])
     );
 }

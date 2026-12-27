@@ -236,7 +236,11 @@ impl NativeErrorPayload {
     }
 }
 
-type BodyParts<'a> = (&'a Option<String>, &'a Option<String>, &'a Option<String>);
+type BodyParts<'error> = (
+    &'error Option<String>,
+    &'error Option<String>,
+    &'error Option<String>,
+);
 
 fn body(class: &ErrorClass) -> Option<Json> {
     let (kind, param, code) = body_parts(class)?;
