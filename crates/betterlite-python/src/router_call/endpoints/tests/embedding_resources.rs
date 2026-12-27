@@ -1,7 +1,6 @@
 use betterlite_http_fixture::server::serve_each;
 
-fn model_free_call(replies: Vec<Vec<u8>>) -> Result<GenericOutcome, GenericError> {
-    let count = replies.len();
+fn model_free_call(replies: Vec<Vec<u8>>) -> (Result<GenericOutcome, GenericError>, usize) {
     let server = serve_each(replies).unwrap();
     let env = BTreeMap::from([
         (
@@ -25,19 +24,19 @@ fn model_free_call(replies: Vec<Vec<u8>>) -> Result<GenericOutcome, GenericError
     };
     let answer = get_runtime().block_on(executor.call(request));
     let requests = server.finish().unwrap();
-    assert_eq!(requests.len(), count);
-    for sent in requests {
+    for sent in &requests {
         assert!(sent.line.starts_with("POST /v1/moderations "));
         assert!(sent.head.contains("Bearer sk-test"));
         assert_eq!(arguments(&sent.body), arguments(r#"{"input":"hi"}"#));
     }
-    answer
+    (answer, requests.len())
 }
 
 #[test]
 fn endpoint_model_free_moderation() {
     let headers = [("content-type", "application/json")];
-    let result = model_free_call(vec![reply("200 OK", &headers, MODERATION)]);
+    let (result, attempts) = model_free_call(vec![reply("200 OK", &headers, MODERATION)]);
+    assert_eq!(attempts, 1);
     let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
         panic!("expected a moderation response");
     };
@@ -160,11 +159,12 @@ fn endpoint_embedding_resource_hidden_params() {
 #[test]
 fn endpoint_model_free_error() {
     let body = r#"{"error":{"message":"rejected","type":"bad_input","param":"input"}}"#;
-    let result = model_free_call(vec![reply(
+    let (result, attempts) = model_free_call(vec![reply(
         "400 Bad Request",
         &[("content-type", "application/json")],
         body,
     )]);
+    assert_eq!(attempts, 1);
     let Err(error) = result else {
         panic!("expected a rejection")
     };
@@ -176,11 +176,14 @@ fn endpoint_model_free_error() {
 #[test]
 fn endpoint_model_free_retry() {
     let headers = [("content-type", "application/json")];
-    let answer = model_free_call(vec![
+    let (answer, attempts) = model_free_call(vec![
         reply("429 Too Many Requests", &headers, "{}"),
         reply("500 Internal Server Error", &headers, "{}"),
         reply("200 OK", &headers, MODERATION),
-    ])
-    .unwrap();
-    assert!(matches!(answer, GenericOutcome::Json(Json::Object(_))));
+    ]);
+    assert_eq!(attempts, 3);
+    assert!(matches!(
+        answer.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
 }

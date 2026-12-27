@@ -56,7 +56,7 @@ impl Budget {
 pub(super) fn check_caller(args: &RequestMap) -> Result<(), ConvertError> {
     let mut budget = Budget {
         nodes: 1024,
-        bytes: 65_536,
+        bytes: 0x0001_0000,
     };
     for field in CHAINS {
         if let Some(value) = args.get(field) {

@@ -386,8 +386,8 @@ fn endpoint_fallback_count(#[case] count: usize, #[case] allowed: bool) {
 }
 
 #[rstest]
-#[case::at_limit(65529, true)]
-#[case::over_limit(65530, false)]
+#[case::at_limit(0xFFF9, true)]
+#[case::over_limit(0xFFFA, false)]
 fn endpoint_fallback_bytes(#[case] length: usize, #[case] allowed: bool) {
     let name = "x".repeat(length);
     let body = format!(
@@ -398,7 +398,7 @@ fn endpoint_fallback_bytes(#[case] length: usize, #[case] allowed: bool) {
 
 #[test]
 fn endpoint_fallback_preflight() {
-    let name = "x".repeat(65_536);
+    let name = "x".repeat(0x0001_0000);
     let body = format!(
         r#"{{"model":"m","fallbacks":[false],"content_policy_fallbacks":[{{"model":"{name}"}}]}}"#
     );
