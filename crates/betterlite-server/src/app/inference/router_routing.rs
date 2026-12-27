@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
@@ -79,12 +80,9 @@ impl MessagesRouting for RouterRouting {
     }
 
     fn is_recognized_model(&self, model: &str) -> bool {
-        self.views.handle.get().is_some_and(|router| {
-            let snapshot = router.catalog_snapshot();
-            router
-                .catalog_queries(&snapshot, &router.indexes_snapshot())
-                .is_recognized_model(model)
-        })
+        self.views
+            .current()
+            .is_some_and(|view| view.is_recognized_model(model))
     }
 
     fn model_names_has(&self, model: &str) -> bool {
