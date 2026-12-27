@@ -134,18 +134,19 @@ async fn db_override_user_url_validation_cached_uploader() {
 }
 
 #[rstest]
-#[case::disabled(VerifySetting::Bool(false), "", true)]
-#[case::enabled(VerifySetting::Bool(true), "", false)]
-#[case::environment_disables(VerifySetting::Bool(true), "false", true)]
-#[case::environment_enables(VerifySetting::Bool(false), "true", false)]
+#[case::disabled(Some(VerifySetting::Bool(false)), "", true)]
+#[case::enabled(Some(VerifySetting::Bool(true)), "", false)]
+#[case::environment_disables(Some(VerifySetting::Bool(true)), "false", true)]
+#[case::environment_enables(Some(VerifySetting::Bool(false)), "true", false)]
+#[case::environment_only(None, "false", true)]
 #[tokio::test]
 async fn db_override_user_url_allowed_hosts_https_pinning(
-    #[case] configured: VerifySetting,
+    #[case] configured: Option<VerifySetting>,
     #[case] environment: &str,
     #[case] pinned: bool,
 ) {
     let mut config = empty_config();
-    config.litellm_settings.ssl_verify = Some(configured);
+    config.litellm_settings.ssl_verify = configured;
     let state = state_in(
         &config,
         BTreeMap::from([("SSL_VERIFY".to_owned(), environment.to_owned())]),
