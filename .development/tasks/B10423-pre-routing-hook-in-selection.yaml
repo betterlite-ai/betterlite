@@ -57,6 +57,8 @@ description: >-
   Server. RouterServices (crates/betterlite-server/src/routing/router_core.rs) gets `with_pre_routing` over the
   service B021's server module (routing/automatic_router_pipeline.rs) builds, and B8630's router_completion assembly
   passes it when the config registers a pre-routing strategy.
+  B10423 exposes a shared production GroupEligibility adapter from
+  crates/betterlite-server/src/app/inference/router_completion/assemble.rs for B349's automatic router preview.
 
 
   Tests. router_core::tests::pre_routing (router_core/tests/pre_routing.rs, declared in router_core/tests.rs): a fake
