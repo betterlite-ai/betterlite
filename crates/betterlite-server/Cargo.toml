@@ -135,13 +135,16 @@ betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-inference = { path = "../betterlite-server-inference", features = ["testing"] }
-betterlite-server-ops = { path = "../betterlite-server-ops", features = ["server-tests"] }
+betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
+betterlite-server-mcp = { path = "../betterlite-server-mcp", features = ["testing"] }
+betterlite-server-ops = { path = "../betterlite-server-ops", features = ["server-tests", "testing"] }
+betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
+betterlite-server-spend = { path = "../betterlite-server-spend", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
-# Reuse the oracle's library in tests without shadowing --features betterlite-server/saml.
-betterlite_server = { package = "betterlite-server", path = ".", features = ["testing"] }
 clap = { version = "4.6.7", features = ["derive", "env", "string"] }
 cookie = { version = "0.18.3", features = ["percent-encode"] }
 getrandom = "0.4.3"
