@@ -208,7 +208,11 @@ async fn file_upload_route(#[case] purpose: &str) {
         .part("litellm_metadata[tag]", None, "kept")
         .send(app, 200)
         .await;
-    assert_eq!(body, serde_json::from_str::<JsonValue>(&expected).unwrap());
+    let mut expected_body = serde_json::from_str::<Object>(&expected).unwrap();
+    expected_body.insert("status".to_owned(), JsonValue::Null);
+    expected_body.insert("expires_at".to_owned(), JsonValue::Null);
+    expected_body.insert("status_details".to_owned(), JsonValue::Null);
+    assert_eq!(body, JsonValue::Object(expected_body));
     assert!(headers.contains_key("x-litellm-version"));
     assert!(!headers.contains_key("x-litellm-model-id"));
     assert!(!headers.contains_key("x-litellm-cache-key"));
@@ -601,6 +605,10 @@ async fn team_expiry_override(#[case] setting: &str, #[case] expected: &str) {
     );
     let (body, hooks) = team_upload(setting, Some(upstream)).await;
     assert_eq!(body.get("id").unwrap(), "file_a");
+    assert_eq!(body.get("expires_at"), Some(&JsonValue::Null));
+    assert_eq!(body.get("status"), Some(&JsonValue::Null));
+    assert_eq!(body.get("status_details"), Some(&JsonValue::Null));
+    assert!(body.get("litellm_batch_guardrail").is_none());
     assert_eq!(hooks.calls().successes, 1);
     let wire = captured(remote).await;
     assert!(wire.contains(&format!(
@@ -671,6 +679,8 @@ async fn storage_upload_route(#[case] purpose: &str) {
     assert_eq!(stored.get("filename").unwrap(), "note.txt");
     assert_eq!(stored.get("purpose").unwrap(), purpose);
     assert_eq!(stored.get("status").unwrap(), "uploaded");
+    assert_eq!(stored.get("expires_at"), Some(&JsonValue::Null));
+    assert_eq!(stored.get("status_details"), Some(&JsonValue::Null));
     assert!(
         stored
             .get("id")
@@ -757,10 +767,11 @@ async fn batch_guardrail_summary(#[case] changed: bool) {
 #[case::unrelated(r#"{"id":"file_b"}"#)]
 #[tokio::test]
 async fn success_hook_ignores_non_files(#[case] replacement: &str) {
-    let (app, hooks, remote) = provider("200 OK", RECORD, "");
+    let record = r#"{"id":"file_a","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants","status":"processed","expires_at":121,"status_details":"ready"}"#;
+    let (app, hooks, remote) = provider("200 OK", record, "");
     hooks.set_success(Ok(serde_json::from_str(replacement).unwrap()));
     let (_, body) = Upload::note("assistants").send(app, 200).await;
-    assert_eq!(body.get("id").unwrap(), "file_a");
+    assert_eq!(body, serde_json::from_str::<JsonValue>(record).unwrap());
     assert!(captured(remote).await.contains("hello"));
 }
 #[tokio::test]
@@ -773,9 +784,13 @@ async fn success_hook_file_and_headers() {
     )
     .unwrap();
     replacement.insert("_hidden_params".to_owned(), hidden);
+    replacement.insert("expires_at".to_owned(), JsonValue::from(181_i64));
     hooks.set_success(Ok(JsonValue::Object(replacement)));
     let (headers, body) = Upload::note("assistants").send(app, 200).await;
     assert_eq!(body.get("id").unwrap(), "file_b");
+    assert_eq!(body.get("expires_at").unwrap(), 181_i64);
+    assert_eq!(body.get("status"), Some(&JsonValue::Null));
+    assert_eq!(body.get("status_details"), Some(&JsonValue::Null));
     assert!(body.get("_hidden_params").is_none());
     assert_eq!(headers.get("x-litellm-model-id").unwrap(), "dep_a");
     assert_eq!(headers.get("x-litellm-cache-key").unwrap(), "cache_a");

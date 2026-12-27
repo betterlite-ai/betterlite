@@ -1,5 +1,4 @@
-use super::form::Form;
-use super::{Call, Failure, expiry, internal, transcode};
+use super::{Call, Failure, expiry, form::Form, internal, transcode};
 use crate::api::{fine_tuning_reply, request_intake};
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
@@ -16,6 +15,7 @@ use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_batch_guardrails::records::BatchGuardrailReport;
+use betterlite_core::api::file_read_route::FileMetadata;
 use betterlite_core::api::file_upload_route::batch::{Context, Failure as ScanFailure, Scan};
 use betterlite_core::api::file_upload_routing::scan::{ScanGate, ScanUploadError};
 use betterlite_core::routes::CallType;
@@ -181,7 +181,7 @@ pub(super) async fn success(
         route_hooks::update_request_status(&status_logging, &call_id, RequestStatus::Success).await;
     }));
 
-    let original = serde_json::to_value(&file).map_err(internal)?;
+    let original = serde_json::to_value(FileMetadata::from(&file)).map_err(internal)?;
     let answer =
         route_hooks::post_call_success_hook(logging, &mut call.data, call.key, original).await?;
 
@@ -190,7 +190,8 @@ pub(super) async fn success(
         .as_ref()
         .and_then(|_file| answer.get("_hidden_params"))
         .and_then(JsonValue::as_object);
-    let mut body: Object = transcode(&replacement.unwrap_or(file)).map_err(internal)?;
+    let metadata = FileMetadata::from(replacement.as_ref().unwrap_or(&file));
+    let mut body: Object = transcode(&metadata).map_err(internal)?;
     if let Some(summary) = report {
         let value = serde_json::to_value(summary).map_err(internal)?;
         body.insert("litellm_batch_guardrail".to_owned(), value);

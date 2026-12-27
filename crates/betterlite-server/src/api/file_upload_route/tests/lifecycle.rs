@@ -86,6 +86,10 @@ impl ProxyHooks for Capture {
         &'call self,
         call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, Failure>> {
+        assert_eq!(call.response.get("expires_at"), Some(&JsonValue::Null));
+        assert_eq!(call.response.get("status"), Some(&JsonValue::Null));
+        assert_eq!(call.response.get("status_details"), Some(&JsonValue::Null));
+        assert!(call.response.get("litellm_batch_guardrail").is_none());
         self.after.set(call.data.clone()).unwrap();
         Box::pin(async move { Ok(call.response) })
     }

@@ -27,6 +27,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -48,6 +49,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: assistants_output}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -69,6 +71,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: batch_output}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -90,6 +93,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: fine-tune}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -111,6 +115,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: fine-tune-results}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -132,6 +137,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: vision}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -153,6 +159,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: user_data}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -174,6 +181,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: evals}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
@@ -195,6 +203,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: file_a, object: file, bytes: 5, created_at: 1, filename: note.txt, purpose: messages}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
