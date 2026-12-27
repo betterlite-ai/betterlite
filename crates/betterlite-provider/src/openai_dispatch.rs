@@ -1,11 +1,13 @@
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
+use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
+use betterlite_tokenizer::count::request::Message;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
@@ -26,7 +28,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
-use crate::stream_frames::ReportedCost;
+use crate::stream_frames::ReportedUsage;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 
 pub mod call;
@@ -105,10 +107,11 @@ impl Adapter for OpenAi {
                         source,
                     })
             }
-            (PreparedKind::Stream(_), Streaming(response)) => {
+            (PreparedKind::Stream(chat), Streaming(response)) => {
                 let (mut head, lease, body) = response.into_parts();
                 head.headers_mut().remove(CONTENT_LENGTH);
-                let stream = StreamResponse::from_stream(head, lease, consolidate(body));
+                let frames = consolidate(body, &chat.http.body);
+                let stream = StreamResponse::from_stream(head, lease, frames);
                 Ok(OperationResult::Stream(Box::new(stream)))
             }
             // a refused stream arrives as a finished body, which the caller renders as the provider's own error
@@ -150,15 +153,16 @@ impl From<String> for QuotedCost {
     }
 }
 
-#[derive(Deserialize)]
-struct ReplyExtras {
-    choices: Vec<ChoiceExtras>,
-    usage: Option<UsageExtras>,
+#[derive(Default, Deserialize)]
+pub(crate) struct Options {
+    pub(crate) stream_options: Option<StreamOptions>,
+    pub(crate) messages: Option<Vec<Message>>,
 }
 
 #[derive(Deserialize)]
-struct UsageExtras {
-    cost: Option<ReportedCost>,
+struct ReplyExtras {
+    choices: Vec<ChoiceExtras>,
+    usage: Option<ReportedUsage<ChatUsage>>,
 }
 
 #[derive(Deserialize)]
@@ -213,20 +217,20 @@ fn chat_request(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let absent = !chat.request.stream
-        && chat
-            .request
+    let request = &chat.request;
+    let absent = !request.stream
+        && request
             .passthrough
             .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
-    let mut fields = chat_fields(&chat.request, &chat.model, catalog, deployment)?;
+    let mut fields = chat_fields(request, &chat.model, catalog, deployment)?;
     system_first::instructions_first(&mut fields, deployment)?;
     fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
-    stream_fields(&mut fields, &chat.request, deployment, absent);
+    stream_fields(&mut fields, request, deployment, absent);
     let body = encode(fields)?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: openai_headers(deployment, Some(&chat.request))?,
+        headers: openai_headers(deployment, Some(request))?,
         body,
         deadline: deployment.timeout,
         body_limit: None,
@@ -240,7 +244,7 @@ fn chat_request(
     let prepared = PreparedChat {
         http,
         retry,
-        client_model: chat.request.model.clone(),
+        client_model: request.model.clone(),
     };
     Ok(if stream {
         PreparedRequest::Stream(Box::new(prepared))

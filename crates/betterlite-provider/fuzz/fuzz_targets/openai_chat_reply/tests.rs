@@ -76,27 +76,8 @@ fn check_buffered(name: &[u8], body: &str) {
 fn check_stream(name: &[u8], frames: &[Vec<u8>]) {
     let (done, events) = frames.split_last().unwrap();
     assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
-    let content = str::from_utf8(events.first().unwrap()).unwrap();
-    assert!(content.contains(r#""search_results":[]"#), "{content}");
     let (last, visible) = events.split_last().unwrap();
-    let [first, finish] = visible else {
-        panic!("expected content and a separate finish frame")
-    };
-    let initial = str::from_utf8(first).unwrap();
-    assert!(!initial.contains(r#""finish_reason":""#), "{initial}");
-    assert!(!initial.contains("usage"), "{initial}");
-    let ending = str::from_utf8(finish).unwrap();
-    let reason = if name == b"stream-length" {
-        "length"
-    } else {
-        "stop"
-    };
-    assert!(
-        ending.contains(&format!(r#""finish_reason":"{reason}""#)),
-        "{ending}"
-    );
-    assert!(!ending.contains("usage"), "{ending}");
-    assert!(!ending.contains("Hello."), "{ending}");
+    check_visible(name, visible);
     let bytes = last.strip_prefix(b"data: ").unwrap();
     let projected = frame(bytes, "client", true, UsageMode::Typed)
         .unwrap()
@@ -117,6 +98,29 @@ fn check_stream(name: &[u8], frames: &[Vec<u8>]) {
     check_report(name, &summary);
 }
 
+fn check_visible(name: &[u8], visible: &[Vec<u8>]) {
+    let [first, finish] = visible else {
+        panic!("expected content and a separate finish frame")
+    };
+    let initial = str::from_utf8(first).unwrap();
+    assert!(initial.contains(r#""search_results":[]"#), "{initial}");
+    assert!(initial.contains(r#""role":"assistant""#), "{initial}");
+    assert!(!initial.contains(r#""finish_reason":""#), "{initial}");
+    assert!(!initial.contains("usage"), "{initial}");
+    let ending = str::from_utf8(finish).unwrap();
+    let reason = if name == b"stream-length" {
+        "length"
+    } else {
+        "stop"
+    };
+    assert!(
+        ending.contains(&format!(r#""finish_reason":"{reason}""#)),
+        "{ending}"
+    );
+    assert!(!ending.contains("usage"), "{ending}");
+    assert!(!ending.contains("Hello."), "{ending}");
+}
+
 fn check_report(name: &[u8], summary: &str) {
     assert!(summary.contains(r#""prompt_tokens":5"#), "{summary}");
     if name == b"stream-revised" {
@@ -127,26 +131,7 @@ fn check_report(name: &[u8], summary: &str) {
 
     assert!(summary.contains(r#""total_tokens":7"#), "{summary}");
     if name == b"stream-combined" {
-        assert!(
-            summary.contains(r#""cache_creation_input_tokens":3"#),
-            "{summary}"
-        );
-        assert!(
-            summary.contains(r#""cache_read_input_tokens":2"#),
-            "{summary}"
-        );
-        assert!(summary.contains(r#""cached_tokens":2"#), "{summary}");
-        assert!(summary.contains(r#""cache_write_tokens":3"#), "{summary}");
-        assert!(
-            summary.contains(r#""cache_creation_tokens":3"#),
-            "{summary}"
-        );
-        assert!(
-            summary.contains(r#""cache_creation_token_details":{"ephemeral_5m_input_tokens":3}"#),
-            "{summary}"
-        );
-        assert!(summary.contains(r#""reasoning_tokens":1"#), "{summary}");
-        assert!(summary.contains(r#""text_tokens":1"#), "{summary}");
+        check_cache(summary);
         return;
     }
     let price = match name {
@@ -163,9 +148,32 @@ fn check_report(name: &[u8], summary: &str) {
     assert!(summary.contains(&format!(r#""cost":{price}"#)), "{summary}");
 }
 
+fn check_cache(summary: &str) {
+    assert!(
+        summary.contains(r#""cache_creation_input_tokens":3"#),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(r#""cache_read_input_tokens":2"#),
+        "{summary}"
+    );
+    assert!(summary.contains(r#""cached_tokens":2"#), "{summary}");
+    assert!(summary.contains(r#""cache_write_tokens":3"#), "{summary}");
+    assert!(
+        summary.contains(r#""cache_creation_tokens":3"#),
+        "{summary}"
+    );
+    assert!(
+        summary.contains(r#""cache_creation_token_details":{"ephemeral_5m_input_tokens":3}"#),
+        "{summary}"
+    );
+    assert!(summary.contains(r#""reasoning_tokens":1"#), "{summary}");
+    assert!(summary.contains(r#""text_tokens":1"#), "{summary}");
+}
+
 #[test]
 fn stream_without_usage_request_ends_after_finish() {
-    let source = include_bytes!("../../corpus/openai_chat_reply/stream-no-report");
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-combined");
     let input = stream::iter([Ok(source.to_vec())]).boxed();
     let output = consolidate(input, br#"{"stream_options":{"include_usage":false}}"#);
     let frames = block_on(output.try_collect::<Vec<_>>()).unwrap();
