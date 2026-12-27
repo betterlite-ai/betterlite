@@ -5,12 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
-use betterlite_config::sections::settings::{FieldSource, JsonValue};
+use betterlite_config::sections::settings::{DbRow, FieldSource, JsonValue};
 use betterlite_config::ui_settings::{UiSettingsDict, ui_settings_from_store};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::{SecretValue, text_to_bool};
 use betterlite_server_management::{
     jobs::ptu::attribution::PtuAttribution,
@@ -67,22 +66,25 @@ pub(super) fn flags(state: &ServerState) -> UiSettingsRoutesState {
                     .environment
                     .contains_key(PTU_COST_ATTRIBUTION_ENV_VAR),
             ),
-            secrets: shared.live_secrets.clone(),
+            shared: Arc::clone(shared),
         }),
     }
 }
 
 struct LiveAttribution {
     configured: AtomicBool,
-    secrets: LiveSecrets,
+    shared: Arc<Shared>,
 }
 
 #[async_trait]
 impl PtuAttribution for LiveAttribution {
     async fn enabled(&self) -> bool {
+        let environment = self.shared.live_secrets.environment.lock().await.clone();
         let value = self
-            .secrets
-            .secret(PTU_COST_ATTRIBUTION_ENV_VAR)
+            .shared
+            .config_sync
+            .settings_secrets
+            .get_secret(&environment, PTU_COST_ATTRIBUTION_ENV_VAR)
             .await
             .ok()
             .flatten();
@@ -213,11 +215,15 @@ impl UiSettingsCache for Shared {
     async fn store(&self, settings: &UiSettingsDict, ttl: f64) {
         // Both handlers await this step after apply_runtime, so field readers see the same flags before the response.
         let mut live = self.config_sync.live_config.lock().await;
-        drop(apply_runtime_ui_flags(
+        let flags = apply_runtime_ui_flags(
             settings,
             GeneralSettingsTarget::Store(&mut live.general_settings),
-        ));
-        self.config_sync.policy.publish(&live);
+        );
+        // A reload can still be resolving references in other rows.
+        self.config_sync
+            .policy
+            .general()
+            .apply_db_row(DbRow::UiSettings, flags);
         drop(live);
         DualUiSettingsCache {
             cache: Arc::clone(&self.cache),

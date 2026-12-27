@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod config_admin;
+pub(crate) mod config_admin;
 mod database_cases;
 mod doubles;
 mod lifespan_cases;

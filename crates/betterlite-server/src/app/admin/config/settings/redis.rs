@@ -100,7 +100,7 @@ impl CoordinationSettings for Settings {
     ) -> Result<CoordinationRedisParams, ValidationFailure> {
         let environment = self.shared.live_secrets.environment.lock().await.clone();
         let context = ResolveContext {
-            secrets: &self.shared.secrets,
+            secrets: self.shared.config_sync.settings_secrets.as_ref(),
             env: &environment,
         };
         validated_params(settings, &context)

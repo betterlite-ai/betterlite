@@ -13,17 +13,20 @@ use axum::{
 };
 use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::ui_settings::PTU_COST_ATTRIBUTION_SETTING;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server::proxy_logging::state::callbacks::callbacks;
 use betterlite_server::server::inputs::offline::application_from_startup;
 use betterlite_server_management::allowed_ip_routes::{
     ADD_ALLOWED_IP_PATH, DELETE_ALLOWED_IP_PATH, GET_ALLOWED_IPS_PATH,
 };
+use betterlite_server_management::ui_settings_routes::routes::GET_UI_SETTINGS_PATH;
 use betterlite_server_mcp::proxy_config_state::{
     database::ConfigStateDatabase as _, state::ProxyConfigState,
 };
 use betterlite_server_ops::config_fields::rows::{OwnedConfigDatabase, RedisParamChangePublisher};
 use betterlite_server_ops::search_settings_routes::decode::SearchKind;
+use betterlite_server_ops::vault_config_routes;
 use futures_util::future::{Either, select};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -40,7 +43,7 @@ use super::lifespan_cases::{
     startup_database_environment,
 };
 use super::support::{
-    detached_startup, environment_map, load_config, provision, set_general_settings,
+    detached_startup, environment_map, execute_sql, load_config, provision, set_general_settings,
 };
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -66,14 +69,15 @@ const FLAG: &str = r#"{"forward_client_headers_to_llm_api":true}"#;
 const FIRST: &str = "10.0.0.1";
 const SECOND: &str = "10.0.0.2";
 const PLUGINS: &str = "/api/plugins";
+const REDIS: &str = "/coordination_redis/settings";
 const ENABLE: &str =
     r#"{"field_name":"store_model_in_db","field_value":true,"config_type":"general_settings"}"#;
 const DISABLE: &str =
     r#"{"field_name":"store_model_in_db","field_value":false,"config_type":"general_settings"}"#;
 
-struct Gateway {
-    router: Router,
-    started: Started,
+pub(crate) struct Gateway {
+    pub(crate) router: Router,
+    pub(crate) started: Started,
     launch: LifespanInputs,
     fixture: PostgresFixture,
     directory: TempDir,
@@ -85,7 +89,9 @@ impl Gateway {
     }
 
     async fn with_database(fixture: PostgresFixture, yaml: &str, extra: &[(&str, &str)]) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let mut tasks = JoinSet::new();
+        tasks.spawn_blocking(TempDir::new);
+        let directory = tasks.join_next().await.unwrap().unwrap().unwrap();
         let file = directory.path().join("config.yaml");
         fs::write(&file, yaml).await.unwrap();
         let mut env = startup_database_environment(&fixture);
@@ -115,19 +121,22 @@ impl Gateway {
         }
     }
 
-    async fn stop(self) {
+    pub(crate) async fn stop(self) {
         drop(self.router);
         let events = &self.started.model_sync.spend_leases.events;
         events.get().unwrap().stop().await;
         run_shutdown(&self.launch, self.started).await;
         self.fixture.close_async().await.unwrap();
-        drop(self.directory);
+        let mut tasks = JoinSet::new();
+        tasks.spawn_blocking(move || self.directory.close());
+        tasks.join_next().await.unwrap().unwrap().unwrap();
     }
 
     async fn request(&self, from: &str, path: &str, payload: &str, status: StatusCode) -> Bytes {
         let method = match path {
             FLAGS => Method::PATCH,
-            GET_ALLOWED_IPS_PATH | PLUGINS => Method::GET,
+            GET_ALLOWED_IPS_PATH | PLUGINS | GET_UI_SETTINGS_PATH => Method::GET,
+            REDIS if payload.is_empty() => Method::GET,
             _ => Method::POST,
         };
         let request = Request::builder()
@@ -145,7 +154,7 @@ impl Gateway {
             .unwrap()
             .unwrap();
         assert_eq!(response.status(), status, "{from} {path}");
-        to_bytes(response.into_body(), 4096).await.unwrap()
+        to_bytes(response.into_body(), 65_536).await.unwrap()
     }
 
     async fn disabled(&self) {
@@ -153,6 +162,37 @@ impl Gateway {
             .request(FIRST, FLAGS, FLAG, StatusCode::INTERNAL_SERVER_ERROR)
             .await;
         assert!(from_utf8(&body).unwrap().contains("STORE_MODEL_IN_DB"));
+    }
+
+    pub(crate) async fn ui_settings(&self) -> JsonValue {
+        let body = self
+            .request(FIRST, GET_UI_SETTINGS_PATH, "", StatusCode::OK)
+            .await;
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    pub(crate) async fn plugin_reload(url: &str, pending: &str) -> Self {
+        let yaml = CONFIG.replace(
+            "general_settings:",
+            &format!("general_settings:\n  plugins:\n    - name: docs\n      url: {url}"),
+        );
+        let app = Self::start(&yaml, &[]).await;
+        let db = &app.started.database.as_ref().unwrap().store;
+        set_general_settings(db, r#"{"litellm_key_header_name":"x-current"}"#).await;
+        app.started
+            .config_sync
+            .shared
+            .config_overlay
+            .reload_config()
+            .await
+            .unwrap();
+        set_general_settings(db, r#"{"litellm_key_header_name":"os.environ/HEADER"}"#).await;
+        let insert = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES ('environment_variables', '{"header":"x-live"}')"#;
+        execute_sql(db, insert, &[]).await;
+        fs::write(app.directory.path().join("config.yaml"), pending)
+            .await
+            .unwrap();
+        app
     }
 }
 
@@ -387,11 +427,29 @@ async fn oneshot_exports_storage_reference_before_reading_the_running_flag(
 }
 
 #[tokio::test]
+async fn oneshot_file_exports_do_not_replace_the_process_key_without_general_settings() {
+    let yaml = "model_list: []\nenvironment_variables:\n  LITELLM_MASTER_KEY: sk-file-master\n";
+    let app = Gateway::start(yaml, &[("LITELLM_MASTER_KEY", "sk-config-master")]).await;
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    let request = Request::get(PLUGINS)
+        .header(header::AUTHORIZATION, "Bearer sk-file-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn oneshot_server_uses_the_exported_master_key_when_general_omits_it() {
     let base = CONFIG.replace("  master_key: sk-config-master\n", "");
     let yaml =
         format!("{base}environment_variables:\n  LITELLM_MASTER_KEY: os.environ/ADMIN_KEY\n");
-    let app = Gateway::start(&yaml, &[("ADMIN_KEY", "sk-config-master")]).await;
+    let env = [
+        ("ADMIN_KEY", "sk-config-master"),
+        ("LITELLM_MASTER_KEY", "sk-process"),
+    ];
+    let app = Gateway::start(&yaml, &env).await;
     assert!(app.launch.config.general_settings.master_key.is_some());
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     app.stop().await;
@@ -472,7 +530,6 @@ async fn oneshot_file_flags_use_process_references_until_the_next_reload() {
 async fn oneshot_coordination_redis_ownership_follows_file_reloads() {
     let app = Gateway::start(CONFIG, &[]).await;
     let overlay = &app.started.config_sync.shared.config_overlay;
-    let path = "/coordination_redis/settings";
     let change = r#"{"settings":{"host":"replacement"}}"#;
     let yaml = CONFIG.replace(
         "general_settings:",
@@ -481,24 +538,75 @@ async fn oneshot_coordination_redis_ownership_follows_file_reloads() {
     let file = app.directory.path().join("config.yaml");
     fs::write(&file, yaml).await.unwrap();
     overlay.reload_config().await.unwrap();
-    app.request(FIRST, path, change, StatusCode::BAD_REQUEST)
+    app.request(FIRST, REDIS, change, StatusCode::BAD_REQUEST)
         .await;
     fs::write(&file, CONFIG).await.unwrap();
     overlay.reload_config().await.unwrap();
-    app.request(FIRST, path, change, StatusCode::OK).await;
+    app.request(FIRST, REDIS, change, StatusCode::OK).await;
     app.stop().await;
+}
+
+async fn vault_server() -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let enabled = routing::get(|| async { r#"{"data":{"data":{"key":"True"}}}"# });
+    let vault = Router::new()
+        .route("/v1/secret/data/STORE_MODEL_IN_DB", enabled.clone())
+        .route(
+            "/v1/secret/data/LITELLM_ENABLE_PTU_COST_ATTRIBUTION",
+            enabled,
+        )
+        .route(
+            "/v1/secret/data/CACHE_HOST",
+            routing::get(|| async { r#"{"data":{"data":{"key":"cache.internal"}}}"# }),
+        );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, vault).await.unwrap() });
+    (address, tasks)
+}
+
+async fn vault_override(app: &Gateway) -> JoinSet<()> {
+    let (address, tasks) = vault_server().await;
+    let payload = format!(r#"{{"vault_addr":"{address}","vault_token":"unused"}}"#);
+    app.request(FIRST, vault_config_routes::PATH, &payload, StatusCode::OK)
+        .await;
+    tasks
+}
+
+#[tokio::test]
+async fn oneshot_ui_reads_uncached_ptu_flag_after_vault_override() {
+    let app = Gateway::start(CONFIG, &[]).await;
+    let key = PTU_COST_ATTRIBUTION_SETTING;
+    let before = app.ui_settings().await;
+    assert_eq!(before["values"][key], JsonValue::Bool(false));
+    assert_eq!(before["source"][key], "default");
+    let mut tasks = vault_override(&app).await;
+    let after = app.ui_settings().await;
+    assert_eq!(after["values"][key], JsonValue::Bool(true));
+    assert_eq!(after["source"][key], "config");
+    app.stop().await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneshot_coordination_redis_saves_a_vault_only_host() {
+    let app = Gateway::start(CONFIG, &[]).await;
+    assert!(!app.launch.environment.contains_key("CACHE_HOST"));
+    let payload = r#"{"settings":{"host":"os.environ/CACHE_HOST"}}"#;
+    app.request(FIRST, REDIS, payload, StatusCode::BAD_REQUEST)
+        .await;
+    let mut tasks = vault_override(&app).await;
+    app.request(FIRST, REDIS, payload, StatusCode::OK).await;
+    let body = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let saved: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(saved["values"]["host"], "os.environ/CACHE_HOST");
+    app.stop().await;
+    tasks.shutdown().await;
 }
 
 #[tokio::test]
 async fn oneshot_vault_only_storage_flag_enables_ui_writes_with_a_database() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let vault = Router::new().route(
-        "/v1/secret/data/STORE_MODEL_IN_DB",
-        routing::get(|| async { r#"{"data":{"data":{"key":"True"}}}"# }),
-    );
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move { axum::serve(listener, vault).await.unwrap() });
+    let (address, mut tasks) = vault_server().await;
     let yaml = CONFIG.replace(
         "  store_model_in_db: true\n",
         "  key_management_system: hashicorp_vault

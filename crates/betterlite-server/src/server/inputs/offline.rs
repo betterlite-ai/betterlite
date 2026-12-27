@@ -15,6 +15,7 @@ use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::coord_redis_boot::env_refs::EnvironmentSecrets;
 use betterlite_server_ops::server_registries::offline::pass_through_state;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -55,6 +56,7 @@ impl SharedConfigSync {
         let config = ProxyConfigState::new(PathBuf::new(), false);
         Self {
             policy: Arc::new(RunningSettings::from(&config)),
+            settings_secrets: Arc::new(EnvironmentSecrets),
             search_reload: None,
             pass_through: Arc::new(pass_through_state()),
             config_overlay: Arc::new(NoStoredConfig),

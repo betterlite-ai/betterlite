@@ -61,6 +61,7 @@ use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh;
 use betterlite_server_mcp::search_tool_routes::state::ConfigSearchTools;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::coord_redis_boot::env_refs::CoordSecretLookup;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -130,6 +131,7 @@ pub struct SharedModelSync {
 #[derive(Clone)]
 pub struct SharedConfigSync {
     pub policy: Arc<RunningSettings>,
+    pub settings_secrets: Arc<dyn CoordSecretLookup>,
     pub search_reload: Option<Arc<dyn SearchReload>>,
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,

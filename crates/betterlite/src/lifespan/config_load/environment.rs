@@ -84,7 +84,13 @@ fn exports(
     };
     let environment = env_overlay(&raw, process, lookup)
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
-    let master_key = effective_master_key(config, &environment, lookup)
+    // Only a populated general_settings block reassigns the key after the file exports.
+    let key_env = if config.document.general_settings.is_empty() {
+        process
+    } else {
+        &environment
+    };
+    let master_key = effective_master_key(config, key_env, lookup)
         .map_err(|source| ConfigLoadError::SecretLookup(Box::new(source)))?;
     Ok(Exports {
         storage: flag(lookup, &environment, "STORE_MODEL_IN_DB")?,

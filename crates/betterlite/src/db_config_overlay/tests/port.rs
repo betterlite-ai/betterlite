@@ -5,6 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::{
+    Router,
+    body::Body,
+    http::{HeaderMap, Request, StatusCode, header},
+    routing,
+};
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::TableOpsError;
@@ -13,10 +19,12 @@ use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
+use tower::ServiceExt as _;
 
 use super::support::{
     Journal, OnceOidc, RecordingInstaller, RecordingRuntime, blocking_oidc, database,
@@ -27,6 +35,7 @@ use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
 use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
 use crate::db_config_overlay::runtime_sink::rows::into_db_error;
 use crate::db_config_overlay::state::{OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS};
+use crate::lifespan::production::tests::config_admin::Gateway;
 
 pub(super) const CONFIG: &str =
     "model_list:\n  - model_name: gpt\ngeneral_settings:\n  master_key: os.environ/MASTER\n";
@@ -389,27 +398,55 @@ async fn port_exports_the_row_when_the_environment_changes_while_the_state_lock_
     assert_eq!(published.get("SHARED").map(String::as_str), Some("old"));
 }
 
+async fn plugin_server() -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let plugin = Router::new().route(
+        "/health",
+        routing::get(|headers: HeaderMap| async move {
+            assert!(!headers.contains_key("x-current"));
+            assert_eq!(headers.get("x-forward").unwrap(), "visible");
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let mut servers = JoinSet::new();
+    servers.spawn(async move { axum::serve(listener, plugin).await.unwrap() });
+    (url, servers)
+}
+
 #[tokio::test]
 async fn port_publishes_policy_only_after_database_environment_references_resolve() {
-    let directory = TempDir::new().unwrap();
-    let path = directory.path().join("config.yaml");
-    tokio::fs::write(&path, OIDC_CONFIG).await.unwrap();
-    let rows = database(&[
-        (
-            "general_settings",
-            json!({"litellm_key_header_name": "os.environ/HEADER"}),
-        ),
-        ("environment_variables", json!({"header": "x-live"})),
-    ]);
+    let (url, mut servers) = plugin_server().await;
+    let app = Gateway::plugin_reload(&url, OIDC_CONFIG).await;
     let (oidc, started, release) = blocking_oidc();
-    let served = port_with_oidc(&path, Some(rows), RecordingInstaller::default(), Some(oidc));
-    let policy = Arc::clone(&served.state.lock().await.policy);
+    let sync = &app.started.config_sync;
+    sync.overlay.lock().await.secrets.lookup.oidc_http = oidc;
+    let policy = &sync.shared.policy;
+    assert_eq!(
+        policy.litellm_key_header_name().as_deref(),
+        Some("x-current")
+    );
+    let overlay = Arc::clone(&sync.shared.config_overlay);
     let mut tasks = JoinSet::new();
-    tasks.spawn(async move { served.overlay.reload_config().await.map(|_config| ()) });
-    started.await.unwrap();
+    tasks.spawn(async move { overlay.reload_config().await.map(|_config| ()) });
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let _settings = app.ui_settings().await;
     let during = policy.litellm_key_header_name();
+    let request = Request::get("/plugin-proxy/docs/health")
+        .header(header::AUTHORIZATION, "Bearer sk-config-master")
+        .header("x-current", "current")
+        .header("x-forward", "visible")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
     release.send(()).unwrap();
     tasks.join_next().await.unwrap().unwrap().unwrap();
-    assert_eq!(during, None);
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(during.as_deref(), Some("x-current"));
     assert_eq!(policy.litellm_key_header_name().as_deref(), Some("x-live"));
+    app.stop().await;
+    servers.shutdown().await;
 }
