@@ -69,14 +69,7 @@ impl McpUpstream {
         });
         let tracker = shared.http.tracker.clone();
         let runtime = Arc::new(SdkRuntime::new(base, capture, tracker, SDK_SHUTDOWN));
-        let root = &config.sections.request_root_paths.server_root_path;
-        let settings = clients::settings(core, shared, tls, timeouts.client, root);
-        let callbacks = Box::new(callbacks::Factory {
-            state: Arc::downgrade(state),
-            timeout: timeouts.client,
-            tracker: shared.http.tracker.clone(),
-        });
-        let clients = Arc::new(clients::build(tokens, shared, settings, callbacks)?);
+        let clients = Arc::new(clients::build(core, tokens, state, tls, timeouts.client)?);
         let (listing, guard) = listing::build(state, core, &clients, &runtime, timeouts.listing);
         Ok(Self {
             runtime,

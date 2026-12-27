@@ -1,8 +1,7 @@
-use crate::app::mcp::core::McpCore;
-use crate::app::mcp::tokens::McpTokens;
+use super::{McpCore, McpTokens, callbacks::Factory};
 use crate::app::mcp::tokens::per_user::Credentials;
 use crate::routes::team_create::engine::fresh_cipher;
-use crate::state::shared::Shared;
+use crate::state::ServerState;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -21,7 +20,7 @@ use betterlite_server_mcp::mcp::outbound_credentials::{
 };
 use betterlite_server_mcp::mcp::upstream_client::{
     Services, Settings, UpstreamClients,
-    ports::{AwsSigner, CallbackFactory, UserEnvReader},
+    ports::{AwsSigner, UserEnvReader},
 };
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
@@ -56,31 +55,10 @@ impl UserEnvReader for Credentials {
     }
 }
 
-// Services owns its provider by value. Share all seven collaborators, including the exchange cache.
-fn credentials(tokens: &McpTokens) -> UpstreamCredentialProvider {
-    let source = &tokens.resolver.collaborators;
-    UpstreamCredentialProvider {
-        collaborators: Collaborators {
-            wall_clock: Arc::clone(&source.wall_clock),
-            oauth_token_store: Arc::clone(&source.oauth_token_store),
-            token_exchanger: Arc::clone(&source.token_exchanger),
-            token_endpoint: Arc::clone(&source.token_endpoint),
-            exchanged_tokens: Arc::clone(&source.exchanged_tokens),
-            client_credentials_source: Arc::clone(&source.client_credentials_source),
-            sso_assertion_store: Arc::clone(&source.sso_assertion_store),
-        },
-    }
-}
-
-pub(super) fn settings(
-    core: &McpCore,
-    shared: &Shared,
-    tls: TlsPolicy,
-    timeout: Duration,
-    root: &str,
-) -> Settings {
-    let npm_cache_dir = shared
-        .environment
+fn settings(core: &McpCore, state: &ServerState, tls: TlsPolicy, timeout: Duration) -> Settings {
+    let env = &state.shared.environment;
+    let paths = &state.config.sections.request_root_paths;
+    let npm_cache_dir = env
         .get("MCP_NPM_CACHE_DIR")
         .filter(|value| !value.is_empty())
         .cloned()
@@ -92,32 +70,50 @@ pub(super) fn settings(
         environment: SAFE_STDIO_KEYS
             .into_iter()
             .chain(SDK_DEFAULT_KEYS)
-            .filter_map(|key| shared.environment.get_key_value(key))
+            .filter_map(|key| env.get_key_value(key))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
         tls,
         client_version: LITELLM_VERSION.to_owned(),
-        scalar_root_path: root.to_owned(),
+        scalar_root_path: paths.server_root_path.clone(),
         proxy_base_url: core.settings.proxy_base_url.clone(),
     }
 }
 
 pub(super) fn build(
+    core: &McpCore,
     tokens: &McpTokens,
-    shared: &Shared,
-    settings: Settings,
-    callbacks: Box<dyn CallbackFactory>,
+    state: &Arc<ServerState>,
+    tls: TlsPolicy,
+    timeout: Duration,
 ) -> Result<UpstreamClients, CacheError> {
+    let shared = &state.shared;
+    let config = settings(core, state, tls, timeout);
     let grant = Arc::new(HttpGrantPost {
         client: Arc::new(shared.http.clone()),
         deadline: shared.http.limits.read_timeout,
     });
     let legacy = MCPOAuth2TokenCache::new(grant, Arc::new(SystemWallClock))?;
+    // Services owns its provider by value. Share the gateway's stores and exchange cache.
+    let resolver = &tokens.resolver.collaborators;
+    let collaborators = Collaborators {
+        wall_clock: Arc::clone(&resolver.wall_clock),
+        oauth_token_store: Arc::clone(&resolver.oauth_token_store),
+        token_exchanger: Arc::clone(&resolver.token_exchanger),
+        token_endpoint: Arc::clone(&resolver.token_endpoint),
+        exchanged_tokens: Arc::clone(&resolver.exchanged_tokens),
+        client_credentials_source: Arc::clone(&resolver.client_credentials_source),
+        sso_assertion_store: Arc::clone(&resolver.sso_assertion_store),
+    };
     let services = Services {
-        credentials: credentials(tokens),
+        credentials: UpstreamCredentialProvider { collaborators },
         discovery: Box::new(Arc::clone(&shared.mcp_registry.slots)),
         legacy: Arc::new(legacy),
-        callbacks,
+        callbacks: Box::new(Factory {
+            state: Arc::downgrade(state),
+            timeout,
+            tracker: shared.http.tracker.clone(),
+        }),
         signer: Arc::clone(&shared.jwt_signer),
         aws: Box::new(Signer(Arc::clone(&shared.aws_credentials.native))),
     };
@@ -125,5 +121,5 @@ pub(super) fn build(
     let shared_reader: Arc<dyn UserEnvReader> = Arc::<Credentials>::clone(source);
     let reader = source.stores.as_ref().map(|_| shared_reader);
     let clock = Arc::new(TokioClock);
-    Ok(UpstreamClients::new(services, settings, reader, clock))
+    Ok(UpstreamClients::new(services, config, reader, clock))
 }
