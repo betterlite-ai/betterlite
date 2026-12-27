@@ -2802,6 +2802,7 @@ dependencies = [
  "hyper-util",
  "indexmap 2.14.2",
  "jiff",
+ "jsonwebtoken",
  "percent-encoding",
  "quick-xml",
  "rand 0.10.3",

@@ -1,3 +1,5 @@
+#[path = "helpers/server/b1125/authorization.rs"]
+pub mod authorization;
 #[path = "helpers/server/b1125/events.rs"]
 mod events;
 
@@ -100,6 +102,7 @@ pub struct WebSocketCase {
     pub execution_seconds: u64,
     pub upstream_status: Option<u16>,
     pub expected_upstream_auth: Option<String>,
+    pub expected_upstream_jwt: Option<Box<authorization::ServiceAccount>>,
     pub expected_refusal_body: Option<String>,
     pub expected_error: Option<ExpectedError>,
 }
@@ -128,16 +131,14 @@ pub(crate) fn upstream_matches(
         .request_uri
         .split_once('?')
         .map_or("", |(_, query)| query);
+    let authorized = authorization::matches(case, record.authorization.as_deref());
     first_mismatch(&[
         (record.connection_count == 1, "/upstream/connection_count"),
         (
             query == case.expected_upstream_query.as_deref().unwrap_or(""),
             "/upstream/query",
         ),
-        (
-            record.authorization == case.expected_upstream_auth,
-            "/upstream/authorization",
-        ),
+        (authorized, "/upstream/authorization"),
     ])?;
     if case.upstream_status.is_none() {
         direction_matches(&case.frames, &record.frames)?;
