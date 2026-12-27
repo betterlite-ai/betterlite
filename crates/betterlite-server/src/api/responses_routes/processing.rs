@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
+use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::response_tail::logging_view;
+use crate::api::response_tail::{header_cost, logging_view};
+use crate::api::responses_read_routes::error::internal;
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
@@ -12,9 +14,11 @@ use axum::http::HeaderValue;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
-
-use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 
 use crate::pre_call::step_port::PreCallOutput;
 
@@ -97,4 +101,34 @@ pub(super) fn headers(
         timeout: None,
         extra: Vec::new(),
     })
+}
+
+pub(super) async fn answered(
+    state: &CreateState,
+    created: ResponsesResult,
+    headers: &mut CustomHeadersInput,
+    request: &AnswerRequest<'_>,
+    called: &mut CalledRequest,
+) -> ProducedResponse {
+    if let ResponsesResult::Responses(stamped) = &created {
+        let mut hidden: Object = match transcode(&stamped.hidden) {
+            Ok(fields) => fields,
+            Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+        };
+        // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
+        let provider = hidden
+            .get("custom_llm_provider")
+            .and_then(JsonValue::as_str);
+        let cost = stamped.response.usage.as_ref().and_then(|usage| usage.cost);
+        if let (Some("edenai"), None | Some(JsonValue::Null), Some(Json::Number(amount))) = (
+            provider,
+            hidden.get("response_cost"),
+            cost.map(decimal_json),
+        ) {
+            hidden.insert("response_cost".to_owned(), JsonValue::Number(amount));
+        }
+        headers.response_cost = header_cost(&hidden, &called.hooked.data);
+        headers.hidden_params = hidden;
+    }
+    answer(state, created, request, &headers.hidden_params, called).await
 }

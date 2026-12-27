@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 pub(crate) use super::admission::create;
-use super::answer::{AnswerRequest, CalledRequest, answer};
+use super::answer::{AnswerRequest, CalledRequest};
 use super::chat::BridgedReply;
 use super::failed::CreateExit;
 use super::stream::StreamCall;
@@ -148,7 +148,8 @@ async fn complete(
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            let produced = answered(state, created, headers, request, &mut served).await;
+            let produced =
+                processing::answered(state, created, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
             (produced, served.headers)
@@ -163,24 +164,6 @@ async fn complete(
     // the headers hook's answer goes over the route's own headers
     target.extend(hook_headers);
     response
-}
-
-async fn answered(
-    state: &CreateState,
-    created: ResponsesResult,
-    headers: &mut CustomHeadersInput,
-    request: &AnswerRequest<'_>,
-    called: &mut CalledRequest,
-) -> ProducedResponse {
-    let hidden = if let ResponsesResult::Responses(stamped) = &created {
-        transcode(&stamped.hidden).map(|hidden| headers.hidden_params = hidden)
-    } else {
-        Ok(())
-    };
-    match hidden {
-        Ok(()) => answer(state, created, request, &headers.hidden_params, called).await,
-        Err(error) => ProducedResponse::Plain(internal(&error.to_string())),
-    }
 }
 
 fn plan(
