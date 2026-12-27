@@ -397,10 +397,11 @@ async fn reject_a_mixed_config_with_an_unsupported_provider() {
         UNSUPPORTED_ROW
     );
     let refused = source().build(user_config(&config)).await.err().unwrap();
-    assert_eq!(refused.status(), 500_u16);
-    let UserConfigRefusal::Build(message) = refused else {
-        panic!("not a build refusal");
+    assert_eq!(refused.status(), 400_u16);
+    let UserConfigRefusal::Invalid { message, param } = refused else {
+        panic!("expected an invalid user configuration");
     };
+    assert_eq!(param, None);
     assert!(
         message.contains("Unsupported provider - aleph_alpha"),
         "{message}"
@@ -513,10 +514,11 @@ async fn reject_a_mixed_config_with_an_invalid_tag_regex() {
         bad
     );
     let refused = source().build(user_config(&config)).await.err().unwrap();
-    assert_eq!(refused.status(), 500_u16);
-    let UserConfigRefusal::Build(message) = refused else {
-        panic!("not a build refusal");
+    assert_eq!(refused.status(), 400_u16);
+    let UserConfigRefusal::Invalid { message, param } = refused else {
+        panic!("expected an invalid user configuration");
     };
+    assert_eq!(param, None);
     assert!(
         message.contains("Invalid regex in tag_regex for model 'user-model'"),
         "{message}"
