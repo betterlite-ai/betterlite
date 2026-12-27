@@ -116,7 +116,6 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
 }
 const CACHE_CREATION: &str = "cache_creation_input_tokens";
 const CACHE_READ: &str = "cache_read_input_tokens";
-// LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
 fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
     let reported = |usage: &Usage| UsageCounts {
         prompt: Some(usage.prompt_tokens),
@@ -161,7 +160,8 @@ pub type Projection = Result<Option<Json>, ChunkError>;
 impl ProviderOrigin {
     pub fn project_frame(&self, event: &[u8], model: &str, include: bool) -> Projection {
         let mut state = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        typed_frame(event, model, include, &mut state)
+        state.observe(&from_slice(event)?);
+        project::<Totals, _>(event, model, include, |usage| state.apply(usage))
     }
 }
 pub fn frame(event: &[u8], model: &str, include: bool, mode: UsageMode) -> Projection {

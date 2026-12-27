@@ -7,7 +7,7 @@ use crate::operation::OperationError;
 use crate::prepared::deployment::StreamPrices;
 use betterlite_anthropic::{credentials::AnthropicSettings, option_primitives::OptionDefaults};
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
-use betterlite_config::cost_adjustments::{AdjustmentEntry, MarginFieldEntry, Settings};
+use betterlite_config::cost_adjustments::{AdjustmentKind, Settings};
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
@@ -19,6 +19,7 @@ use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::api::{anthropic_beta_config::BetaConfigLoader, api_boundaries::ApiLimits};
 use betterlite_core::cost::completion::lookup::CatalogLookup as Prices;
 use betterlite_core::cost::completion::lookup::{LookupError, LookupSettings, NoHfConfig};
+use betterlite_cost::adjustments::apply_cost_adjustment;
 use betterlite_http::{proxy::ProxiedClient, user_url::validate::SystemResolver};
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
@@ -117,26 +118,22 @@ impl AnthropicRuntime {
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
     pub(crate) fn adjust(&self, cost: Decimal) -> Option<Decimal> {
-        let margins = &self.adjustments.cost_margin_config;
-        let discount = self.adjustments.cost_discount_config.get("openai");
-        let margin = margins.get("openai").or_else(|| margins.get("global"));
-        let field = |entry| match entry {
-            MarginFieldEntry::Absent => Decimal::ZERO,
-            MarginFieldEntry::Number(value) => value,
-        };
-        let amount = |entry: Option<&AdjustmentEntry>, base: Decimal| match entry.copied() {
-            Some(AdjustmentEntry::Percent(rate)) => base.checked_mul(rate),
-            Some(AdjustmentEntry::Split {
-                percentage,
-                fixed_amount,
-            }) => {
-                let variable = base.checked_mul(field(percentage))?;
-                variable.checked_add(field(fixed_amount))
-            }
-            Some(AdjustmentEntry::Unsupported) | None => Some(Decimal::ZERO),
-        };
-        let net = cost.checked_sub(amount(discount, cost)?)?;
-        net.checked_add(amount(margin, net)?)
+        let provider = Some("openai");
+        let discount = apply_cost_adjustment(
+            AdjustmentKind::Discount,
+            cost,
+            provider,
+            &self.adjustments.cost_discount_config,
+        )
+        .ok()?;
+        let margin = apply_cost_adjustment(
+            AdjustmentKind::Margin,
+            discount.final_cost,
+            provider,
+            &self.adjustments.cost_margin_config,
+        )
+        .ok()?;
+        Some(margin.final_cost)
     }
     pub fn new(
         config: &Config,
