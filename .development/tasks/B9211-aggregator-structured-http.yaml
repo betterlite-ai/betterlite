@@ -71,6 +71,8 @@ scope:
     - crates/betterlite-server/src/api/responses_routes/processing.rs
     - crates/betterlite-server/src/api/responses_routes/handler.rs
     - crates/betterlite-server-ops/src/decisions_routes/headers.rs
+    - crates/betterlite-config/src/sections/deployment_pricing_params.rs
+    - crates/betterlite-config/src/sections/deployment_pricing_params/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/responses/transformation.py#L37-L172
