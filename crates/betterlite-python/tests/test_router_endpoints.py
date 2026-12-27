@@ -560,7 +560,7 @@ def test_calls_sdk_status(operation: str, status: int) -> None:
     match error:
         case RateLimitError():
             assert not error.headers
-        case NotFoundError():
+        case object():
             pass
 
 
