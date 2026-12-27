@@ -8,6 +8,7 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     http::{Method, Request, StatusCode, header},
+    routing,
 };
 use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::settings::JsonValue;
@@ -25,13 +26,16 @@ use betterlite_server_ops::search_settings_routes::decode::SearchKind;
 use futures_util::future::{Either, select};
 use rstest::rstest;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::{Mutex, MutexGuard};
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::lifespan_cases::{lifespan_inputs, run_shutdown, startup_database_environment};
-use super::support::{detached_startup, load_config, provision, set_general_settings};
+use super::support::{
+    detached_startup, environment_map, load_config, provision, set_general_settings,
+};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
 use crate::lifespan::started::Started;
@@ -70,12 +74,13 @@ struct Gateway {
 }
 
 impl Gateway {
-    async fn start(yaml: &str) -> Self {
+    async fn start(yaml: &str, extra: &[(&str, &str)]) -> Self {
         let fixture = provision().await;
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("config.yaml");
         fs::write(&file, yaml).unwrap();
         let mut env = startup_database_environment(&fixture);
+        env.extend(environment_map(extra));
         env.insert("CONFIG_FILE_PATH".to_owned(), file.display().to_string());
         env.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
         let config = load_config(yaml, &[("ENABLE_STORAGE", "1")]);
@@ -174,7 +179,7 @@ async fn has_websearch(started: &Started) -> bool {
 
 #[tokio::test]
 async fn oneshot_lifespan_publishes_applied_router_and_explicit_search_reloads() {
-    let app = Gateway::start(CONFIG).await;
+    let app = Gateway::start(CONFIG, &[]).await;
     let started = &app.started;
     save_settings(started).await;
     let deployments = &started.model_sync.sync_port;
@@ -193,7 +198,7 @@ async fn oneshot_lifespan_publishes_applied_router_and_explicit_search_reloads()
 
 #[tokio::test]
 async fn oneshot_yaml_storage_preserves_both_addresses_through_the_live_overlay() {
-    let app = Gateway::start(CONFIG).await;
+    let app = Gateway::start(CONFIG, &[]).await;
     assert!(
         !app.launch
             .config
@@ -226,7 +231,7 @@ async fn oneshot_yaml_storage_preserves_both_addresses_through_the_live_overlay(
 
 #[tokio::test]
 async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
-    let app = Gateway::start(CONFIG).await;
+    let app = Gateway::start(CONFIG, &[]).await;
     let db = &app.started.database.as_ref().unwrap().store;
     let overlay = &app.started.config_sync.shared.config_overlay;
     set_general_settings(db, r#"{"allowed_ips":["10.0.0.1","10.0.0.2"]}"#).await;
@@ -259,6 +264,7 @@ async fn oneshot_field_edits_and_reloads_publish_other_pods_ip_changes() {
 
 #[rstest]
 #[case::overlaid_environment("", "environment_variables:\n  STORE_MODEL_IN_DB: \"True\"\n")]
+#[case::text_flag("", "environment_variables:\n  STORE_MODEL_IN_DB: \"yes\"\n")]
 #[case::general_reference("  store_model_in_db: os.environ/ENABLE_STORAGE\n", "")]
 #[tokio::test]
 async fn oneshot_yaml_environment_enables_ui_writes_with_a_database(
@@ -267,10 +273,40 @@ async fn oneshot_yaml_environment_enables_ui_writes_with_a_database(
 ) {
     let base = CONFIG.replace("  store_model_in_db: true\n", general);
     let yaml = format!("{base}{environment}");
-    let app = Gateway::start(&yaml).await;
+    let app = Gateway::start(&yaml, &[]).await;
     assert!(app.started.database.is_some());
     app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
     app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_vault_only_storage_flag_enables_ui_writes_with_a_database() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let vault = Router::new().route(
+        "/v1/secret/data/STORE_MODEL_IN_DB",
+        routing::get(|| async { r#"{"data":{"data":{"key":"True"}}}"# }),
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, vault).await.unwrap() });
+    let yaml = CONFIG.replace(
+        "  store_model_in_db: true\n",
+        "  key_management_system: hashicorp_vault
+  key_management_settings:
+    access_mode: read_only
+    hosted_keys: [STORE_MODEL_IN_DB]
+",
+    );
+    let env = [
+        ("HCP_VAULT_ADDR", address.as_str()),
+        ("HCP_VAULT_TOKEN", "unused"),
+    ];
+    let app = Gateway::start(&yaml, &env).await;
+    assert!(app.started.database.is_some());
+    assert!(!app.launch.environment.contains_key("STORE_MODEL_IN_DB"));
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.stop().await;
+    tasks.shutdown().await;
 }
 
 #[tokio::test]
@@ -279,7 +315,7 @@ async fn oneshot_storage_changes_only_when_deployment_sync_applies_the_row() {
     let yaml = format!(
         "{base}  - model_name: fast\n    litellm_params:\n      model: openai/gpt-4o-mini\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 7\n"
     );
-    let app = Gateway::start(&yaml).await;
+    let app = Gateway::start(&yaml, &[]).await;
     let live = &app.started.config_sync.shared.live_config;
     let sync = &app.started.model_sync.sync_port;
     app.request(FIRST, UPDATE, ENABLE, StatusCode::OK).await;
@@ -311,7 +347,7 @@ async fn queued_reader(live: &Mutex<ProxyConfigState>) -> MutexGuard<'_, ProxyCo
 #[tokio::test]
 async fn oneshot_storage_guard_changes_before_the_next_config_operation() {
     let base = CONFIG.replace("  store_model_in_db: true\n", "");
-    let app = Gateway::start(&base).await;
+    let app = Gateway::start(&base, &[]).await;
     let live = &app.started.config_sync.shared.live_config;
     let sync = &app.started.model_sync.sync_port;
     app.request(FIRST, UPDATE, ENABLE, StatusCode::OK).await;
