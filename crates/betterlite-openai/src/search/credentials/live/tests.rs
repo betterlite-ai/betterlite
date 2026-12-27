@@ -94,6 +94,11 @@ async fn live_caller_key_reads_no_key_name() {
     &["PARALLEL_AI_API_KEY", "PARALLEL_API_KEY"],
     "sk-second"
 )]
+#[case::boolean_first_moves_on(
+    &[("PARALLEL_AI_API_KEY", "True"), ("PARALLEL_API_KEY", "sk-second")],
+    &["PARALLEL_AI_API_KEY", "PARALLEL_API_KEY"],
+    "sk-second"
+)]
 #[tokio::test]
 async fn live_key_walk_stops_at_the_first_answer(
     #[case] manager: &[(&str, &str)],
@@ -110,6 +115,28 @@ async fn live_key_walk_stops_at_the_first_answer(
     assert!(answered);
     assert_eq!(answers, map(&[("PARALLEL_AI_API_KEY", key)]));
     assert_eq!(reads(&recording), asked);
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::boolean("False")]
+#[tokio::test]
+async fn live_map_skips_unusable_keys(#[case] primary: &str) {
+    let recording = reader(&[("PARALLEL_API_KEY", "fallback")]);
+    let secrets = live(
+        &recording,
+        Some(vec!["PARALLEL_API_KEY".to_owned()]),
+        &[("PARALLEL_AI_API_KEY", primary)],
+    );
+    let mut answers = BTreeMap::new();
+    assert!(
+        PARALLEL
+            .read_key(&NO_CALL, &secrets, &mut answers)
+            .await
+            .unwrap()
+    );
+    assert_eq!(answers, map(&[("PARALLEL_AI_API_KEY", "fallback")]));
+    assert_eq!(reads(&recording), ["PARALLEL_API_KEY"]);
 }
 
 #[tokio::test]
