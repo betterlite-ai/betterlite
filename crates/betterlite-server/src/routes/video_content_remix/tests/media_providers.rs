@@ -114,9 +114,9 @@ use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use std::time::Duration;
 
-fn binary_reply(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+fn timeout_reply(content_type: &str, body: &[u8]) -> Vec<u8> {
     let mut answer = format!(
-        "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\ncontent-type: {content_type}\r\n\r\n",
+        "HTTP/1.1 504 Gateway Timeout\r\ncontent-length: {}\r\nconnection: close\r\ncontent-type: {content_type}\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -358,7 +358,7 @@ async fn content_failure(
     else {
         panic!("expected a mapped content error")
     };
-    assert_eq!(headers.get("x-request-id").unwrap(), "failed-get");
+    assert_eq!(headers["x-request-id"], "failed-get");
     assert_eq!(class.metadata().status_code, code);
     if code == 404 {
         assert!(matches!(class, ErrorClass::NotFound(_)));
@@ -372,8 +372,26 @@ async fn content_failure(
     }
     assert!(origin.finish().unwrap().line.starts_with("GET "));
 }
-use axum::http::HeaderValue;
+use super::{
+    BTreeMap, Body, ConfigLoader, Method, ProxyRouter, Request, RouterConstruction, RouterParts,
+    state_for,
+};
+use crate::routes::tests::router;
+use axum::Router;
+use axum::http::{HeaderValue, StatusCode};
 use betterlite_core::api::fal::video_results::error::VideoResultsError;
+use std::net::SocketAddr;
+use tower::ServiceExt as _;
+
+fn missing_result() -> UpstreamResponse {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("original"));
+    UpstreamResponse {
+        status: 404,
+        headers,
+        body: br#"{"detail":"missing"}"#.to_vec(),
+    }
+}
 
 #[rstest]
 #[case::fal_result(VideoConfigTag::FalAi, false, 404)]
@@ -394,22 +412,14 @@ async fn content_error_headers(
         let denied = reply("403 Forbidden", &[("x-request-id", "original")], "denied");
         serve(denied, Duration::ZERO).unwrap()
     });
-    let raw = if let Some(server) = &origin {
+    let raw = origin.as_ref().map_or_else(missing_result, |server| {
         let url = format!("http://{}/movie", server.address);
         UpstreamResponse {
             status: 200,
             headers: HeaderMap::new(),
             body: format!(r#"{{"video":{{"url":"{url}"}},"output":["{url}"]}}"#).into_bytes(),
         }
-    } else {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-request-id", HeaderValue::from_static("original"));
-        UpstreamResponse {
-            status: 404,
-            headers,
-            body: br#"{"detail":"missing"}"#.to_vec(),
-        }
-    };
+    });
     let failure = provider
         .async_transform_video_content_response(&raw, &mut VideoLogging::default())
         .await
@@ -422,202 +432,9 @@ async fn content_error_headers(
     }
 }
 
-#[tokio::test]
-async fn artifact_timeout_status() {
-    use std::collections::BTreeMap;
-
-    use axum::body::Body;
-    use axum::http::StatusCode;
-    use axum::http::{Method, Request};
-    use betterlite_config::loader::ConfigLoader;
-    use betterlite_config::sections::deployment_construction::RouterConstruction;
-    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
-    use betterlite_router_ports::proxy_router::parts::RouterParts;
-    use tower::ServiceExt as _;
-
-    use crate::proxy_router::router::ProxyRouter;
-    use crate::routes::tests::{router, state_for};
-
-    let artifact = serve_each(vec![
-        reply("504 Gateway Timeout", &[], "Request timed out"),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf-16le")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf-16-le")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf-16-be")],
-            "\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf_16le")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf_16be")],
-            "\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[(
-                "content-type",
-                "text/plain; charset=utf-16-le; name=\"\u{e9}.txt\"",
-            )],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf.16le")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf.16be")],
-            "\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf-16le\"")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf-16-be\"")],
-            "\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf.16le\"")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf.16be\"")],
-            "\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf-16-le\"\u{a0}")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf-16-le\u{a0}\"")],
-            "Request timed out",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=unicodelittleunmarked")],
-            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=unicode")],
-            "Request timed out",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=\"utf\u{2011}16le\"")],
-            "Request timed out",
-        ),
-        reply("504 Gateway Timeout", &[], "upstream failure"),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset=u16",
-            b"\xff\xfeR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset=u16",
-            b"\xfe\xff\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset=u16",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset*=UTF-8''utf-16le",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset*=UTF-8''utf%2D16le",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset*1=le; charset*0*=UTF-8''utf-16",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        reply(
-            "504 Gateway Timeout",
-            &[("content-type", "text/plain; charset=utf-7")],
-            "+AFI-\x65\x71\x75\x65\x73\x74 timed out",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset=ibm500",
-            b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset*0=utf-16; charset*1=le",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-        binary_reply(
-            "504 Gateway Timeout",
-            "text/plain; charset*+1=utf-16le",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
-        ),
-    ])
-    .unwrap();
-    let url = format!("http://{}/movie", artifact.address);
-    let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
-    let queue = serve_each(vec![
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-        reply("200 OK", &[], &body),
-    ])
-    .unwrap();
+fn timeout_app(address: SocketAddr) -> Router {
     let yaml = format!(
-        "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: fal-ai/demo\n    litellm_params: {{model: fal_ai/fal-ai/demo, api_key: provider, api_base: 'http://{}', timeout: 120}}\n    model_info: {{id: media-0}}\n",
-        queue.address
+        "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: fal-ai/demo\n    litellm_params: {{model: fal_ai/fal-ai/demo, api_key: provider, api_base: 'http://{address}', timeout: 120}}\n    model_info: {{id: media-0}}\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -632,253 +449,264 @@ async fn artifact_timeout_status() {
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
-    let app = router(state, axum::Router::new(), axum::Router::new());
-    let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
-    let uri = format!("/videos/{id}/content");
-    let request = || {
-        Request::builder()
-            .method(Method::GET)
-            .uri(uri.as_str())
-            .header("authorization", "Bearer sk-master")
-            .body(Body::empty())
-            .unwrap()
-    };
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    assert_eq!(artifact.finish().unwrap().len(), 29);
-    assert_eq!(queue.finish().unwrap().len(), 29);
+    router(state, Router::new(), Router::new())
 }
 
-#[tokio::test]
-async fn artifact_timeout_parameter_and_escape_codecs() {
-    use std::collections::BTreeMap;
-
-    use axum::body::Body;
-    use axum::http::StatusCode;
-    use axum::http::{Method, Request};
-    use betterlite_config::loader::ConfigLoader;
-    use betterlite_config::sections::deployment_construction::RouterConstruction;
-    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
-    use betterlite_router_ports::proxy_router::parts::RouterParts;
-    use tower::ServiceExt as _;
-
-    use crate::proxy_router::router::ProxyRouter;
-    use crate::routes::tests::{router, state_for};
-
-    let cases: Vec<(&str, Vec<u8>)> = vec![
-        (
-            "text/plain; charset*=IBM500''%a4%a3%86%60%f1%f6%93%85",
-            b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0".to_vec(),
-        ),
-        (
-            "text/plain; charset=hz-gb-2312",
-            b"Request ~\ntimed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=unicode_escape",
-            b"Request\\x20timed\\x20out".to_vec(),
-        ),
-        (
-            "text/plain; charset=raw_unicode_escape",
-            b"Request\\u0020timed\\u0020out".to_vec(),
-        ),
-        (
-            "text/plain; charset=punycode",
-            b"Request timed out-".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp",
-            b"Request\x1b(B timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp_1",
-            b"Request\x1b(J timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp_2",
-            b"Request\x1b$(D\x1b(B timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp_3",
-            b"Request\x1b$(O\x1b(B timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp_2004",
-            b"Request\x1b$(Q\x1b(B timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp_ext",
-            b"Request\x1b(I\x1b(B timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_kr",
-            b"Request\x1b$)C timed out".to_vec(),
-        ),
-        ("text/plain; charset=johab", b"Request timed out".to_vec()),
-        (
-            "text/plain; charset*=utf-32''h%00%00%00z%00%00%00",
-            b"Request ~\ntimed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=unicode_escape",
-            b"Request\\N{space}timed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=punycode",
-            b"Request timed out-\n".to_vec(),
-        ),
-        (
-            "text/plain; charset=punycode",
-            b"Request timed out-dtb".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_jp_2",
-            b"Request \x0e\x0ftimed out".to_vec(),
-        ),
-        (
-            "text/plain; charset=iso2022_kr",
-            b"Request \x0e\x0ftimed out".to_vec(),
-        ),
-    ];
-    let artifact = serve_each(
-        cases
-            .iter()
-            .map(|(content_type, body)| binary_reply("504 Gateway Timeout", content_type, body))
-            .collect(),
-    )
-    .unwrap();
+async fn artifact_status(answer: Vec<u8>) -> StatusCode {
+    let artifact = serve_each(vec![answer]).unwrap();
     let url = format!("http://{}/movie", artifact.address);
     let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
-    let queue = serve_each(
-        (0..cases.len())
-            .map(|_| reply("200 OK", &[], &body))
-            .collect(),
-    )
-    .unwrap();
-    let yaml = format!(
-        "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: fal-ai/demo\n    litellm_params: {{model: fal_ai/fal-ai/demo, api_key: provider, api_base: 'http://{}', timeout: 120}}\n    model_info: {{id: media-0}}\n",
-        queue.address
-    );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&yaml)
-    .unwrap();
-    let state = state_for(&config);
-    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
-    );
-    let app = router(state, axum::Router::new(), axum::Router::new());
+    let queue = serve_each(vec![reply("200 OK", &[], &body)]).unwrap();
+    let app = timeout_app(queue.address);
     let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
     let uri = format!("/videos/{id}/content");
-    let request = || {
-        Request::builder()
-            .method(Method::GET)
-            .uri(uri.as_str())
-            .header("authorization", "Bearer sk-master")
-            .body(Body::empty())
-            .unwrap()
-    };
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    let response = app.clone().oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    let response = app.oneshot(request()).await.unwrap();
-    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-    assert_eq!(artifact.finish().unwrap().len(), cases.len());
-    assert_eq!(queue.finish().unwrap().len(), cases.len());
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(uri.as_str())
+        .header("authorization", "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(artifact.finish().unwrap().len(), 1);
+    assert_eq!(queue.finish().unwrap().len(), 1);
+    response.status()
+}
+
+const TIMEOUT_LE: &[u8] = b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+const TIMEOUT_BE: &[u8] = b"\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t";
+
+#[rstest]
+#[case::plain(reply("504 Gateway Timeout", &[], "Request timed out"), StatusCode::REQUEST_TIMEOUT)]
+#[case::utf16le(
+    timeout_reply("text/plain; charset=utf-16le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::utf16_le(
+    timeout_reply("text/plain; charset=utf-16-le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::utf16_be(
+    timeout_reply("text/plain; charset=utf-16-be", TIMEOUT_BE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::underscore_le(
+    timeout_reply("text/plain; charset=utf_16le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::underscore_be(
+    timeout_reply("text/plain; charset=utf_16be", TIMEOUT_BE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::non_ascii_name(
+    timeout_reply("text/plain; charset=utf-16-le; name=\"\u{e9}.txt\"", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::dotted_le(
+    timeout_reply("text/plain; charset=utf.16le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::dotted_be(
+    timeout_reply("text/plain; charset=utf.16be", TIMEOUT_BE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::quoted_le(
+    timeout_reply("text/plain; charset=\"utf-16le\"", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::quoted_be(
+    timeout_reply("text/plain; charset=\"utf-16-be\"", TIMEOUT_BE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::quoted_dotted_le(
+    timeout_reply("text/plain; charset=\"utf.16le\"", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::quoted_dotted_be(
+    timeout_reply("text/plain; charset=\"utf.16be\"", TIMEOUT_BE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::trailing_space(
+    timeout_reply("text/plain; charset=\"utf-16-le\"\u{a0}", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::quoted_space(
+    timeout_reply("text/plain; charset=\"utf-16-le\u{a0}\"", b"Request timed out"),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::little_unmarked(
+    timeout_reply("text/plain; charset=unicodelittleunmarked", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::unicode(
+    timeout_reply("text/plain; charset=unicode", b"Request timed out"),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::non_ascii_dash(
+    timeout_reply("text/plain; charset=\"utf\u{2011}16le\"", b"Request timed out"),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::upstream_failure(reply("504 Gateway Timeout", &[], "upstream failure"), StatusCode::GATEWAY_TIMEOUT)]
+#[case::bom_le(
+    timeout_reply(
+        "text/plain; charset=u16",
+        b"\xff\xfeR\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0"
+    ),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::bom_be(
+    timeout_reply(
+        "text/plain; charset=u16",
+        b"\xfe\xff\0R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t"
+    ),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::missing_bom(
+    timeout_reply("text/plain; charset=u16", TIMEOUT_LE),
+    StatusCode::INTERNAL_SERVER_ERROR
+)]
+#[case::extended(
+    timeout_reply("text/plain; charset*=UTF-8''utf-16le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::percent_encoded(
+    timeout_reply("text/plain; charset*=UTF-8''utf%2D16le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::continuation(
+    timeout_reply("text/plain; charset*1=le; charset*0*=UTF-8''utf-16", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::utf7(
+    timeout_reply(
+        "text/plain; charset=utf-7",
+        b"+AFI-\x65\x71\x75\x65\x73\x74 timed out"
+    ),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::ibm500(
+    timeout_reply(
+        "text/plain; charset=ibm500",
+        b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3"
+    ),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::split_charset(
+    timeout_reply("text/plain; charset*0=utf-16; charset*1=le", TIMEOUT_LE),
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::invalid_index(
+    timeout_reply("text/plain; charset*+1=utf-16le", TIMEOUT_LE),
+    StatusCode::GATEWAY_TIMEOUT
+)]
+#[tokio::test]
+async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: StatusCode) {
+    assert_eq!(artifact_status(answer).await, expected);
+}
+
+#[rstest]
+#[case::ibm500_parameter(
+    "text/plain; charset*=IBM500''%a4%a3%86%60%f1%f6%93%85",
+    TIMEOUT_LE,
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::hz(
+    "text/plain; charset=hz-gb-2312",
+    b"Request ~\ntimed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::unicode_escape(
+    "text/plain; charset=unicode_escape",
+    b"Request\\x20timed\\x20out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::raw_unicode_escape(
+    "text/plain; charset=raw_unicode_escape",
+    b"Request\\u0020timed\\u0020out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::punycode(
+    "text/plain; charset=punycode",
+    b"Request timed out-",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp(
+    "text/plain; charset=iso2022_jp",
+    b"Request\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_1(
+    "text/plain; charset=iso2022_jp_1",
+    b"Request\x1b(J timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_2(
+    "text/plain; charset=iso2022_jp_2",
+    b"Request\x1b$(D\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_3(
+    "text/plain; charset=iso2022_jp_3",
+    b"Request\x1b$(O\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_2004(
+    "text/plain; charset=iso2022_jp_2004",
+    b"Request\x1b$(Q\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_ext(
+    "text/plain; charset=iso2022_jp_ext",
+    b"Request\x1b(I\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_kr(
+    "text/plain; charset=iso2022_kr",
+    b"Request\x1b$)C timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::johab(
+    "text/plain; charset=johab",
+    b"Request timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::utf32_parameter(
+    "text/plain; charset*=utf-32''h%00%00%00z%00%00%00",
+    b"Request ~\ntimed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::named_space(
+    "text/plain; charset=unicode_escape",
+    b"Request\\N{space}timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::punycode_newline(
+    "text/plain; charset=punycode",
+    b"Request timed out-\n",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::punycode_suffix(
+    "text/plain; charset=punycode",
+    b"Request timed out-dtb",
+    StatusCode::GATEWAY_TIMEOUT
+)]
+#[case::jp_shift(
+    "text/plain; charset=iso2022_jp_2",
+    b"Request \x0e\x0ftimed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
+#[case::kr_shift(
+    "text/plain; charset=iso2022_kr",
+    b"Request \x0e\x0ftimed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[tokio::test]
+async fn artifact_timeout_parameter_and_escape_codecs(
+    #[case] content_type: &str,
+    #[case] body: &[u8],
+    #[case] expected: StatusCode,
+) {
+    let answer = timeout_reply(content_type, body);
+    assert_eq!(artifact_status(answer).await, expected);
 }
 
 #[tokio::test]

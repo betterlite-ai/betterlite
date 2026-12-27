@@ -92,12 +92,12 @@ impl BaseImageGenerationConfig for Generation<'_> {
     }
     fn map_openai_params(
         &self,
-        _given: &ImageParams,
-        optional: ImageParams,
+        _non_default_params: &ImageParams,
+        optional_params: ImageParams,
         _model: &str,
-        _drop: bool,
+        _drop_params: bool,
     ) -> ImageParams {
-        optional
+        optional_params
     }
     fn get_complete_url(&self, request: ImageUrlRequest<'_>) -> String {
         self.profile
@@ -131,10 +131,10 @@ impl BaseImageGenerationConfig for Generation<'_> {
             Profile::Bria => bria::append_singular_image(response, status, headers, body)?,
             Profile::Recraft => recraft::append_url_images(response, status, headers, body)?,
             Profile::Ideogram => {
-                ideogram::reply::transform_reply(response, &mut HiddenParams::new(), raw)?
+                ideogram::reply::transform_reply(response, &mut HiddenParams::new(), raw)?;
             }
             Profile::Stable => {
-                stable_diffusion::reply::transform_reply(response, &mut HiddenParams::new(), raw)?
+                stable_diffusion::reply::transform_reply(response, &mut HiddenParams::new(), raw)?;
             }
             Profile::Imagen => {
                 response.data = Some(imagen_data(raw)?);

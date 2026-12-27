@@ -21,8 +21,13 @@ use betterlite_core::api::video_status_transport::records::{
 use betterlite_http::client_kind::ClientKind;
 use url::Url;
 impl VideoErrorClasses for Queue {
-    fn get_error_class(&self, message: &str, status: u16, headers: &Headers) -> BaseLlmException {
-        error_class(message, status, headers)
+    fn get_error_class(
+        &self,
+        error_message: &str,
+        status_code: u16,
+        headers: &Headers,
+    ) -> BaseLlmException {
+        error_class(error_message, status_code, headers)
     }
 }
 #[async_trait]
@@ -38,21 +43,21 @@ impl VideoStatusConfig for Queue {
     fn get_complete_url(
         &self,
         _model: &str,
-        base: Option<&str>,
-        _params: &Params,
+        api_base: Option<&str>,
+        _litellm_params: &Params,
     ) -> Result<String, ProviderFailure> {
-        self.base(base).map_err(provider_failure)
+        self.base(api_base).map_err(provider_failure)
     }
     // ast-grep-ignore: no-long-names
     fn transform_video_status_retrieve_request(
         &self,
-        id: &str,
+        video_id: &str,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params), ProviderFailure> {
         let base = context.api_base;
         let url = match &self.job {
             Job::Fal(probe) => {
-                let url = job_urls(id, base).map_err(provider_failure)?.status;
+                let url = job_urls(video_id, base).map_err(provider_failure)?.status;
                 let request = StatusRequest {
                     url: Url::parse(&url).map_err(provider_failure)?,
                     headers: context.headers.clone().into_iter().collect(),
@@ -63,7 +68,7 @@ impl VideoStatusConfig for Queue {
                 url
             }
             Job::Runway => {
-                lifecycle_request(LifecycleOperation::Status, id, Some(base))
+                lifecycle_request(LifecycleOperation::Status, video_id, Some(base))
                     .map_err(provider_failure)?
                     .url
             }

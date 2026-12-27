@@ -143,6 +143,7 @@ fn error_fields(error: &VideoResultsError) -> Value {
         | VideoResultsError::ProbeUrl(_)
         | VideoResultsError::ProbeTransport { .. }
         | VideoResultsError::ArtifactUrl(_)
+        | VideoResultsError::ArtifactDecode(_)
         | VideoResultsError::HeaderName { .. }
         | VideoResultsError::HeaderValue { .. }
         | VideoResultsError::Unsupported(_) => json!({

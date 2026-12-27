@@ -47,6 +47,13 @@ pub(super) async fn send(
         let config = aiml::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
     }
+    send_regional(operations, request).await
+}
+
+async fn send_regional(
+    operations: &RouteImageOperations<'_>,
+    request: &GenericRequest<'_>,
+) -> Result<BranchAnswer, Box<RawException>> {
     match image_kind(&request.config) {
         Some(RegionalImageKind::Family(brand)) => {
             let config = dashscope::resolved_config(operations, request, brand).await?;

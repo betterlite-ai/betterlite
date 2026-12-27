@@ -225,13 +225,13 @@ impl VideoHttpConfig for Creator {
     // ast-grep-ignore: no-long-names
     async fn async_transform_video_content_response(
         &self,
-        raw: &UpstreamResponse,
-        log: &mut VideoLogging,
+        raw_response: &UpstreamResponse,
+        logging_obj: &mut VideoLogging,
     ) -> Result<Vec<u8>, Failure> {
         if let Self::Queued(queue) = self {
-            return queue.download(raw).await;
+            return queue.download(raw_response).await;
         }
-        self.transform_video_content_response(raw, log)
+        self.transform_video_content_response(raw_response, logging_obj)
     }
     fn error_facts(&self, error: &Failure) -> ErrorFacts {
         let mut facts = self.openai().error_facts(error);
@@ -249,12 +249,13 @@ impl VideoHttpConfig for Creator {
             facts.headers.extend(headers.clone());
             facts.message.clone_from(text);
         }
-        if let Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(reply)) = error {
-            facts.status_code = Some(reply.status_code);
-            for (name, value) in &reply.headers {
-                if let Json::Text(text) = value {
-                    facts.headers.insert(name.clone(), text.clone());
-                }
+        let Failure::Lifecycle(VideoLifecycleError::ArtifactStatus(reply)) = error else {
+            return facts;
+        };
+        facts.status_code = Some(reply.status_code);
+        for (name, value) in &reply.headers {
+            if let Json::Text(text) = value {
+                facts.headers.insert(name.clone(), text.clone());
             }
         }
         facts

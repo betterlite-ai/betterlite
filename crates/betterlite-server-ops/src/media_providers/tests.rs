@@ -38,7 +38,7 @@ fn hosted_vllm_edit() {
         Some(&SecretString::from("own")),
         &environment,
     );
-    assert_eq!(headers.get("Authorization").unwrap(), "Bearer own");
+    assert_eq!(headers["Authorization"], "Bearer own");
     assert!(!image_edit::get_supported_openai_params().contains(&"mask"));
     let request = ImageEditRequest {
         model,

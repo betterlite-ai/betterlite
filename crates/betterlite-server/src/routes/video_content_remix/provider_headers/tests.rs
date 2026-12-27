@@ -21,7 +21,7 @@ use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
 use betterlite_core::operation::video_generation::Job;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -74,6 +74,29 @@ fn runway_yaml(address: SocketAddr) -> String {
     )
 }
 
+fn fal_artifact_queue(address: SocketAddr) -> Serving {
+    let url = format!("http://{address}/movie");
+    serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            &format!(r#"{{"video":{{"url":"{url}"}}}}"#),
+        ),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+fn assert_provider_headers(headers: &HeaderMap, id: &str, remaining: &str) {
+    assert_eq!(header(headers, "llm_provider-x-request-id"), Some(id));
+    assert_eq!(
+        header(headers, "x-ratelimit-remaining-requests"),
+        Some(remaining)
+    );
+    assert!(headers.contains_key("x-litellm-call-id"));
+    assert!(!headers.contains_key("x-request-id"));
+}
+
 #[tokio::test]
 async fn fal_result_failure_keeps_provider_headers() {
     let queue = serve(
@@ -99,18 +122,9 @@ async fn fal_result_failure_keeps_provider_headers() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let headers = response.headers().clone();
-    assert_eq!(
-        header(&headers, "llm_provider-x-request-id"),
-        Some("fal-result")
-    );
-    assert_eq!(
-        header(&headers, "x-ratelimit-remaining-requests"),
-        Some("7")
-    );
-    assert_eq!(header(&headers, "llm_provider-x-info"), Some("a, b"));
-    assert!(headers.contains_key("x-litellm-call-id"));
-    assert!(!headers.contains_key("x-request-id"));
+    let headers = response.headers();
+    assert_provider_headers(headers, "fal-result", "7");
+    assert_eq!(header(headers, "llm_provider-x-info"), Some("a, b"));
     assert!(!headers.contains_key("set-cookie"));
     assert!(!headers.contains_key("llm_provider-set-cookie"));
     assert!(!headers.contains_key("llm_provider-access-control-allow-origin"));
@@ -137,37 +151,19 @@ async fn fal_artifact_failure_keeps_provider_headers() {
         Duration::ZERO,
     )
     .unwrap();
-    let url = format!("http://{}/movie", artifact.address);
-    let queue = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            &format!(r#"{{"video":{{"url":"{url}"}}}}"#),
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let queue = fal_artifact_queue(artifact.address);
     let app = content_app(&fal_yaml(queue.address));
     let response = app
         .oneshot(content_request("fal_ai", "fal-ai/demo"))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let headers = response.headers().clone();
+    let headers = response.headers();
+    assert_provider_headers(headers, "fal-artifact", "9");
     assert_eq!(
-        header(&headers, "llm_provider-x-request-id"),
-        Some("fal-artifact")
-    );
-    assert_eq!(
-        header(&headers, "x-ratelimit-remaining-requests"),
-        Some("9")
-    );
-    assert_eq!(
-        header(&headers, "llm_provider-x-info"),
+        header(headers, "llm_provider-x-info"),
         Some("first, second")
     );
-    assert!(headers.contains_key("x-litellm-call-id"));
-    assert!(!headers.contains_key("x-request-id"));
     assert_eq!(
         queue.finish().unwrap().line,
         "GET /fal-ai/demo/requests/video_1 HTTP/1.1"
@@ -190,16 +186,7 @@ async fn fal_artifact_decode_failure_has_no_provider_headers() {
         Duration::ZERO,
     )
     .unwrap();
-    let url = format!("http://{}/movie", artifact.address);
-    let queue = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            &format!(r#"{{"video":{{"url":"{url}"}}}}"#),
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let queue = fal_artifact_queue(artifact.address);
     let app = content_app(&fal_yaml(queue.address));
     let response = app
         .oneshot(content_request("fal_ai", "fal-ai/demo"))
@@ -249,17 +236,7 @@ async fn runway_artifact_failure_keeps_provider_headers() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let headers = response.headers().clone();
-    assert_eq!(
-        header(&headers, "llm_provider-x-request-id"),
-        Some("runway-artifact")
-    );
-    assert_eq!(
-        header(&headers, "x-ratelimit-remaining-requests"),
-        Some("4")
-    );
-    assert!(headers.contains_key("x-litellm-call-id"));
-    assert!(!headers.contains_key("x-request-id"));
+    assert_provider_headers(response.headers(), "runway-artifact", "4");
     assert_eq!(queue.finish().unwrap().line, "GET /tasks/video_1 HTTP/1.1");
     assert_eq!(artifact.finish().unwrap().line, "GET /movie HTTP/1.1");
 }
@@ -323,7 +300,7 @@ async fn direct_content_rejection_keeps_headers() {
     let rejected = *rejection;
     let error = rejected.error;
     let headers = rejected.headers;
-    assert_eq!(headers.get("x-request-id").unwrap(), "direct-id");
+    assert_eq!(headers["x-request-id"], "direct-id");
     assert!(
         matches!(error, DispatchError::Rejected { status: 404, message, .. } if message == "gone")
     );

@@ -90,7 +90,7 @@ fn requested_model(request: &Parts, data: &Object) -> Option<String> {
         .or_else(|| data.get("model").and_then(JsonValue::as_str))
         .map(str::to_owned)
 }
-fn route_type(route: &Endpoint) -> RouteType {
+const fn route_type(route: Endpoint) -> RouteType {
     match route {
         Endpoint::Content => RouteType::VideoContent,
         Endpoint::Remix => RouteType::VideoRemix,
@@ -135,7 +135,7 @@ async fn prepare_call(
         data,
         request,
         key,
-        route_type: route_type(&route),
+        route_type: route_type(route),
         model: None,
         version: Some(env!("CARGO_PKG_VERSION")),
         skip_guardrails: false,
