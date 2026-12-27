@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
@@ -126,11 +125,6 @@ impl<'call> ProxyOperations<'call> {
         request: SendRequest<'_>,
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
-        if request.provider == "together_ai" {
-            return together::send(&self.client, &request)
-                .await
-                .map_err(|error| error.exception(&request));
-        }
         if request.config == SelectedConfig::VertexAi {
             return self.send_vertex(request, logging).await;
         }
@@ -239,12 +233,18 @@ impl RerankOperations for ProxyOperations<'_> {
         }
     }
 
-    fn send(
+    async fn send(
         &self,
         request: SendRequest<'_>,
         logging: &mut LoggingState,
-    ) -> impl Future<Output = Result<RerankResponse, Box<RawException>>> + Send {
-        self.send_config(request, logging)
+    ) -> Result<RerankResponse, Box<RawException>> {
+        if request.provider == "together_ai" {
+            together::send(&self.client, &request)
+                .await
+                .map_err(|error| error.exception(&request))
+        } else {
+            self.send_config(request, logging).await
+        }
     }
 }
 

@@ -40,9 +40,6 @@ pub(super) async fn openai(
     server: &ServerTranscription<'_>,
     operation: OpenAiTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
-    if server.model.starts_with("groq/") {
-        return sdk_transcription(server, operation).await;
-    }
     if !server.model.starts_with("hosted_vllm/") {
         return Err(DispatchFailure::Unsupported);
     }
@@ -52,7 +49,7 @@ pub(super) async fn openai(
     post(server, &config, &operation.input, "hosted_vllm").await
 }
 
-async fn sdk_transcription(
+pub(super) async fn sdk_transcription(
     server: &ServerTranscription<'_>,
     operation: OpenAiTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {

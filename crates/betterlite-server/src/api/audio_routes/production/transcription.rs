@@ -203,7 +203,13 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         target: TranscriptionTarget<'_>,
     ) -> Result<TranscriptionAnswer, Self::Error> {
         match target {
-            TranscriptionTarget::OpenAi(operation) => http::openai(self, operation).await,
+            TranscriptionTarget::OpenAi(operation) => {
+                if self.model.starts_with("groq/") {
+                    http::sdk_transcription(self, operation).await
+                } else {
+                    http::openai(self, operation).await
+                }
+            }
             TranscriptionTarget::Native(operation) => http::native(self, operation).await,
             TranscriptionTarget::NvidiaRiva(operation) => riva::riva(self, operation).await,
             TranscriptionTarget::Soniox(operation) => soniox::soniox(self, operation).await,
