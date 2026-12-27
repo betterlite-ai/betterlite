@@ -2,14 +2,15 @@ mod tests;
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_db::database_replica::stores::RoutedStores;
 
 use crate::aggregate_activity_routes;
 use crate::aggregate_activity_routes::state::AggregateActivityState;
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_entities::entity_resolver;
-use crate::daily_activity_export::route::{ExportRepositorySource, ExportState, export_routes};
+use crate::daily_activity_export::route::{ExportRepositorySource, ExportState, export_paths};
 use crate::daily_activity_routes::{self, DailyActivityRouteState};
 use crate::daily_activity_scopes::resolvers::Entity;
 
@@ -78,10 +79,11 @@ pub fn is_registered_path(route: &str) -> bool {
 }
 
 // Every daily activity route of the six resolvers, then the analytics router's cache activity route, as proxy_server includes them
-pub fn routes(
+pub fn routes<Agents: AgentScopes>(
     database: Option<RoutedStores>,
     users: &Arc<UserLookup>,
     cache_activity: Router,
+    agents: &Arc<Agents>,
 ) -> Router {
     let aggregate = AggregateActivityState::new(database.clone(), Some(Arc::clone(users)));
     let keys = DailyActivityRouteState::new(database.clone(), Some(Arc::clone(users)));
@@ -94,9 +96,22 @@ pub fn routes(
     for entity in ENTITIES {
         let resolver = entity_resolver(entity);
         router = router
-            .merge(aggregate_activity_routes::routes(entity, aggregate.clone()))
-            .merge(daily_activity_routes::routes(resolver, keys.clone()))
-            .merge(export_routes(*resolver).with_state(export.clone()));
+            .merge(aggregate_activity_routes::routes(
+                entity,
+                aggregate.clone(),
+                Arc::clone(agents),
+            ))
+            .merge(daily_activity_routes::routes(
+                resolver,
+                keys.clone(),
+                Arc::clone(agents),
+            ))
+            .merge(
+                export_paths::<Agents>(resolver.route_prefixes)
+                    .layer(Extension(*resolver))
+                    .layer(Extension(Arc::clone(agents)))
+                    .with_state(export.clone()),
+            );
     }
     router.merge(cache_activity)
 }

@@ -2,13 +2,14 @@ use axum::Json;
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::user_activity::query::QueryIssue;
+use std::sync::Arc;
 
 use crate::daily_activity_common::scope::resolved_scope;
 use crate::daily_activity_entities::EntityScopeContext;
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_routes::DailyActivityRouteState;
 use crate::daily_activity_routes::ReportRoute;
 use crate::daily_activity_routes::decode::{ReportParams, decode_report};
@@ -23,7 +24,8 @@ use crate::daily_activity_scopes::query::EntityQuery;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
 
 // One handler serves all three reports: the ReportRoute extension names the resolver, the report and the management operation, and everything after the parameter step is shared
-pub(super) async fn key_report(
+pub(super) async fn key_report<Agents: AgentScopes>(
+    Extension(agents): Extension<Arc<Agents>>,
     State(state): State<DailyActivityRouteState>,
     Extension(route): Extension<ReportRoute>,
     caller: Option<Extension<AuthContext>>,
@@ -39,8 +41,14 @@ pub(super) async fn key_report(
         return validation(request.issues);
     }
     let Prepared { auth, source } = prepared;
+    let context = EntityScopeContext {
+        agents: agents.as_ref(),
+        auth: &auth,
+        lookup: &source.lookup,
+        database: source.database.clone(),
+    };
     let handler = report_body(
-        &auth,
+        &context,
         &source,
         route.resolver,
         &request.query,
@@ -49,16 +57,15 @@ pub(super) async fn key_report(
     manage(route.operation, failure, &auth, handler).await
 }
 
-async fn report_body(
-    auth: &UserAPIKeyAuth,
+async fn report_body<Agents: AgentScopes>(
+    context: &EntityScopeContext<'_, Agents>,
     source: &RequestSource,
     entity_resolver: &EntityScopeResolver,
     query: &EntityQuery,
     params: ReportParams,
 ) -> Result<KeyReportResponse, RouteError> {
-    let context = scoped(auth, source);
     let repository = source.repository.repository();
-    let resolved = resolved_scope(entity_resolver.entity, &context, query, false).await?;
+    let resolved = resolved_scope(entity_resolver.entity, context, query, false).await?;
     Ok(match params {
         ReportParams::KeyPage { offset, limit } => {
             let page = repository.key_page(&resolved.scope, offset, limit).await?;
@@ -92,18 +99,6 @@ async fn report_body(
             })
         }
     })
-}
-
-// The caller, lookup and store every report resolves its entity scope through
-fn scoped<'caller>(
-    auth: &'caller UserAPIKeyAuth,
-    source: &'caller RequestSource,
-) -> EntityScopeContext<'caller> {
-    EntityScopeContext {
-        auth,
-        lookup: source.lookup.as_ref(),
-        database: source.database.clone(),
-    }
 }
 
 // LiteLLM's RequestValidationError handler sends only type, loc and msg, in the order the parameters were validated

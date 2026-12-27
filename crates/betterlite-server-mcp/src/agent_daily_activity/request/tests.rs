@@ -255,3 +255,21 @@ async fn row_failure_keeps_detail() {
     assert_eq!(body, r#"{"detail":"create returned no model"}"#);
     assert!(pages.calls.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn only_get_runs_the_handler() {
+    let scope = Arc::new(resolver(None));
+    let app = router::<Grants, Rows, Gate, Pages>(None)
+        .layer(Extension(Arc::clone(&scope)))
+        .layer(Extension(user()));
+    for request in [Request::head(PATH), Request::post(PATH)] {
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers()["allow"], "GET");
+    }
+    assert_eq!(*scope.features.calls.lock().unwrap(), 0);
+}

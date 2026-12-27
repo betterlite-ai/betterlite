@@ -83,9 +83,13 @@ fn resolver_failure(kind: RouteKind, error: EntityScopeError) -> RouteError {
             public_failure(raise_public(PublicFailure::ScopeDenied(denied)))
         }
         EntityScopeError::Organization(organization) => organization_failure(kind, &organization),
-        raw @ (EntityScopeError::Tag(_)
-        | EntityScopeError::Customer(_)
-        | EntityScopeError::NotBuilt { .. }) => internal_failure(kind, &raw),
+        EntityScopeError::Agent(agent) => RouteError {
+            status: agent.status_code(),
+            message: agent.to_string(),
+        },
+        raw @ (EntityScopeError::Tag(_) | EntityScopeError::Customer(_)) => {
+            internal_failure(kind, &raw)
+        }
     }
 }
 

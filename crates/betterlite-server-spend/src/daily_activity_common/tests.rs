@@ -18,12 +18,14 @@ use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
+use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use betterlite_server_management::tag_reads::error::TagReadError;
+use betterlite_server_mcp::agent_daily_activity::error::AgentActivityError;
 use rstest::rstest;
 
 use crate::daily_activity::recovery::support::{Database, close, database, insert_daily_spend};
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use crate::daily_activity_entities::{EntityScopeContext, EntityScopeError, resolve_entity_scope};
 use crate::daily_activity_scopes::query::EntityQuery;
 use crate::daily_activity_scopes::resolvers::Entity;
@@ -73,8 +75,9 @@ fn auth(user_id: &str) -> UserAPIKeyAuth {
 const fn context<'caller>(
     auth: &'caller UserAPIKeyAuth,
     lookup: &'caller UserLookup,
-) -> EntityScopeContext<'caller> {
+) -> EntityScopeContext<'caller, DisabledAgents> {
     EntityScopeContext {
+        agents: &DisabledAgents,
         auth,
         lookup,
         database: None,
@@ -246,10 +249,10 @@ async fn scope_non_denial_error_passes_through() {
     let error = resolved_scope(Entity::Agent, &context(&caller, &lookup), &query, false)
         .await
         .unwrap_err();
-    let DailyActivityScopeError::Resolver(EntityScopeError::NotBuilt { entity }) = error else {
-        panic!("an agent scope is not built");
+    let DailyActivityScopeError::Resolver(EntityScopeError::Agent(failure)) = error else {
+        panic!("expected a feature denial");
     };
-    assert_eq!(entity, "agent");
+    assert_eq!(failure.status_code().as_u16(), 403);
 }
 
 #[rstest]
@@ -283,7 +286,12 @@ fn scope_from_splits_denied(#[case] status: ScopeDenial, #[case] expected_status
     }),
     "bad tag"
 )]
-#[case::not_built(EntityScopeError::NotBuilt { entity: "agent" }, "agent analytics is not built yet")]
+#[case::agents(
+    EntityScopeError::Agent(AgentActivityError::Feature(FeatureAccessError::Disabled(
+        FeatureName::Agents
+    ))),
+    "Access to agents is disabled for your role. Contact your proxy admin."
+)]
 fn scope_from_keeps_non_denial_errors(#[case] resolver: EntityScopeError, #[case] expected: &str) {
     let error = DailyActivityScopeError::from(resolver);
     let displayed = error.to_string();

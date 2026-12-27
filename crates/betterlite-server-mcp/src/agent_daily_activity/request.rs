@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
+use axum::http::header::ALLOW;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -90,9 +91,19 @@ where
     Features: AgentsFeatureGate + Send + 'static,
     Pages: AgentPages,
 {
-    Router::new()
-        .route(PATH, get(handle::<Grants, Rows, Features, Pages>))
-        .with_state(pages)
+    let invalid_method = || async {
+        (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(ALLOW, "GET")],
+            Json(DetailBody {
+                detail: "Method Not Allowed",
+            }),
+        )
+    };
+    let methods = get(handle::<Grants, Rows, Features, Pages>)
+        .head(invalid_method)
+        .fallback(invalid_method);
+    Router::new().route(PATH, methods).with_state(pages)
 }
 
 async fn handle<Grants, Rows, Features, Pages>(

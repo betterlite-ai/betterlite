@@ -3,6 +3,7 @@ use betterlite_analytics::canonical_date::{
 };
 use betterlite_server_management::team_activity::date_range::aggregated_date_range_error;
 
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_entities::{EntityScopeContext, resolve_entity_scope};
 use crate::daily_activity_scopes::build::ResolvedScope;
 use crate::daily_activity_scopes::query::EntityQuery;
@@ -25,9 +26,9 @@ pub fn date_range_error(query: &EntityQuery, user_aggregated: bool) -> Option<In
 }
 
 // _resolved_scope: a bad range is the 400 before the resolver runs, and the resolver's denial is the 403 or 404
-pub async fn resolved_scope(
+pub async fn resolved_scope<Agents: AgentScopes>(
     entity: Entity,
-    context: &EntityScopeContext<'_>,
+    context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
     user_aggregated: bool,
 ) -> Result<ResolvedScope, DailyActivityScopeError> {

@@ -16,6 +16,7 @@ use crate::agent_daily_activity::error::AgentActivityError;
 use crate::agent_daily_activity::ports::{
     AgentGrants, AgentRow, AgentRows, AgentsFeatureGate, FeatureError, StoreError,
 };
+use crate::agent_daily_activity::postgres::AgentDatabase;
 
 #[derive(Default)]
 pub(crate) struct Gate {
@@ -262,5 +263,19 @@ async fn row_error_is_preserved(#[case] fields: &str, #[case] requested: Option<
     assert!(matches!(
         error,
         AgentActivityError::Store(DbError::CreateNull)
+    ));
+}
+
+#[tokio::test]
+async fn empty_ids_need_no_pool() {
+    let database = AgentDatabase { stores: None };
+    assert!(database.agents_with_ids(&[]).await.unwrap().is_empty());
+    assert!(matches!(
+        database.all_agents().await,
+        Err(DbError::NoDbConnected)
+    ));
+    assert!(matches!(
+        database.agents_with_ids(&strings(&["a"])).await,
+        Err(DbError::NoDbConnected)
     ));
 }

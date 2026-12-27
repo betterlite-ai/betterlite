@@ -12,8 +12,8 @@ use crate::daily_activity_scopes::build::ResolvedScope;
 use crate::daily_activity_scopes::query::EntityQuery;
 
 // _resolve_customer: the admin check comes before the alias read, and only proxy admins pass it
-pub async fn resolve_customer(
-    context: &EntityScopeContext<'_>,
+pub async fn resolve_customer<Agents: Sync>(
+    context: &EntityScopeContext<'_, Agents>,
     query: &EntityQuery,
 ) -> Result<ResolvedScope, EntityScopeError> {
     let role = auth_key_lookup::key_identity(context.auth)

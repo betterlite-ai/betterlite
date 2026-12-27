@@ -10,7 +10,7 @@ use axum::routing::get;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use crate::daily_activity_entities::testing::user_lookup;
+use crate::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 
 use super::{is_registered_path, registered_paths, routes};
 
@@ -62,7 +62,7 @@ fn router() -> Router {
     let users = Arc::new(user_lookup().unwrap());
     let cache_activity =
         Router::new().route(CACHE_ACTIVITY, get(|| async { StatusCode::IM_A_TEAPOT }));
-    routes(None, &users, cache_activity)
+    routes(None, &users, cache_activity, &Arc::new(DisabledAgents))
 }
 
 async fn status(path: &str) -> StatusCode {

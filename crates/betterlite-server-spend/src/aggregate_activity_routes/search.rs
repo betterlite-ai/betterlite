@@ -1,12 +1,11 @@
 use std::mem;
+use std::sync::Arc;
 
 use axum::extract::{Extension, RawQuery, State};
 use axum::response::Response;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::daily_activity_contracts::DailyActivityScope;
-use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::error_body::unauthenticated;
@@ -24,11 +23,13 @@ use super::request::{Prepared, prepare};
 use super::state::AggregateActivityState;
 use crate::daily_activity_common::DailyActivityKeySearchResponse;
 use crate::daily_activity_common::scope::resolved_scope;
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_entities::{EntityScopeContext, entity_resolver};
 use crate::daily_activity_scopes::resolvers::Entity;
 use crate::usage_ai_chat::constants::USAGE_TOP_API_KEYS_DEFAULT;
 
-pub(super) async fn search(
+pub(super) async fn search<Agents: AgentScopes>(
+    Extension(agents): Extension<Arc<Agents>>,
     State(state): State<AggregateActivityState>,
     Extension(entity): Extension<Entity>,
     caller: Option<Extension<AuthContext>>,
@@ -58,16 +59,22 @@ pub(super) async fn search(
     if !prepared.issues.is_empty() {
         return validation(mem::take(&mut prepared.issues));
     }
-    Box::pin(wrapped(&state, entity, auth, &prepared, &bounds)).await
+    let inputs = EntityScopeContext {
+        auth,
+        agents: agents.as_ref(),
+        lookup: prepared.lookup,
+        database: state.database.clone(),
+    };
+    Box::pin(wrapped(entity, &inputs, &prepared, &bounds)).await
 }
 
-async fn wrapped(
-    state: &AggregateActivityState,
+async fn wrapped<Agents: AgentScopes>(
     entity: Entity,
-    auth: &UserAPIKeyAuth,
+    context: &EntityScopeContext<'_, Agents>,
     prepared: &Prepared<'_>,
     bounds: &SearchBounds,
 ) -> Response {
+    let auth = context.auth;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
@@ -81,10 +88,9 @@ async fn wrapped(
         parent_otel_span: None,
         http_request: None,
     };
-    let database = state.database.clone();
     // an async block, not an async fn: ManagementFailure is past result_large_err's cap
     let handler = async move {
-        report(entity, auth, database.as_ref(), prepared, bounds)
+        report(entity, context, prepared, bounds)
             .await
             .map_err(management_failure)
     };
@@ -99,19 +105,13 @@ async fn wrapped(
     finish(Box::pin(result).await)
 }
 
-async fn report(
+async fn report<Agents: AgentScopes>(
     entity: Entity,
-    auth: &UserAPIKeyAuth,
-    database: Option<&RoutedStores>,
+    context: &EntityScopeContext<'_, Agents>,
     prepared: &Prepared<'_>,
     bounds: &SearchBounds,
 ) -> Result<DailyActivityKeySearchResponse, RouteError> {
-    let context = EntityScopeContext {
-        auth,
-        lookup: prepared.lookup,
-        database: database.cloned(),
-    };
-    let resolved = resolved_scope(entity, &context, &prepared.query, false)
+    let resolved = resolved_scope(entity, context, &prepared.query, false)
         .await
         .map_err(|error| scope_failure(RouteKind::Search, error))?;
     let keys = prepared

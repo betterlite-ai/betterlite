@@ -40,8 +40,9 @@ impl AgentRows for AgentDatabase {
 
     async fn agents_created_by(&self, user_id: &str) -> Result<Vec<AgentRow>, StoreError> {
         let client = self.client().await?;
+        let owners = [user_id.to_owned()];
         let options = FindMany {
-            filter: Some(&[user_id.to_owned()]),
+            filter: Some(&owners),
             order: None,
             skip: None,
             take: None,

@@ -14,10 +14,12 @@ mod tests;
 use axum::Router;
 use axum::extract::Extension;
 use axum::routing::get;
+use std::sync::Arc;
 
 use self::aggregated::aggregated;
 use self::search::search;
 use self::state::AggregateActivityState;
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_entities::entity_resolver;
 use crate::daily_activity_scopes::resolvers::Entity;
 
@@ -48,18 +50,22 @@ pub const TEAM_AGGREGATED_DESCRIPTION: &str = concat!(
 );
 
 // the aggregated report and its key search on every prefix the entity's resolver owns; /end_user is the customer alias
-pub fn routes(entity: Entity, state: AggregateActivityState) -> Router {
+pub fn routes<Agents: AgentScopes>(
+    entity: Entity,
+    state: AggregateActivityState,
+    agents: Arc<Agents>,
+) -> Router {
     let mut router = Router::new();
     for prefix in entity_resolver(entity).route_prefixes {
         router = router
             .route(
                 &format!("{prefix}/daily/activity/aggregated"),
-                get(aggregated).layer(Extension(entity)),
+                get(aggregated::<Agents>).layer(Extension(entity)),
             )
             .route(
                 &format!("{prefix}/daily/activity/aggregated/search"),
-                get(search).layer(Extension(entity)),
+                get(search::<Agents>).layer(Extension(entity)),
             );
     }
-    router.with_state(state)
+    router.layer(Extension(agents)).with_state(state)
 }

@@ -28,7 +28,10 @@ use crate::daily_activity_common::dependencies::{
     DailyActivityDependencies, daily_activity_dependencies,
 };
 use crate::daily_activity_common::scope::resolved_scope;
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_entities::query::EntityQueryParams;
+#[cfg(any(test, feature = "testing"))]
+use crate::daily_activity_entities::testing::DisabledAgents;
 use crate::daily_activity_entities::{EntityScopeContext, parse_entity_query};
 use crate::daily_activity_scopes::resolvers::{Entity, EntityScopeResolver};
 
@@ -56,20 +59,28 @@ pub struct ExportState {
     pub repository: ExportRepositorySource,
 }
 
-// One GET, plus a HEAD and every other method answering 405 like FastAPI does, for every prefix of one resolver.
+#[cfg(any(test, feature = "testing"))]
 pub fn export_routes(resolver: EntityScopeResolver) -> Router<ExportState> {
+    export_paths::<DisabledAgents>(resolver.route_prefixes)
+        .layer(Extension(resolver))
+        .layer(Extension(Arc::new(DisabledAgents)))
+}
+
+// One GET, plus a HEAD and every other method answering 405 like FastAPI does, for every prefix of one resolver.
+pub(crate) fn export_paths<Agents: AgentScopes>(prefixes: &[&str]) -> Router<ExportState> {
     let mut router = Router::new();
-    for prefix in resolver.route_prefixes {
+    for prefix in prefixes {
         let path = format!("{prefix}/daily/activity/export");
-        let methods = get(export)
+        let methods = get(export::<Agents>)
             .head(replies::method_not_allowed)
             .fallback(replies::method_not_allowed);
         router = router.route(&path, methods);
     }
-    router.layer(Extension(resolver))
+    router
 }
 
-async fn export(
+async fn export<Agents: AgentScopes>(
+    Extension(agents): Extension<Arc<Agents>>,
     State(state): State<ExportState>,
     Extension(resolver): Extension<EntityScopeResolver>,
     caller: Option<Extension<AuthContext>>,
@@ -99,48 +110,46 @@ async fn export(
         Err(issues) => return replies::validation(issues),
     };
     let call = ExportCall {
-        state,
+        context: EntityScopeContext {
+            auth: &auth,
+            lookup: &state.users,
+            database: state.database,
+            agents: agents.as_ref(),
+        },
+        source: state.repository,
         resolver,
-        auth,
         dependencies,
         request,
     };
     Box::pin(wrapped(call)).await
 }
 
-// One export call's inputs: the route state, the resolver it was mounted for, the caller and the decoded query.
-struct ExportCall {
-    state: ExportState,
+struct ExportCall<'caller, Agents> {
+    context: EntityScopeContext<'caller, Agents>,
+    source: ExportRepositorySource,
     resolver: EntityScopeResolver,
-    auth: UserAPIKeyAuth,
     dependencies: DailyActivityDependencies,
     request: ExportRequest,
 }
 
-// @management_endpoint_wrapper sees the response before the body streams; a later failure never reaches it.
-async fn wrapped(call: ExportCall) -> Response {
-    let ExportCall {
-        state,
-        resolver,
-        auth,
-        dependencies,
-        request,
-    } = call;
+// The wrapper sees the response before the body streams. A later failure never reaches it.
+async fn wrapped<Agents: AgentScopes>(call: ExportCall<'_, Agents>) -> Response {
+    let auth = call.context.auth;
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
+    let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
     let management_call = ManagementCall {
         function_name: "export",
         request_kwargs: JsonObject::new(),
         data: None,
-        user_api_key_dict: Some(&auth),
+        user_api_key_dict: Some(auth),
         parent_otel_span: None,
         http_request: None,
     };
     let mut response: Option<Response> = None;
     let handler = async {
-        let answer = export_response(state, resolver, &auth, dependencies, request).await;
+        let answer = export_response(call).await;
         response = Some(answer.map_err(management_failure)?);
         Ok(())
     };
@@ -171,26 +180,17 @@ fn management_failure(error: ExportError) -> ManagementFailure<ExportError> {
 }
 
 // The handler's own work, inside the try: the scope, the first row and the response before the body streams.
-async fn export_response(
-    state: ExportState,
-    resolver: EntityScopeResolver,
-    auth: &UserAPIKeyAuth,
-    dependencies: DailyActivityDependencies,
-    request: ExportRequest,
+async fn export_response<Agents: AgentScopes>(
+    call: ExportCall<'_, Agents>,
 ) -> Result<Response, ExportError> {
-    let ExportState {
-        database,
-        users,
-        repository: source,
-    } = state;
-    let scope = export_scope(
-        resolver.entity,
-        auth,
-        users.as_ref(),
-        database,
-        &request.params,
-    )
-    .await?;
+    let ExportCall {
+        context,
+        source,
+        resolver,
+        dependencies,
+        request,
+    } = call;
+    let scope = export_scope(resolver.entity, &context, &request.params).await?;
     let repository: Arc<dyn ExportRepository> = match source {
         ExportRepositorySource::Database => Arc::new(PostgresExportRepository { dependencies }),
         #[cfg(any(test, feature = "testing"))]
@@ -214,20 +214,13 @@ async fn export_response(
     Ok(response)
 }
 
-async fn export_scope(
+async fn export_scope<Agents: AgentScopes>(
     entity: Entity,
-    auth: &UserAPIKeyAuth,
-    lookup: &UserLookup,
-    database: Option<RoutedStores>,
+    context: &EntityScopeContext<'_, Agents>,
     params: &EntityQueryParams,
 ) -> Result<DailyActivityScope, ExportError> {
     let query = parse_entity_query(params.clone());
-    let context = EntityScopeContext {
-        auth,
-        lookup,
-        database,
-    };
-    resolved_scope(entity, &context, &query, false)
+    resolved_scope(entity, context, &query, false)
         .await
         .map(|resolved| resolved.scope)
         .map_err(ExportError::from_scope)

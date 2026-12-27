@@ -64,7 +64,7 @@ impl From<ProxyCheckError> for RouteError {
     }
 }
 
-// The scope denials the entity resolvers raise pass through with their status; a tag, customer or unbuilt-entity read is a plain exception LiteLLM turns into the 500
+// The scope denials the entity resolvers raise pass through with their status; a tag or customer read is a plain exception LiteLLM turns into the 500
 impl From<EntityScopeError> for RouteError {
     fn from(error: EntityScopeError) -> Self {
         match error {
@@ -76,9 +76,12 @@ impl From<EntityScopeError> for RouteError {
                 ScopesError::Team(team) => Self::from(team),
                 ScopesError::Scope(scope) => route_failure(None, scope.to_string()),
             },
-            failed @ (EntityScopeError::Tag(_)
-            | EntityScopeError::Customer(_)
-            | EntityScopeError::NotBuilt { .. }) => route_failure(None, failed.to_string()),
+            EntityScopeError::Agent(agent) => {
+                route_failure(Some(agent.status_code().as_u16()), agent.to_string())
+            }
+            failed @ (EntityScopeError::Tag(_) | EntityScopeError::Customer(_)) => {
+                route_failure(None, failed.to_string())
+            }
         }
     }
 }

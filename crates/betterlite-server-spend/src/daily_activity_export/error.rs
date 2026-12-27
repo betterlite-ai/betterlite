@@ -65,8 +65,8 @@ fn from_resolver(error: EntityScopeError) -> ExportError {
         EntityScopeError::Tag(tag) => ExportError::Failed(tag.to_string()),
         EntityScopeError::Organization(organization) => from_organization(&organization),
         EntityScopeError::Customer(customer) => ExportError::Failed(customer.to_string()),
-        EntityScopeError::NotBuilt { entity } => {
-            ExportError::Failed(format!("{entity} analytics is not built yet"))
+        EntityScopeError::Agent(agent) => {
+            ExportError::Http(agent.status_code().as_u16(), agent.to_string())
         }
     }
 }

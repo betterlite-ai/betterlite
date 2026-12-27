@@ -8,7 +8,6 @@ use serde::Serialize;
 use super::error::AgentActivityError;
 use super::ports::{AgentGrants, AgentRows, AgentsFeatureGate};
 
-#[cfg(test)]
 pub(crate) mod tests;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
