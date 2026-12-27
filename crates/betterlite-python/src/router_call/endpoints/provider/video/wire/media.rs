@@ -32,7 +32,7 @@ pub(super) fn character_parts(
                 content_type: None,
                 data: text.as_bytes().to_vec(),
             }),
-            CharacterPart::File(part) => media_part(part, upload),
+            CharacterPart::File(file) => media_part(file, upload),
         })
         .collect()
 }

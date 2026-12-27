@@ -165,7 +165,7 @@ fn choose(
 fn check_provider(kind: Kind, provider: &str, model: &str) -> Result<(), GenericError> {
     let id = provider
         .parse::<ProviderId>()
-        .map_err(|_| status(Some(400), unknown_message(kind, provider)))?;
+        .map_err(|_invalid| status(Some(400), unknown_message(kind, provider)))?;
     let selected = get_provider_video_config(matches!(kind, Kind::Generation).then_some(model), id)
         .map_err(|error| status(Some(400), error.to_string()))?;
     if matches!(&selected, Some(VideoConfigTag::OpenAi)) {
@@ -230,9 +230,10 @@ where
     let map: RequestMap = convert(fields)?;
     let mut parts = Vec::with_capacity(map.len());
     for (name, value) in map {
-        let data = match value {
-            Json::Text(text) => text.into_bytes(),
-            other => serde_json::to_vec(&other).map_err(EndpointError::from)?,
+        let data = if let Json::Text(text) = &value {
+            text.as_bytes().to_vec()
+        } else {
+            serde_json::to_vec(&value).map_err(EndpointError::from)?
         };
         parts.push(HttpPart {
             name,
@@ -261,7 +262,7 @@ fn media_part(
     let chosen_type = upload
         .and_then(|file| file.content_type.as_deref())
         .filter(|kind| !kind.is_empty())
-        .unwrap_or(&content_type)
+        .unwrap_or(content_type)
         .to_owned();
     Ok(HttpPart {
         name: field,

@@ -172,8 +172,5 @@ fn headers(
     http_headers(configured)
 }
 fn vector_error(error: &VectorStoreSearchError, state: &SessionState) -> GenericError {
-    match raised_exception(error, &state.redactor) {
-        Some(class) => GenericError::from(class),
-        None => internal(error),
-    }
+    raised_exception(error, &state.redactor).map_or_else(|| internal(error), GenericError::from)
 }

@@ -136,7 +136,8 @@ fn generation(mut context: Build<'_>) -> WireResult<Built> {
     if let Some(duration) = seconds {
         options_fields.insert(String::from("seconds"), Json::Text(duration));
     }
-    if let Some(overrides) = context.extra_body.take() {
+    if let Some(mut overrides) = context.extra_body.take() {
+        overrides.retain(|_key, value| !matches!(value, Json::Null));
         options_fields.extend(overrides);
     }
     options_fields.retain(|key, _value| !is_litellm_owned_kwarg(key));
@@ -271,7 +272,7 @@ fn remix_data(
     Ok((video_id, prompt, extra))
 }
 
-fn multipart(
+const fn multipart(
     url: String,
     query: Vec<(String, String)>,
     boundary: String,

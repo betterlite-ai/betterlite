@@ -69,9 +69,10 @@ pub(super) fn take_text_map(
 pub(super) fn query_pairs(map: Option<RequestMap>) -> FieldsResult<Vec<(String, String)>> {
     let mut pairs = Vec::new();
     for (name, value) in map.unwrap_or_default() {
-        let text = match value {
-            Json::Text(text) => text,
-            other => serde_json::to_string(&other).map_err(EndpointError::from)?,
+        let text = if let Json::Text(text) = &value {
+            text.clone()
+        } else {
+            serde_json::to_string(&value).map_err(EndpointError::from)?
         };
         pairs.push((name, text));
     }
