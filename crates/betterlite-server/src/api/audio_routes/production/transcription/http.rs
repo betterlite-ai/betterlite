@@ -30,7 +30,6 @@ use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
 use secrecy::ExposeSecret;
 
-use super::super::openai::run_transcription;
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode};
@@ -49,10 +48,9 @@ pub(super) async fn openai(
     post(server, &config, &operation.input, "hosted_vllm").await
 }
 
-pub(super) async fn sdk_transcription(
-    server: &ServerTranscription<'_>,
+pub(super) fn sdk_request(
     operation: OpenAiTranscription<'_>,
-) -> Result<TranscriptionAnswer, DispatchFailure> {
+) -> (TranscriptionCall<'_>, TranscriptionRequest<'_>) {
     let input = operation.input;
     let request = TranscriptionRequest {
         model: input.model,
@@ -73,13 +71,10 @@ pub(super) async fn sdk_transcription(
         },
         boundary: input.boundary,
     };
-    run_transcription(&server.state.executor, &exchange, &request)
-        .await
-        .map(sdk_answer)
-        .map_err(sdk_failure)
+    (exchange, request)
 }
 
-fn sdk_answer(mut reply: TranscriptionReply) -> TranscriptionAnswer {
+pub(super) fn sdk_answer(mut reply: TranscriptionReply) -> TranscriptionAnswer {
     // LiteLLM declares usage on every reply and copies nullable metadata from the SDK dump.
     let extra = &mut reply.response.extra;
     extra
@@ -100,7 +95,7 @@ fn sdk_answer(mut reply: TranscriptionReply) -> TranscriptionAnswer {
     }))
 }
 
-fn sdk_failure(error: AudioFailure) -> DispatchFailure {
+pub(super) fn sdk_failure(error: AudioFailure) -> DispatchFailure {
     match error {
         AudioFailure::Proxy(exception) | AudioFailure::Other(exception) => {
             DispatchFailure::Provider {

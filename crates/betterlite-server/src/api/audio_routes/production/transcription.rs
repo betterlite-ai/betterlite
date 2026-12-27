@@ -42,6 +42,7 @@ use super::super::calls::{
     AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure, text_field,
 };
 use super::super::upload::NoFiles;
+use super::openai::run_transcription;
 use super::support::{Routing, call_logging};
 use crate::state::ServerState;
 
@@ -205,7 +206,11 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         match target {
             TranscriptionTarget::OpenAi(operation) => {
                 if self.model.starts_with("groq/") {
-                    http::sdk_transcription(self, operation).await
+                    let (exchange, request) = http::sdk_request(operation);
+                    run_transcription(&self.state.executor, &exchange, &request)
+                        .await
+                        .map(http::sdk_answer)
+                        .map_err(http::sdk_failure)
                 } else {
                     http::openai(self, operation).await
                 }
