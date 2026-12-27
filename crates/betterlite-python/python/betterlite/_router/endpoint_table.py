@@ -142,11 +142,12 @@ def json_answer(
 ) -> BaseModel | JsonValue | TextCompletionStreamWrapper:
     model = MODELS.get(kind)
     if model is None:
-        plain = JSON.validate_json(value)
-        match plain:
-            case dict():
+        match JSON.validate_json(value):
+            case dict() as plain:
                 plain.pop("_hidden_params", None)
-        return plain
+                return plain
+            case list() | bool() | float() | str() | int() | None as passthrough:
+                return passthrough
     fields = JSON_OBJECT.validate_json(value)
     if model is u.TextCompletionResponse:
         if fields.get("kind") == "chunks" and arguments is not None:

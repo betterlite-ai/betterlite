@@ -113,7 +113,7 @@ fn resolve_call(
         deployment.timeout,
     ))
 }
-fn build(kind: Kind, context: Build<'_>, extra_query: Option<RequestMap>) -> WireResult<Built> {
+fn build(kind: Kind, mut context: Build<'_>, extra_query: Option<RequestMap>) -> WireResult<Built> {
     let get = |url, query| (Method::GET, url, query, RequestBody::Empty);
     match kind {
         Kind::Generation => generation(context),
@@ -136,7 +136,15 @@ fn build(kind: Kind, context: Build<'_>, extra_query: Option<RequestMap>) -> Wir
             Ok(get(url, context.query))
         }
         Kind::Remix => remix(context),
-        Kind::CreateCharacter => create_character(context),
+        Kind::CreateCharacter => {
+            let name = require_text(context.fields, "name")?;
+            let (upload, video_text) = video_source(&mut context)?;
+            let media = media_reference(upload.as_ref(), video_text.as_deref())
+                .ok_or_else(|| argument("video", "a file reference"))?;
+            let form = create_character_request(&name, media, context.base);
+            let parts = character_parts(form.files, upload.as_ref())?;
+            Ok(multipart(form.url, context.query, context.boundary, parts))
+        }
         Kind::Edit => edit(context),
         Kind::Extension => extension(context),
     }
@@ -198,15 +206,6 @@ fn remix(context: Build<'_>) -> WireResult<Built> {
     let extra = convert(&context.extra_body.unwrap_or_default())?;
     let (url, data) = remix_request(&video_id, &prompt, context.base, &extra).map_err(internal)?;
     Ok((Method::POST, url, context.query, json_body(&data)?))
-}
-fn create_character(mut context: Build<'_>) -> WireResult<Built> {
-    let name = require_text(context.fields, "name")?;
-    let (upload, video_text) = video_source(&mut context)?;
-    let media = media_reference(upload.as_ref(), video_text.as_deref())
-        .ok_or_else(|| argument("video", "a file reference"))?;
-    let form = create_character_request(&name, media, context.base);
-    let parts = character_parts(form.files, upload.as_ref())?;
-    Ok(multipart(form.url, context.query, context.boundary, parts))
 }
 fn edit(mut context: Build<'_>) -> WireResult<Built> {
     let (video_id, prompt) = prompt_fields(context.fields)?;
