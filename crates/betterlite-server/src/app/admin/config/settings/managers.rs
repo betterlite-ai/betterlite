@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -89,7 +88,7 @@ fn manager_ports<Manager, Failure>(
     reader: fn(Arc<dyn SyncSecretReader>) -> SecretManagerClient,
 ) -> Result<ManagerPorts, SecretManagerInitError>
 where
-    Manager: SyncSecretReader + StoredKeyWriter,
+    Manager: SyncSecretReader + StoredKeyWriter + 'static,
     Failure: Display,
 {
     let manager = created.map_err(|error| SecretManagerInitError {
@@ -196,8 +195,7 @@ impl VaultControl for Control {
         let SecretManagerClient::Vault(reader) = self.current()? else {
             return None;
         };
-        let client: Arc<dyn Any + Send + Sync> = reader;
-        client.downcast().ok()
+        reader.vault_client()
     }
 }
 
@@ -206,7 +204,6 @@ impl CyberArkControl for Control {
         let SecretManagerClient::CyberArk(reader) = self.current()? else {
             return None;
         };
-        let client: Arc<dyn Any + Send + Sync> = reader;
-        client.downcast().ok()
+        reader.cyberark_client()
     }
 }

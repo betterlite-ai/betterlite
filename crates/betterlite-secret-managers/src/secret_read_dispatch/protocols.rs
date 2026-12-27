@@ -1,11 +1,14 @@
-use std::any::Any;
 use std::io;
+use std::sync::Arc;
 
 use secrecy::SecretString;
 
+use super::{conjur_http::ConjurHttpTransport, vault_http::VaultHttpTransport};
 use crate::aws_kms::AwsKmsError;
+use crate::cyberark::CyberArkSecretManager;
 use crate::google_kms::GoogleKmsError;
 use crate::google_secret_manager::GoogleSecretManagerError;
+use crate::vault::HashicorpSecretManager;
 
 #[derive(Debug)]
 pub struct AzureSecret {
@@ -61,8 +64,16 @@ pub trait GoogleSecretManagerClient: Send + Sync {
 }
 
 // Vault and CyberArk both swallow every read failure into None in LiteLLM
-pub trait SyncSecretReader: Any + Send + Sync {
+pub trait SyncSecretReader: Send + Sync {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString>;
+
+    fn vault_client(self: Arc<Self>) -> Option<Arc<HashicorpSecretManager<VaultHttpTransport>>> {
+        None
+    }
+
+    fn cyberark_client(self: Arc<Self>) -> Option<Arc<CyberArkSecretManager<ConjurHttpTransport>>> {
+        None
+    }
 }
 
 #[derive(Debug)]

@@ -10,6 +10,7 @@ use betterlite_secret_managers::{
     secret_read_dispatch::http_transport::{
         ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse,
     },
+    secret_read_dispatch::protocols::SyncSecretReader as _,
     secret_types::KeyManagementSystem,
 };
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -103,6 +104,7 @@ async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
         .vault_client()
         .unwrap();
     assert!(Arc::ptr_eq(&installed, &active));
+    assert!(Arc::clone(&installed).cyberark_client().is_none());
     let vault_writer: Arc<dyn StoredKeyWriter> = installed;
     assert_selected_writer(&state, &vault_writer);
     mounted.vault.exchange = Arc::new(Probe);
@@ -126,6 +128,7 @@ async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
         .cyberark_client()
         .unwrap();
     assert!(Arc::ptr_eq(&replaced, &current));
+    assert!(Arc::clone(&replaced).vault_client().is_none());
     let cyberark_writer: Arc<dyn StoredKeyWriter> = replaced;
     assert_selected_writer(&state, &cyberark_writer);
     let (again, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
