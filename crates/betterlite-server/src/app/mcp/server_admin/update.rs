@@ -43,6 +43,7 @@ pub enum IssueKind {
     BoolParsing,
     IntType,
     IntParsing,
+    IntParsingSize,
     IntFromFloat,
     FloatType,
     FloatParsing,
@@ -141,7 +142,15 @@ fn invalid_location(track: Track) -> Vec<Location> {
 }
 
 fn integer_kind(reason: &str) -> IssueKind {
-    if reason.starts_with("invalid type: string") {
+    // Pydantic counts the minus sign and stops at the first digit past the limit.
+    const MAX_INTEGER_BYTES: usize = 4_300;
+    if let Some(value) = reason.strip_prefix("invalid type: string \"") {
+        if let Some(prefix) = value.get(..=MAX_INTEGER_BYTES) {
+            let digits = prefix.strip_prefix('-').unwrap_or(prefix);
+            if !digits.starts_with('0') && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return IssueKind::IntParsingSize;
+            }
+        }
         IssueKind::IntParsing
     } else if reason.starts_with("invalid type: floating point") {
         IssueKind::IntFromFloat

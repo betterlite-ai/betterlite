@@ -5,7 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use axum::Router;
+use axum::body::to_bytes;
 use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
 use betterlite_db::mcp_stored_contracts::MAX_STORED_DEPTH;
 use rstest::rstest;
 
@@ -185,6 +187,31 @@ async fn nested_errors_keep_indices_and_literal_field_names(
     assert!(message.contains(&format!(r#""type":"{kind}""#)));
     assert!(message.contains(&format!(r#""loc":["body",{path}]"#)));
     assert!(!message.contains("private"));
+}
+
+#[rstest]
+#[case::at_limit("", 4_300, "int_parsing")]
+#[case::over_limit("", 4_301, "int_parsing_size")]
+#[case::negative("-", 4_300, "int_parsing_size")]
+#[case::leading_zero("0", 4_300, "int_parsing")]
+#[case::malformed("x", 4_300, "int_parsing")]
+#[tokio::test]
+async fn integer_errors_keep_the_size_boundary_without_echoing_input(
+    #[case] prefix: &str,
+    #[case] digits: usize,
+    #[case] kind: &str,
+) {
+    let value = "9".repeat(digits);
+    let body = format!(r#"{{"server_id":"docs","max_concurrent_requests":"{prefix}{value}"}}"#);
+    let error = validate_update_fields(body.as_bytes()).unwrap_err();
+    assert_eq!(format!("{error:?}"), "Invalid MCP server update field");
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let reply = to_bytes(response.into_body(), 512).await.unwrap();
+    let expected = format!(
+        r#"{{"detail":[{{"type":"{kind}","loc":["body","max_concurrent_requests"],"msg":"Invalid MCP server update field: max_concurrent_requests"}}]}}"#
+    );
+    assert_eq!(str::from_utf8(&reply).unwrap(), expected);
 }
 
 #[test]
