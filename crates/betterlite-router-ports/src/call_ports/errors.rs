@@ -42,13 +42,13 @@ pub(super) fn generic_failure_router(failure: &GenericFailure) -> RouterError {
     router.response_headers = failure.response_headers.clone().or(router.response_headers);
     router
 }
-// an upstream answer keeps its status and headers so retry and fallback policy reads them; other causes stay plain
+// a raw upstream status is a plain HTTP exception without a LiteLLM class, while its headers still feed retry-after
 fn passthrough_router(error: &PassthroughCallError) -> RouterError {
     let message = error.to_string();
     match error {
-        PassthroughCallError::UpstreamStatus {
-            status, headers, ..
-        } => with_headers(api_router(*status, message), headers),
+        PassthroughCallError::UpstreamStatus { headers, .. } => {
+            with_headers(RouterError::from(message), headers)
+        }
         PassthroughCallError::Mapped(provider) => match &provider.headers {
             Some(headers) => with_headers(api_router(provider.status_code, message), headers),
             None => api_router(provider.status_code, message),

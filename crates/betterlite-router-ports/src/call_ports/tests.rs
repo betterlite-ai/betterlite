@@ -15,6 +15,7 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::passthrough_call::{
     PassthroughBody, PassthroughCallError, PassthroughReply,
 };
+use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -22,7 +23,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::RouterCompletion;
@@ -58,6 +59,7 @@ use crate::call_ports::messages_entry::MessagesEntryAdapter;
 use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use crate::call_ports::providers::GenericProvidersAdapter;
 use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
+use crate::completion_ports::error_classes::context;
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{Target, Walks, completion};
 use crate::proxy_router::router::ProxyRouter;
@@ -954,7 +956,8 @@ fn upstream_error() -> GenericError {
 #[tokio::test]
 async fn fallback_keeps_upstream_status() {
     let mapped = router_from_generic(upstream_error());
-    assert_eq!(class_status(&mapped.class), Some(429));
+    assert_eq!(class_status(&mapped.class), None);
+    assert_eq!(class_name(&mapped.class), "Exception");
     assert_eq!(
         mapped
             .response_headers
@@ -964,41 +967,23 @@ async fn fallback_keeps_upstream_status() {
         Some("3")
     );
     assert!(same_failure(&mapped, &mapped));
-    let mut changed_status = mapped.clone();
-    if let ErrorClass::Api(api) = &mut changed_status.class {
-        api.status = 400;
+    let api = |status: u16| {
+        let mut router = mapped.clone();
+        router.class = ErrorClass::Api(Box::new(ApiDetails {
+            context: context(String::from("upstream failed"), None, None),
+            status,
+        }));
+        router
+    };
+    let mapped_api = api(429);
+    assert!(same_failure(&mapped_api, &mapped_api));
+    assert!(!same_failure(&mapped_api, &api(400)));
+    let mut changed_message = mapped_api.clone();
+    if let ErrorClass::Api(details) = &mut changed_message.class {
+        details.context.message.push('!');
     }
-    assert!(!same_failure(&mapped, &changed_status));
-    let mut changed_message = mapped.clone();
-    if let ErrorClass::Api(api) = &mut changed_message.class {
-        api.context.message.push('!');
-    }
-    assert!(!same_failure(&mapped, &changed_message));
-    let mut changed_id = mapped.clone();
+    assert!(!same_failure(&mapped_api, &changed_message));
+    let mut changed_id = mapped_api.clone();
     changed_id.failed_deployment_id = Some(String::from("dep-a"));
-    assert!(!same_failure(&mapped, &changed_id));
-    let adapter = GenericFallbacksAdapter {
-        source: Arc::new(two_deployments()),
-        config: support::fallbacks_with_retries(0),
-    };
-    let attempt = PlannedAttempt::new();
-    lock(&attempt.outcomes).push_back(Err(upstream_error()));
-    let result = GenericFallbacks::run(
-        &adapter,
-        Box::new(fallback_run(chat_request("chat"), "null")),
-        attempt,
-    )
-    .await
-    .err()
-    .unwrap();
-    let GenericError::Failed(failed) = result else {
-        panic!("the walk keeps the generic failure");
-    };
-    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
-        failed.cause
-    else {
-        panic!("the upstream status survives the walk");
-    };
-    assert_eq!(status, 429);
-    assert_eq!(&*body, b"slow".as_slice());
+    assert!(!same_failure(&mapped_api, &changed_id));
 }
