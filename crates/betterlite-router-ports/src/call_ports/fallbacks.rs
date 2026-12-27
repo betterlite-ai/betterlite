@@ -2,7 +2,6 @@ use super::errors::{FallbackState, Frame, fallback_error, retry_skip_id};
 use crate::completion_ports::errors::{integer, text};
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 pub(super) use crate::completion_ports::routing::eligibility::{healthy_count, set_retry_counts};
-use crate::completion_ports::routing::route_inputs::mock_fallback_seed;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
@@ -44,8 +43,8 @@ impl RouterStream for MarkerStream {
 }
 struct BridgeAttempt {
     attempt: Arc<dyn GenericAttempt>,
-    slot: Arc<Mutex<Option<GenericOutcome>>>,
-    failures: Arc<Mutex<FallbackState>>,
+    slot: Mutex<Option<GenericOutcome>>,
+    failures: Mutex<FallbackState>,
     router: Arc<ProxyRouter>,
     services: Arc<dyn RouteServices>,
 }
@@ -163,8 +162,7 @@ impl AsyncAttempt for BridgeAttempt {
             let mut state = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
             state.begin(&request, request_num_retries)
         };
-        let called = self.attempt.call(request);
-        let outcome = match called.await {
+        let outcome = match self.attempt.call(request).await {
             Ok(answer) => answer,
             Err(error) => {
                 let healthy = healthy_count(&self.router, self.services.as_ref(), &group).await;
@@ -210,16 +208,12 @@ impl GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
-        let budget = RetryBudget::new(&router, &self.config, &run);
-        let seed = failure
-            .clone()
-            .or_else(|| mock_fallback_seed(&run.request, &run));
-        let state = FallbackState::new(&router, &run.request, seed.as_ref(), budget);
+        let state = FallbackState::new(&router, &run, failure.clone(), &self.config);
         let bridge = Arc::new(BridgeAttempt {
             attempt,
-            slot: Arc::new(Mutex::new(None)),
-            failures: Arc::new(Mutex::new(state)),
-            router: Arc::clone(&router),
+            slot: Mutex::new(None),
+            failures: Mutex::new(state),
+            router,
             services: Arc::clone(&self.config.services),
         });
         let adapter = FallbacksAdapter {

@@ -19,8 +19,8 @@ use self::support::{
     Absent, COOLDOWN, Cooldowns, OverLimit, Services, chat_request, entry, fallbacks_adapter, lock,
     parts, routing_config, server_error, text, two_deployments, with_backup,
 };
-use super::errors::{RETRY_SKIPPED, integer, sdk_deployment};
-use super::routing::{RoutingAdapter, RoutingConfig};
+use super::errors::{RETRY_SKIPPED, integer, sdk_deployment, text as request_text};
+use super::routing::RoutingAdapter;
 use super::routing::{eligibility::SyncRouteServices, route_inputs::typed_messages};
 use super::routing_helpers::{facts_for, scoped_weights};
 use super::stamps::StampsAdapter;
@@ -88,21 +88,23 @@ const NULL_MESSAGE: &str =
 const ORDERED_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0,late:0,late:0";
 pub(crate) const UNTAGGED_CONTENT: &str = "untagged enum Content";
 pub(crate) const EXPECTED_MESSAGE: &str = "expected struct Message";
-fn routing_with(source: Arc<dyn RouterSource>, config: Arc<RoutingConfig>) -> RoutingAdapter {
+fn first_deployment(router: &ProxyRouter) -> Deployment {
+    let snapshot = router.catalog_snapshot();
+    let first = snapshot.models.first().unwrap();
+    sdk_deployment(first)
+}
+fn adapter<R: RouterSource + 'static>(router: R) -> RoutingAdapter {
+    let source = Arc::new(router);
+    let config = Arc::new(routes::plain_config());
     RoutingAdapter { source, config }
 }
-pub(crate) fn adapter<R: RouterSource + 'static>(router: Arc<R>) -> RoutingAdapter {
-    let source: Arc<dyn RouterSource> = router;
-    let config = Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default())));
-    routing_with(source, config)
-}
-pub(crate) fn routed<T>(router: Arc<ProxyRouter>, services: T) -> RoutingAdapter
-where
-    T: RouteServices + 'static,
-{
-    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    config.services = Arc::new(services);
-    routing_with(Arc::new(router), Arc::new(config))
+pub(crate) fn routed<T: RouteServices + 'static>(
+    router: Arc<ProxyRouter>,
+    services: T,
+) -> RoutingAdapter {
+    let mut routing = adapter(router);
+    Arc::get_mut(&mut routing.config).unwrap().services = Arc::new(services);
+    routing
 }
 #[rstest]
 #[case::first_skipped("dep-a", "dep-b")]
@@ -116,8 +118,7 @@ async fn selection_matches_the_router(
     let routing = adapter(two_deployments());
     let mut request = chat_request("chat");
     request.insert(RETRY_SKIPPED.to_owned(), Json::List(vec![text(skipped)]));
-    let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None, None);
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
     let picked = if blocking {
         routing.select_sync(&selection).await
     } else {
@@ -129,14 +130,11 @@ async fn selection_matches_the_router(
 }
 #[tokio::test]
 async fn selection_without_router() {
-    let routing = adapter(Arc::new(Absent));
+    let routing = adapter(Absent);
     let request = chat_request("chat");
-    let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None, None);
-    assert_eq!(
-        routing.select(&selection).await.unwrap_err().to_string(),
-        NO_ROUTER
-    );
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
+    let error = routing.select(&selection).await.unwrap_err();
+    assert_eq!(error.to_string(), NO_ROUTER);
     let blocking = routing.select_sync(&selection).await.unwrap_err();
     assert_eq!(blocking.to_string(), NO_ROUTER);
     assert!(!routing.model_names_contains("chat") && !routing.has_model_id("dep-a"));
@@ -179,8 +177,7 @@ async fn allowed_model_region_without_a_match_answers_no_deployment() {
     let routing = adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
     let mut request = chat_request("chat");
     request.insert(String::from("allowed_model_region"), text("apac"));
-    let messages = request.get("messages").cloned().unwrap();
-    let selection = Selection("chat", &messages, None, &request, None, None);
+    let selection = Selection("chat", &request["messages"], None, &request, None, None);
     let error = routing.select(&selection).await.unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -253,17 +250,15 @@ impl AsyncAttempt for FirstPickFails {
         let messages = request.get("messages").cloned().unwrap();
         let selection = Selection("chat", &messages, None, &request, None, None);
         let picked = self.0.select(&selection).await?;
-        let Some(Json::Text(id)) = picked.model_info.get("id") else {
-            panic!("every catalog deployment has an id");
-        };
+        let id = request_text(&picked.model_info, "id").unwrap();
         let mut picks = lock(&self.1);
-        picks.push(id.clone());
+        picks.push(id.to_owned());
         if picks.len() == 1 {
             // A 401 permits another deployment but excludes this one, while a 500 can retry the same id.
             let details =
                 ResponseDetails::for_provider(String::from("unauthorized"), None, "openai");
             let mut error = RouterError::from(ErrorClass::Authentication(Box::new(details)));
-            error.failed_deployment_id = Some(id.clone());
+            error.failed_deployment_id = Some(id.to_owned());
             return Err(error);
         }
         let skipped = Json::List(vec![text(picks.first().unwrap())]);
@@ -279,7 +274,7 @@ async fn fallback_takes_second_pick() {
     let run = fallback_run(chat_request("chat"), Json::Null);
     let handed: Arc<dyn AsyncAttempt> = Arc::<FirstPickFails>::clone(&attempt);
     let answer = fallbacks.run(Box::new(run), handed).await.unwrap();
-    let picks = lock(&attempt.1).clone();
+    let picks = lock(&attempt.1);
     assert!(picks.len() == 2_usize && picks.first() != picks.last());
     let AsyncAnswer::Response(body) = answer else {
         panic!("the second deployment answers with a response");
@@ -295,12 +290,13 @@ async fn pre_call_limit_cools_once(
     #[case] expected: Vec<(String, Option<Seconds>)>,
 ) {
     let router = two_deployments();
-    let deployment = sdk_deployment(router.catalog_snapshot().models.first().unwrap());
+    let deployment = first_deployment(&router);
     let cooldowns = Arc::new(Cooldowns::default());
     let cooldown: Arc<dyn SetCooldown> = Arc::<Cooldowns>::clone(&cooldowns);
     let check: Arc<dyn DeploymentPreCallCheck> = Arc::new(OverLimit);
     let config = Arc::new(routing_config(vec![check], cooldown));
-    let routing = routing_with(Arc::new(router), config);
+    let source = Arc::new(router);
+    let routing = RoutingAdapter { source, config };
     let request = chat_request("chat");
     let checked = if blocking {
         routing.check_sync(&deployment, &request).await
@@ -375,10 +371,8 @@ async fn picked_ids(routing: &RoutingAdapter, request: &RequestMap) -> BTreeSet<
     let mut ids = BTreeSet::new();
     for _pick in 0_u8..40 {
         let picked = routing.select(&selection).await.unwrap();
-        let Some(Json::Text(id)) = picked.model_info.get("id") else {
-            panic!("every catalog deployment has an id");
-        };
-        ids.insert(id.clone());
+        let id = request_text(&picked.model_info, "id").unwrap();
+        ids.insert(id.to_owned());
     }
     ids
 }
@@ -572,16 +566,13 @@ fn ordered(mut model: ModelEntry, order: u8) -> ModelEntry {
 }
 fn targeted_request(order: u8) -> RequestMap {
     let mut request = chat_request("chat");
-    let target = json_number(order);
-    request.insert(String::from("_target_order"), target);
+    request.insert(String::from("_target_order"), json_number(order));
     request
 }
 fn generic_adapter(router: Arc<ProxyRouter>) -> Adapter {
-    let config = fallbacks_adapter(Arc::clone(&router)).config;
-    Adapter {
-        source: Arc::new(router),
-        config,
-    }
+    let walk = fallbacks_adapter(router);
+    let (source, config) = (walk.source, walk.config);
+    Adapter { source, config }
 }
 type Scripted = Arc<ScriptedAttempt>;
 async fn failed_run(adapter: &Adapter, run: Run, attempt: Arc<dyn GenericAttempt>) -> GenericError {
@@ -600,9 +591,7 @@ async fn scripted(adapter: &Adapter, mode: u8, run: Run) -> (GenericError, Scrip
     (error, attempt)
 }
 fn request_tag(request: &RequestMap) -> String {
-    let Some(Json::Text(model)) = request.get("model") else {
-        panic!("every request names a model")
-    };
+    let model = request_text(request, "model").unwrap();
     let raw = request.get("_target_order");
     let order = raw.and_then(integer).unwrap_or(0_i64);
     format!("{model}:{order}")
@@ -657,12 +646,9 @@ impl GenericAttempt for ScriptedAttempt {
             ORDERED => Err(upstream_status(429, b"preferred order busy")),
             TIMEOUT_RETRY if count == 1_usize => Err(upstream_status(429, b"primary timeout")),
             TIMEOUT_RETRY => pending::<Result<GenericOutcome, GenericError>>().await,
-            RETRY_STOP if count == 1_usize => {
-                Err(GenericError::from(FailureCause::Class(server_error())))
-            }
-            RETRY_STOP => Err(retry_stop_error()),
+            RETRY_STOP if count > 1_usize => Err(retry_stop_error()),
             INTERNAL if backup => Err(retry_stop_error()),
-            INTERNAL => Err(GenericError::from(FailureCause::Class(server_error()))),
+            RETRY_STOP | INTERNAL => Err(GenericError::from(server_error())),
             other => panic!("unknown scripted mode {other}"),
         }
     }
@@ -671,15 +657,13 @@ impl GenericAttempt for ScriptedAttempt {
 async fn upstream_status_400_retries_to_next_attempt() {
     let adapter = generic_adapter(two_deployments());
     let attempt = Arc::new(ScriptedAttempt(RETRY_400, Mutex::default()));
-    let run = fallback_run(chat_request("chat"), Json::Null);
+    let run = Box::new(fallback_run(chat_request("chat"), Json::Null));
     let handed = Arc::<ScriptedAttempt>::clone(&attempt);
-    let answer = GenericFallbacks::run(&adapter, Box::new(run), handed)
-        .await
-        .unwrap();
+    let answer = GenericFallbacks::run(&adapter, run, handed).await.unwrap();
     assert_eq!(lock(&attempt.1).len(), 2);
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("yes")));
 }
-fn failure_cause(error: GenericError) -> FailureCause {
+pub(crate) fn failure_cause(error: GenericError) -> FailureCause {
     let GenericError::Failed(failed) = error else {
         panic!("the walk keeps the generic failure");
     };
@@ -901,7 +885,8 @@ async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool
     let error = failed_walk(&adapter, run, handed, policy).await;
     let seen = lock(&attempt.1);
     assert!(seen.len() == if prepare_fails { 0_usize } else { 2_usize });
-    assert!(seen.iter().all(|r| r.get("model") == Some(&text("backup"))));
+    let backup = text("backup");
+    assert!(seen.iter().all(|row| row.get("model") == Some(&backup)));
     let FailureCause::Class(ErrorClass::ContentPolicyViolation(details)) = failure_cause(error)
     else {
         panic!("the resumed policy error survives the walk");
