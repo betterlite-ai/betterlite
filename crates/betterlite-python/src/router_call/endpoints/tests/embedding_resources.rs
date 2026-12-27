@@ -1,3 +1,4 @@
+use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
 use betterlite_http_fixture::server::serve_each;
 
 fn model_free_call(replies: Vec<Vec<u8>>) -> (Result<GenericOutcome, GenericError>, usize) {
@@ -142,6 +143,39 @@ fn endpoint_embedding_mock_base(#[case] name: &str, #[case] args: &str, #[case] 
             serde_json::from_str::<Json>("2e-7").unwrap()
         );
     }
+}
+#[rstest]
+#[case::dimensions(r#"{"dimensions":8,"encoding_format":"float"}"#, Some(8))]
+#[case::dropped(r#"{"dimensions":8,"additional_drop_params":["dimensions"]}"#, None)]
+#[case::dropped_encoding(r#"{"encoding_format":"base64","drop_params":true}"#, None)]
+fn endpoint_vertex_embed_params(
+    #[case] args: &str,
+    #[case] dimensions: Option<u32>,
+    #[values("gemini", "vertex_ai")] provider: &str,
+) {
+    let arguments: EmbeddingArguments = serde_json::from_str(args).unwrap();
+    let request = embedding_request(
+        &arguments,
+        "gemini-embedding-001",
+        provider,
+        false,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(request.dimensions, dimensions);
+    assert_eq!(request.encoding_format, None);
+}
+#[rstest]
+#[case::user(
+    r#"{"model":"gemini/gemini-embedding-001","input":"hi","mock_response":[0.2],"user":"caller"}"#,
+    "user"
+)]
+#[case::base64(r#"{"model":"gemini/gemini-embedding-001","input":"hi","mock_response":[0.2],"encoding_format":"base64"}"#, "encoding_format")]
+fn endpoint_gemini_bad_params(#[case] args: &str, #[case] field: &str) {
+    let error = failure("embedding", arguments(args));
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "UnsupportedParamsError");
+    assert!(payload.message.contains(field), "{}", payload.message);
 }
 #[test]
 fn endpoint_embedding_resource_hidden_params() {

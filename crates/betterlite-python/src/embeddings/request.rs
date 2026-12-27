@@ -4,11 +4,13 @@ use betterlite_context::embedding_optional_params::embedding_optional_params;
 use betterlite_context::embedding_optional_params::error::EmbeddingParamsError;
 use betterlite_context::embedding_optional_params::request::EmbeddingRequest as ParamsRequest;
 use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::filters::filter_out_litellm_params;
-use betterlite_context::non_default_params::mapper::DropPolicy;
+use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest, EncodingFormat};
+use betterlite_vertex::vertex_text_embeddings::request::SUPPORTED_OPENAI_PARAMS;
 use serde_json::Number;
 use std::collections::BTreeMap;
 // main.py's default_params: never a provider argument, so a kwarg of this name stays out of the body
@@ -73,6 +75,9 @@ fn optional_params(
     let passed = passed_params(arguments, model, &filtered);
     let allowed = arguments.allowed_openai_params.clone().unwrap_or_default();
     let additional_drop = arguments.additional_drop_params.clone().unwrap_or_default();
+    let vertex: &dyn OptionalParamsMapper = &VertexEmbeddingParams;
+    let mapper = matches!(provider, "gemini" | "vertex_ai").then_some(vertex);
+    let supported = mapper.map(|config| config.supported_openai_params(model));
     embedding_optional_params(&ParamsRequest {
         model,
         custom_llm_provider: provider,
@@ -85,10 +90,34 @@ fn optional_params(
             litellm_drop_params,
         },
         provider_config: None,
-        mapper: None,
-        supported: None,
+        mapper,
+        supported: supported.as_deref(),
     })
     .map_err(|error| params_failure(&error))
+}
+struct VertexEmbeddingParams;
+
+impl OptionalParamsMapper for VertexEmbeddingParams {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        SUPPORTED_OPENAI_PARAMS
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        mut optional_params: Params,
+        _model: &str,
+        _drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        // The provider adapters translate the typed dimensions field to outputDimensionality.
+        if let Some(value) = non_default_params.get("dimensions") {
+            optional_params.insert("dimensions".to_owned(), value.clone());
+        }
+        Ok(optional_params)
+    }
 }
 // get_optional_params_embeddings' locals(): the named arguments plus the kwargs it was handed
 fn passed_params(arguments: &EmbeddingArguments, model: &str, filtered: &Params) -> Params {
@@ -139,6 +168,9 @@ pub(crate) fn requested_encoding(
     provider: &str,
     environment: &BTreeMap<String, String>,
 ) -> Option<String> {
+    if matches!(provider, "gemini" | "vertex_ai") {
+        return None;
+    }
     let from_params = match params.get("encoding_format") {
         Some(JsonValue::Text(text)) if !text.is_empty() => Some(text.clone()),
         Some(
