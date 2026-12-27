@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_compaction::dispatch::{
@@ -302,13 +303,34 @@ async fn gateway_bridge_log_interrupted(#[case] armed: bool) {
     assert!(run.state.lock().unwrap().parked.assembled.is_none());
 }
 
+fn summary_fixture(base: &str, summary_base: &str, alias: Option<&str>) -> Fixture {
+    let mut config = summary_config(base, summary_base);
+    if let Some(name) = alias {
+        config
+            .sections
+            .summary_model_access
+            .context_management_summary_model = Some(name.to_owned());
+        config.sections.deployment_catalog.model_group_alias.insert(
+            name.to_owned(),
+            GroupAlias {
+                model: "summary-deployment".to_owned(),
+                hidden: false,
+            },
+        );
+    }
+    fixture(&config)
+}
+
+#[rstest]
+#[case::group(None)]
+#[case::alias(Some("compact-alias"))]
 #[tokio::test]
-async fn gateway_bridge_log_summary() {
+async fn gateway_bridge_log_summary(#[case] alias: Option<&str>) {
     let main = answering(COMPLETION);
     let summary = answering(SUMMARY_COMPLETION);
     let base = format!("http://{}/v1", main.address);
     let summary_base = format!("http://{}/v1", summary.address);
-    let run = fixture(&summary_config(&base, &summary_base));
+    let run = summary_fixture(&base, &summary_base, alias);
     let history = "hello world ".repeat(30_000);
     let data = object(&format!(
         r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{history}"}}],"litellm_metadata":{{"user_api_key":"caller-hash","user_api_key_end_user_id":"end-user","user_api_key_team_id":"team-1","unrelated":"ignore"}},"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
@@ -332,13 +354,29 @@ async fn gateway_bridge_log_summary() {
         .iter()
         .find(|row| row.payload.call_type == "acompletion")
         .unwrap();
-    assert_summary(child);
+    let model_id = &run.server.executor.deployments[1].model_id;
+    assert_summary(child, model_id, &summary_base, alias);
 }
 
-fn assert_summary(child: &LoggerEvent) {
+fn assert_summary(child: &LoggerEvent, model_id: &str, base: &str, alias: Option<&str>) {
     assert_eq!(child.payload.call_type, "acompletion");
     assert_ne!(child.payload.litellm_call_id.as_deref().unwrap(), CALL_ID);
-    assert_eq!(child.payload.model, "summary-deployment");
+    let group = alias.unwrap_or("summary-deployment");
+    assert_eq!(child.payload.model_group.as_deref(), Some(group));
+    assert_eq!(child.payload.model, "openai/gpt-4o-mini");
+    assert_eq!(child.payload.api_base, base);
+    assert_eq!(child.payload.custom_llm_provider.as_deref(), Some("openai"));
+    assert_eq!(child.payload.model_id.as_deref(), Some(model_id));
+    let metadata: JsonValue = serde_json::to_value(child.litellm_metadata.as_ref()).unwrap();
+    assert_eq!(metadata["model_group"], group);
+    assert_eq!(
+        metadata.get("model_group_alias"),
+        Some(&JsonValue::from(alias))
+    );
+    assert_eq!(metadata["deployment"], "openai/gpt-4o-mini");
+    assert_eq!(metadata["deployment_model_name"], "summary-deployment");
+    assert_eq!(metadata["api_base"], base);
+    assert_eq!(metadata["model_info"]["id"], model_id);
     assert_eq!(child.payload.prompt_tokens, 123);
     assert_eq!(child.payload.completion_tokens, 7);
     assert_eq!(child.payload.total_tokens, 130);
@@ -395,5 +433,6 @@ async fn gateway_bridge_log_direct() {
     assert!(!summary.finish().unwrap().body.contains("caller-hash"));
     let rows = run.logged().await;
     assert_eq!(rows.len(), 1);
-    assert_summary(&rows[0]);
+    let model_id = &run.server.executor.deployments[1].model_id;
+    assert_summary(&rows[0], model_id, &base, None);
 }
