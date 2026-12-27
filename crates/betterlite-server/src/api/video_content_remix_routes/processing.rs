@@ -17,6 +17,7 @@ use betterlite_core::dispatch::{
 };
 use betterlite_core::operation::video_generation::Job;
 use betterlite_core::operation::video_remix::VideoRemixRequest;
+use betterlite_error::envelope::allowed_response_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
 use uuid::Uuid;
@@ -44,12 +45,7 @@ pub(crate) async fn run(
     (route, id, uploads): (Endpoint, &str, Vec<VideoUpload>),
 ) -> Response {
     // Capture the public name before pre-call defaults and deployment routing change it.
-    let requested = request
-        .extensions
-        .get::<Markers>()
-        .and_then(|markers| markers.client_model.as_deref())
-        .or_else(|| data.get("model").and_then(JsonValue::as_str))
-        .map(str::to_owned);
+    let requested = requested_model(request, &data);
     let (prepared, headers) = match prepare_call(routes, request, key, data, route).await {
         Ok(call) => call,
         Err(response) => return *response,
@@ -66,18 +62,41 @@ pub(crate) async fn run(
     };
     job.uploads = uploads;
     let call = match route {
-        Endpoint::Content => {
-            let answer = video_content::execute(job, &context).await;
-            return answer
-                .and_then(|bytes| download(id, bytes))
-                .unwrap_or_else(|error| failure(routes, request, &headers, error));
-        }
+        Endpoint::Content => match video_content::execute_with_headers(job, &context).await {
+            Ok(bytes) => match download(id, bytes) {
+                Ok(response) => return response,
+                Err(error) => return failure(routes, request, &headers, &BTreeMap::new(), error),
+            },
+            Err(rejection) => {
+                let rejected = *rejection;
+                let error = rejected.error;
+                let provider_headers = rejected.headers;
+                return failure(routes, request, &headers, &provider_headers, error);
+            }
+        },
         Endpoint::Remix => None,
         Endpoint::Call(call) => Some(call),
     };
     match restamped(call, job, &context, requested.as_deref()).await {
         Ok(result) => (headers, Json(result)).into_response(),
-        Err(error) => failure(routes, request, &headers, error),
+        Err(error) => failure(routes, request, &headers, &BTreeMap::new(), error),
+    }
+}
+fn requested_model(request: &Parts, data: &Object) -> Option<String> {
+    request
+        .extensions
+        .get::<Markers>()
+        .and_then(|markers| markers.client_model.as_deref())
+        .or_else(|| data.get("model").and_then(JsonValue::as_str))
+        .map(str::to_owned)
+}
+const fn route_type(route: Endpoint) -> RouteType {
+    match route {
+        Endpoint::Content => RouteType::VideoContent,
+        Endpoint::Remix => RouteType::VideoRemix,
+        Endpoint::Call(Job::Generation) => RouteType::VideoGeneration,
+        Endpoint::Call(Job::List) => RouteType::VideoList,
+        Endpoint::Call(Job::Status) => RouteType::VideoStatus,
     }
 }
 
@@ -116,13 +135,7 @@ async fn prepare_call(
         data,
         request,
         key,
-        route_type: match route {
-            Endpoint::Content => RouteType::VideoContent,
-            Endpoint::Remix => RouteType::VideoRemix,
-            Endpoint::Call(Job::Generation) => RouteType::VideoGeneration,
-            Endpoint::Call(Job::List) => RouteType::VideoList,
-            Endpoint::Call(Job::Status) => RouteType::VideoStatus,
-        },
+        route_type: route_type(route),
         model: None,
         version: Some(env!("CARGO_PKG_VERSION")),
         skip_guardrails: false,
@@ -133,7 +146,15 @@ async fn prepare_call(
         .await
         .map_err(|error| Box::new(pre_call_failure(error)))?;
     let headers = headers(routes, key, &prepared).ok_or_else(|| Box::new(internal_error()))?;
-    let reject = |message| Box::new(failure(routes, request, &headers, invalid(message, None)));
+    let reject = |message| {
+        Box::new(failure(
+            routes,
+            request,
+            &headers,
+            &BTreeMap::new(),
+            invalid(message, None),
+        ))
+    };
     let allowed = routes.server.config.sections.mock_testing_params.allowed;
     mock_params_disallowed(&prepared.data, allowed).map_err(|error| reject(error.to_string()))?;
     if prepared
@@ -188,7 +209,21 @@ fn download(id: &str, bytes: Vec<u8>) -> Result<Response, DispatchError> {
         .into_response())
 }
 
-fn failure(routes: &Routes, parts: &Parts, headers: &HeaderMap, error: DispatchError) -> Response {
+fn merged_headers(
+    headers: &HeaderMap,
+    provider_headers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut merged = allowed_response_headers(&BTreeMap::new(), provider_headers);
+    merged.extend(lowercased_headers(headers));
+    merged
+}
+fn failure(
+    routes: &Routes,
+    parts: &Parts,
+    headers: &HeaderMap,
+    provider_headers: &BTreeMap<String, String>,
+    error: DispatchError,
+) -> Response {
     let DispatchError::Rejected {
         status,
         error_type,
@@ -199,12 +234,13 @@ fn failure(routes: &Routes, parts: &Parts, headers: &HeaderMap, error: DispatchE
     else {
         return internal_error();
     };
+    let error_body = &routes.server.config.sections.error_body_call_id;
     let exception = ProxyException::new(ProxyExceptionInit {
         message: routes.server.executor.redactor.redact_string(&message),
         error_type,
         param,
         code: ExceptionCode::Status(i64::from(status)),
-        headers: lowercased_headers(headers),
+        headers: merged_headers(headers, provider_headers),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     });
@@ -217,12 +253,7 @@ fn failure(routes: &Routes, parts: &Parts, headers: &HeaderMap, error: DispatchE
             span_logger: None,
             otel_v2: false,
             notices: routes.server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: routes
-                .server
-                .config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
+            include_call_id_in_error_body: error_body.include_call_id_in_error_body,
         },
         ProxyFailure::Exception(&exception),
     )
