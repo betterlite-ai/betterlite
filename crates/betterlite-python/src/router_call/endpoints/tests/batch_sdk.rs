@@ -382,12 +382,7 @@ fn endpoint_fallback_count(#[case] count: usize, #[case] allowed: bool) {
     let body = format!(
         r#"{{"model":"m","fallbacks":[{{"m":{list}}}],"context_window_fallbacks":["b"],"content_policy_fallbacks":[]}}"#
     );
-    let result = Request::parse("acreate_file", &body);
-    if allowed {
-        result.unwrap();
-    } else {
-        assert!(result.unwrap_err().to_string().contains("1024"));
-    }
+    check_fallback_limit(&body, allowed, "1024");
 }
 
 #[rstest]
@@ -398,12 +393,7 @@ fn endpoint_fallback_bytes(#[case] length: usize, #[case] allowed: bool) {
     let body = format!(
         r#"{{"model":"m","fallbacks":[{{"m":[{{"model":"{name}"}}]}}],"content_policy_fallbacks":["b"]}}"#
     );
-    let result = Request::parse("acreate_file", &body);
-    if allowed {
-        result.unwrap();
-    } else {
-        assert!(result.unwrap_err().to_string().contains("64 KiB"));
-    }
+    check_fallback_limit(&body, allowed, "64 KiB");
 }
 
 #[test]
@@ -412,6 +402,15 @@ fn endpoint_fallback_preflight() {
     let body = format!(
         r#"{{"model":"m","fallbacks":[false],"content_policy_fallbacks":[{{"model":"{name}"}}]}}"#
     );
-    let error = Request::parse("acreate_file", &body).unwrap_err();
-    assert!(error.to_string().contains("64 KiB"));
+    check_fallback_limit(&body, false, "64 KiB");
+}
+
+fn check_fallback_limit(body: &str, allowed: bool, limit: &str) {
+    let result = Request::parse("acreate_file", body);
+    if allowed {
+        result.unwrap();
+    } else {
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains(limit), "{error}");
+    }
 }
