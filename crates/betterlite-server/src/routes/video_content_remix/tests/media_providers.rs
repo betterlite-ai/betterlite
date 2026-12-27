@@ -679,6 +679,11 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     b"Request\\N{space}timed out",
     StatusCode::REQUEST_TIMEOUT
 )]
+#[case::named_comma(
+    "text/plain; charset=unicode_escape",
+    b"Request\\N{COMMA}timed out",
+    StatusCode::GATEWAY_TIMEOUT
+)]
 #[case::punycode_newline(
     "text/plain; charset=punycode",
     b"Request timed out-\n",
