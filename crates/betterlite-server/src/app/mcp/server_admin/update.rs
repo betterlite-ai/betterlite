@@ -13,11 +13,9 @@ use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::mcp_env_values::StdioPolicy;
-use betterlite_db::mcp_stored_contracts::MAX_STORED_DEPTH;
 use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::server_payload::RequestError;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
-use betterlite_prompts::arguments::json::Json as RequestJson;
 use betterlite_server_base::error_body::json_error;
 use betterlite_server_base::json_body::{BodyError, decode_body};
 use serde::Serialize;
@@ -208,8 +206,7 @@ fn ignored_location(mut path: &Path<'_>) -> Vec<Location> {
 pub fn validate_update_fields(bytes: &[u8], stdio: &StdioPolicy) -> Result<Vec<u8>, UpdateError> {
     let raw: Box<RawValue> = decode_body(bytes)?;
     let mut loc = vec![Location::Field("body".to_owned())];
-    keys::check(&raw, &mut loc, MAX_STORED_DEPTH)?;
-    let mut value: RequestJson = decode_body(bytes)?;
+    let mut value = keys::decode(&raw, &mut loc)?;
     // Before-model validators see the original values, including uncoerced flags.
     let source = match UpdateMCPServerRequest::from_value(&value, stdio) {
         Err(error @ RequestError::Value(_)) => return Err(UpdateError::Model(error)),
