@@ -58,6 +58,8 @@ scope:
     - crates/betterlite-router-ports/src/call_ports/errors.rs
     - crates/betterlite-router-ports/src/call_ports/fallbacks.rs
     - crates/betterlite-router-ports/src/call_ports/tests.rs
+    - crates/betterlite-router/src/fallback_attempts/engine.rs
+    - crates/betterlite-router/src/fallback_attempts/engine/attempts.rs
     - docs/deviations/B10640.yaml
   lint_tables: false
 references:
