@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -7,6 +8,9 @@ use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::fallback_attempts::hops::{
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck,
+};
 use betterlite_router::fallback_observations::error_info::fallback_errors_from_headers;
 use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
@@ -238,11 +242,42 @@ async fn request_policy_returns_400() {
     assert!(matches!(error.class, ErrorClass::ContentPolicyViolation(_)));
 }
 
+struct RecordedChecks {
+    access: Arc<dyn FallbackAccessCheck>,
+    budget: Arc<dyn FallbackBudgetCheck>,
+    access_calls: AtomicUsize,
+    budget_calls: AtomicUsize,
+}
+
+#[async_trait]
+impl FallbackAccessCheck for RecordedChecks {
+    async fn authorized(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
+        self.access_calls.fetch_add(1, Ordering::Relaxed);
+        self.access.authorized(model_group, hop).await
+    }
+}
+
+#[async_trait]
+impl FallbackBudgetCheck for RecordedChecks {
+    async fn within_budget(&self, model_group: &str, hop: &HopCheck<'_>) -> bool {
+        self.budget_calls.fetch_add(1, Ordering::Relaxed);
+        self.budget.within_budget(model_group, hop).await
+    }
+}
+
 #[tokio::test]
 async fn repeated_group_skips_both_checks() {
     let state = fallback_state();
-    let direct = adapter(&state);
-    assert!(direct.config.access.is_some() && direct.config.budget.is_some());
+    let mut direct = adapter(&state);
+    let config = Arc::get_mut(&mut direct.config).unwrap();
+    let checks = Arc::new(RecordedChecks {
+        access: config.access.take().unwrap(),
+        budget: config.budget.take().unwrap(),
+        access_calls: AtomicUsize::new(0),
+        budget_calls: AtomicUsize::new(0),
+    });
+    config.access = Some(Arc::<RecordedChecks>::clone(&checks));
+    config.budget = Some(Arc::<RecordedChecks>::clone(&checks));
     let script = Arc::new(Script {
         primary: 429_u16,
         backup: 503_u16,
@@ -263,4 +298,6 @@ async fn repeated_group_skips_both_checks() {
         .unwrap();
     assert_eq!(error.class.metadata().status_code, 429_u16);
     assert_eq!(*script.seen.lock().unwrap(), ["chat"]);
+    assert_eq!(checks.access_calls.load(Ordering::Relaxed), 0_usize);
+    assert_eq!(checks.budget_calls.load(Ordering::Relaxed), 0_usize);
 }
