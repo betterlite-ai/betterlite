@@ -637,9 +637,16 @@ def test_calls_edit_error(
         pytest.raises(expected) as raised,
     ):
         asyncio.run(router.aimage_edit(model="public", image=b"image", prompt="cat"))
-    assert raised.value.status_code == status
-    response = raised.value.response
+    error = raised.value
+    match error:
+        case BadRequestError():
+            check_bodyless(error, HTTPStatus.BAD_REQUEST)
+        case RateLimitError():
+            assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+            assert not error.headers
+    response = error.response
     assert response is not None
+    assert response.status_code == status
     assert not response.headers
 
 
