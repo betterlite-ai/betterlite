@@ -80,6 +80,7 @@ use super::routing::RoutingAdapter;
 use super::routing_helpers::{RoutingView, facts_for, scoped_weights};
 use super::stamps::StampsAdapter;
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
+use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
 const NO_ROUTER: &str = "No models configured on proxy";
@@ -434,16 +435,19 @@ async fn pre_call_limit_cools_once(
     passing.check(&deployment, &request).await.unwrap();
 }
 
-// The chat group behind a smart alias, so a request may name either
 fn aliased_router() -> Arc<ProxyRouter> {
-    let mut router_parts = parts(vec![
+    let router_parts = parts(vec![
         entry("chat", "dep-a", "openai/gpt-4o"),
         entry("chat", "dep-b", "openai/gpt-4o-mini"),
     ]);
+    with_alias(router_parts, "smart", "chat")
+}
+
+fn with_alias(mut router_parts: RouterParts, alias: &str, target: &str) -> Arc<ProxyRouter> {
     router_parts.model_group_alias.insert(
-        String::from("smart"),
+        alias.to_owned(),
         GroupAlias {
-            model: String::from("chat"),
+            model: target.to_owned(),
             hidden: false,
         },
     );
@@ -657,14 +661,7 @@ fn tiered_router() -> Arc<ProxyRouter> {
             ])),
         }],
     }));
-    router_parts.model_group_alias.insert(
-        String::from("tiered-alias"),
-        GroupAlias {
-            model: String::from("tiered"),
-            hidden: false,
-        },
-    );
-    Arc::new(ProxyRouter::build(router_parts).unwrap())
+    with_alias(router_parts, "tiered-alias", "tiered")
 }
 
 #[rstest]
@@ -843,22 +840,36 @@ fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
     })
 }
 
-struct Retrying {
-    seen: Mutex<Vec<RequestMap>>,
+#[derive(Clone, Copy)]
+enum AttemptMode {
+    RetryAfter400,
+    Exhausted,
 }
 
+struct ScriptedAttempt(AttemptMode, Mutex<Vec<RequestMap>>);
+
 #[async_trait]
-impl GenericAttempt for Retrying {
+impl GenericAttempt for ScriptedAttempt {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let mut seen = lock(&self.seen);
-        seen.push(request);
-        if seen.len() == 1 {
-            return Err(upstream_status(400, b"bad request"));
+        let backup = matches!(
+            request.get("model"),
+            Some(Json::Text(model)) if model.as_str() == "backup"
+        );
+        let count = {
+            let mut seen = lock(&self.1);
+            seen.push(request);
+            seen.len()
+        };
+        match self.0 {
+            AttemptMode::RetryAfter400 if count == 1_usize => {
+                Err(upstream_status(400, b"bad request"))
+            }
+            AttemptMode::RetryAfter400 => Ok(GenericOutcome::Json(Json::Object(JsonObject::from(
+                [(String::from("ok"), text("yes"))],
+            )))),
+            AttemptMode::Exhausted if backup => Err(upstream_status(503, b"backup down")),
+            AttemptMode::Exhausted => Err(upstream_status(429, b"primary busy")),
         }
-        Ok(GenericOutcome::Json(Json::Object(JsonObject::from([(
-            String::from("ok"),
-            text("yes"),
-        )]))))
     }
 }
 
@@ -870,9 +881,10 @@ async fn upstream_status_400_retries_to_next_attempt() {
         source: Arc::new(router),
         config: Arc::clone(&fallbacks.config),
     };
-    let attempt = Arc::new(Retrying {
-        seen: Mutex::new(Vec::new()),
-    });
+    let attempt = Arc::new(ScriptedAttempt(
+        AttemptMode::RetryAfter400,
+        Mutex::new(Vec::new()),
+    ));
     let run = FallbackRun {
         request: chat_request("chat"),
         fallbacks: Json::Null,
@@ -884,31 +896,11 @@ async fn upstream_status_400_retries_to_next_attempt() {
     let answer = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
         .unwrap();
-    assert_eq!(lock(&attempt.seen).len(), 2);
+    assert_eq!(lock(&attempt.1).len(), 2);
     let GenericOutcome::Json(Json::Object(fields)) = answer else {
         panic!("the retried attempt answers with an object");
     };
     assert_eq!(fields.get("ok"), Some(&text("yes")));
-}
-
-struct ExhaustedStatuses {
-    seen: Mutex<Vec<RequestMap>>,
-}
-
-#[async_trait]
-impl GenericAttempt for ExhaustedStatuses {
-    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
-        let backup = matches!(
-            request.get("model"),
-            Some(Json::Text(model)) if model.as_str() == "backup"
-        );
-        lock(&self.seen).push(request);
-        if backup {
-            Err(upstream_status(503, b"backup down"))
-        } else {
-            Err(upstream_status(429, b"primary busy"))
-        }
-    }
 }
 
 fn seen_models(seen: &[RequestMap]) -> Vec<String> {
@@ -931,9 +923,10 @@ async fn exhausted_fallback_restores_primary_upstream_status() {
         source: Arc::new(router),
         config: Arc::clone(&fallbacks.config),
     };
-    let attempt = Arc::new(ExhaustedStatuses {
-        seen: Mutex::new(Vec::new()),
-    });
+    let attempt = Arc::new(ScriptedAttempt(
+        AttemptMode::Exhausted,
+        Mutex::new(Vec::new()),
+    ));
     let chain = Json::Object(JsonObject::from([(
         String::from("chat"),
         Json::List(vec![text("backup")]),
@@ -950,7 +943,7 @@ async fn exhausted_fallback_restores_primary_upstream_status() {
         .await
         .err()
         .unwrap();
-    let models = seen_models(&lock(&attempt.seen));
+    let models = seen_models(&lock(&attempt.1));
     assert!(models.iter().any(|model| model.as_str() == "chat"));
     assert!(models.iter().any(|model| model.as_str() == "backup"));
     let GenericError::Failed(failed) = error else {
