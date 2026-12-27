@@ -316,7 +316,7 @@ async fn reservation_counters_throttling_refunds_only_the_key_on_a_team_request(
     let spend = counter(&state.shared.spend_counter_cache, "spend:user:owner").await;
     assert_eq!(spend, Some(Decimal::new(12, 5)));
     let handle = release.0.lock().unwrap().take().unwrap();
-    let held = handle.0.lock().unwrap().clone();
+    let held = handle.0.lock().unwrap();
     assert_eq!(held.input_cost, Decimal::new(2, 5));
     assert_eq!(held.reserved_cost, Decimal::new(12, 5));
     let [entry] = held.entries.as_slice() else {

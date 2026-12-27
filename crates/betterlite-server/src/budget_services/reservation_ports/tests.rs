@@ -7,6 +7,7 @@ use betterlite_auth::budget_counter::{BudgetCounter, CounterEntityType};
 use betterlite_auth::reservation_admission::engine::AdmissionRequest;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_redis::redis_cache_admin::info_parse::{InfoValue, parse_info};
 use betterlite_redis_fixture::server::RedisFixture;
 use redis::aio::MultiplexedConnection;
 use rust_decimal::Decimal;
@@ -68,22 +69,26 @@ async fn connection(fixture: &RedisFixture) -> MultiplexedConnection {
 }
 
 // A batch should replace every individual GET, including the reads that initialize cold counters.
-async fn redis_reads(connection: &mut MultiplexedConnection) -> (u64, u64) {
+async fn redis_reads(connection: &mut MultiplexedConnection) -> (i64, i64) {
     let stats: String = redis::cmd("INFO")
         .arg("commandstats")
         .query_async(connection)
         .await
         .expect("the command stats read");
-    let calls = |prefix: &str| {
-        stats
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix))
-            .and_then(|rest| rest.split(',').next())
-            .map_or(0_u64, |value| {
-                value.parse().expect("Redis reports a call count")
-            })
+    let info = parse_info(&stats);
+    let calls = |command: &str| {
+        let Some(value) = info.get(command) else {
+            return 0_i64;
+        };
+        let InfoValue::Map(fields) = value else {
+            panic!("expected command statistics for {command}");
+        };
+        let Some(InfoValue::Int(count)) = fields.get("calls") else {
+            panic!("expected an integer call count for {command}");
+        };
+        *count
     };
-    (calls("cmdstat_mget:calls="), calls("cmdstat_get:calls="))
+    (calls("cmdstat_mget"), calls("cmdstat_get"))
 }
 
 #[tokio::test]
