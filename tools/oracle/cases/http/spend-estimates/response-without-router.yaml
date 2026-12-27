@@ -22,5 +22,3 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-      numeric:
-        - {pointer: /cost, absolute_tolerance: 0.000000000001, why: "Decimal and floating point token prices differ in their last digits"}
