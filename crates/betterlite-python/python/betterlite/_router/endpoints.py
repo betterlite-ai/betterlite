@@ -7,28 +7,21 @@ from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeError, NativeRouterChatStream, NativeRouterMessagesStream
 from betterlite._router import calls
 from betterlite._router.endpoint_table import (
-    Answer,
-    BoundCall,
-    Endpoint,
-    EndpointTable,
-    endpoint_request,
+    Answer, BoundCall, Endpoint, EndpointTable, endpoint_request,
 )
 from betterlite.types.llms.openai.core.aliases import FileTypes
 from betterlite.types.utils import ModelResponse
 
 Item: TypeAlias = calls.ItemFailure | calls.RouterReply
 Answers: TypeAlias = list[ModelResponse | Exception]
-BATCHES: Final[TypeAdapter[list[Item] | list[list[Item]]]] = TypeAdapter(
-    list[Item] | list[list[Item]]
-)
+Items: TypeAlias = list[Item] | list[list[Item]]
+BATCHES: Final[TypeAdapter[Items]] = TypeAdapter(Items)
 
 
 def batch_result(items: list[Item]) -> Answers:
     return [
         calls.router_error(NativeError(json.dumps(item))) if "error" in item
-        else calls.model_response(item)
-        for item in items
-    ]
+        else calls.model_response(item) for item in items]
 
 
 class RouterEndpoints(EndpointTable):
@@ -163,20 +156,16 @@ class RouterEndpoints(EndpointTable):
     def _bound(self, kind: str) -> BoundCall:
         return BoundCall(self.native_endpoints, kind, kind)
 
-    def embedding(
-        self, model: str,
-        input: JsonValue,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5866
-        is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5867
-        **kwargs: CallValue,
-    ) -> Answer:
+    def embedding(self, model: str,
+                  input: JsonValue,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5866
+                  is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5867
+                  **kwargs: CallValue) -> Answer:
         return self._bound("embedding").sync(model=model, input=input, **kwargs)
 
-    async def aembedding(
-        self, model: str,
-        input: JsonValue,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5933
-        is_async: bool | None = True,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5934
-        **kwargs: CallValue,
-    ) -> Answer:
+    async def aembedding(self, model: str,
+                         input: JsonValue,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5933
+                         is_async: bool | None = True,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5934
+                         **kwargs: CallValue) -> Answer:
         return await self._bound("aembedding").acall(model=model, input=input, **kwargs)
 
     def image_generation(self, prompt: str, model: str, **kwargs: CallValue) -> Answer:
@@ -188,41 +177,33 @@ class RouterEndpoints(EndpointTable):
     async def atranscription(self, file: FileTypes, model: str, **kwargs: CallValue) -> Answer:
         return await self._bound("atranscription").acall(file=file, model=model, **kwargs)
 
-    async def aspeech(
-        self, model: str,
-        input: str,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4819
-        voice: str | None = None, **kwargs: CallValue,
-    ) -> Answer:
+    async def aspeech(self, model: str,
+                      input: str,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4819
+                      voice: str | None = None, **kwargs: CallValue) -> Answer:
         return await self._bound("aspeech").acall(model=model, input=input, voice=voice, **kwargs)
 
     async def arerank(self, model: str, **kwargs: CallValue) -> Answer:
         return await self._bound("arerank").acall(model=model, **kwargs)
 
-    def text_completion(
-        self, model: str, prompt: str,
-        is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4975
-        is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4976
-        is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4977
-        **kwargs: CallValue,
-    ) -> Answer:
+    def text_completion(self, model: str, prompt: str,
+                        is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4975
+                        is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4976
+                        is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4977
+                        **kwargs: CallValue) -> Answer:
         return self._bound("text_completion").sync(model=model, prompt=prompt, **kwargs)
 
-    async def atext_completion(
-        self, model: str, prompt: str,
-        is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5011
-        is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5012
-        is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5013
-        **kwargs: CallValue,
-    ) -> Answer:
+    async def atext_completion(self, model: str, prompt: str,
+                               is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5011
+                               is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5012
+                               is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5013
+                               **kwargs: CallValue) -> Answer:
         return await self._bound("atext_completion").acall(model=model, prompt=prompt, **kwargs)
 
-    async def aadapter_completion(
-        self, adapter_id: str, model: str,
-        is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5090
-        is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5091
-        is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5092
-        **kwargs: CallValue,
-    ) -> Answer:
+    async def aadapter_completion(self, adapter_id: str, model: str,
+                                  is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5090
+                                  is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5091
+                                  is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5092
+                                  **kwargs: CallValue) -> Answer:
         kwargs.update(adapter_id=adapter_id, model=model)
         return await self._bound("aadapter_completion").acall(**kwargs)
 

@@ -13,12 +13,7 @@ from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
 from betterlite._router.calls import (
-    REPLY,
-    MessagesStream,
-    RouterStream,
-    model_response,
-    native_errors,
-    request_text,
+    REPLY, MessagesStream, RouterStream, model_response, native_errors, request_text,
 )
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import text_from_chat, text_stream
@@ -33,31 +28,28 @@ from betterlite.types.videos.main import CharacterObject, VideoObject
 
 Answer: TypeAlias = (
     BaseModel | JsonValue | bytes | RouterStream | MessagesStream
-    | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper
-)
+    | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper)
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
 MODELS: Final[dict[str, type[BaseModel]]] = {
     "embedding": u.EmbeddingResponse, "aembedding": u.EmbeddingResponse,
     "image_generation": u.ImageResponse, "aimage_generation": u.ImageResponse,
     "aimage_edit": u.ImageResponse, "moderation": OpenAIModerationResponse,
-    "acreate_batch": LiteLLMBatch, "aretrieve_batch": LiteLLMBatch,
-    "acancel_batch": LiteLLMBatch, "acreate_file": OpenAIFileObject,
-    "atranscription": u.TranscriptionResponse, "arerank": RerankResponse,
-    "text_completion": u.TextCompletionResponse, "atext_completion": u.TextCompletionResponse,
-    "responses": ResponsesAPIResponse, "aresponses": ResponsesAPIResponse,
-    "aget_responses": ResponsesAPIResponse, "acancel_responses": ResponsesAPIResponse,
-    "create_container": ct.ContainerObject, "acreate_container": ct.ContainerObject,
-    "retrieve_container": ct.ContainerObject, "aretrieve_container": ct.ContainerObject,
-    "list_containers": ct.ContainerListResponse, "alist_containers": ct.ContainerListResponse,
-    "delete_container": ct.DeleteContainerResult, "adelete_container": ct.DeleteContainerResult,
+    "acreate_batch": LiteLLMBatch, "aretrieve_batch": LiteLLMBatch, "acancel_batch": LiteLLMBatch,
+    "acreate_file": OpenAIFileObject, "atranscription": u.TranscriptionResponse,
+    "arerank": RerankResponse, "text_completion": u.TextCompletionResponse,
+    "atext_completion": u.TextCompletionResponse, "responses": ResponsesAPIResponse,
+    "aresponses": ResponsesAPIResponse, "aget_responses": ResponsesAPIResponse,
+    "acancel_responses": ResponsesAPIResponse, "create_container": ct.ContainerObject,
+    "acreate_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
+    "aretrieve_container": ct.ContainerObject, "list_containers": ct.ContainerListResponse,
+    "alist_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
+    "adelete_container": ct.DeleteContainerResult,
     "alist_container_files": ct.ContainerFileListResponse,
-    "aupload_container_file": ct.ContainerFileObject,
-    "avideo_generation": VideoObject, "video_generation": VideoObject,
-    "avideo_status": VideoObject, "video_status": VideoObject,
-    "avideo_remix": VideoObject, "video_remix": VideoObject,
-    "avideo_edit": VideoObject, "video_edit": VideoObject,
-    "avideo_extension": VideoObject, "video_extension": VideoObject,
+    "aupload_container_file": ct.ContainerFileObject, "avideo_generation": VideoObject,
+    "video_generation": VideoObject, "avideo_status": VideoObject, "video_status": VideoObject,
+    "avideo_remix": VideoObject, "video_remix": VideoObject, "avideo_edit": VideoObject,
+    "video_edit": VideoObject, "avideo_extension": VideoObject, "video_extension": VideoObject,
     "avideo_create_character": CharacterObject, "video_create_character": CharacterObject,
     "avideo_get_character": CharacterObject, "video_get_character": CharacterObject,
 }
@@ -92,12 +84,10 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
             return [encode_upload(item, blobs, key) for item in value]
         case dict():
             marker = JSON_OBJECT.validate_python(value[FILE_KEY])
-            index = marker["blob"]
-            match index:
-                case int():
+            match marker["blob"]:
+                case int() as index:
                     content = b64encode(blobs[index]).decode("ascii")
-                    name = marker["name"]
-                    kind = marker["content_type"]
+                    name, kind = marker["name"], marker["content_type"]
                     if name == "file" and kind is None and key in {"image", "mask"}:
                         return content
                     return {"filename": name, "content_type": kind, "data_base64": content}
@@ -109,8 +99,7 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
     for key in ("file", "image", "mask", "input_reference", "video"):
-        file = kwargs.get(key)
-        if file is None:
+        if (file := kwargs.get(key)) is None:
             continue
         blobs: list[bytes] = []
         marker = plain_value(key, file, blobs)
@@ -154,11 +143,8 @@ def json_answer(kind: str, value: str) -> BaseModel | JsonValue:
     model = MODELS.get(kind)
     if model is None:
         plain = JSON.validate_json(value)
-        match plain:
-            case dict():
-                plain.pop("_hidden_params", None)
-            case list() | bool() | float() | str() | int() | None:
-                return plain
+        if isinstance(plain, dict):
+            plain.pop("_hidden_params", None)
         return plain
     fields = JSON_OBJECT.validate_json(value)
     if model is u.TextCompletionResponse and fields.get("object") == "chat.completion":
