@@ -18,8 +18,8 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::copilot::
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
+use betterlite_provider::api::messages_native_prepare::anthropic_send::live_target::LiveAnthropicTarget;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::request::deadline;
-use betterlite_provider::api::messages_native_prepare::anthropic_send::send::AnthropicTarget;
 use betterlite_vertex::vertex_messages::PROVIDER as VERTEX_PROVIDER;
 
 use self::prepare::Target;
@@ -104,7 +104,7 @@ impl NativeRequest {
         context: &FailureContext<'_>,
     ) -> Result<MessagesEntryResult, PortError> {
         let host = &self.host;
-        let anthropic = &host.anthropic;
+        let client = &host.anthropic.client;
         let (mut request, reply) = match config {
             GatewayMessagesConfig::VertexAi => (
                 vertex::prepare(host, call).await?,
@@ -115,8 +115,9 @@ impl NativeRequest {
                 Reply::Host(configured),
             ),
             GatewayMessagesConfig::Anthropic => {
-                let target = AnthropicTarget {
-                    settings: &anthropic.settings,
+                let target = LiveAnthropicTarget {
+                    secrets: &host.secrets,
+                    use_bearer_for_custom_base: host.use_bearer_for_custom_base,
                 };
                 let request =
                     prepare::request(host, call, context, Target::Provider(&target)).await?;
@@ -135,8 +136,7 @@ impl NativeRequest {
         request.deadline = deadline(&call.kwargs, call.stream)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
         logging::record(self, &request, &call.custom_llm_provider)?;
-        let response = anthropic
-            .client
+        let response = client
             .send_following(request)
             .await
             .map_err(|error| context.transport(&error).into_native())?;

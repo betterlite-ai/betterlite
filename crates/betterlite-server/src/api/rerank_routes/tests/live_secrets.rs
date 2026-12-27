@@ -9,6 +9,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_base::auth_context::testing::master_caller;
+use rstest::rstest;
 use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
@@ -117,6 +118,33 @@ pub(in crate::api::rerank_routes) fn authorization(serving: Serving) -> Option<S
         name.eq_ignore_ascii_case("authorization")
             .then(|| value.trim().to_owned())
     })
+}
+
+#[rstest]
+#[case::huggingface(
+    "huggingface/BAAI/bge-reranker-base",
+    r#"[{"index":0,"score":0.9}]"#,
+    "return_text"
+)]
+#[case::azure_ai("azure_ai/cohere-rerank-v3-english", UPSTREAM, "return_documents")]
+#[case::fireworks("fireworks_ai/qwen3-reranker-8b", VOYAGE_REPLY, "return_documents")]
+#[tokio::test]
+async fn hosted_requests_leave_document_return_unset_when_omitted(
+    #[case] model: &str,
+    #[case] reply_body: &str,
+    #[case] field: &str,
+) {
+    let serving = provider("200 OK", reply_body);
+    let extra = format!(
+        r#","api_key":"call-key","api_base":"http://{}""#,
+        serving.address
+    );
+    let live = Live::new("model_list: []\n", &[], &[]);
+    let (status, bytes) = live.rerank(model, &extra).await;
+    assert_eq!(status, 200, "{}", String::from_utf8(bytes).unwrap());
+    let sent = serving.finish().unwrap();
+    let data: RequestData = serde_json::from_str(&sent.body).unwrap();
+    assert!(!data.contains_key(field), "{}", sent.body);
 }
 
 #[tokio::test]
