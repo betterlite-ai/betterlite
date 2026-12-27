@@ -21,6 +21,7 @@ use betterlite_sdk::router_single_calls::BatchAnswers;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
+use serde_json::Number;
 
 use super::chat_messages;
 use super::request::{Call, Request, Routed};
@@ -712,16 +713,17 @@ fn endpoint_store(
 #[case::enabled(true)]
 fn endpoint_native_text(#[case] allow_override: bool) {
     let args = format!(
-        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","allow_client_keepalive_override":{allow_override},"use_in_pass_through":false,"use_litellm_proxy":false,"use_xai_oauth":false,"merge_reasoning_content_in_choices":false}}"#
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","max_tokens":3,"litellm_trace_id":"trace","allow_client_keepalive_override":{allow_override},"use_in_pass_through":false,"use_litellm_proxy":false,"use_xai_oauth":false,"merge_reasoning_content_in_choices":false}}"#
     );
     let answer = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
     let (result, line, body) = resource("text_completion", &args, answer, "200 OK");
     assert!(line.starts_with("POST /v1/completions"));
-    assert_eq!(
-        arguments(&body).get("prompt"),
-        Some(&Json::Text("cat".to_owned()))
-    );
-    assert!(!body.contains("allow_client_keepalive_override"));
+    let sent = arguments(&body);
+    assert_eq!(sent.get("prompt"), Some(&Json::Text("cat".to_owned())));
+    let tokens = Number::from(3_u8);
+    assert_eq!(sent.get("max_tokens"), Some(&Json::Number(tokens)));
+    assert!(!sent.contains_key("allow_client_keepalive_override"));
+    assert!(!sent.contains_key("litellm_trace_id"));
     assert!(matches!(
         result.unwrap(),
         GenericOutcome::Json(Json::Object(_))

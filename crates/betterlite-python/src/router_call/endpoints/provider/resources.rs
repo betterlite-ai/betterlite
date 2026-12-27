@@ -17,12 +17,13 @@ use crate::embeddings::{
 };
 use crate::images::session::ImageSession;
 use crate::moderation::{
-    convert::{SettingsWire, TextCallWire},
+    convert::{SettingsWire, TextArguments, TextCallWire},
     session::TextSession,
     text::{self, TextAnswer},
 };
 use crate::responses::{convert::CallPayload, dispatch, error::Failure};
 use betterlite_config::sections::{Section as _, openai_credentials};
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::response_synthetic_events::builder::build_unstamped_events;
 use betterlite_core::api::responses_create::bridge::Created;
@@ -106,22 +107,24 @@ impl Resources {
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
     async fn text(&self, mut args: RequestMap) -> Answer {
-        // Router deployment controls stay out of the legacy provider request.
-        for flag in [
-            "allow_client_keepalive_override",
-            "merge_reasoning_content_in_choices",
-            "use_in_pass_through",
-            "use_litellm_proxy",
-            "use_xai_oauth",
-        ] {
-            args.shift_remove(flag);
-        }
         if matches!(args.get("model"), Some(Json::Text(model)) if !model.contains('/')) {
             args.entry("custom_llm_provider".to_owned())
                 .or_insert_with(|| Json::Text("openai".to_owned()));
         }
+        let mut arguments: TextArguments = convert(&args)?;
+        // The text SDK consumes retry and mock options from its extra fields.
+        arguments.extra.retain(|name, _value| {
+            matches!(
+                name.as_str(),
+                "max_retries"
+                    | "num_retries"
+                    | "mock_response"
+                    | "mock_tool_calls"
+                    | "mock_timeout"
+            ) || !is_litellm_owned_kwarg(name)
+        });
         let wire = TextCallWire {
-            arguments: convert(&args)?,
+            arguments,
             settings: SettingsWire::default(),
         };
         let answer = text::call(&self.text, wire)

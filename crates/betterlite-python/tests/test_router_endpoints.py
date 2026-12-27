@@ -5,7 +5,7 @@ import io
 import json
 import threading
 from base64 import b64encode
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -662,7 +662,7 @@ class ProviderError(BaseHTTPRequestHandler):
 def rejecting_provider(
     status: int, model: str = GOOD_MODEL, *,
     with_code: bool = True, kind: str = "invalid_request_error",
-) -> Iterator[RouterEndpoints]:
+) -> Generator[RouterEndpoints, None, None]:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
