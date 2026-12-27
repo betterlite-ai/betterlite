@@ -2,14 +2,21 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::messages_native_execute::seams::{
     CacheControlHook as _, CacheControlRequest,
 };
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use serde_json::json;
 
 use super::super::cache::GatewayCache;
-use super::load;
+use super::{GatewayMessagesDispatch, MESSAGE, answering, clock, load, no_interceptors, object};
+use crate::routes::anthropic_messages::dispatch_and_routing;
+use crate::routes::tests::state_for;
+
+const ENABLED: &str = "enable_anthropic_prompt_caching";
+const TTL: &str = "anthropic_prompt_caching_ttl";
 
 #[test]
 fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
@@ -17,15 +24,83 @@ fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
         "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
         "true".to_owned(),
     )]);
-    assert!(cache_control_marks(&enabled).contains("cache_control"));
-    assert!(!cache_control_marks(&BTreeMap::new()).contains("cache_control"));
+    let config = ConfigLoader {
+        lookup: enabled.clone(),
+    }
+    .load("")
+    .unwrap();
+    let on = GatewayCache::new(&config, &enabled);
+    let off = GatewayCache::new(&load(""), &BTreeMap::new());
+    assert!(cache_control_marks(&on).contains("cache_control"));
+    assert!(!cache_control_marks(&off).contains("cache_control"));
 }
 
-fn cache_control_marks(environment: &BTreeMap<String, String>) -> String {
-    let config = load("");
+#[tokio::test]
+async fn db_override_enable_anthropic_prompt_caching() {
+    let config = load(
+        "litellm_settings: {enable_anthropic_prompt_caching: true, anthropic_prompt_caching_ttl: 1h}",
+    );
+    let state = state_for(&config);
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock())
+        .with_cache_overrides(overrides);
+    let cache = &dispatch.parts.cache;
+    assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
+    overrides.set(ENABLED, json!(false));
+    assert!(!cache_control_marks(cache).contains("cache_control"));
+    overrides.set(ENABLED, json!("true"));
+    assert!(!cache_control_marks(cache).contains("cache_control"));
+    overrides.set(ENABLED, json!(null));
+    assert!(cache_control_marks(cache).contains("cache_control"));
+    overrides.set(ENABLED, json!(true));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
+}
+
+#[tokio::test]
+async fn db_override_anthropic_prompt_caching_ttl() {
+    let state = state_for(&load(
+        "litellm_settings: {anthropic_prompt_caching_ttl: 5m}",
+    ));
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock())
+        .with_cache_overrides(overrides);
+    let cache = &dispatch.parts.cache;
+    assert!(!cache_control_marks(cache).contains("cache_control"));
+    overrides.set(ENABLED, json!(true));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
+    overrides.set(TTL, json!("1h"));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"1h""#));
+    overrides.set(TTL, json!("1H"));
+    let bare = cache_control_marks(cache);
+    assert!(bare.contains(r#""type":"ephemeral""#));
+    assert!(!bare.contains("ttl"));
+    overrides.set(TTL, json!(null));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
+    overrides.set(TTL, json!("5m"));
+    assert!(cache_control_marks(cache).contains(r#""ttl":"5m""#));
+}
+
+#[tokio::test]
+async fn db_override_enable_anthropic_prompt_caching_messages_dispatch() {
+    let state = state_for(&load(""));
+    let (dispatch, _routing) = dispatch_and_routing(&state);
+    let upstream = answering(MESSAGE);
+    let data = object(&format!(
+        r#"{{"model":"anthropic/claude-sonnet-4-5","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"http://{}","api_key":"sk-upstream"}}"#,
+        upstream.address
+    ));
+    let overrides = &state.shared.config_sync.runtime_overrides;
+    overrides.set(ENABLED, json!(true));
+    overrides.set(TTL, json!("1h"));
+    dispatch.dispatch(data, None).await.unwrap();
+    let request = upstream.finish().unwrap();
+    assert!(request.body.contains(r#""cache_control""#));
+    assert!(request.body.contains(r#""ttl":"1h""#));
+}
+
+fn cache_control_marks(cache: &GatewayCache) -> String {
     let messages: Vec<Json> =
         serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
-    let cache = GatewayCache::new(&config, environment);
     let mut kwargs = IndexMap::new();
     let outcome = cache
         .maybe_inject_cache_control(CacheControlRequest {

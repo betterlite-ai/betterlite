@@ -118,8 +118,9 @@ fn dispatch_and_routing(
     });
     let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(vec![advisor]);
     let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
-    let dispatch: Arc<dyn MessagesDispatch> =
-        Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
+    let gateway_dispatch = GatewayMessagesDispatch::new(state, interceptors, clock)
+        .with_cache_overrides(&state.shared.config_sync.runtime_overrides);
+    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(gateway_dispatch);
     install(&dispatch_slot, Arc::downgrade(&dispatch));
     let routing = messages_routing(state);
     if let Some(active) = &routing {
