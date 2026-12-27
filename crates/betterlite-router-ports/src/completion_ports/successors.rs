@@ -1,4 +1,5 @@
-use std::ptr::addr_eq;
+use std::collections::BTreeMap;
+use std::ptr::from_ref;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -26,25 +27,25 @@ use betterlite_router::weighted_failover::FailoverInputs;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
-use super::chains::{ChainState, resolve};
+use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, text};
 use super::fallback_helpers::{Source, retain_failure};
 use super::fallback_support::provider_failure;
 use crate::call_ports::fallbacks::WalkErrors;
 
-type Targets<'walk> = Arc<[&'walk FallbackTarget]>;
+type Targets = Arc<[FallbackTarget]>;
 
-pub(super) struct Successors<'walk, 'plan> {
-    pub(super) source: &'plan Source,
+pub(super) struct Successors {
+    pub(super) source: Arc<Source>,
     pub(super) errors: Arc<Mutex<WalkErrors>>,
-    pub(super) client_targets: &'walk Targets<'plan>,
-    pub(super) groups: &'walk mut Vec<Targets<'plan>>,
+    pub(super) client_targets: Targets,
+    pub(super) groups: BTreeMap<usize, Targets>,
 }
 
-enum Next<'walk> {
+enum Next {
     Stop,
-    Run(Targets<'walk>),
-    Ordered(Vec<FallbackTarget>, Targets<'walk>),
+    Run(Targets),
+    Ordered(Vec<FallbackTarget>, Targets),
     WeightedFailover,
 }
 
@@ -88,9 +89,12 @@ impl<'chain> Resolved<'chain> {
     }
 }
 
-impl<'walk> Successors<'_, 'walk> {
-    fn resolved(&self, lookup: &[&str], walk: &Walk<'_, '_>) -> Resolved<'walk> {
-        let chains = &self.source.chains;
+impl Successors {
+    fn resolved<'plan>(
+        chains: &'plan ParsedChains,
+        lookup: &[&str],
+        walk: &Walk<'_, '_>,
+    ) -> Resolved<'plan> {
         let names = walk.run.names;
         let attempted = &walk.state.attempted;
         let ordinary = if chains.client_format {
@@ -128,15 +132,12 @@ impl<'walk> Successors<'_, 'walk> {
         Ok(deployments.iter().map(OrderedDeployment::order).collect())
     }
 
-    fn next(
-        &mut self,
-        failed: &FailedHop<'_>,
-        walk: &Walk<'_, '_>,
-    ) -> Result<Next<'walk>, FallbackError> {
+    fn next(&mut self, failed: &FailedHop<'_>, walk: &Walk<'_, '_>) -> Result<Next, FallbackError> {
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let lookup = fallback_lookup_groups(&state, group);
-        let resolved = self.resolved(&lookup, walk);
+        let chains = Arc::clone(&self.source.chains);
+        let resolved = Self::resolved(&chains, &lookup, walk);
         let order_group = get_pre_routing_selection(&state)
             .or(group)
             .unwrap_or_default();
@@ -164,12 +165,14 @@ impl<'walk> Successors<'_, 'walk> {
     fn targets_for(
         &mut self,
         decision: FallbackSuccessor,
-        resolved: &Resolved<'walk>,
-    ) -> Result<Next<'walk>, FallbackError> {
+        resolved: &Resolved<'_>,
+    ) -> Result<Next, FallbackError> {
         match decision {
             FallbackSuccessor::Stop(_) => Ok(Next::Stop),
             FallbackSuccessor::RunWeightedFailover { .. } => Ok(Next::WeightedFailover),
-            FallbackSuccessor::RunClientFallbacks => Ok(Next::Run(Arc::clone(self.client_targets))),
+            FallbackSuccessor::RunClientFallbacks => {
+                Ok(Next::Run(Arc::clone(&self.client_targets)))
+            }
             FallbackSuccessor::RunTargets { source, .. } => {
                 Ok(Next::Run(self.shared(resolved.source(source))))
             }
@@ -178,7 +181,7 @@ impl<'walk> Successors<'_, 'walk> {
                 client_fallbacks_after,
             } => {
                 let tail = if client_fallbacks_after {
-                    Arc::clone(self.client_targets)
+                    Arc::clone(&self.client_targets)
                 } else {
                     self.shared(&resolved.ordinary)
                 };
@@ -187,24 +190,20 @@ impl<'walk> Successors<'_, 'walk> {
         }
     }
 
-    fn shared(&mut self, state: &ChainState<'walk>) -> Targets<'walk> {
+    fn shared(&mut self, state: &ChainState<'_>) -> Targets {
         let ChainState::Resolved(found) = state else {
             return Arc::default();
         };
         let Some(first) = state.targets().first() else {
             return Arc::default();
         };
-        // A group resolves to the entire list in the immutable request plan.
-        if let Some(group) = self
+        // A resolved group supplies its entire list. The source keeps the plan addresses stable.
+        let key = from_ref(*first).addr();
+        let cached = self
             .groups
-            .iter()
-            .find(|list| list.first().is_some_and(|target| addr_eq(*target, *first)))
-        {
-            return Arc::clone(group);
-        }
-        let targets = Targets::from(found.targets.as_slice());
-        self.groups.push(Arc::clone(&targets));
-        targets
+            .entry(key)
+            .or_insert_with(|| found.targets.iter().copied().cloned().collect());
+        Arc::clone(cached)
     }
 }
 
@@ -257,16 +256,16 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
 
 fn walk_targets<'hop>(
     ordered: &'hop [FallbackTarget],
-    shared: &'hop [&'hop FallbackTarget],
+    shared: &'hop [FallbackTarget],
 ) -> Box<dyn Iterator<Item = &'hop FallbackTarget> + Send + 'hop> {
     if ordered.is_empty() {
-        return Box::new(shared.iter().copied());
+        return Box::new(shared.iter());
     }
-    Box::new(ordered.iter().chain(shared.iter().copied()))
+    Box::new(ordered.iter().chain(shared.iter()))
 }
 
 #[async_trait]
-impl FallbackSuccessors for Successors<'_, '_> {
+impl FallbackSuccessors for Successors {
     async fn fallback_after_failure<S, R>(
         &mut self,
         source: &mut S,

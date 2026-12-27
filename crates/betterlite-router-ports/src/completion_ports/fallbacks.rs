@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -190,13 +191,11 @@ fn execute_walk<'walk>(
             .then(|| source.chains.client_targets())
             .unwrap_or_default();
         let retain_facts = errors.is_none();
-        let targets = client_targets.iter().collect();
-        let mut groups = Vec::new();
         let mut next = Successors {
-            source: &source,
+            source: Arc::clone(&source),
             errors: errors.unwrap_or_default(),
-            client_targets: &targets,
-            groups: &mut groups,
+            client_targets: Arc::from(client_targets),
+            groups: BTreeMap::new(),
         };
         let mut dispatch = WalkSource {
             source: &source,
@@ -226,7 +225,7 @@ fn attempt_state(request: &RequestMap, resumed: bool) -> AttemptState {
 // a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
 async fn walk_hops(
     dispatch: &mut WalkSource<'_>,
-    successors: &mut Successors<'_, '_>,
+    successors: &mut Successors,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
     resumed: Option<Resumed>,
