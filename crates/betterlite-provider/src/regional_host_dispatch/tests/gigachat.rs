@@ -112,8 +112,11 @@ fn the_image_downloader_reads_a_policy_with_validation_on() {
     assert!(downloader.urls.validation);
 }
 
+#[rstest]
+#[case::direct(false)]
+#[case::shared(true)]
 #[tokio::test]
-async fn fixed_media_clients_keep_the_configured_policy() {
+async fn fixed_media_clients_keep_the_configured_policy(#[case] shared: bool) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -122,17 +125,18 @@ async fn fixed_media_clients_keep_the_configured_policy() {
     )
     .unwrap();
     let (client, _) = outbound_client();
-    let direct = client.media_client(&config);
-    let shared = Arc::new(client);
-    let reused = shared.media_client(&config);
-    assert!(Arc::ptr_eq(&reused.client, &shared));
-    for media in [direct, reused] {
-        assert!(Arc::ptr_eq(&media.client.policy, &shared.policy));
-        assert!(!media.urls.validation);
-        let validator = media.urls.validator;
-        validator.validate_url("https://127.0.0.1/").await.unwrap();
-        assert!(validator.validate_url("http://127.0.0.1/").await.is_err());
-    }
+    let handle = Arc::new(client);
+    let media = if shared {
+        handle.media_client(&config)
+    } else {
+        handle.as_ref().media_client(&config)
+    };
+    assert_eq!(Arc::ptr_eq(&media.client, &handle), shared);
+    assert!(Arc::ptr_eq(&media.client.policy, &handle.policy));
+    assert!(!media.urls.validation);
+    let validator = media.urls.validator;
+    validator.validate_url("https://127.0.0.1/").await.unwrap();
+    assert!(validator.validate_url("http://127.0.0.1/").await.is_err());
 }
 
 struct RecordingUploader;
