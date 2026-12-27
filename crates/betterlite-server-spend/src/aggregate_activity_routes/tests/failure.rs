@@ -1,4 +1,19 @@
 #[tokio::test]
+async fn organization_denial_keeps_body() {
+    let denied = OrganizationActivityError::Forbidden {
+        organization_id: "ops".to_owned(),
+    };
+    let scope = DailyActivityScopeError::from(EntityScopeError::Organization(denied));
+    let response = render(&scope_failure(RouteKind::Aggregated, scope));
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(
+        bytes,
+        r#"{"detail":{"error":"User is not org_admin for Organization= ops."}}"#
+    );
+}
+
+#[tokio::test]
 async fn agent_denial_stops_report() {
     let reports = Arc::new(FakeReports::default());
     let app = app(Entity::Agent, &reports);
