@@ -171,9 +171,10 @@ impl AsyncAttempt for BridgeAttempt {
         for key in RETRY_POP_KEYS.split_ascii_whitespace() {
             request.shift_remove(key);
         }
-        let state = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        let frame = state.begin(&request, request_num_retries);
-        drop(state);
+        let frame = {
+            let mut state = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+            state.begin(&request, request_num_retries)
+        };
         let called = self.attempt.call(request);
         let outcome = match called.await {
             Ok(answer) => answer,
@@ -241,12 +242,12 @@ impl GenericFallbacksAdapter {
         };
         match walked {
             Ok(answer) => {
-                let slot = bridge.slot.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut slot = bridge.slot.lock().unwrap_or_else(PoisonError::into_inner);
                 finish_run(answer, slot.take(), retry_skip)
             }
             Err(error) => {
                 let locked = bridge.failures.lock();
-                let failures = locked.unwrap_or_else(PoisonError::into_inner);
+                let mut failures = locked.unwrap_or_else(PoisonError::into_inner);
                 Err(failures.restore(error, retry_skip))
             }
         }
