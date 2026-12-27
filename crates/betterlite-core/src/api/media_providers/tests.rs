@@ -213,7 +213,7 @@ async fn topaz_errors() {
 
 use betterlite_http::proxy::limits::body_text::DecodeError;
 
-use super::fal_artifact_text::decode_artifact;
+use super::fal_artifact_text::{decode_artifact, decode_parameter};
 
 #[rstest]
 #[case::generic_utf16_marked_le(
@@ -258,6 +258,49 @@ use super::fal_artifact_text::decode_artifact;
     b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
     "Request timed out"
 )]
+#[case::hz_line_continuation("hz-gb-2312", b"Request ~\ntimed out", "Request timed out")]
+#[case::hz_tilde("hz", b"a~~b", "a~b")]
+#[case::hz_gb2312("hz", b"~{Dc~}", "\u{4f60}")]
+#[case::hz_high_byte("hz", b"R\x80q", "R\u{fffd}q")]
+#[case::unicode_escape_space("unicode_escape", b"Request\\x20timed\\x20out", "Request timed out")]
+#[case::unicode_escape_named("unicode_escape", b"Request\\N{SPACE}timed out", "Request timed out")]
+#[case::unicode_escape_continuation(
+    "unicode_escape",
+    b"Request \\\ntimed out",
+    "Request timed out"
+)]
+#[case::unicode_escape_simple("unicode_escape", b"a\\tb\\nc", "a\tb\nc")]
+#[case::unicode_escape_octal("unicode_escape", b"\\040", " ")]
+#[case::unicode_escape_truncated("unicode_escape", b"\\x4z", "\u{fffd}z")]
+#[case::raw_unicode_escape_space(
+    "raw_unicode_escape",
+    b"Request\\u0020timed\\u0020out",
+    "Request timed out"
+)]
+#[case::raw_unicode_escape_keeps_hex(
+    "raw_unicode_escape",
+    b"Request\\x20timed",
+    "Request\\x20timed"
+)]
+#[case::raw_unicode_escape_double_slash("raw_unicode_escape", b"\\\\u0041", "\\\\u0041")]
+#[case::punycode_phrase("punycode", b"Request timed out-", "Request timed out")]
+#[case::punycode_encoded("punycode", b"Request timed out-9sb", "\u{e9}Request timed out")]
+#[case::iso2022_jp_1("iso2022_jp_1", b"Request\x1b(J timed out", "Request timed out")]
+#[case::iso2022_jp_2("iso2022_jp_2", b"Request\x1b$(D\x1b(B timed out", "Request timed out")]
+#[case::iso2022_jp_3("iso2022_jp_3", b"Request\x1b$(O\x1b(B timed out", "Request timed out")]
+#[case::iso2022_jp_2004(
+    "iso2022_jp_2004",
+    b"Request\x1b$(Q\x1b(B timed out",
+    "Request timed out"
+)]
+#[case::iso2022_jp_ext(
+    "iso2022_jp_ext",
+    b"Request\x1b(I\x1b(B timed out",
+    "Request timed out"
+)]
+#[case::iso2022_kr("iso2022_kr", b"Request\x1b$)C timed out", "Request timed out")]
+#[case::johab_ascii("johab", b"Request timed out", "Request timed out")]
+#[case::johab_high_byte("johab", b"R\x80q", "R\u{fffd}q")]
 #[case::latin1("latin-1", b"\x63\x61\x66\xe9", "\u{63}\u{61}\u{66}\u{e9}")]
 #[case::latin1_control("latin-1", b"\x80", "\u{80}")]
 #[case::utf8sig("utf_8_sig", b"\xef\xbb\xbfRequest timed out", "Request timed out")]
@@ -291,6 +334,29 @@ fn generic_utf16_single_byte_artifact_text_is_a_replacement() {
 #[test]
 fn empty_artifact_text_is_empty_for_every_codec() {
     assert_eq!(decode_artifact("utf-16", b"").unwrap(), "");
+}
+
+#[test]
+fn extended_parameter_charset_decodes_ibm500_label() {
+    let body = b"\xa4\xa3\x86\x60\xf1\xf6\x93\x85";
+    assert_eq!(
+        decode_parameter("IBM500", body).as_deref(),
+        Some("utf-16le")
+    );
+}
+
+#[test]
+fn extended_parameter_charset_decodes_unmarked_utf16() {
+    let body = b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0";
+    assert_eq!(
+        decode_parameter("utf-16", body).as_deref(),
+        Some("Request timed out")
+    );
+    assert_eq!(
+        decode_parameter("utf-16le", body).as_deref(),
+        Some("Request timed out")
+    );
+    assert_eq!(decode_parameter("utf-16", b"R"), None);
 }
 
 #[rstest]

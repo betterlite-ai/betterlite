@@ -1,10 +1,9 @@
 use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
-
+mod codecs;
 mod tables;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
-
-const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs";
+const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs euc_jis_2004=euc-jp euc_jisx0213=euc-jp shift_jis_2004=shift-jis shift_jisx0213=shift-jis";
 pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, DecodeError> {
     if body.is_empty() {
         return Ok(String::new());
@@ -13,6 +12,17 @@ pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, Decode
         return body_text(&HeaderMap::new(), body);
     };
     decode_module(module, body)
+}
+pub(crate) fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
+    match resolve_codec(label) {
+        Some("utf_16" | "utf_16_le" | "utf_16_be") if body.len().is_multiple_of(2) => {
+            decode_artifact(label, body)
+                .or_else(|_decode| decode_artifact("utf_16le", body))
+                .ok()
+        }
+        Some("utf_16" | "utf_16_le" | "utf_16_be") => None,
+        _ => decode_artifact(label, body).ok(),
+    }
 }
 type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
 const NON_TEXT_NAMES: &str =
@@ -29,10 +39,18 @@ const EXACT_CODECS: &[(&str, DecodeFn)] = &[
         body_text(&HeaderMap::new(), body)
             .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
     }),
+    ("hz", |body| Ok(codecs::hz(body))),
+    ("unicode_escape", |body| Ok(codecs::esc(body, false))),
+    ("raw_unicode_escape", |body| Ok(codecs::esc(body, true))),
+    ("punycode", |body| Ok(codecs::puny(body))),
+    ("johab", |body| Ok(decode_ascii(body))),
 ];
 fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
     if NON_TEXT_NAMES.split_whitespace().any(|name| name == module) {
         return Err(DecodeError::MissingUtf32Bom);
+    }
+    if module == "iso2022_kr" || module.starts_with("iso2022_jp_") {
+        return Ok(codecs::iso(body));
     }
     EXACT_CODECS
         .iter()
@@ -54,34 +72,29 @@ fn decode_fallback(module: &str, body: &[u8]) -> Result<String, DecodeError> {
     decode_with_label(&label, body)
 }
 fn normalize_encoding(label: &str) -> String {
-    let mut normalized = String::with_capacity(label.len());
-    let mut punct = false;
+    let (mut normalized, mut punct) = (String::new(), false);
     for ch in label.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '.' {
-            if punct && !normalized.is_empty() {
-                normalized.push('_');
-            }
-            normalized.push(ch.to_ascii_lowercase());
-            punct = false;
-        } else {
-            punct = true;
+        let separator = !ch.is_ascii_alphanumeric() && ch != '.';
+        if !separator && punct && !normalized.is_empty() {
+            normalized.push('_');
         }
+        if !separator {
+            normalized.push(ch.to_ascii_lowercase());
+        }
+        punct = separator;
     }
     normalized
 }
-
 fn table_lookup(table: &'static str, key: &str) -> Option<&'static str> {
     table
         .split_whitespace()
         .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
 }
-
 fn known_module(name: &str) -> Option<&'static str> {
     CODEC_MODULES
         .split_whitespace()
         .find(|module| *module == name)
 }
-
 fn resolve_codec(label: &str) -> Option<&'static str> {
     let normalized = normalize_encoding(label);
     let alias = table_lookup(CODEC_ALIASES, &normalized)
@@ -92,7 +105,6 @@ fn resolve_codec(label: &str) -> Option<&'static str> {
             .flatten()
     })
 }
-
 fn decode_with_label(label: &str, body: &[u8]) -> Result<String, DecodeError> {
     let Ok(value) = HeaderValue::from_str(&format!("text/plain; charset={label}")) else {
         return body_text(&HeaderMap::new(), body);
@@ -101,7 +113,6 @@ fn decode_with_label(label: &str, body: &[u8]) -> Result<String, DecodeError> {
     headers.insert(CONTENT_TYPE, value);
     body_text(&headers, body)
 }
-
 fn decode_utf16(body: &[u8]) -> Result<String, DecodeError> {
     match body {
         [0xFF_u8, 0xFE, rest @ ..] => decode_with_label("utf-16le", rest),
@@ -110,7 +121,6 @@ fn decode_utf16(body: &[u8]) -> Result<String, DecodeError> {
         _ => Err(DecodeError::MissingUtf32Bom),
     }
 }
-
 fn decode_single_byte(module: &str, body: &[u8]) -> Option<String> {
     let offset = SINGLE_BYTE_MODULES
         .split_whitespace()
@@ -127,13 +137,11 @@ fn decode_single_byte(module: &str, body: &[u8]) -> Option<String> {
     }
     Some(text)
 }
-
 fn base64_value(byte: u8) -> Option<u32> {
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        .find(char::from(byte))
-        .and_then(|index| u32::try_from(index).ok())
+    let index = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .find(char::from(byte))?;
+    u32::try_from(index).ok()
 }
-
 fn decode_utf7(body: &[u8]) -> String {
     let mut text = String::new();
     let mut index = 0_usize;
@@ -162,9 +170,7 @@ fn decode_utf7(body: &[u8]) -> String {
             } else {
                 decode_utf7_block(slice, &mut text);
             }
-            continue;
-        }
-        if !slice.is_empty() {
+        } else if !slice.is_empty() {
             decode_utf7_block(slice, &mut text);
         } else if body.get(index).is_some() {
             text.push(char::REPLACEMENT_CHARACTER);
@@ -173,7 +179,6 @@ fn decode_utf7(body: &[u8]) -> String {
     }
     text
 }
-
 fn decode_utf7_block(block: &[u8], text: &mut String) {
     let mut bits = 0_u32;
     let mut count = 0_u32;

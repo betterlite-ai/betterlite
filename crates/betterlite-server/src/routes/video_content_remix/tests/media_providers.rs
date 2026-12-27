@@ -706,6 +706,126 @@ async fn artifact_timeout_status() {
 }
 
 #[tokio::test]
+async fn artifact_timeout_parameter_and_escape_codecs() {
+    use std::collections::BTreeMap;
+
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::http::{Method, Request};
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_config::sections::deployment_construction::RouterConstruction;
+    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+    use betterlite_router_ports::proxy_router::parts::RouterParts;
+    use tower::ServiceExt as _;
+
+    use crate::proxy_router::router::ProxyRouter;
+    use crate::routes::tests::{router, state_for};
+
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "text/plain; charset*=IBM500''%a4%a3%86%60%f1%f6%93%85",
+            "R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0"
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            "text/plain; charset=hz-gb-2312",
+            b"Request ~\ntimed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=unicode_escape",
+            b"Request\\x20timed\\x20out".to_vec(),
+        ),
+        (
+            "text/plain; charset=raw_unicode_escape",
+            b"Request\\u0020timed\\u0020out".to_vec(),
+        ),
+        (
+            "text/plain; charset=punycode",
+            b"Request timed out-".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp",
+            b"Request\x1b(B timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp_1",
+            b"Request\x1b(J timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp_2",
+            b"Request\x1b$(D\x1b(B timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp_3",
+            b"Request\x1b$(O\x1b(B timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp_2004",
+            b"Request\x1b$(Q\x1b(B timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp_ext",
+            b"Request\x1b(I\x1b(B timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_kr",
+            b"Request\x1b$)C timed out".to_vec(),
+        ),
+        ("text/plain; charset=johab", b"Request timed out".to_vec()),
+    ];
+    let artifact = serve_each(
+        cases
+            .iter()
+            .map(|(content_type, body)| binary_reply("504 Gateway Timeout", content_type, body))
+            .collect(),
+    )
+    .unwrap();
+    let url = format!("http://{}/movie", artifact.address);
+    let body = format!(r#"{{"video":{{"url":"{url}"}}}}"#);
+    let queue = serve_each(
+        (0..cases.len())
+            .map(|_| reply("200 OK", &[], &body))
+            .collect(),
+    )
+    .unwrap();
+    let yaml = format!(
+        "general_settings:\n  master_key: sk-master\nmodel_list:\n  - model_name: fal-ai/demo\n    litellm_params: {{model: fal_ai/fal-ai/demo, api_key: provider, api_base: 'http://{}', timeout: 120}}\n    model_info: {{id: media-0}}\n",
+        queue.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let state = state_for(&config);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let app = router(state, axum::Router::new(), axum::Router::new());
+    let id = encode_video_id_with_provider("video_1", "fal_ai", Some("fal-ai/demo"));
+    let uri = format!("/videos/{id}/content");
+    let request = || {
+        Request::builder()
+            .method(Method::GET)
+            .uri(uri.as_str())
+            .header("authorization", "Bearer sk-master")
+            .body(Body::empty())
+            .unwrap()
+    };
+    for _ in &cases {
+        let response = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    }
+    assert_eq!(artifact.finish().unwrap().len(), cases.len());
+    assert_eq!(queue.finish().unwrap().len(), cases.len());
+}
+
+#[tokio::test]
 async fn missing_content_url() {
     let Creator::Hosted(host) = hosted(&configured("cinema")) else {
         panic!("expected hosted")

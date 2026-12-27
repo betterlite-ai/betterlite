@@ -1,17 +1,15 @@
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
-
 use betterlite_http::proxy::limits::body_text::{
     DecodeError, body_text, decode_value, header_encoding,
 };
 use betterlite_http::proxy::outbound::text_headers;
 use http::header::{CONTENT_TYPE, HeaderMap};
+use std::collections::{BTreeMap, btree_map::Entry};
 use url::Url;
 
 use crate::api::fal::video_prepare::VideoHeaders;
 use crate::api::fal::video_prepare::decode::{FalVideoReply, decode_fal_video_reply};
 use crate::api::fal::video_prepare::error::get_error_class;
-use crate::api::media_providers::fal_artifact_text::decode_artifact;
+use crate::api::media_providers::fal_artifact_text::{decode_artifact, decode_parameter};
 
 use super::UpstreamReply;
 use super::error::VideoResultsError;
@@ -56,7 +54,6 @@ where
 }
 
 struct Continuation(Option<u32>, String, bool);
-
 fn artifact_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError> {
     let encoding = header_encoding(headers);
     let values: Vec<_> = headers
@@ -72,7 +69,6 @@ fn artifact_text(headers: &HeaderMap, body: &[u8]) -> Result<String, DecodeError
     };
     decode_artifact(&charset, body)
 }
-
 fn content_type_charset(content_type: &str) -> Option<String> {
     let mut rest = Some(content_type);
     let mut first = true;
@@ -86,7 +82,8 @@ fn content_type_charset(content_type: &str) -> Option<String> {
         let value = unquote_parameter(raw_value.trim());
         if !first && let Some((number, encoded)) = parse_continuation(name) {
             chunks.push(Continuation(number, value, encoded));
-        } else if name.eq_ignore_ascii_case("charset") && plain.is_none() {
+        }
+        if name.eq_ignore_ascii_case("charset") && plain.is_none() {
             plain = Some(value);
         }
         first = false;
@@ -96,7 +93,6 @@ fn content_type_charset(content_type: &str) -> Option<String> {
     }
     (!chunks.is_empty()).then(|| group_charset(chunks))?
 }
-
 fn parse_continuation(name: &str) -> Option<(Option<u32>, bool)> {
     if !name.get(..7)?.eq_ignore_ascii_case("charset") {
         return None;
@@ -112,7 +108,6 @@ fn parse_continuation(name: &str) -> Option<(Option<u32>, bool)> {
     }
     Some((Some(digits.parse::<u32>().ok()?), encoded))
 }
-
 fn segment_and_tail(rest: &str) -> (&str, Option<&str>) {
     let end = rest.match_indices(';').find_map(|(index, _)| {
         let prefix = rest.get(..index)?;
@@ -125,7 +120,6 @@ fn segment_and_tail(rest: &str) -> (&str, Option<&str>) {
     };
     (head, tail.strip_prefix(';'))
 }
-
 fn unquote_parameter(raw: &str) -> String {
     if let Some(quoted) = raw
         .strip_prefix('"')
@@ -141,11 +135,13 @@ fn unquote_parameter(raw: &str) -> String {
     }
     raw.to_owned()
 }
-
 fn unquote_extended(value: &str) -> String {
     let mut result = String::new();
     let mut chars = value.chars();
-    let hex = |ch: char| ch.to_digit(16).and_then(|digit| u8::try_from(digit).ok());
+    let hex = |ch: char| -> Option<u8> {
+        let digit = ch.to_digit(16)?;
+        u8::try_from(digit).ok()
+    };
     while let Some(ch) = chars.next() {
         if ch != '%' {
             result.push(ch);
@@ -154,8 +150,8 @@ fn unquote_extended(value: &str) -> String {
         let mut lookahead = chars.clone();
         let high = lookahead.next().and_then(hex);
         let low = lookahead.next().and_then(hex);
-        if let (Some(high), Some(low)) = (high, low) {
-            result.push(char::from(high.wrapping_shl(4_u32) | low));
+        if let (Some(high_digit), Some(low_digit)) = (high, low) {
+            result.push(char::from(high_digit.wrapping_shl(4_u32) | low_digit));
             chars = lookahead;
         } else {
             result.push('%');
@@ -163,26 +159,25 @@ fn unquote_extended(value: &str) -> String {
     }
     result
 }
-
 fn group_charset(mut entries: Vec<Continuation>) -> Option<String> {
     if entries.iter().any(|entry| entry.0 == Some(0)) {
         entries.retain(|entry| entry.0.is_some());
     }
     entries.sort_by_key(|entry| entry.0.unwrap_or(0));
+    let extended = entries.iter().any(|entry| entry.2);
     let mut joined = String::new();
-    let mut extended = false;
     for entry in entries {
-        if entry.2 {
-            joined.push_str(&unquote_extended(&entry.1));
-            extended = true;
+        let piece = if entry.2 {
+            unquote_extended(&entry.1)
         } else {
-            joined.push_str(&entry.1);
-        }
-    }
-    if !extended {
-        return joined.is_ascii().then(|| joined.to_ascii_lowercase());
+            entry.1
+        };
+        joined.push_str(&piece);
     }
     let plain = joined.is_ascii().then(|| joined.to_ascii_lowercase());
+    if !extended {
+        return plain;
+    }
     let mut parts = joined.splitn(3, '\'');
     let first = parts.next().unwrap_or_default();
     let Some(body) = parts.nth(1) else {
@@ -190,10 +185,19 @@ fn group_charset(mut entries: Vec<Continuation>) -> Option<String> {
     };
     let pcharset = if first.is_empty() { "us-ascii" } else { first };
     let decoded =
-        decode_artifact(pcharset, body.as_bytes()).unwrap_or_else(|_decode| body.to_owned());
+        decode_parameter(pcharset, &raw_unicode_bytes(body)).unwrap_or_else(|| body.to_owned());
     decoded.is_ascii().then(|| decoded.to_ascii_lowercase())
 }
-
+fn raw_unicode_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for ch in text.chars() {
+        let code = u32::from(ch);
+        let piece = u8::try_from(code)
+            .map_or_else(|_| format!("\\U{code:08x}").into_bytes(), |byte| vec![byte]);
+        bytes.extend(piece);
+    }
+    bytes
+}
 #[must_use]
 pub fn joined_headers(headers: &HeaderMap) -> VideoHeaders {
     let mut joined = BTreeMap::new();
@@ -211,7 +215,6 @@ pub fn joined_headers(headers: &HeaderMap) -> VideoHeaders {
     }
     joined
 }
-
 pub fn extract_video_url(reply: &FalVideoReply) -> Result<String, VideoResultsError> {
     if let Some(url) = reply.video.as_ref().and_then(|video| video.url.as_deref()) {
         return Ok(url.to_owned());
