@@ -2,6 +2,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -36,10 +37,11 @@ pub(super) enum Answer {
     Sync(SyncAnswer),
 }
 
-// What the walk drops from an attempt's error: the no-deployment facts and the provider's headers.
+// What the walk drops from an attempt's error: the no-deployment facts, the provider's headers and the polyfill error.
 pub(super) struct HeldFacts {
     no_deployment: Option<Box<NoDeploymentFacts>>,
     response_headers: Option<Box<ResponseHeaders>>,
+    context: Option<Box<ContextManagementError>>,
 }
 
 // A walk and its successors share the snapshot taken before the first attempt.
@@ -62,12 +64,16 @@ pub(super) struct Dispatch<'hop> {
 
 impl Source {
     fn remember(&self, error: &RouterError) {
-        if error.no_deployment.is_none() && error.response_headers.is_none() {
+        if error.no_deployment.is_none()
+            && error.response_headers.is_none()
+            && error.context.is_none()
+        {
             return;
         }
         let facts = HeldFacts {
             no_deployment: error.no_deployment.clone(),
             response_headers: error.response_headers.clone(),
+            context: error.context.clone(),
         };
         self.held
             .lock()
@@ -90,6 +96,9 @@ impl Source {
         }
         if let Some(headers) = &facts.response_headers {
             error.response_headers = Some(headers.clone());
+        }
+        if let Some(context) = &facts.context {
+            error.context = Some(context.clone());
         }
         error
     }

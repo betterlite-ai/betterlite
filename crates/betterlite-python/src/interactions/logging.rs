@@ -57,7 +57,7 @@ pub(super) fn callbacks() -> Arc<OwnedSuccessHandler> {
         clock: Arc::new(SystemClock),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_| false),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
         cost: None,
     })
 }

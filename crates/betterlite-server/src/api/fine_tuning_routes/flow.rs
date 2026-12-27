@@ -17,7 +17,6 @@ use crate::api::fine_tuning_reply;
 use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call::step_port::PreCallInput;
 
@@ -46,7 +45,7 @@ pub(super) struct Caller<'call> {
 }
 
 // what the route knows about the request before the flow runs
-pub(super) struct Start<'flow, K: PreCallKey> {
+pub(super) struct Start<'flow, K> {
     pub(super) state: &'flow TuningState<K>,
     pub(super) caller: &'flow Caller<'flow>,
     pub(super) key: &'flow K,
@@ -54,7 +53,7 @@ pub(super) struct Start<'flow, K: PreCallKey> {
     pub(super) body: Body,
 }
 
-struct Flow<'flow, K: PreCallKey> {
+struct Flow<'flow, K> {
     state: &'flow TuningState<K>,
     principal: &'flow Principal,
     auth: &'flow UserAPIKeyAuth,
@@ -63,7 +62,7 @@ struct Flow<'flow, K: PreCallKey> {
     data: JsonMap,
 }
 
-impl<K: PreCallKey> Flow<'_, K> {
+impl<K: Sync> Flow<'_, K> {
     async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure> {
         let input = PreCallInput {
             data: mem::take(&mut self.data),
@@ -143,7 +142,7 @@ async fn validate_managed<K>(
     kind: ResourceKind,
 ) -> Result<(), Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let checked = validate_managed_id(
         state.require_managed_files,

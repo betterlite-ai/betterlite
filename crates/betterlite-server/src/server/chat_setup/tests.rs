@@ -43,6 +43,8 @@ use crate::server::shared_state::shared_from_process;
 use self::tls::{serve_tls, server_identity};
 use super::{ChatSetupError, chat_executor, chat_executor_over};
 
+mod row_resolution;
+
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
 
 #[rstest]
@@ -904,3 +906,5 @@ fn chat_executor_holds_the_store_it_is_given() {
         })
     ));
 }
+
+mod xai_oauth;

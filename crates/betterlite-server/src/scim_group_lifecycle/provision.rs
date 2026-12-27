@@ -14,6 +14,7 @@ impl Engine {
         group: &Group,
     ) -> Result<Vec<String>, ProvisionError> {
         let settings = &self.server.config.sections;
+        let defaults = self.create.defaults.users();
         let now = Utc::now();
         let effects = Effects {
             engine: &self.users,
@@ -28,8 +29,8 @@ impl Engine {
             team_adder: self.add.as_ref(),
             settings: CreateSettings {
                 fields: &settings.user_fields,
-                defaults: self.create.member_params.as_ref(),
-                teams: &settings.default_user_teams,
+                defaults: defaults.params.as_ref(),
+                teams: &defaults.teams,
                 reset: &settings.budget_reset,
                 clocks: ResetClocks {
                     reset_now: now,

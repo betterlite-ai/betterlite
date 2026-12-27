@@ -16,7 +16,9 @@ mod tests;
 mod vendor;
 mod worktree;
 
+use std::collections::BTreeSet;
 use std::env;
+use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -157,13 +159,15 @@ fn ready_file<'backlog>(
             reason: "the task is already done".to_owned(),
         });
     }
+    let pushed = pushed_dependencies();
     let open: Vec<&str> = entry
         .depends_on
         .iter()
         .filter(|dependency| {
-            tasks
-                .iter()
-                .any(|other| &other.id == *dependency && other.status != Status::Done)
+            !pushed.contains(dependency.as_str())
+                && tasks
+                    .iter()
+                    .any(|other| &other.id == *dependency && other.status != Status::Done)
         })
         .map(String::as_str)
         .collect();
@@ -178,6 +182,16 @@ fn ready_file<'backlog>(
         .file
         .as_deref()
         .ok_or_else(|| GateError::NoTaskFile(task_id.to_owned()))
+}
+
+// a dependency whose work is pushed (the feeder's logs/pushed.deps) counts as met, as the lanes ran (Max, 12-26); no list means none
+fn pushed_dependencies() -> BTreeSet<String> {
+    let Some(logs) = env::var_os("BETTERLITE_LOGS") else {
+        return BTreeSet::new();
+    };
+    fs::read_to_string(Path::new(&logs).join("pushed.deps"))
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 const BLOCKED_NOTE: &str = "Unfinished work is not a blocker, so go on until the task's checks pass. A gate command that prints a 'gate: waiting for' line is queued behind other builds, so poll it until it ends and never answer while one runs. Answer blocked again only for a scope, budget or outside blocker, with its evidence: the command, output, file and line.";

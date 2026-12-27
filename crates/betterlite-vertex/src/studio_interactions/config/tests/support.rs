@@ -44,7 +44,6 @@ use betterlite_logging::logging_success::ports::{
 };
 use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -371,7 +370,7 @@ pub(super) fn shared(
         studio,
         vertex,
         mint,
-        tables: CatalogTables::new(Arc::new(ModelCatalog::default())),
+        tables: CatalogTables::new(Arc::default()),
         model_alias_map: BTreeMap::new(),
     })
 }
@@ -461,7 +460,7 @@ impl StreamHarness {
             clock: Arc::new(FixedClock),
             excluded_fields: Vec::new(),
             known_callback: Arc::new(|_name: &str| false),
-            privacy: PrivacySettings::default(),
+            privacy: Arc::new(PrivacySettings::default()),
             cost: None,
         });
         let handles = StreamHandles {

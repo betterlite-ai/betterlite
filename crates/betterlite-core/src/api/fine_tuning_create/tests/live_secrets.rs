@@ -259,7 +259,7 @@ async fn live_before_job_validation(#[case] provider: &str, #[case] names: &[&st
 
 #[test]
 fn live_create_lookup_error() {
-    let error = FineTuningCreateError::<ScriptFailure>::from(LiveChainError {
+    let error = FineTuningCreateError::<ScriptFailure>::from(LiveChainError::Lookup {
         name: "VERTEXAI_CREDENTIALS",
         source: SecretLookupError::EnvironmentVariableMissing {
             name: "internal".to_owned(),

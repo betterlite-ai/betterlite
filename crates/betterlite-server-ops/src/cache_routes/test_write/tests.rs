@@ -10,10 +10,15 @@ use betterlite_cache::backend::CacheBackend as _;
 use betterlite_cache::cache_key::value::KeyValue;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_logging::verbose_hooks::{ConsoleSink as _, LoggerSink as _};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::Payload;
 
 use super::super::redis_support::{breaker_open_redis_cache, local_cache, unreachable_redis_cache};
 use super::{ErrorLogger, RedisValues, SilentConsole, add_test_key, test_messages};
+
+fn test_redactor() -> Arc<Redactor> {
+    Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap())
+}
 
 fn local_bridge() -> RedisValues {
     RedisValues {
@@ -122,9 +127,15 @@ fn the_test_message_has_litellms_shape() {
 
 #[test]
 fn the_envelope_uses_the_injected_clock() {
-    let envelope = super::test_envelope(&Arc::new(local_cache()), Arc::new(|| 1_234.5_f64))
-        .expect("the envelope opens");
+    let redactor = test_redactor();
+    let envelope = super::test_envelope(
+        &Arc::new(local_cache()),
+        Arc::new(|| 1_234.5_f64),
+        Arc::clone(&redactor),
+    )
+    .expect("the envelope opens");
     assert_eq!((envelope.clock)().to_bits(), 1_234.5_f64.to_bits());
+    assert!(Arc::ptr_eq(&envelope.hooks.redactor, &redactor));
 }
 
 #[tokio::test]
@@ -132,6 +143,7 @@ async fn add_test_key_accepts_a_redis_cache() {
     add_test_key(
         Arc::new(unreachable_redis_cache().await),
         Arc::new(|| 1_700_000_000.0_f64),
+        test_redactor(),
     )
     .await
     .expect("the test write completes");
@@ -139,18 +151,26 @@ async fn add_test_key_accepts_a_redis_cache() {
 
 #[tokio::test]
 async fn add_test_key_accepts_a_cache_without_redis() {
-    add_test_key(Arc::new(local_cache()), Arc::new(|| 1_700_000_000.0_f64))
-        .await
-        .expect("the test write completes");
+    add_test_key(
+        Arc::new(local_cache()),
+        Arc::new(|| 1_700_000_000.0_f64),
+        test_redactor(),
+    )
+    .await
+    .expect("the test write completes");
 }
 
 #[tokio::test]
 async fn a_flush_size_past_the_envelope_range_is_reported() {
     let mut cache = local_cache();
     cache.redis_flush_size = Some(usize::MAX);
-    let error = add_test_key(Arc::new(cache), Arc::new(|| 1_700_000_000.0_f64))
-        .await
-        .expect_err("the flush size does not fit an i64");
+    let error = add_test_key(
+        Arc::new(cache),
+        Arc::new(|| 1_700_000_000.0_f64),
+        test_redactor(),
+    )
+    .await
+    .expect_err("the flush size does not fit an i64");
     assert!(
         error
             .to_string()

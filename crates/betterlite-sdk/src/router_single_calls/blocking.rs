@@ -22,7 +22,7 @@ use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::ports::Routing;
 use crate::router_completion::types::{
-    Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
+    AttemptScope, Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
 };
 
 // Router.text_completion: one pick, the router's defaults filled in, and one call, no retries.
@@ -52,6 +52,8 @@ pub(super) async fn text_completion(
     let call = GenericRequest {
         call_type: String::from(TEXT_COMPLETION),
         args: arguments,
+        logging: None,
+        caller: None,
     };
     let outcome = executor.call(call).await?;
     let body = carry_json(TEXT_COMPLETION, outcome)?;
@@ -144,7 +146,10 @@ pub(crate) struct SyncExecutorAttempt {
 #[async_trait]
 impl SyncAttempt for SyncExecutorAttempt {
     async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
-        let outcome = run_attempt(&self.calls, self.call, self.executor.as_ref(), request)
+        // no gateway route makes a blocking call with a request state
+        let scope = AttemptScope::default();
+        let executor = self.executor.as_ref();
+        let outcome = run_attempt(&self.calls, self.call, executor, request, &scope)
             .await
             .map_err(router_from_generic)?;
         let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;

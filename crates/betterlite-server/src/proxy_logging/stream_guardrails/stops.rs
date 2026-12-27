@@ -47,6 +47,7 @@ pub(super) fn pipeline_stop(error: ProxyHookError, request_data: &RequestData) -
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => PipelineStop::Error(StreamWrapError::from(other)),
     }
 }

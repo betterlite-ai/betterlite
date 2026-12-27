@@ -20,7 +20,9 @@ use redis::cmd;
 use super::{configured_hooks, state_with};
 use crate::app::callbacks::hooks::batch_redis::BatchRedisHook;
 use crate::app::inference::response_cache::Found;
-use crate::app::inference::response_cache::step::{AttemptInput, ResponseCacheStep, epoch_now};
+use crate::app::inference::response_cache::step::{
+    AttemptInput, CallTarget, ResponseCacheStep, epoch_now,
+};
 use crate::app::inference::response_cache::tests::{
     cache_over, chat_dict, deployment, memory_cache,
 };
@@ -111,7 +113,7 @@ async fn step_lookup(state: &ServerState) -> Found {
     let data = keyed_chat();
     let input = AttemptInput {
         call_type: CachingSupportedCallType::Acompletion,
-        deployment: &deployment,
+        target: CallTarget::Routed(&deployment),
         data: &data,
         logging: None,
     };

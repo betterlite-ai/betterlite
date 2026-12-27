@@ -31,6 +31,7 @@ use uuid::Uuid;
 use super::{ChatError, ChatExecutor};
 use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use crate::chat::provider_error::ErrorBodyKind;
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::chat::{ChatRequest, MockSettings};
 use crate::embedding::EmbeddingResponse;
@@ -345,7 +346,12 @@ async fn reports_what_went_wrong_upstream(
     let error = answered.err().unwrap();
     assert!(error.to_string().contains(message), "{error}");
     if delay > Duration::ZERO {
-        assert_eq!(error.failure(&chat.redactor).status, 408);
+        assert_eq!(
+            error
+                .failure(&chat.redactor, ErrorBodyKind::Structured)
+                .status,
+            408
+        );
     }
 }
 
@@ -383,24 +389,33 @@ async fn refuses_calls_it_cannot_make(
     assert!(error.to_string().contains(message), "{error}");
 }
 
+// get_stream_options asks for usage only from an OpenAI-backed base, and with no api_base the deployment posts to api.openai.com
 #[rstest]
-#[case::default(r#"{"messages":[],"stream":true}"#, Some(true))]
+#[case::default("", r#"{"messages":[],"stream":true}"#, Some(true))]
+#[case::custom_base(
+    ", api_base: 'http://127.0.0.1:9/v1'",
+    r#"{"messages":[],"stream":true}"#,
+    None
+)]
 #[case::enabled(
+    "",
     r#"{"messages":[],"stream":true,"stream_options":{"include_usage":true}}"#,
     Some(true)
 )]
 #[case::disabled(
+    "",
     r#"{"messages":[],"stream":true,"stream_options":{"include_usage":false}}"#,
     Some(false)
 )]
-#[case::buffered(r#"{"messages":[]}"#, None)]
-fn stream_options_preserve_caller(#[case] input: &str, #[case] usage: Option<bool>) {
-    let chat = executor(
-        "[{model_name: g, litellm_params: {model: openai/up, api_key: k}}]",
-        1,
-        None,
-        MockPermission::default(),
-    );
+#[case::buffered("", r#"{"messages":[]}"#, None)]
+fn stream_options_preserve_caller(
+    #[case] base: &str,
+    #[case] input: &str,
+    #[case] usage: Option<bool>,
+) {
+    let entries =
+        format!("[{{model_name: g, litellm_params: {{model: openai/up, api_key: k{base}}}}}]");
+    let chat = executor(&entries, 1, None, MockPermission::default());
     let request = ChatRequest::parse(input.as_bytes()).unwrap();
     let body = chat
         .body(chat.deployments.first().unwrap(), &request, "up")
@@ -442,7 +457,10 @@ async fn stream_distinguishes_status(#[case] status: u16) {
         assert_eq!(response.status, status);
         assert_eq!(response.body, body.as_bytes());
     } else {
-        let failure = result.err().unwrap().failure(&chat.redactor);
+        let failure = result
+            .err()
+            .unwrap()
+            .failure(&chat.redactor, ErrorBodyKind::Structured);
         assert_eq!(failure.status, status);
         assert_eq!(failure.error_type, "throttling_error");
         assert_eq!(failure.param.as_deref(), Some("p"));
@@ -628,7 +646,7 @@ async fn mock_calls_behavior_tests_behavior(
         }
         Expected::Failure(status, error_type) => {
             let error = chat.send(deployment, &request).await.err().unwrap();
-            let failure = error.failure(&chat.redactor);
+            let failure = error.failure(&chat.redactor, ErrorBodyKind::Structured);
             assert_eq!(failure.status, status);
             assert_eq!(failure.error_type, error_type);
         }
@@ -665,7 +683,7 @@ async fn a_mock_timeout_deployment_waits_its_timeout_and_sends_nothing_upstream(
         .expect("the mock timeout fails the call");
     assert_eq!(started.elapsed(), wait);
     assert!(matches!(error, ChatError::Timeout));
-    let failure = error.failure(&chat.redactor);
+    let failure = error.failure(&chat.redactor, ErrorBodyKind::Structured);
     assert_eq!(failure.status, 408);
     assert_eq!(failure.error_type, "invalid_request_error");
     let connected = timeout(Duration::from_millis(200), listener.accept()).await;

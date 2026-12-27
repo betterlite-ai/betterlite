@@ -37,7 +37,6 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     router.merge(mcp_byok_consent::routes(state))
 }
 
-#[cfg_attr(test, mutants::skip)]
 pub async fn start(state: &Arc<ServerState>) {
     let mcp = McpState::shared(state);
     let registry = &mcp.core.registry;
@@ -49,6 +48,6 @@ pub async fn start(state: &Arc<ServerState>) {
         .into_iter()
         .cloned()
         .collect();
-    // _prime_oauth_discovery after the startup load: discovery runs now only when LITELLM_MCP_OAUTH_DISCOVERY_ON_STARTUP is on
+    // Registration decides which servers have deferred slots. Priming joins any discovery already in flight.
     registry.slots.prime(&servers);
 }

@@ -13,6 +13,12 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/{provider}/v1/files/{file_id:path}",
 ];
 
+// openai_routes names the fine-tuning collection and the cancel path but not a job id, which the retrieve route serves
+const FINE_TUNING_JOB_ROUTES: [&str; 2] = [
+    "/fine_tuning/jobs/{fine_tuning_job_id}",
+    "/v1/fine_tuning/jobs/{fine_tuning_job_id}",
+];
+
 // LiteLLM mounts evals separately from its OpenAI permission table.
 const EVAL_ROUTES: [&str; 5] = [
     "/v1/evals",
@@ -27,6 +33,7 @@ pub(super) fn admits(route: &str, method: &str) -> bool {
         || check_route_access(route, &RESOURCE_ROUTE_PATTERNS)
         || check_route_access(route, &LOOKUPS)
         || check_route_access(route, &EVAL_ROUTES)
+        || check_route_access(route, &FINE_TUNING_JOB_ROUTES)
         || super::vector_route(route, method)
         || route == EVENT_LOGGING_PATH
 }

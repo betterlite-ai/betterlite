@@ -16,6 +16,7 @@ use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -67,6 +68,8 @@ pub(super) struct Shared {
     pub(super) model_reconcile_lock: ModelReconcileLock,
     pub(super) vantage_loggers: Arc<VantageLoggers>,
     pub(super) tool_calls: Arc<ToolCallStore>,
+    // empty until mount_roi runs inside server::run, after the RoiScheduledSync step gave it to the refresh job
+    pub(super) roi: Arc<RoiSlot>,
 }
 
 pub(super) struct Resolved {
@@ -198,15 +201,7 @@ pub(super) fn shared(
 ) -> Result<Shared, LifespanError> {
     let sections = &runner.inputs.config.sections;
     let auth_cache = Arc::new(GatewayAuthCache::build_shared(&sections.auth_cache)?);
-    let parts = ProxyLoggingParts::new(
-        Arc::new(runner.inputs.environment.clone()),
-        resolved.chat.client.clone(),
-        Arc::clone(&first.clock),
-        first.tasks.clone(),
-    );
-    // premium_user is false in open-source LiteLLM
-    let proxy_logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)
-        .map_err(|error| StepError::new("proxy_logging", error))?;
+    let proxy_logging = start_proxy_logging(runner, first, resolved, &auth_cache)?;
     let max_callbacks = sections.callback_settings.max_callbacks;
     let prometheus_registry = prometheus_registry(prometheus_directory)?;
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
@@ -236,7 +231,27 @@ pub(super) fn shared(
         model_reconcile_lock: ModelReconcileLock::default(),
         vantage_loggers: Arc::new(VantageLoggers::default()),
         tool_calls: tool_call_store()?,
+        roi: Arc::new(RoiSlot::new()),
     })
+}
+
+fn start_proxy_logging(
+    runner: &Runner<'_>,
+    first: &First,
+    resolved: &Resolved,
+    auth_cache: &GatewayAuthCache,
+) -> Result<ProxyLogging, LifespanError> {
+    let parts = ProxyLoggingParts::new(
+        Arc::new(runner.inputs.environment.clone()),
+        resolved.chat.client.clone(),
+        Arc::clone(&first.clock),
+        first.tasks.clone(),
+        Arc::clone(&resolved.chat.model_cost),
+    );
+    // premium_user is false in open-source LiteLLM
+    let logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)
+        .map_err(|error| StepError::new("proxy_logging", error))?;
+    Ok(logging)
 }
 
 // the one store the class ports, Shared and the routes all read

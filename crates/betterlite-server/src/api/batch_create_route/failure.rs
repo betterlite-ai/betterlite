@@ -10,7 +10,6 @@ use betterlite_error::proxy_exception::ProxyException;
 
 use super::provider::RouterCreateError;
 use crate::api::fine_tuning_routes::ports::TuningError;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::steps::CallStepError;
 use crate::pre_call::failure::PreCallFailure;
 
@@ -111,20 +110,4 @@ pub(super) fn support_error(error: BatchRouteSupportError<RouterCreateError>) ->
         | BatchRouteSupportError::ProviderDeadline { .. }
         | BatchRouteSupportError::Encode { .. } => raised(&error, None),
     }
-}
-
-// post_call_success_hook's raises: a ProxyException or HTTPException as raised, anything else a 500
-pub(super) fn hook_error(error: ProxyHookError) -> TuningError {
-    let (status, detail) = match error {
-        ProxyHookError::Proxy(exception) => return TuningError::Proxy(exception),
-        ProxyHookError::Http { status, detail } => (status, detail),
-        ProxyHookError::GuardrailRaised {
-            status, message, ..
-        } => (status, message),
-        other @ (ProxyHookError::SensitiveDataRoute(_)
-        | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => return raised(&other, None),
-    };
-    TuningError::Http { status, detail }
 }

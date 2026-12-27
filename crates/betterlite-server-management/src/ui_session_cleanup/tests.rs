@@ -2,6 +2,7 @@
 
 mod lock;
 mod postgres;
+mod registration;
 mod support;
 
 use betterlite_auth::user_roles::UserRole;

@@ -71,9 +71,12 @@ async fn hold_open(listener: TcpListener) {
     pending::<()>().await;
 }
 
+// a full startup takes over 30 s on a loaded CI runner, so this matches the logging pipeline tests' 120 s
+const STARTUP_CEILING: Duration = Duration::from_secs(120);
+
 // a server that never logs the listening line fails the test instead of waiting for nextest's slow-timeout
 async fn wait_until_listening(log: &Path) {
-    timeout(Duration::from_secs(30), async {
+    timeout(STARTUP_CEILING, async {
         while !async_fs::read_to_string(log)
             .await
             .unwrap()
@@ -140,7 +143,7 @@ async fn http_pool_tests_behavior(#[case] release: Option<Duration>, #[case] war
     // startup alone takes seconds on a loaded runner, so the ceiling only turns a hung shutdown into a failure
     let limit = CONNECTION_DRAIN_TIMEOUT
         .saturating_add(OUTBOUND_DRAIN_TIMEOUT)
-        .saturating_add(Duration::from_secs(30));
+        .saturating_add(STARTUP_CEILING);
     let (served, _kept) = tokio::join!(
         timeout(limit, run_with_listener(inputs(config, chat, 0), listener)),
         shut_down(&path, held, release)
@@ -377,7 +380,7 @@ async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
     let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let slot = Arc::new(SemanticFilterSlot::default());
     install_semantic_filter(&startup.proxy_logging, Arc::clone(&slot)).unwrap();
-    let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)
+    let shared = shared_from_startup(&config, &chat, startup, &TaskTracker::new(), false)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared.semantic_filter, &slot));
@@ -400,10 +403,11 @@ async fn shared_lists_the_semantic_filter_slot_the_lifespan_installed() {
 
 #[tokio::test]
 async fn shared_legacy_providers() {
-    let chat = chat_executor(&empty_config(), &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
     let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     let loaded = Arc::clone(&startup.legacy_providers);
-    let shared = shared_from_startup(&chat, startup, &TaskTracker::new(), false)
+    let shared = shared_from_startup(&config, &chat, startup, &TaskTracker::new(), false)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&shared.legacy_providers, &loaded));

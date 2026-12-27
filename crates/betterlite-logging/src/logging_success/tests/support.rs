@@ -358,7 +358,7 @@ impl Fixture {
                 clock,
                 excluded_fields: Vec::new(),
                 known_callback: Arc::new(|_name: &str| false),
-                privacy: Settings::default(),
+                privacy: Arc::new(Settings::default()),
                 cost: None,
             },
             builder,
@@ -395,7 +395,7 @@ impl Fixture {
     }
 
     pub(super) fn set_privacy(&mut self, privacy: Settings) {
-        self.handler.privacy = privacy;
+        self.handler.privacy = Arc::new(privacy);
     }
 
     pub(super) fn handler(&self) -> SuccessHandler<'_> {

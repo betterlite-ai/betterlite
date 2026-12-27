@@ -145,21 +145,27 @@ impl ProxyStreamHooks {
 
 // The generator's except branch: an HTTPException is raised again, anything else keeps what getattr reads off it
 pub(super) fn hook_failure(error: &ProxyHookError) -> StreamFailure {
+    let status_code = match error {
+        ProxyHookError::Http { status, .. }
+        | ProxyHookError::GuardrailRaised { status, .. }
+        | ProxyHookError::Provider { status, .. } => Some(*status),
+        ProxyHookError::Proxy(_)
+        | ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Other(_) => None,
+    };
     let mut failure = StreamFailure {
         message: error.to_string(),
         error_type: FailureType::Missing,
         param: FailureParam::Missing,
-        status_code: None,
+        status_code,
         code: None,
         body: None,
         kind: FailureKind::Other,
     };
     match error {
-        ProxyHookError::Http { status, .. } => {
-            failure.status_code = Some(*status);
-            failure.kind = FailureKind::Http;
-        }
-        ProxyHookError::GuardrailRaised { status, .. } => failure.status_code = Some(*status),
+        ProxyHookError::Http { .. } => failure.kind = FailureKind::Http,
         ProxyHookError::Proxy(exception) => {
             // a ProxyException has no status_code, so getattr's 500 default stands
             failure.error_type = FailureType::Text(exception.error_type.clone());
@@ -168,7 +174,9 @@ pub(super) fn hook_failure(error: &ProxyHookError) -> StreamFailure {
                 .clone()
                 .map_or(FailureParam::Null, FailureParam::Text);
         }
-        ProxyHookError::SensitiveDataRoute(_)
+        ProxyHookError::GuardrailRaised { .. }
+        | ProxyHookError::Provider { .. }
+        | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
         | ProxyHookError::Other(_) => {}

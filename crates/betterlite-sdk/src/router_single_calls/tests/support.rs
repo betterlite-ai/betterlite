@@ -128,6 +128,7 @@ pub(crate) struct SelectionRecord {
     pub(crate) specific: Option<String>,
     pub(crate) request: RequestMap,
     pub(crate) sync: bool,
+    pub(crate) caller: Option<UserAPIKeyAuth>,
 }
 
 pub(crate) struct FakeRouting {
@@ -156,6 +157,7 @@ impl FakeRouting {
             specific: selection.2.map(str::to_owned),
             request: selection.3.clone(),
             sync,
+            caller: selection.4.cloned(),
         };
         lock(&self.selections).push(record);
     }
@@ -275,6 +277,8 @@ pub(crate) struct FakeFallbacks {
     pub(crate) runs: Mutex<Vec<FallbackRun>>,
     pub(crate) by_model: AtomicBool,
     pub(crate) failing_models: Mutex<BTreeSet<String>>,
+    // the attempt each run was handed, so a test can run its retry or fallback hop again
+    pub(crate) attempts: Mutex<Vec<Arc<dyn AsyncAttempt>>>,
 }
 
 impl FakeFallbacks {
@@ -324,6 +328,7 @@ impl FallbackRuns for FakeFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.attempts).push(Arc::clone(&attempt));
         lock(&self.runs).push((*run).clone());
         if self.by_model.load(Ordering::SeqCst) {
             return self.model_reply(&run.request);
@@ -787,6 +792,7 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         runs: Mutex::new(Vec::new()),
         by_model: AtomicBool::new(false),
         failing_models: Mutex::new(BTreeSet::new()),
+        attempts: Mutex::new(Vec::new()),
     })
 }
 

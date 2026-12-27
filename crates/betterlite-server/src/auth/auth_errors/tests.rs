@@ -15,6 +15,7 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::handler::{AuthErrorSettings, LogSwitches};
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
@@ -259,4 +260,28 @@ async fn builder_failures_reach_the_hook_through_the_production_router(
         .map(|(_, _, failure)| failure.clone())
         .collect();
     assert_eq!(seen, vec![original.to_owned()]);
+}
+
+// AuthExceptionHandler reads the module attribute per failure, so a stored flag decides the next failure log
+#[test]
+fn db_override_log_auth_failure_key_identity() {
+    let switches = "litellm_settings:\n  log_auth_failure_key_identity: true\n  \
+                    log_client_error_tracebacks: true\n";
+    let state = state_for(&config(switches));
+    let slot = &state.auth_errors;
+    assert_eq!(slot.current_settings(&state.shared), slot.settings);
+    state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set("log_auth_failure_key_identity", JsonValue::Bool(false));
+    let expected = AuthErrorSettings {
+        log: LogSwitches {
+            client_error_tracebacks: true,
+            key_identity: false,
+        },
+        allow_on_outage: false,
+        use_x_forwarded_for: true,
+    };
+    assert_eq!(slot.current_settings(&state.shared), expected);
 }

@@ -84,12 +84,18 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         }
     }
 
-    // B111 attaches its Prometheus logger after the server has built the service
+    // B111 attaches its Prometheus logger after the server has built the service; a second startup attaches the same logger once
     pub fn attach_observer(&self, observer: Arc<dyn CooldownObserver>) {
-        self.observers
+        let mut observers = self
+            .observers
             .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(observer);
+            .unwrap_or_else(PoisonError::into_inner);
+        if !observers
+            .iter()
+            .any(|existing| Arc::ptr_eq(existing, &observer))
+        {
+            observers.push(observer);
+        }
     }
 
     // Router.deployment_callback_on_failure and _set_cooldown_deployments: the guards, the minute failure and the decision

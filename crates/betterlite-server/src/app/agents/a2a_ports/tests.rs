@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{IntoFuture as _, ready};
 use std::io;
 use std::mem;
@@ -20,6 +20,7 @@ use betterlite_a2a::watsonx_run::transport::{
     RunFailure, RunLimits, RunRequest, RunTransport, StreamBody,
 };
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::bedrock_aws_endpoints;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_http::proxy::ProxiedClient;
@@ -37,12 +38,16 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, advance, sleep};
 
+use super::agentcore::A2aAgentCore;
 use super::clock::A2aClock;
 use super::completion::A2aCompletion;
 use super::error::{A2aCompletionError, A2aPortError};
 use super::transports::A2aHttp;
 use crate::app::inference::completion_target::Client;
 use crate::routes::tests::{empty_config, state_for};
+
+mod agentcore_runtime;
+mod provider_dispatch;
 
 const AGENT_ANSWER: &str = r#"{"jsonrpc":"2.0","id":"req-1","result":{"id":"task-1"}}"#;
 const RUN_ANSWER: &str = r#"{"run_id":"run-1","status":"completed"}"#;
@@ -63,7 +68,7 @@ struct Seen {
 }
 
 struct Canned {
-    answer: Mutex<Option<Response>>,
+    answers: Mutex<VecDeque<Response>>,
     delay: Duration,
     seen: Mutex<Vec<Seen>>,
 }
@@ -82,18 +87,19 @@ async fn served(
         body: body.to_vec(),
     });
     sleep(canned.delay).await;
-    let prepared = canned.answer.lock().unwrap().take();
+    let prepared = canned.answers.lock().unwrap().pop_front();
     prepared.unwrap_or_else(|| StatusCode::GONE.into_response())
 }
 
-async fn exchange<F, T>(answer: Response, delay: Duration, call: F) -> (T, Vec<Seen>)
+async fn exchange<A, F, T>(answers: A, delay: Duration, call: F) -> (T, Vec<Seen>)
 where
+    A: IntoIterator<Item = Response>,
     F: AsyncFnOnce(String) -> T,
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let canned = Arc::new(Canned {
-        answer: Mutex::new(Some(answer)),
+        answers: Mutex::new(answers.into_iter().collect()),
         delay,
         seen: Mutex::new(Vec::new()),
     });
@@ -182,7 +188,7 @@ async fn post_agent(
 #[tokio::test]
 async fn agent_post_sends_the_request_and_reads_the_json_answer() {
     let scripted = respond(StatusCode::OK, "application/json", AGENT_ANSWER);
-    let (result, seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         post_agent(&pooled(), &base, SLOW).await
     })
     .await;
@@ -206,7 +212,7 @@ async fn agent_post_sends_the_request_and_reads_the_json_answer() {
 #[tokio::test]
 async fn agent_post_refuses_an_answer_that_is_not_json() {
     let scripted = respond(StatusCode::OK, "text/plain", "plain words");
-    let (result, _seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, _seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         post_agent(&pooled(), &base, SLOW).await
     })
     .await;
@@ -216,7 +222,7 @@ async fn agent_post_refuses_an_answer_that_is_not_json() {
 #[tokio::test]
 async fn agent_post_keeps_a_refused_status_without_reading_its_body() {
     let scripted = respond(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "busy");
-    let (result, _seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, _seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         post_agent(&pooled(), &base, SLOW).await
     })
     .await;
@@ -228,7 +234,7 @@ async fn agent_post_keeps_a_refused_status_without_reading_its_body() {
 #[tokio::test]
 async fn agent_post_past_its_deadline_is_a_transport_deadline() {
     let scripted = respond(StatusCode::OK, "application/json", AGENT_ANSWER);
-    let (result, _seen) = exchange(scripted, SLOW, async |base: String| {
+    let (result, _seen) = exchange([scripted], SLOW, async |base: String| {
         post_agent(&pooled(), &base, QUICK).await
     })
     .await;
@@ -253,7 +259,7 @@ async fn agent_post_past_the_body_bound_is_refused() {
     let mut http = pooled();
     http.client.limits.body_bytes = 8;
     let scripted = respond(StatusCode::OK, "application/json", AGENT_ANSWER);
-    let (result, _seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, _seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         post_agent(&http, &base, SLOW).await
     })
     .await;
@@ -347,7 +353,7 @@ const ROOMY: RunLimits = RunLimits {
 #[tokio::test]
 async fn run_post_sends_the_run_and_returns_its_answer() {
     let scripted = respond(StatusCode::OK, "application/json", RUN_ANSWER);
-    let (result, seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         run_call(&base, RunCall::Post, ROOMY).await
     })
     .await;
@@ -369,7 +375,7 @@ async fn run_post_sends_the_run_and_returns_its_answer() {
 #[tokio::test]
 async fn run_get_sends_no_body() {
     let scripted = respond(StatusCode::OK, "application/json", RUN_ANSWER);
-    let (result, seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         run_call(&base, RunCall::Get, ROOMY).await
     })
     .await;
@@ -383,7 +389,7 @@ async fn run_get_sends_no_body() {
 #[tokio::test]
 async fn run_stream_returns_the_status_content_type_and_chunks() {
     let scripted = respond(StatusCode::OK, "text/event-stream", "data: first\n\n");
-    let (result, seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         run_call(&base, RunCall::Stream, ROOMY).await
     })
     .await;
@@ -405,7 +411,7 @@ async fn run_past_its_deadline_before_headers_is_a_timeout(#[case] call: RunCall
         timeout: QUICK,
         max_response_bytes: 0x80_0000,
     };
-    let (result, _seen) = exchange(scripted, SLOW, async |base: String| {
+    let (result, _seen) = exchange([scripted], SLOW, async |base: String| {
         run_call(&base, call, limits).await
     })
     .await;
@@ -438,7 +444,7 @@ async fn run_answer_past_the_bound_is_refused(#[case] call: RunCall) {
         timeout: SLOW,
         max_response_bytes: 8,
     };
-    let (result, _seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, _seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         run_call(&base, call, limits).await
     })
     .await;
@@ -451,7 +457,7 @@ async fn run_answer_past_the_bound_is_refused(#[case] call: RunCall) {
 }
 
 async fn stream_body(scripted: Response, max_response_bytes: usize) -> StreamBody<A2aPortError> {
-    let (result, _seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, _seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         let url = format!("{base}/v1/orchestrate/runs/stream");
         let headers = run_headers();
         let body = run_body();
@@ -498,7 +504,7 @@ async fn run_stream_cut_after_its_headers_lands_in_the_body() {
 #[tokio::test]
 async fn token_post_sends_the_secret_body_with_its_content_type() {
     let scripted = respond(StatusCode::OK, "application/json", TOKEN_ANSWER);
-    let (result, seen) = exchange(scripted, Duration::ZERO, async |base: String| {
+    let (result, seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         let request = TokenRequest {
             url: format!("{base}/icp4d-api/v1/authorize"),
             content_type: "application/json",
@@ -666,4 +672,22 @@ async fn completion_reports_a_provider_server_error_as_a_failure() {
         .unwrap_err();
     assert!(matches!(error, A2aCompletionError::Failed(_)));
     upstream.finish().unwrap();
+}
+
+fn agentcore(timeout: Duration) -> A2aAgentCore {
+    A2aAgentCore {
+        client: pooled().client,
+        credentials: state_for(&empty_config()).shared.aws_credentials.clone(),
+        configured_bearer: None,
+        regions: bedrock_aws_endpoints::Settings::default(),
+        timeout,
+        now: SystemTime::now,
+    }
+}
+
+fn texts(pairs: &[(&str, &str)]) -> BTreeMap<String, AgentJson> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), AgentJson::from(*value)))
+        .collect()
 }

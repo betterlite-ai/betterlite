@@ -197,3 +197,43 @@ fn wandb_chat_sends_the_key_and_base_its_attempt_resolved() {
     );
     assert_eq!(prepared.http.headers["authorization"], "Bearer wandb-key");
 }
+
+#[test]
+fn ovhcloud_embedding_does_not_read_the_chat_key() {
+    let selected = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
+        &[("OVHCLOUD_API_BASE", "https://ovh.test/v1")],
+        r#"{"model":"embed-model"}"#,
+    );
+    let prepared = embedding(
+        "ovhcloud",
+        &selected,
+        r#"{"model":"alias","input":"hello"}"#,
+    );
+    assert_eq!(prepared.http.url.as_str(), "https://ovh.test/v1/embeddings");
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer None"
+    );
+    let from_environment = deployment(
+        "litellm_settings:\n  ovhcloud_key: fixture-ovhcloud\n",
+        &[
+            ("OVHCLOUD_API_KEY", "environment-key"),
+            ("OVHCLOUD_API_BASE", "https://ovh.test/v1"),
+        ],
+        r#"{"model":"embed-model"}"#,
+    );
+    let environment_prepared = embedding(
+        "ovhcloud",
+        &from_environment,
+        r#"{"model":"alias","input":"hello"}"#,
+    );
+    assert_eq!(
+        environment_prepared
+            .http
+            .headers
+            .get("authorization")
+            .unwrap(),
+        "Bearer environment-key"
+    );
+}

@@ -4,9 +4,9 @@ use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 
 use super::batch_calls::batch_calls;
-use super::completion_parts;
 use super::error::RouterCallsError;
 use super::ports::call_ports;
+use super::{completion_parts, proxy_seam};
 use crate::state::ServerState;
 
 // the call type B8353's cancel walk looks its executor up by
@@ -18,6 +18,12 @@ pub fn batch_cancel(
     executor: Arc<dyn GenericCallExecutor>,
 ) -> Result<RouterBatchCalls, RouterCallsError> {
     let completion = completion_parts(state)?.completion;
-    let ports = call_ports(state, &completion)?;
-    batch_calls(state, ports.generic, vec![(CANCEL.to_owned(), executor)])
+    let seam = proxy_seam(state)?;
+    let ports = call_ports(state, &seam, &completion)?;
+    batch_calls(
+        state,
+        &seam,
+        ports.generic,
+        vec![(CANCEL.to_owned(), executor)],
+    )
 }

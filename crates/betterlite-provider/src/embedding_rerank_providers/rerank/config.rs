@@ -17,7 +17,8 @@ use crate::api::rerank_contracts::{
 use crate::embedding_rerank_providers::error::FamilyError;
 
 // LiteLLM's supported_rerank_params names, in the order each family's config lists them
-const V1_PARAMS: &str = "query documents top_n max_chunks_per_doc rank_fields return_documents";
+pub(crate) const V1_PARAMS: &str =
+    "query documents top_n max_chunks_per_doc rank_fields return_documents";
 const V2_PARAMS: &str = "query documents top_n max_tokens_per_doc rank_fields return_documents";
 const JINA_PARAMS: &str = "query top_n documents return_documents";
 const VOYAGE_PARAMS: &str = "query documents top_n return_documents";

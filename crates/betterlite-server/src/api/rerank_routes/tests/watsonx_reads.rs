@@ -46,7 +46,7 @@ async fn token_in_the_manager(token: &str) -> Live {
 async fn watsonx_reads_a_manager_token_is_sent_as_bearer_with_no_iam_call() {
     let live = token_in_the_manager("vault-token").await;
     let serving = live.upstream("WATSONX_URL", REPLY).await;
-    assert_eq!(live.rerank(WATSONX, "").await, 200);
+    assert_eq!(live.rerank(WATSONX, "").await.0, 200);
     let sent = serving.finish().expect("the upstream request");
     assert!(
         sent.line.starts_with("POST /ml/v1/text/rerank?version="),
@@ -67,7 +67,7 @@ async fn watsonx_reads_a_manager_token_is_sent_as_bearer_with_no_iam_call() {
 async fn watsonx_reads_a_changed_token_reaches_the_next_call() {
     let live = token_in_the_manager("first-token").await;
     let first = live.upstream("WATSONX_URL", REPLY).await;
-    assert_eq!(live.rerank(WATSONX, "").await, 200);
+    assert_eq!(live.rerank(WATSONX, "").await.0, 200);
     assert_eq!(authorization(first).as_deref(), Some("Bearer first-token"));
     live.recording
         .answers
@@ -75,7 +75,7 @@ async fn watsonx_reads_a_changed_token_reaches_the_next_call() {
         .unwrap()
         .insert(String::from("WATSONX_TOKEN"), String::from("rotated-token"));
     let second = live.upstream("WATSONX_URL", REPLY).await;
-    assert_eq!(live.rerank(WATSONX, "").await, 200);
+    assert_eq!(live.rerank(WATSONX, "").await.0, 200);
     assert_eq!(
         authorization(second).as_deref(),
         Some("Bearer rotated-token")
@@ -100,7 +100,7 @@ async fn watsonx_reads_only_the_names_litellm_reaches_in_its_order() {
         .unwrap()
         .insert(String::from("WATSONX_URL"), base);
     let extra = r#","project_id":"p-1","space_id":"s-1""#;
-    assert_eq!(live.rerank(WATSONX, extra).await, 200);
+    assert_eq!(live.rerank(WATSONX, extra).await.0, 200);
     assert_eq!(
         authorization(serving).as_deref(),
         Some("Bearer vault-token")

@@ -223,6 +223,8 @@ impl CreateAttempt {
             .call(GenericRequest {
                 call_type: String::from(self.call.names().call_type),
                 args,
+                logging: None,
+                caller: None,
             })
             .await
     }

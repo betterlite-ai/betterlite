@@ -371,8 +371,9 @@ pub(super) fn shutdown_state() -> ShutdownState {
 }
 
 pub(super) fn empty_running() -> Running {
+    let state = DatabaseState { configured: false };
     Running {
-        state: DatabaseState { configured: false },
+        state,
         startup: None,
         heartbeat: None,
         refresh: None,
@@ -713,8 +714,6 @@ fn noop_job_handles() -> BackgroundJobHandles {
         spend_logs_monitor: Some(start),
         periodic_reload: Arc::clone(&tick),
         fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: Arc::clone(&factory),
         cleanup: tick,
     }
 }

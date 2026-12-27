@@ -1,0 +1,21 @@
+# Without a database the write admin passes and the repository dependency answers db_not_connected.
+kind: http_scenario
+name: roi-settings-put-db-not-connected-500
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: patch without a database
+    request:
+      method: PUT
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        backfill_days: 30
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

@@ -64,15 +64,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let budget: Option<Arc<dyn BudgetStore>> = stores
         .clone()
         .map(|routed| -> Arc<dyn BudgetStore> { Arc::new(PostgresBudgetStore { stores: routed }) });
-    let defaults = MemberDefaults {
-        settings: state.config.sections.member_row_write.clone(),
-        params: state
-            .config
-            .sections
-            .auth_user_lookup
-            .default_internal_user_params
-            .clone(),
-    };
     Router::new()
         .route(
             MEMBER_ADD,
@@ -89,7 +80,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .with_state(Arc::new(Engine {
             stores,
             budget,
-            defaults,
+            member_settings: state.config.sections.member_row_write.clone(),
+            creation_defaults: Arc::clone(&state.creation_defaults),
             reset: state.config.sections.budget_reset.clone(),
             database: TimeZoneDatabase::from_env(),
         }))
@@ -208,12 +200,17 @@ async fn call_add(
     request: &OrganizationMemberAddRequest,
 ) -> Result<AddedMembers, MemberError> {
     let ports = MemberPorts::new(engine);
+    // organization_member_add reads litellm.default_internal_user_params per call, which a stored row sets
+    let defaults = MemberDefaults {
+        settings: engine.member_settings.clone(),
+        params: engine.creation_defaults.users().params,
+    };
     wrapped(prepared, "organization_member_add", async move {
         let context = AddContext {
             store: ports.tables(),
             access: &ports.access,
             caller: &prepared.caller,
-            defaults: &engine.defaults,
+            defaults: &defaults,
         };
         add_members(&context, request).await.map_err(failure)
     })

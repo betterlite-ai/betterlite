@@ -247,13 +247,9 @@ async fn tool_calls_cache_reads_wall_time() {
 }
 
 async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
-    let chat = chat_executor(
-        &config_for("{}"),
-        &BTreeMap::new(),
-        StdRng::seed_from_u64(2),
-    )
-    .unwrap();
-    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+    let config = config_for("{}");
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
+    shared_from_startup(&config, &chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }

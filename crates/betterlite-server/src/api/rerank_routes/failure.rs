@@ -133,9 +133,9 @@ impl RerankFailure {
             },
             ProxyHookError::SensitiveDataRoute(failure) => Self::raised(failure.to_string()),
             ProxyHookError::ModifyResponse(failure) => Self::raised(failure.to_string()),
-            ProxyHookError::RejectedRequest { message, .. } | ProxyHookError::Other(message) => {
-                Self::raised(message.clone())
-            }
+            ProxyHookError::RejectedRequest { message, .. }
+            | ProxyHookError::Provider { message, .. }
+            | ProxyHookError::Other(message) => Self::raised(message.clone()),
         }
     }
 

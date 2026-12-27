@@ -33,7 +33,6 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::state::ServerState;
-use crate::state::audit_sink;
 
 mod tests;
 
@@ -113,7 +112,7 @@ impl OrgRoles for DenyAllOrgRoles {
 }
 
 pub(crate) fn team_callback_audit(state: &Arc<ServerState>) -> TeamCallbackAudit {
-    let parts = audit_sink::Slot::parts(state);
+    let parts = &state.audit_sink.parts;
     let sink = Arc::clone(&parts.sink);
     let writer: Arc<dyn TeamAuditWriter> = sink;
     TeamCallbackAudit {

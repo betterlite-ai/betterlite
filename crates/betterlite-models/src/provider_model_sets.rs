@@ -263,7 +263,7 @@ pub enum ProviderModelSet {
     Maritalk,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ProviderModelSets {
     pub sets: BTreeMap<ProviderModelSet, BTreeSet<String>>,
     pub models_by_provider: BTreeMap<String, BTreeSet<String>>,

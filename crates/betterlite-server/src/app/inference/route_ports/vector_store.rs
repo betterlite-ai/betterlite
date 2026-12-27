@@ -10,6 +10,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
 
 use crate::api::vector_search_routes::router_port::{
@@ -80,11 +81,19 @@ impl RouterVectorStores {
             let model = create_model(&request)?;
             Box::pin(calls.batch.avector_store_create(model.as_deref(), request)).await?
         } else if request.get(MODEL).is_some_and(has_content) {
-            Box::pin(calls.generic.dispatch_generic_call_type(SEARCH, request)).await?
+            let scope = AttemptScope::default();
+            Box::pin(
+                calls
+                    .generic
+                    .dispatch_generic_call_type(SEARCH, request, &scope),
+            )
+            .await?
         } else {
             let direct = GenericRequest {
                 call_type: String::from(SEARCH),
                 args: request,
+                logging: None,
+                caller: None,
             };
             Box::pin(calls.search.call(direct)).await?
         };

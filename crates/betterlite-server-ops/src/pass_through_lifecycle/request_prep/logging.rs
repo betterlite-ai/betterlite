@@ -13,7 +13,7 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset, Utc};
 use http::header::HeaderMap;
 use indexmap::IndexMap;
@@ -107,14 +107,11 @@ pub(super) fn update_logging_environment(
     )
 }
 
-pub(super) fn log_pre_call(
+pub(crate) fn log_pre_call(
     logging: &PassThroughLoggingObject,
     call: &PreCall,
+    redactor: &Redactor,
 ) -> Result<(), PassThroughError> {
-    let redactor =
-        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|source| PassThroughError::Logging {
-            source: LoggingFailure::Redactor { source },
-        })?;
     let sink = TracingSink;
     let environment = PrePostEnv {
         debug: DebugSettings::default(),
@@ -123,7 +120,7 @@ pub(super) fn log_pre_call(
             content: false,
             key_info: false,
         },
-        redactor: &redactor,
+        redactor,
         log: &sink,
         input_callbacks: &[],
         sentry: None,

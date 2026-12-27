@@ -1,5 +1,6 @@
 pub mod alerting;
 pub mod audit_startup;
+pub mod auth_failure;
 pub mod azure_content_safety;
 pub mod catalog;
 pub mod hooks;
@@ -45,5 +46,7 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
     let configured = hooks::booted(state).await?;
     init_callbacks(&state.shared.proxy_logging, configured)?;
     install_hooks(state).await?;
+    prometheus_hook::router_events::attach(state);
+    auth_failure::install(state);
     state.sdk_callbacks.install(&state.config, &state.shared)
 }

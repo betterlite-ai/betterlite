@@ -13,18 +13,16 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::audit_events::Settings as AuditPolicy;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::team_access::access::TeamAccess;
+use betterlite_server_management::team_callback_policy::audit::TeamCallbackAudit;
 use betterlite_server_management::team_fields::rows::TeamObjectCache;
 use betterlite_server_management::team_logging_controls::access::team_access;
-use betterlite_server_management::team_logging_controls::audit::postgres_team_callback_audit;
 use betterlite_server_management::team_logging_controls::caller::LoggingCaller;
 use betterlite_server_management::team_logging_controls::disable::{
     DisableCall, DisableDeps, disable_team_logging,
@@ -39,9 +37,7 @@ use betterlite_server_management::team_logging_controls::store::{
     PostgresTeamLoggingStore, TeamLoggingStore,
 };
 use serde::Serialize;
-use tokio_util::task::TaskTracker;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
 use crate::error_body::denial_response;
@@ -55,34 +51,31 @@ use crate::state::shared::routed_stores;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use self::path::{CallbackPath, callback_path};
+use super::team_callbacks::ports::team_callback_audit;
 
-// What both handlers read once per build: the store the writer URL resolves, the configured cipher, the roster lookup and the audit inputs
+// Both handlers share the routed store, configured cipher, roster lookup and team audit.
 #[derive(Clone)]
 struct TeamLoggingState {
     store: Option<Arc<dyn TeamLoggingStore>>,
     cipher: Arc<DbCipher>,
     access: Arc<TeamAccess>,
-    // the audit emitter's config and store; the request's TaskTracker completes it per call
-    audit: (AuditPolicy, PostgresStore),
+    // the team callback audit over the shared sink, so a disable reaches the started service's callbacks as in LiteLLM
+    audit: Arc<TeamCallbackAudit>,
 }
 
 // The team logging-control paths LiteLLM serves; every other /team path is FastAPI's 404, before auth
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let writer = cli_writer_store(state);
     let store = routed_stores(state).map(|stores| -> Arc<dyn TeamLoggingStore> {
         Arc::new(PostgresTeamLoggingStore { stores })
     });
-    let audit_store = writer
-        .as_deref()
-        .map_or_else(|| PostgresStore { pool: None }, PostgresStore::clone);
     route_table(TeamLoggingState {
         store,
         cipher: stored_cipher(state.config.general_settings.cipher.clone()),
         access: Arc::new(team_access(
             state.auth_key_validation.user_lookup(state, None),
         )),
-        audit: (state.config.sections.audit_events.clone(), audit_store),
+        audit: Arc::new(team_callback_audit(state)),
     })
 }
 
@@ -108,7 +101,6 @@ fn route_table(team_logging: TeamLoggingState) -> Router {
 #[cfg_attr(test, mutants::skip)]
 async fn disable_logging(
     State(state): State<TeamLoggingState>,
-    Extension(tasks): Extension<TaskTracker>,
     caller: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Path(team_id): Path<String>,
@@ -121,13 +113,11 @@ async fn disable_logging(
         let logging_caller = LoggingCaller::from_auth(&auth)
             .map_err(|source| TeamLoggingError::Caller { source })?;
         let cache = NoTeamCache;
-        let (audit_policy, audit_store) = state.audit;
-        let audit = postgres_team_callback_audit(audit_policy, audit_store, tasks);
         let deps = DisableDeps {
             store: state.store.as_deref(),
             access: &state.access,
             cache: &cache,
-            audit: &audit,
+            audit: &state.audit,
         };
         let call = DisableCall {
             team_id: &team_id,

@@ -12,8 +12,11 @@ use betterlite_core::api::fine_tuning_read::FineTuningReadOutcome;
 use betterlite_core::api::fine_tuning_read::service::FineTuningRead;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_provider::api::fine_tuning_dispatch::error::FineTuningDispatchError;
+use betterlite_provider::api::fine_tuning_dispatch::failure::TuningFailure;
 use betterlite_provider::api::fine_tuning_dispatch::send::{CreateDispatch, WireDispatch};
+use betterlite_provider::api::fine_tuning_dispatch::vertex::VertexTuning;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use pyo3::exceptions::PyValueError;
@@ -22,17 +25,21 @@ use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 
-use super::convert::failures::{TuningFailure, wire_failure};
+use super::convert::failures::wire_failure;
 use super::convert::{CancelCall, CreateCall, NativeCall, ReadCall, SettingsWire};
 use super::error::{Raised, WireError};
+use crate::rag_calls::deps::{resolve_environment, vertex_cache};
 
 mod tests;
 
 // Everything one Python session owns: the environment snapshot and the HTTP client every call goes through.
 pub(crate) struct TuningCore {
     environment: BTreeMap<String, String>,
-    secrets: LiveSecrets,
     dispatch: WireDispatch,
+    // the token cache and catalog a vertex_ai create reads, built once per session
+    vertex: VertexTuning,
+    // the SDK without a configured manager reads get_secret from the session's environment
+    secrets: LiveSecrets,
 }
 
 impl TuningCore {
@@ -41,7 +48,14 @@ impl TuningCore {
             .map_err(|source| wire_failure(WireError::Proxy { source }))?;
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| wire_failure(WireError::Client { source }))?;
+        let ((_pool, _tls, _proxy, stack), chain, vertex_settings, _url_policy) =
+            resolve_environment(&environment)
+                .map_err(|failure| Raised::Python(Box::new(PyErr::from(failure))))?;
         Ok(Self {
+            vertex: VertexTuning {
+                cache: vertex_cache(&stack, &chain, &vertex_settings),
+                catalog: BundledCatalog::default().get(),
+            },
             secrets: LiveSecrets {
                 lookup: Arc::new(SecretLookup::environment_only()),
                 environment: Arc::new(Mutex::new(environment.clone())),
@@ -61,6 +75,7 @@ impl TuningCore {
     async fn create(&self, call: CreateCall) -> Result<String, Raised> {
         let dispatch = CreateDispatch {
             inner: self.dispatch.clone(),
+            vertex: self.vertex.clone(),
             integrations: call.call.integrations.clone(),
         };
         let mut request = call.call;

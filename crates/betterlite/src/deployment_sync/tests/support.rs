@@ -52,7 +52,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::cleanup_schedule::changes::CleanupScheduleState;
-use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler};
+use crate::cleanup_schedule::ports::CacheMaxSize;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
 use crate::db_config_overlay::error::EndpointInstallError;
@@ -62,13 +62,14 @@ use crate::db_object_sync::search_tools::config::ConfigSearchTool;
 use crate::deployment_sync::callbacks::CallbackLists;
 use crate::deployment_sync::lock;
 use crate::deployment_sync::ports::{
-    ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter, DeploymentSyncPorts,
-    GeneralSettingsEffects, ModelRows, NonLlmSync, ReconcileData, RouterBuild, UiSettingsSync,
+    CleanupSchedulerSlot, ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter,
+    DeploymentSyncPorts, GeneralSettingsEffects, ModelRows, NonLlmSync, ReconcileData, RouterBuild,
+    UiSettingsSync,
 };
 use crate::deployment_sync::subscribers::{StartedSubscriber, StopFuture, SubscriberStopError};
 use crate::deployment_sync::tests::callbacks_support::MemoryCallbacks;
 use crate::deployment_sync::{DeploymentSync, ReconcileOutcome};
-use crate::job_scheduler::{BoxFuture, JobFn, JobSpec, SchedulerError, SchedulerState};
+use crate::job_scheduler::{BoxFuture, JobFn};
 
 const KEY: &str = "b8381-test-key";
 
@@ -105,26 +106,6 @@ struct NoopCache;
 
 impl CacheMaxSize for NoopCache {
     fn resize(&self, _max_size: Option<usize>) {}
-}
-
-struct NoopScheduler;
-
-impl CleanupScheduler for NoopScheduler {
-    fn scheduler_state(&self) -> SchedulerState {
-        SchedulerState::Running
-    }
-
-    fn has_job(&self, _id: &str) -> bool {
-        false
-    }
-
-    fn insert_job(&mut self, _spec: JobSpec) -> Result<(), SchedulerError> {
-        Ok(())
-    }
-
-    fn remove_existing_job(&mut self, _id: &str) -> Result<(), SchedulerError> {
-        Ok(())
-    }
 }
 
 fn noop_job() -> JobFn {
@@ -730,7 +711,6 @@ fn overlay_state() -> OverlayState {
 fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> ReconcileData {
     let installer: Arc<dyn PassThroughInstaller> = Arc::new(NoopInstaller);
     let cache: Arc<dyn CacheMaxSize + Send + Sync> = Arc::new(NoopCache);
-    let scheduler: Box<dyn CleanupScheduler + Send> = Box::new(NoopScheduler);
     ReconcileData {
         cipher: Arc::new(cipher()),
         warnings: Arc::new(Warnings::default()),
@@ -738,7 +718,7 @@ fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Rec
         secrets: secret_lookup(None),
         installer,
         effects: GeneralSettingsEffects {
-            scheduler: Some(Arc::new(AsyncMutex::new(scheduler))),
+            scheduler: Arc::new(CleanupSchedulerSlot::new()),
             cache,
             plugins: Arc::new(PluginRegistry::default()),
             stagger: StaggerSettings::default(),

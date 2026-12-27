@@ -102,3 +102,23 @@ fn an_unknown_param_key_stops_startup_naming_it() {
 fn params_without_the_callback_are_never_read(#[case] source: &str) {
     assert!(load(source).unwrap().params.is_none());
 }
+
+const LEGACY_ITEM: &str = "litellm_settings:\n  guardrails:\n    - content:\n        callbacks: [azure_content_safety]\n        default_on: true\n";
+const PARAMS: &str = "  azure_content_safety_params:\n    endpoint: https://safety.example.com\n    api_key: oracle-azure-key\n";
+
+// a default_on legacy item reaches the same initialize_callbacks_on_proxy arm, which reads litellm_settings["azure_content_safety_params"]
+#[test]
+fn loaded_azure_content_safety_legacy_item() {
+    let params = load(&format!("{LEGACY_ITEM}{PARAMS}"))
+        .unwrap()
+        .params
+        .expect("the default_on item reads the params");
+    assert_eq!(params.endpoint, "https://safety.example.com");
+    assert_eq!(params.api_key.expose_secret(), "oracle-azure-key");
+    let Err(ConfigError::InvalidScalar { path, .. }) = load(LEGACY_ITEM) else {
+        panic!("the arm raises a KeyError without the params");
+    };
+    assert_eq!(path, "litellm_settings.azure_content_safety_params");
+    let not_default_on = "litellm_settings:\n  guardrails:\n    - content:\n        callbacks: [azure_content_safety]\n        default_on: false\n";
+    assert!(load(not_default_on).unwrap().params.is_none());
+}

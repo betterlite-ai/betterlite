@@ -7,6 +7,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::passthrough_logging_state::usage::PassThroughCallState;
 use betterlite_models::passthrough_policies::query_merge::QueryParameters;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, Utc};
 use http::header::HeaderMap;
@@ -189,6 +190,7 @@ pub(super) fn close_call(
     args: &PassThroughArgs,
     mut started: Started,
     progress: &mut Progress,
+    redactor: &Redactor,
 ) -> Result<PreparedRequest, PrepareFailure> {
     let (url, requested_query) = merge_request_query(
         args,
@@ -201,7 +203,7 @@ pub(super) fn close_call(
     let pre_call_url = logging_url(&url, requested_query.as_ref());
     let call = pre_call_input(&started.body, &pre_call_url, &started.inputs.headers)
         .map_err(|error| progress.fail(error))?;
-    log_pre_call(&started.logging, &call).map_err(|error| progress.fail(error))?;
+    log_pre_call(&started.logging, &call, redactor).map_err(|error| progress.fail(error))?;
     let stream =
         resolve_stream_flag(&started.body, args.stream).map_err(|error| progress.fail(error))?;
     Ok(started.into_prepared(url, requested_query, pre_call_url, stream))
