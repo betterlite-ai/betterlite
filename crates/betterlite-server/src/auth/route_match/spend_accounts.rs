@@ -25,7 +25,6 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::window_queue::queue::WindowSpendUpdateQueue;
 use betterlite_server_management::key_info::spend::OwnedDurations;
-use jiff::tz::TimeZoneDatabase;
 
 use crate::spend::callbacks::ports::{SpendCacheUpdates, WorkerCacheUpdates};
 use crate::spend::failure::enrich::{FailureIdentityLookup, IdentityLookupError, KeyFacts};
@@ -50,7 +49,7 @@ pub(crate) fn accounts(
     db: &PostgresStore,
     runtime: &SpendRuntime,
 ) -> Arc<SpendAccounts> {
-    let zones = TimeZoneDatabase::from_env();
+    let zones = runtime.pricing.zone().clone();
     let reseed = production_reseed(
         db.clone(),
         Arc::new(OwnedDurations { zones }),

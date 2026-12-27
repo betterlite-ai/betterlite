@@ -11,6 +11,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::routing::post;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::spend_increments::SpendIncrementInput;
+use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
 use betterlite_config::types::Config;
@@ -42,7 +43,7 @@ use crate::alerting::runtime::options::RuntimeOptions;
 use crate::app::callbacks::alerting::spend::SpendSender;
 use crate::auth::route_match::spend::{handles, logs, report_users};
 use crate::auth::route_match::{CALLBACK_LOGS_PATH, admit};
-use crate::budget_services::tests::support::{counter, seed_spend};
+use crate::budget_services::tests::support::counter;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{
@@ -481,7 +482,11 @@ async fn reports_increments_reach_the_auth_counter_cache() {
     let inputs = startup_inputs(&state, runtime, &mut registry);
     let ports = inputs.parts.unwrap();
     let key = "spend:user:u1";
-    seed_spend(&shared.spend_counter_cache, key, 2.0_f64);
+    shared
+        .spend_counter_cache
+        .memory_set(key, Decimal::TWO)
+        .await
+        .unwrap();
     let _batch = ports.batch.open(&BTreeSet::from([key.to_owned()]));
     let input = SpendIncrementInput {
         token: None,
@@ -517,14 +522,14 @@ fn alert_sender(url: String, destinations: Vec<AlertDestination>) -> SpendSender
     }
 }
 
-async fn webhook(servers: &mut JoinSet<()>) -> (String, mpsc::UnboundedReceiver<Bytes>) {
+async fn webhook(servers: &mut JoinSet<()>) -> (String, mpsc::Receiver<Bytes>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
-    let (bodies, received) = mpsc::unbounded_channel();
+    let (bodies, received) = mpsc::channel(3);
     let service = Router::new().route(
         "/",
         post(move |body: Bytes| async move {
-            bodies.send(body).unwrap();
+            bodies.send(body).await.unwrap();
         }),
     );
     servers.spawn(async move {
