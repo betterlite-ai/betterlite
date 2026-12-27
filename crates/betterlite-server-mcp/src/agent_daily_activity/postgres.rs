@@ -97,7 +97,7 @@ impl Table for Projection {
     type Column = Infallible;
     type Filter = String;
     type Order = Infallible;
-    type Data = Infallible;
+    type Data = ();
     fn list<'query>(&'query self, options: FindMany<'query, String, Infallible>) -> Query<'query> {
         let mut query = Query {
             sql: &self.sql,
@@ -113,13 +113,13 @@ impl Table for Projection {
     }
     fn keyed<'query>(
         &'query self,
-        _action: KeyAction<'query, Infallible>,
+        _action: KeyAction<'query, ()>,
         _key: Key<'query, Infallible>,
     ) -> Query<'query> {
         self.list(FindMany::default())
     }
-    fn insert<'query>(&'query self, data: &'query Infallible) -> Query<'query> {
-        match *data {}
+    fn insert<'query>(&'query self, _data: &'query ()) -> Query<'query> {
+        self.list(FindMany::default())
     }
     fn count<'query>(&'query self, _filter: Option<&'query [String]>) -> Query<'query> {
         self.list(FindMany::default())
