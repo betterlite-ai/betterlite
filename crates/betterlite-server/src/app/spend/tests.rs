@@ -405,7 +405,7 @@ async fn reports_start_registers_only_with_a_database(
     ]);
     let state = with_runtime(&empty_config(), environment, connected);
     start(&state).await;
-    {
+    let (callbacks, successes) = {
         let registry = state.shared.callbacks.read().unwrap();
         let count = |list| {
             registry
@@ -414,9 +414,10 @@ async fn reports_start_registers_only_with_a_database(
                 .filter(|identity| identity.class_name == CALLBACK_NAME)
                 .count()
         };
-        assert_eq!(count(CallbackList::Callbacks), registrations);
-        assert_eq!(count(CallbackList::Success), registrations)
+        (count(CallbackList::Callbacks), count(CallbackList::Success))
     };
+    assert_eq!(callbacks, registrations);
+    assert_eq!(successes, registrations);
     let producer = state.shared.spend_producer.get();
     assert_eq!(producer.is_some(), connected && collector == "true");
     if let Some(handle) = producer {
