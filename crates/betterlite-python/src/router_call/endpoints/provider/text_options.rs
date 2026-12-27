@@ -113,7 +113,10 @@ fn deadline(
 fn request_headers(fields: &mut RequestMap, provider: &str) -> Result<RequestMap, GenericError> {
     let mut headers = take_map(fields, "headers")?.unwrap_or_default();
     headers.extend(take_map(fields, "extra_headers")?.unwrap_or_default());
-    if let Some(scoped) = fields.shift_remove("provider_specific_header") {
+    if let Some(scoped) = fields
+        .shift_remove("provider_specific_header")
+        .filter(|value| !matches!(value, Json::Null))
+    {
         let entries: Vec<ProviderSpecificHeader> = if matches!(scoped, Json::Object(_)) {
             vec![convert(&scoped)?]
         } else {

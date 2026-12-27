@@ -3,7 +3,7 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::relay::Relay;
+use self::provider::{relay::Relay, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
@@ -192,13 +192,16 @@ impl Endpoints {
         args.insert("model".to_owned(), Json::Text(model));
         self.chat_text(args).await
     }
-    async fn chat_text(&self, args: RequestMap) -> PyResult<Py<PyAny>> {
+    async fn chat_text(&self, mut args: RequestMap) -> PyResult<Py<PyAny>> {
+        let complete_response =
+            text_reply::take_complete_response(&mut args).map_err(Error::Call)?;
         let answer = self
             .completion
             .acompletion(args, None, None)
             .await
             .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
-        Python::attach(|py| async_answer(py, answer))
+        let finished = text_reply::finish_chat(answer, complete_response).await?;
+        Python::attach(|py| async_answer(py, finished))
     }
     async fn routed_answer(&self, call: Routed, args: RequestMap) -> PyResult<Py<PyAny>> {
         let responses = matches!(

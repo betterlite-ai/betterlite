@@ -172,8 +172,7 @@ def test_calls_media() -> None:
     with closing(EndpointServer()) as server:
         base = f"{server.url}/v1"
         embeddings = router_for(base, "text-embedding-3-small")
-        pending = embeddings.aembedding("public", ["hello"], extra_body={"foo": "bar"})
-        match asyncio.run(pending):
+        match asyncio.run(embeddings.aembedding("public", ["hello"], extra_body={"foo": "bar"})):
             case EmbeddingResponse() as embedding:
                 assert embedding.model == "text-embedding-3-small"
                 hidden = embedding._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5930
@@ -313,9 +312,8 @@ def test_calls_images() -> None:
 def test_calls_retrieve_batch() -> None:
     with BatchServer() as server:
         router = router_for(server.url, "gpt-4o")
-        result = asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID))
-        match result:
-            case LiteLLMBatch():
+        match asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID)):
+            case LiteLLMBatch() as result:
                 assert result.id == BATCH_ID
             case object():
                 pytest.fail("expected a batch")
@@ -343,8 +341,7 @@ def test_calls_text(mock: str | None) -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", text.TEXT_MODEL)
         sync = router.text_completion("public", "hello", mock_response=mock)
-        pending = router.atext_completion("public", "hello", mock_response=mock)
-        match sync, asyncio.run(pending):
+        match sync, asyncio.run(router.atext_completion("public", "hello", mock_response=mock)):
             case TextCompletionResponse() as first, TextCompletionResponse() as second:
                 assert first.choices[0].text == second.choices[0].text == (mock or "hello")
             case object():
@@ -422,12 +419,15 @@ async def text_parts(router: RouterEndpoints) -> list[str | None]:
             pytest.fail("expected a text stream")
 
 
-def test_calls_chat_text() -> None:
+@pytest.mark.parametrize("stream", [False, True])
+def test_calls_chat_text(stream: bool) -> None:
     with closing(text.TextServer()) as server:
         router = router_for(server.url, text.CHAT_MODEL)
-        match asyncio.run(router.atext_completion("public", "hello")):
+        pending = router.atext_completion("public", "hello", stream=stream, complete_response=True)
+        match asyncio.run(pending):
             case TextCompletionResponse() as answer:
-                assert answer.choices[0].text == text.CHAT_ANSWER
+                expected = "".join(text.STREAM_PARTS) if stream else text.CHAT_ANSWER
+                assert answer.choices[0].text == expected
             case object():
                 pytest.fail("expected the chat reply as text")
         (request,) = server.calls

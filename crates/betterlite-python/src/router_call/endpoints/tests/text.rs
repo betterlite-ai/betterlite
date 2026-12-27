@@ -1,5 +1,6 @@
-use super::provider::text_options;
+use super::provider::{text_options, text_reply};
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_sdk::router_single_calls::support::JsonStream;
 
 const TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
@@ -49,6 +50,10 @@ fn endpoint_text_mock(#[case] options: &str) {
 
 #[rstest]
 #[case::headers(r#"{"headers":{"x-test":"base"}}"#, "base")]
+#[case::null_scope(
+    r#"{"headers":{"x-test":"base"},"provider_specific_header":null}"#,
+    "base"
+)]
 #[case::extra_headers(
     r#"{"headers":{"x-test":"base"},"extra_headers":{"x-test":"extra"}}"#,
     "extra"
@@ -195,6 +200,36 @@ fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name:
         arguments(&request.body).get("stream"),
         Some(&Json::Bool(true))
     );
+}
+
+#[rstest]
+#[case::stream(false)]
+#[case::complete(true)]
+fn endpoint_text_chat_complete(#[case] complete_response: bool) {
+    let chunk = br#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+    let source = PrefetchedSource::new(vec![Ok(chunk.to_vec())]);
+    let relay = Relay::Events(Box::new(source));
+    let pending = AsyncAnswer::Stream(Box::new(JsonStream(Box::new(relay))));
+    let answer = get_runtime()
+        .block_on(text_reply::finish_chat(pending, complete_response))
+        .unwrap();
+    match (complete_response, answer) {
+        (true, AsyncAnswer::Response(body)) => {
+            let Json::Object(fields) = *body else {
+                panic!("expected an assembled chat response")
+            };
+            assert_eq!(
+                fields.get("object"),
+                Some(&Json::Text("chat.completion".to_owned()))
+            );
+        }
+        (false, AsyncAnswer::Stream(mut stream)) => {
+            let found = get_runtime().block_on(stream.next_chunk()).unwrap();
+            let expected: Json = serde_json::from_slice(chunk).unwrap();
+            assert_eq!(found, Some(expected));
+        }
+        _ => panic!("unexpected chat completion answer"),
+    }
 }
 
 #[rstest]
