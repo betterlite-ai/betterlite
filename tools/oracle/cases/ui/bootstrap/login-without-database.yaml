@@ -1,0 +1,24 @@
+name: dashboard-bootstrap-login-without-database
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-bootstrap
+    password_policy_check_breached_passwords: false
+env:
+  UI_USERNAME: admin
+  UI_PASSWORD: bootstrap-password
+upstream: []
+steps:
+  # matching environment credentials still need the database for the session key
+  - request:
+      method: POST
+      path: /v2/login
+      headers: {content-type: application/json}
+      body: {username: admin, password: bootstrap-password}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: Message wording is implementation-specific; status/type/param/code remain compared.

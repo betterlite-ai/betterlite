@@ -1,0 +1,21 @@
+name: legacy-settings-custom-base-missing
+config: |
+  model_list:
+    - model_name: custom-bare
+      litellm_params:
+        model: custom/my-custom-model
+        api_key: oracle-custom-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-custom-bare}
+  body: {model: custom-bare, messages: [{role: user, content: hi}]}
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

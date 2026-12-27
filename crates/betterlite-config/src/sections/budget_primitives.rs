@@ -1,7 +1,12 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::Deserialize;
+
+mod tests;
+
+const THROTTLE_PATH: &str = "litellm_settings.budget_exceeded_throttle_percentage";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -37,17 +42,33 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let path = "litellm_settings.budget_exceeded_throttle_percentage";
         let configured = match self.litellm_settings.budget_exceeded_throttle_pct {
             None | Some(RawSetting::Boolean(_)) => None,
             Some(RawSetting::Integer(value)) => value.to_f64(),
             Some(RawSetting::Float(value)) => Some(value),
-            Some(RawSetting::Text(text)) => text_value(&text, path, lookup)?,
+            Some(RawSetting::Text(text)) => text_value(&text, THROTTLE_PATH, lookup)?,
         };
         Ok(Settings {
             throttle_pct: configured,
         })
     }
+}
+
+// a stored litellm_settings row holds the number, flag or text the config file does, so it goes through the same convert
+pub fn parse_throttle_pct<L>(value: &JsonValue, lookup: &L) -> Result<Option<f64>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let setting = RawSetting::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+        path: THROTTLE_PATH.to_owned(),
+        value: false,
+    })?;
+    let raw = Raw {
+        litellm_settings: RawSettings {
+            budget_exceeded_throttle_pct: Some(setting),
+        },
+    };
+    Ok(raw.convert(lookup)?.throttle_pct)
 }
 
 fn text_value<L>(text: &str, path: &str, lookup: &L) -> Result<Option<f64>, ConfigError>

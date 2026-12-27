@@ -1,0 +1,22 @@
+# An empty questions list reaches both decisions validators and fails before dispatch.
+# A top-level list crashes LiteLLM auth. decisions_list_during_auth covers B1100's 400 for it.
+name: decisions-routes-invalid-body-decisions
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /v1/decisions
+  headers:
+    connection: close
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {model: decider, input: hello, questions: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "the text after Invalid Decisions request: is pydantic's, betterlite writes B3510's validator text"}

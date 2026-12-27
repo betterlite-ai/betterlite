@@ -1,9 +1,11 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -154,7 +156,7 @@ struct Environment {
 struct Harness {
     fixture: PostgresFixture,
     pool: Pool,
-    store: PostgresStore,
+    stores: RoutedStores,
 }
 
 impl Harness {
@@ -176,13 +178,13 @@ impl Harness {
             .max_size(6)
             .build()
             .unwrap();
-        let store = PostgresStore {
+        let stores = RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        };
+        }));
         Self {
             fixture,
             pool,
-            store,
+            stores,
         }
     }
 
@@ -315,7 +317,7 @@ async fn run(
 }
 
 struct Vanishing<'harness> {
-    store: &'harness PostgresStore,
+    stores: &'harness RoutedStores,
     clock: &'harness dyn ArchiveClock,
     pool: &'harness Pool,
     timeout: Duration,
@@ -324,7 +326,7 @@ struct Vanishing<'harness> {
 impl Vanishing<'_> {
     fn removal(&self) -> PostgresTeamRemoval<'_> {
         PostgresTeamRemoval {
-            store: self.store,
+            stores: self.stores,
             clock: self.clock,
             timeout: self.timeout,
         }
@@ -410,7 +412,7 @@ async fn lock_before_fresh_read() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -438,7 +440,7 @@ async fn two_removals_keep_each_others_members() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -466,7 +468,7 @@ async fn timeout_rolls_back() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: Duration::from_millis(100),
     };
@@ -502,7 +504,7 @@ async fn exercise_rollback(stage: &str) {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -531,7 +533,7 @@ async fn archive_precedes_delete() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -560,7 +562,7 @@ async fn post_commit_order() {
     fixture.jwt.add_mapping("k1", "sub", "claim-k1", "iss");
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -588,7 +590,7 @@ async fn vanished_team() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let session = Vanishing {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         pool: &harness.pool,
         timeout: BATCH_TX_TIMEOUT,
@@ -612,7 +614,7 @@ async fn stale_array_only_membership() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -647,7 +649,7 @@ async fn email_only_roster() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -664,7 +666,7 @@ async fn no_key_path() {
     let fixture = support::fixture();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -699,7 +701,7 @@ async fn audit_failure_stops_later_steps() {
     fixture.audit.failing.store(true, Relaxed);
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -739,7 +741,7 @@ async fn failure_case(failure: Failure) -> (support::Fixture, Harness) {
     }
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };
@@ -779,7 +781,7 @@ async fn metric_failure_keeps_the_commit() {
     let access = fixture.team_access();
     let clock = SystemArchiveClock;
     let removal = PostgresTeamRemoval {
-        store: &harness.store,
+        stores: &harness.stores,
         clock: &clock,
         timeout: BATCH_TX_TIMEOUT,
     };

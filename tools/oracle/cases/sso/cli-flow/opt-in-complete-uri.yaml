@@ -1,0 +1,22 @@
+# With allow_cli_sso_verification_uri_complete the start answer adds the browser link, and the capture fails the case on a proxy that leaves it out.
+name: sso-cli-flow-opt-in-complete-uri
+config: |
+  general_settings:
+    master_key: sk-b8771-opt-in
+    allow_cli_sso_verification_uri_complete: true
+env:
+  PROXY_BASE_URL: https://proxy.example
+upstream: []
+steps:
+  - request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+    captures:
+      - {name: link, secret: true, source: {body: {pointer: /verification_uri_complete}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /login_id, why: Each proxy generates its own handle}
+        - {pointer: /poll_secret, why: Each proxy generates its own polling secret}
+        - {pointer: /user_code, why: Each proxy generates its own verification code}
+        - {pointer: /verification_uri_complete, why: The link embeds the random handle and code}

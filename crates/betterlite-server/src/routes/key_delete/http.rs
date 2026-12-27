@@ -11,15 +11,15 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
-use super::deps::{DeletedHookValues, KeyDeleteState};
+use super::deps::{DeletedHookValues, KeyDeleteState, delete_ports};
 use super::failure::{DeleteFailure, error_response};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
-use crate::key_archive::clock::SystemArchiveClock;
 use crate::management_effects::data::ManagementData;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementDeps, ManagementFailure, NoEffects, SystemClock,
@@ -33,9 +33,6 @@ use betterlite_logging::logging_metadata::exception::failure_facts;
 
 use betterlite_server_management::key_delete::caller::DeleteCaller;
 use betterlite_server_management::key_delete::error::KeyDeleteError;
-use betterlite_server_management::key_delete::postgres::{
-    AuthStoreInvalidation, PostgresKeyDelete, PostgresKeyGroups,
-};
 use betterlite_server_management::key_delete::service::KeyDeleteService;
 use betterlite_server_management::ui_session_cleanup::ports::{
     DeletedKeyHook as _, DeletedKeyHookCall,
@@ -57,11 +54,6 @@ pub(in crate::routes) fn mount(state: Arc<KeyDeleteState>) -> Router {
 #[derive(Serialize)]
 struct DeleteKeysBody {
     deleted_keys: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
 }
 
 // the request as the handler needs it: the auth middleware's context and the validated body
@@ -215,7 +207,7 @@ fn management_deps<'deps>(
 fn unprocessable(message: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: message.to_owned(),
         }),
     )
@@ -229,27 +221,12 @@ async fn run_delete(
     caller: &DeleteCaller,
     changed_by: Option<&str>,
 ) -> Result<DeleteKeysBody, KeyDeleteError> {
-    let (Some(store), Some(jwt)) = (state.database.as_deref(), state.jwt.as_ref()) else {
-        return Err(KeyDeleteError::NoDatabase);
-    };
-    let Some(shared) = state.invalidation.as_deref() else {
-        return Err(KeyDeleteError::NoDatabase);
-    };
-    let clock = &SystemArchiveClock;
-    let tables = PostgresKeyDelete { store, clock };
-    let invalidation = AuthStoreInvalidation {
-        invalidation: shared,
-    };
-    let groups = PostgresKeyGroups {
-        store,
-        availability: &state.availability,
-        cache: shared,
-    };
+    let ports = delete_ports(state)?;
     let service = KeyDeleteService {
-        tables: &tables,
-        jwt,
-        invalidation: &invalidation,
-        groups: &groups,
+        tables: &ports.tables,
+        jwt: ports.jwt,
+        invalidation: &ports.invalidation,
+        groups: &ports.groups,
     };
     let request = &incoming.request;
     let outcome = service.delete(request, caller, changed_by).await?;

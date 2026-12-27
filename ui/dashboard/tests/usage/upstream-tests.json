@@ -1,0 +1,13 @@
+[
+  "src/app/(dashboard)/old-usage/_components/usage.test.tsx",
+  "src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.test.tsx",
+  "src/components/activity_metrics.test.tsx",
+  "src/components/per_user_usage.test.tsx",
+  "src/components/user_agent_activity.test.tsx",
+  "src/components/EntityUsageExport/EntityUsageExportModal.test.tsx",
+  "src/components/EntityUsageExport/ExportFormatSelector.test.tsx",
+  "src/components/EntityUsageExport/ExportSummary.test.tsx",
+  "src/components/EntityUsageExport/ExportTypeSelector.test.tsx",
+  "src/components/EntityUsageExport/UsageExportHeader.test.tsx",
+  "src/components/EntityUsageExport/utils.test.ts"
+]

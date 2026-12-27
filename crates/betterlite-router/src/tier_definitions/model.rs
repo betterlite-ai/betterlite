@@ -51,7 +51,7 @@ impl TierPool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TierSet {
     pub definitions: Option<Vec<TierDefinition>>,
-    pub pools: BTreeMap<String, TierPool>,
+    pub pools: IndexMap<String, TierPool>,
     pub labels: BTreeMap<ComplexityTier, String>,
     pub non_reasoning: bool,
     pub fallback: Option<String>,

@@ -175,6 +175,7 @@ dod:
 checks:
   optional:
   - mutants
+  mutants_tests: 'test(/^api::claude_skill_write::/) | test(/^sections::claude_skill_write::tests::/)'
   commands:
   - id: behavior-tests
     why: the production domain behavior is absent in the scoped crates or only corpus replay exists

@@ -1,0 +1,22 @@
+# Inline IdP metadata that names its entity id, SSO URL and signing certificate gives a working provider: SP metadata is published and login redirects to the IdP.
+name: sso-saml-provider-inline-metadata-and-entity-id
+config: |
+  general_settings:
+    master_key: sk-b8771-saml-inline
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="urn:betterlite:oracle:idp"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>CERT</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="http://idp.invalid/sso"/></md:IDPSSODescriptor></md:EntityDescriptor>'
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/metadata, headers: {}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: "validUntil is each proxy's own clock plus two days, so the two documents differ by the time between the runs"}
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+      - {name: relay, source: {location_query: {name: RelayState}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}

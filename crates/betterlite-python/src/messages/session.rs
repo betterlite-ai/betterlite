@@ -107,14 +107,14 @@ impl MessagesCore {
             provider: Some(ANTHROPIC),
             redactor: &self.host.redactor,
         };
-        match self.dispatch(&input).await {
+        match self.dispatch_native(&input).await {
             Ok(outcome) => answer_of(outcome),
             Err(failure) => Err(context.dispatch(&failure)),
         }
     }
 
     #[cfg_attr(test, mutants::skip)]
-    async fn dispatch(
+    pub(crate) async fn dispatch_native(
         &self,
         input: &MessagesDispatchInput,
     ) -> Result<MessagesNativeCallResult, MessagesDispatchError> {

@@ -1,0 +1,61 @@
+# With general_settings.litellm_key_header_name set, the theme page sends "Bearer <session key>" under that header on its
+# read and both writes, never under Authorization. The key check reads only the configured header, so the same complete
+# form body sent with Authorization alone is refused and leaves the saved theme as it was.
+name: ui-theme-settings-custom-auth-header
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true, litellm_key_header_name: X-Oracle-Key}
+env: {ORACLE_CASE_GROUP: ui-theme-settings-custom-auth-header}
+upstream: []
+database:
+  seed:
+    users: [{user_id: theme-admin}]
+    keys: [{token: sk-theme-admin, user_id: theme-admin, role: proxy_admin}]
+steps:
+  - request: &read {method: GET, path: /get/ui_theme_settings, headers: &custom {x-oracle-key: Bearer sk-theme-admin, content-type: application/json}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *custom
+      body: {logo_url: "https://brand.example.test/logo.png", logo_url_dark: "https://brand.example.test/logo-dark.png", favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: *same
+  - request: *read
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: &logo "https://brand.example.test/logo.png", rust: *logo, why: the save under the configured header was stored, link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1380-L1463"}
+        - {pointer: /values/logo_url_dark, reference: &dark "https://brand.example.test/logo-dark.png", rust: *dark, why: the save under the configured header was stored, link: *update}
+        - {pointer: /values/favicon_url, reference: &favicon "https://brand.example.test/favicon.ico", rust: *favicon, why: the save under the configured header was stored, link: *update}
+  # the same session key under the stock header name is not read once a custom name is configured
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: {authorization: Bearer sk-theme-admin, content-type: application/json}
+      body: {logo_url: "https://brand.example.test/logo-v2.png", logo_url_dark: "https://brand.example.test/logo-dark.png", favicon_url: "https://brand.example.test/favicon.ico"}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request: *read
+    compare: *saved
+  # Reset under the configured header
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: *custom
+      body: {logo_url: null, logo_url_dark: null, favicon_url: null}
+    compare: *same
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: null, rust: null, why: the reset under the configured header was stored, link: *update}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: the reset under the configured header was stored, link: *update}
+        - {pointer: /values/favicon_url, reference: null, rust: null, why: the reset under the configured header was stored, link: *update}

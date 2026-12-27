@@ -12,11 +12,11 @@ use super::dates::{DetailDates, decode_detail_dates};
 use super::error::LogPayloadError;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::spend::log_query::decode_spend_log_query;
 use crate::spend::visibility::roles::is_admin_view_safe;
 use crate::spend::visibility::service::SpendLogVisibility;
 use crate::team_access::caller::TeamCaller;
-use crate::tracing_routes::router::unauthenticated;
 
 #[derive(Serialize)]
 #[serde(untagged)]

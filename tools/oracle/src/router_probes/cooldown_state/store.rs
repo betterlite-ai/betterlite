@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_router::cooldown_state::health::HealthSnapshot;
 use betterlite_router::cooldown_state::record::CooldownRecord;
 use betterlite_router::cooldown_state::shared::{
-    CooldownWriteFuture, HealthReadFuture, SharedCooldowns, SharedHealth,
+    CooldownWriteFuture, HealthReadFuture, HealthWriteFuture, SharedCooldowns, SharedHealth,
 };
 use betterlite_router::routing_read_batch::store::{BatchRead, BatchReadFuture};
 use betterlite_router::routing_value_store::RouteKey;
@@ -57,14 +58,13 @@ impl SharedHealth for FakeHealth {
         })
     }
 
-    fn read_raw(&self) -> Option<HealthSnapshot> {
-        self.snapshot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn write(&self, snapshot: &HealthSnapshot, _ttl_seconds: i64) {
+    fn write<'store>(
+        &'store self,
+        snapshot: &'store HealthSnapshot,
+        _ttl_seconds: f64,
+    ) -> HealthWriteFuture<'store> {
+        // the fake stores at the call, since nothing in the probe runs between the call and its await
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
+        Box::pin(ready(()))
     }
 }

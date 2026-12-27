@@ -1,0 +1,18 @@
+general_settings:
+  master_key: oracle-master
+  coordination_redis: {url: "{{redis}}"}
+  # a one-second scheduler with no stagger, so a due row is reset within the observation window
+  proxy_budget_rescheduler_min_time: 1
+  proxy_budget_rescheduler_max_time: 1
+  scheduled_job_stagger: {enabled: false}
+litellm_settings:
+  budget_rollover: false
+model_list:
+  - model_name: budget-chat
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      input_cost_per_token: 0.0000152587890625
+      output_cost_per_token: 0.000030517578125
+router_settings: {num_retries: 0}

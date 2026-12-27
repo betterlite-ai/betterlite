@@ -1,0 +1,45 @@
+# The key, team and agent permission selectors read GET /v1/mcp/server as a raw array (server_id, server_name, alias,
+# mcp_access_groups, allowed_tools and display metadata), add team_id when a team is picked, and read the MCP string
+# groups from GET /v1/mcp/access_groups as a sorted access_groups[]. These groups are not /v1/access_group records.
+# The two server creates are setup, as the MCP Servers page makes them.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4758-L4800
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1018-L1055
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1191-L1300
+name: ui-management-selectors-mcp-servers-and-group-labels
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-mcp-servers-and-group-labels}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    teams: [{team_id: support}]
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {server_name: ticket_tools, alias: ticket_tools, description: Ticket search, url: "http://127.0.0.1:9/tickets",
+        transport: http, auth_type: none, mcp_access_groups: [support, billing], allowed_tools: [search_tickets],
+        tool_name_to_display_name: {search_tickets: Search-Tickets}, mcp_info: {server_name: ticket_tools, description: Ticket search}}
+    compare: &created {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body: {server_name: invoice_tools, alias: invoice_tools, url: "http://127.0.0.1:9/invoices", transport: sse,
+        auth_type: none, mcp_access_groups: [billing]}
+    compare: *created
+  # the selector's list, ordered by name
+  - request: {method: GET, path: /v1/mcp/server, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/server_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock},
+      {pointer: /1/server_id, why: *id}, {pointer: /1/created_at, why: *clock}, {pointer: /1/updated_at, why: *clock}]}
+  # a team form adds the picked team; neither server is assigned to it
+  - request: {method: GET, path: "/v1/mcp/server?team_id=support", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/access_groups, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

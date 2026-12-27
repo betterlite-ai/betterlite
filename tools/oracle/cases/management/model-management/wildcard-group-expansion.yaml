@@ -1,0 +1,48 @@
+kind: http_scenario
+name: wildcard-group-expansion
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-openai
+    - model_name: "openai/gpt-4o-mini-2024*"
+      litellm_params:
+        model: "openai/gpt-4o-mini-2024*"
+        api_key: sk-openai
+  general_settings:
+    master_key: sk-test
+env: {}
+setup:
+  users:
+    - user_id: user-1
+  keys:
+    - token: sk-wildcard-key
+      user_id: user-1
+      models:
+        - "openai/gpt-4o-mini-2024*"
+steps:
+  - name: admin-lists-the-expanded-model-and-no-wildcard-row
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+  - name: expanded-name-answers-its-own-row
+    request:
+      method: GET
+      path: /model_group/info?model_group=openai/gpt-4o-mini-2024-07-18
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+  - name: key-wildcard-grant-lists-the-expanded-model
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-wildcard-key
+    compare:
+      body: whole

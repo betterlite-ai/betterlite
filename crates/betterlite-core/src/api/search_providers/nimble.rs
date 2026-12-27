@@ -22,7 +22,7 @@ pub const NIMBLE_API_BASE: &str = "https://sdk.nimbleway.com/v2";
 const NIMBLE_DOCS_URL: &str = "https://docs.nimbleway.com/api-reference/search/search";
 const NIMBLE_API_KEY_VAR: &str = "NIMBLE_API_KEY";
 const NIMBLE_API_BASE_VAR: &str = "NIMBLE_API_BASE";
-const NIMBLE_CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const NIMBLE_CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[NIMBLE_API_KEY_VAR],
     base_var: Some(NIMBLE_API_BASE_VAR),
     default_base: Some(NIMBLE_API_BASE),

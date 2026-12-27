@@ -1,0 +1,140 @@
+# One run through both workflow routers as a seeded proxy_admin key: two events change its status,
+# two messages keep their own numbering, the update persists and the list filters find it.
+name: workflow-composition-round-trip
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: workflow-composition-round-trip}
+upstream: []
+database:
+  seed:
+    users: [{user_id: workflow-admin}]
+    keys: [{token: sk-workflow-admin, user_id: workflow-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: &admin {authorization: Bearer sk-workflow-admin, content-type: application/json}
+      body:
+        workflow_type: roi-audit
+        input: {repos: [example/gateway], window_days: 30}
+        metadata: {owner: platform}
+    captures:
+      - {name: run_id, source: {body: {pointer: /run_id}}}
+    compare: &run {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /run_id, why: each proxy generates its own run id},
+      {pointer: /session_id, why: each proxy generates its own session id},
+      {pointer: /created_at, why: independent database clocks},
+      {pointer: /updated_at, why: independent database clocks},
+      {pointer: /events/0/event_id, why: each proxy generates its own event id},
+      {pointer: /events/0/run_id, why: the event names each proxy's generated run id},
+      {pointer: /events/0/created_at, why: independent database clocks}]}
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:run_id:query}}/events
+      headers: *admin
+      body: {event_type: step.started, step_name: collect, data: {pulls: 3}}
+    compare: &event {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /event_id, why: each proxy generates its own event id},
+      {pointer: /run_id, why: the event names each proxy's generated run id},
+      {pointer: /created_at, why: independent database clocks}]}
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:run_id:query}}/events
+      headers: *admin
+      body: {event_type: hook.waiting, step_name: approve, data: {reviewer: alex}}
+    compare: *event
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:run_id:query}}/messages
+      headers: *admin
+      body: {role: user, content: Audit the gateway repository., session_id: conversation-one}
+    compare: &message {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /message_id, why: each proxy generates its own message id},
+      {pointer: /run_id, why: the message names each proxy's generated run id},
+      {pointer: /created_at, why: independent database clocks}]}
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:run_id:query}}/messages
+      headers: *admin
+      body: {role: assistant, content: Waiting for approval.}
+    compare: *message
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:run_id:query}}
+      headers: *admin
+      body: null
+    compare: *run
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:run_id:query}}/events
+      headers: *admin
+      body: null
+    compare: &events {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /events/0/event_id, why: each proxy generates its own event id},
+      {pointer: /events/0/run_id, why: the event names each proxy's generated run id},
+      {pointer: /events/0/created_at, why: independent database clocks},
+      {pointer: /events/1/event_id, why: each proxy generates its own event id},
+      {pointer: /events/1/run_id, why: the event names each proxy's generated run id},
+      {pointer: /events/1/created_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:run_id:query}}/messages
+      headers: *admin
+      body: null
+    compare: &messages {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /messages/0/message_id, why: each proxy generates its own message id},
+      {pointer: /messages/0/run_id, why: the message names each proxy's generated run id},
+      {pointer: /messages/0/created_at, why: independent database clocks},
+      {pointer: /messages/1/message_id, why: each proxy generates its own message id},
+      {pointer: /messages/1/run_id, why: the message names each proxy's generated run id},
+      {pointer: /messages/1/created_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:run_id:query}}/events?limit=1
+      headers: *admin
+      body: null
+    compare: *events
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:run_id:query}}/messages?limit=1
+      headers: *admin
+      body: null
+    compare: *messages
+  - request:
+      method: PATCH
+      path: /v1/workflows/runs/{{capture:run_id:query}}
+      headers: *admin
+      body:
+        status: completed
+        output: {savings_usd: 1200, report: ready}
+        metadata: {owner: platform, reviewed: true}
+    compare: *run
+  - request:
+      method: GET
+      path: /v1/workflows/runs/{{capture:run_id:query}}
+      headers: *admin
+      body: null
+    compare: *run
+  - request:
+      method: GET
+      path: /v1/workflows/runs?status=running,completed&workflow_type=roi-audit
+      headers: *admin
+      body: null
+    compare: &list {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /runs/0/run_id, why: each proxy generates its own run id},
+      {pointer: /runs/0/session_id, why: each proxy generates its own session id},
+      {pointer: /runs/0/created_at, why: independent database clocks},
+      {pointer: /runs/0/updated_at, why: independent database clocks}]}
+  - request:
+      method: GET
+      path: /v1/workflows/runs?status=paused&workflow_type=roi-audit
+      headers: *admin
+      body: null
+    compare: *list
+  - request:
+      method: GET
+      path: /v1/workflows/runs?workflow_type=other-audit
+      headers: *admin
+      body: null
+    compare: *list

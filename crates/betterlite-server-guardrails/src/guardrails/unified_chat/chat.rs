@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -106,17 +107,19 @@ where
         &self,
         mut response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
-        _call: TranslationCall<'_, Self::LogTarget>,
+        call: TranslationCall<'_, Self::LogTarget>,
     ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
         let mut parsed: ChatResponse = serde_json::from_value(serde_json::to_value(&response)?)?;
         let before = parsed.clone();
-        chat_rewrites::process_output_response(
+        chat_rewrites::process_output_with_request(
             &mut parsed,
             guardrail.guardrail.as_ref(),
-            &guardrail.principal,
+            call.logging_obj,
+            call.user_api_key_dict,
+            call.request_data,
         )
         .await?;
         write_back(&mut response, &before, &parsed);
@@ -202,6 +205,7 @@ where
     fn get_structured_messages(
         &self,
         data: &BTreeMap<String, GuardrailValue>,
+        _tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
         let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
             return None;

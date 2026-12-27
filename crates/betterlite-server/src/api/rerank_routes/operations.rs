@@ -20,6 +20,7 @@ use betterlite_provider::api::rerank_operations::choice::{
 };
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
+use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_provider::vertex_media_dispatch::rerank::Ranking;
 use betterlite_redact::secret::Redactor;
@@ -30,9 +31,13 @@ use uuid::Uuid;
 
 use crate::state::ServerState;
 
+use self::dashscope::{map_dashscope, send_dashscope};
 use self::hosted::{HostedVllmConfig, map_hosted};
+use self::hosted_family::{map_hosted_family, send_hosted};
 
+mod dashscope;
 pub(super) mod hosted;
+mod hosted_family;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -57,12 +62,16 @@ impl<'call> ProxyOperations<'call> {
         }
     }
 
-    fn family(&self, kind: RerankConfig) -> FamilyRerankConfig<'_> {
+    const fn family(
+        &self,
+        kind: RerankConfig,
+        key: Option<SecretString>,
+    ) -> FamilyRerankConfig<'_> {
         FamilyRerankConfig {
             config: kind,
             cohere: self.context.cohere,
             host: self.context.host,
-            environment: self.context.environment,
+            environment_key: key,
         }
     }
 
@@ -121,7 +130,7 @@ impl<'call> ProxyOperations<'call> {
         }
         if request.config == SelectedConfig::Watsonx {
             return watsonx::send(
-                self.context.environment,
+                &self.context.server.shared.live_secrets,
                 &self.client,
                 self.context.redactor,
                 request,
@@ -139,9 +148,14 @@ impl<'call> ProxyOperations<'call> {
     ) -> Result<RerankResponse, Box<RawException>> {
         match family_choice(request.config, request.provider) {
             FamilyChoice::Family(kind) => {
-                let config = self.family(kind);
+                let secrets = &self.context.server.shared.live_secrets;
+                // validate_environment reads its own names only when the dispatcher handed it no key
+                let key = send_key(kind, &request, secrets).await?;
+                let config = self.family(kind, key);
                 self.send_selected(&config, request, logging).await
             }
+            FamilyChoice::Dashscope(brand) => send_dashscope(self, brand, request, logging).await,
+            FamilyChoice::Hosted(family) => send_hosted(self, family, request, logging).await,
             FamilyChoice::HostedVllm => {
                 let config = self.hosted();
                 self.send_selected(&config, request, logging).await
@@ -189,16 +203,14 @@ impl RerankOperations for ProxyOperations<'_> {
         }
         let (params, config, model, provider) = optional_params(request);
         if config == SelectedConfig::Watsonx {
-            return watsonx::map_options(
-                self.context.environment,
-                self.client.clone(),
-                params,
-                model,
-                provider,
-            );
+            return watsonx::map_options(self.client.clone(), params, model, provider);
         }
         match family_choice(config, provider) {
-            FamilyChoice::Family(kind) => map_with(&self.family(kind), params, model, provider),
+            FamilyChoice::Family(kind) => {
+                map_with(&self.family(kind, None), params, model, provider)
+            }
+            FamilyChoice::Dashscope(brand) => map_dashscope(brand, params, model, provider),
+            FamilyChoice::Hosted(family) => map_hosted_family(family, params, model, provider),
             FamilyChoice::HostedVllm => map_hosted(&self.hosted(), params, model, provider),
             FamilyChoice::Nvidia => match select_rerank_config(model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {

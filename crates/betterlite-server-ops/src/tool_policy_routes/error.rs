@@ -4,9 +4,9 @@ use axum::response::{IntoResponse, Response};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::tool_policy_store::errors::ToolPolicyStoreError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::json_body::BodyError;
-use serde::Serialize;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -95,11 +95,6 @@ impl ToolPolicyError {
             detail: format!("No override found for tool '{tool_name}' with the given scope"),
         }
     }
-}
-
-#[derive(Serialize)]
-pub(crate) struct DetailBody {
-    pub(crate) detail: String,
 }
 
 impl IntoResponse for ToolPolicyError {

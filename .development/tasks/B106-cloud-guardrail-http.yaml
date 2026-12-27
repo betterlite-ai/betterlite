@@ -218,6 +218,7 @@ dod:
 
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::azure_content_safety::/) | test(/^app::callbacks::azure_content_safety::/) | test(/^app::callbacks::hooks::tests::/)'
   commands:
     - id: section-tests
       why: the azure_content_safety section misses a key, accepts an unknown one or reads params the callback does not use

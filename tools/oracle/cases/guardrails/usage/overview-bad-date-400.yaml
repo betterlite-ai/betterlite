@@ -1,0 +1,16 @@
+name: guardrails-usage-overview-bad-date-400
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+database: {seed: {}}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/usage/overview?start_date=bad
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

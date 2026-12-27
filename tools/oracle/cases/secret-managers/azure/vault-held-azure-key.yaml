@@ -1,0 +1,66 @@
+# The Azure deployment names its base and version and no key, and only Vault holds AZURE_API_KEY, so the chat reads it when it runs and the upstream sees it as the api-key header.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-azure-key
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-vault-held-azure-key
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - AZURE_API_KEY
+    model_list:
+      - model_name: azure-secret-model
+        litellm_params:
+          model: azure/gpt-vault-upstream
+          api_base: "{{upstream}}"
+          api_version: "2024-10-21"
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: vault-azure-key
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-vault-azure-1}
+    body:
+      id: chatcmpl-vault-azure
+      object: chat.completion
+      created: 1700000000
+      model: gpt-vault-upstream-2024
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello from vault}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 3
+        completion_tokens: 3
+        total_tokens: 6
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-azure-key
+  body:
+    model: azure-secret-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [api-key]
+  ignore: []

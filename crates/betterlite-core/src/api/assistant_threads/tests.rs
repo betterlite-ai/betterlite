@@ -25,16 +25,14 @@ use betterlite_openai::threads::records::{
     MessageContent, MessageRole, ThreadCreate, ThreadMessageData, ThreadRecord,
 };
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
 
 use super::error::{ThreadError, ThreadFailure, sdk_class};
-use super::params::{
-    ThreadExtraBody, ThreadParams, ThreadTimeout, ThreadTimeoutValue, forwarded_azure_timeout,
-    resolve_timeout,
-};
+use super::params::{ThreadExtraBody, ThreadParams, ThreadTimeout, resolve_timeout};
 use super::runtime::ThreadRuntime;
 use super::target::{Operation, PrepareRequest, PreparedThread, Target, create_body};
 use super::{
@@ -42,6 +40,7 @@ use super::{
     ThreadFacade as _, ThreadOperation, execute,
 };
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{StructuredTimeout, TimeoutError};
 
 const THREAD: &str = r#"{"id":"thread_a","object":"thread","created_at":1,"metadata":{"tag":"x"},"tool_resources":{}}"#;
@@ -161,6 +160,8 @@ impl<T> ThreadRuntime<T> for Capture {
 struct Harness {
     recorder: Arc<Recorder>,
     resources: ResourceSdkSettings,
+    // the get_secret reader the Azure arm reads its names through, over a map the tests write
+    secrets: LiveSecrets,
     azure: azure_endpoints::Settings,
     env: BTreeMap<String, String>,
     sources: NoSources,
@@ -172,12 +173,15 @@ impl Harness {
         let mut resources = empty_resources();
         resources.openai_base_url = Some(String::from("https://example.test/v1"));
         resources.openai_api_key = Some(SecretString::from("sk-test"));
-        resources.azure_api_base = Some(String::from("https://azure.test"));
-        resources.azure_api_version = Some(String::from("2024-02-01"));
-        resources.azure_openai_api_key = Some(SecretString::from("azure-key"));
+        let azure = [
+            ("AZURE_API_BASE", "https://azure.test"),
+            ("AZURE_API_VERSION", "2024-02-01"),
+            ("AZURE_OPENAI_API_KEY", "azure-key"),
+        ];
         Self {
             recorder: Arc::default(),
             resources,
+            secrets: environment_only(&azure),
             azure: azure_endpoints::Settings::default(),
             env: BTreeMap::new(),
             sources: NoSources,
@@ -189,6 +193,7 @@ impl Harness {
         AssistantThreads {
             transport: Arc::clone(&self.recorder),
             resources: &self.resources,
+            secrets: &self.secrets,
             azure: &self.azure,
             environment: &self.env,
             sources: &self.sources,
@@ -196,6 +201,22 @@ impl Harness {
             refresh_enabled: false,
             session: SessionKind::Dedicated,
         }
+    }
+
+    fn set_secret(&self, name: &str, value: &str) {
+        self.secrets
+            .environment
+            .try_lock()
+            .expect("no read holds the live map")
+            .insert(name.to_owned(), value.to_owned());
+    }
+
+    fn unset_secret(&self, name: &str) {
+        self.secrets
+            .environment
+            .try_lock()
+            .expect("no read holds the live map")
+            .remove(name);
     }
 }
 
@@ -537,6 +558,7 @@ async fn a_transport_timeout_maps_as_apitimeout_from_the_async_wrapper() {
     let threads = AssistantThreads {
         transport: Arc::new(transport),
         resources: &harness.resources,
+        secrets: &harness.secrets,
         azure: &harness.azure,
         environment: &harness.env,
         sources: &harness.sources,
@@ -604,13 +626,14 @@ fn timeouts_resolve_like_litellm(#[case] text: &'static str, #[case] expected: f
     );
 }
 
-#[test]
-fn a_negative_timeout_has_no_deadline_and_a_non_finite_one_is_refused() {
+#[tokio::test]
+async fn a_negative_timeout_has_no_deadline_and_a_non_finite_one_is_refused() {
     let harness = Harness::new();
     let negative = kwargs_of(r#"{"timeout":-5}"#);
     let prepared = harness
         .threads()
         .prepare(prepare_request(empty_create(), &negative, None))
+        .await
         .expect("the call prepares");
     let Target::Openai(client) = prepared.target else {
         panic!("openai prepares an openai client");
@@ -619,7 +642,8 @@ fn a_negative_timeout_has_no_deadline_and_a_non_finite_one_is_refused() {
     let infinite = kwargs_of(r#"{"timeout":"inf"}"#);
     let refused = harness
         .threads()
-        .prepare(prepare_request(empty_create(), &infinite, None));
+        .prepare(prepare_request(empty_create(), &infinite, None))
+        .await;
     assert!(matches!(
         refused,
         Err(ThreadError::Timeout(TimeoutError::NonFinite))
@@ -712,8 +736,8 @@ fn a_non_object_extra_body_is_refused_with_the_field_named() {
     assert!(error.message.contains("extra_body"));
 }
 
-#[test]
-fn openai_credentials_follow_the_shared_chain() {
+#[tokio::test]
+async fn openai_credentials_follow_the_shared_chain() {
     let mut harness = Harness::new();
     harness.resources.openai_api_key = Some(SecretString::from("env-key"));
     harness.resources.openai_base_url = Some(String::from("https://env.test/v1"));
@@ -724,6 +748,7 @@ fn openai_credentials_follow_the_shared_chain() {
     let prepared = harness
         .threads()
         .prepare(prepare_request(empty_create(), &kwargs, None))
+        .await
         .expect("the call prepares");
     let Target::Openai(client) = prepared.target else {
         panic!("openai prepares an openai client");
@@ -742,6 +767,7 @@ fn openai_credentials_follow_the_shared_chain() {
             &empty,
             None,
         ))
+        .await
         .expect("the call prepares");
     let Target::Openai(fallback_client) = fallback.target else {
         panic!("openai prepares an openai client");
@@ -893,88 +919,5 @@ fn sdk_class_names_every_status_like_the_pinned_sdk(
     assert_eq!(sdk_class(status), class);
 }
 
-#[test]
-fn forwarded_azure_timeout_reads_numbers() {
-    let mut params = NO_PARAMS;
-    params.timeout = Some(ThreadTimeoutValue::Seconds(30.0_f64));
-    assert_eq!(forwarded_azure_timeout(&params), Ok(Some(30.0_f64)));
-    params.timeout = Some(ThreadTimeoutValue::Seconds(f64::INFINITY));
-    assert_eq!(
-        forwarded_azure_timeout(&params),
-        Err(TimeoutError::NonFinite)
-    );
-    params.timeout = Some(ThreadTimeoutValue::Seconds(f64::NEG_INFINITY));
-    assert_eq!(
-        forwarded_azure_timeout(&params),
-        Err(TimeoutError::NonFinite)
-    );
-    params.timeout = Some(ThreadTimeoutValue::Seconds(-5.0));
-    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
-    params.timeout = Some(ThreadTimeoutValue::Seconds(0.0));
-    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
-    params.timeout = None;
-    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
-}
-
-#[test]
-fn forwarded_azure_timeout_reads_phases() {
-    let mut params = NO_PARAMS;
-    params.timeout = Some(ThreadTimeoutValue::Phases(StructuredTimeout {
-        connect: None,
-        read: Some(3.0_f64),
-        write: None,
-        pool: None,
-    }));
-    assert_eq!(forwarded_azure_timeout(&params), Ok(Some(3.0_f64)));
-    params.timeout = Some(ThreadTimeoutValue::Phases(StructuredTimeout {
-        connect: None,
-        read: Some(0.0_f64),
-        write: None,
-        pool: None,
-    }));
-    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
-    params.timeout = Some(ThreadTimeoutValue::Phases(StructuredTimeout {
-        connect: Some(1.0_f64),
-        read: None,
-        write: None,
-        pool: None,
-    }));
-    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
-}
-
-#[rstest]
-#[case::plain("7.5", 7.5_f64, true)]
-#[case::underscores("7_5", 75.0_f64, true)]
-#[case::underscore_after_sign("-_1", 0.0_f64, false)]
-#[case::trailing_underscore("75_", 0.0_f64, false)]
-#[case::leading_underscore("_75", 0.0_f64, false)]
-#[case::double_underscore("1__2", 0.0_f64, false)]
-fn forwarded_azure_timeout_reads_text_like_python_float(
-    #[case] text: &'static str,
-    #[case] expected: f64,
-    #[case] valid: bool,
-) {
-    let mut params = NO_PARAMS;
-    params.timeout = Some(ThreadTimeoutValue::Text(String::from(text)));
-    let result = forwarded_azure_timeout(&params);
-    if valid {
-        assert_eq!(result, Ok(Some(expected)));
-    } else {
-        assert!(matches!(result, Err(TimeoutError::InvalidNumber { .. })));
-    }
-}
-
-#[rstest]
-#[case::negative_number(r#"{"timeout":-5}"#)]
-#[case::zero_number(r#"{"timeout":0}"#)]
-#[case::negative_text(r#"{"timeout":"-5"}"#)]
-#[case::zero_text(r#"{"timeout":"0"}"#)]
-#[case::empty_text(r#"{"timeout":""}"#)]
-#[case::negative_read_phase(r#"{"timeout":{"read":-1}}"#)]
-#[test]
-fn a_non_positive_azure_timeout_leaves_the_client_default(#[case] text: &'static str) {
-    let params = ThreadParams::from_kwargs(&kwargs_of(text)).expect("the kwargs parse");
-    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
-}
-
 mod azure;
+mod live_secrets;

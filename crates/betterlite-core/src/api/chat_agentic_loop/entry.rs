@@ -218,7 +218,9 @@ where
 }
 
 // an absent or null tools key is LiteLLM's empty list, and any other shape must be the declared list
-fn parse_tools(optional_params: &JsonMap) -> Result<Vec<FollowupMessage>, AgenticLoopError> {
+pub(crate) fn parse_tools(
+    optional_params: &JsonMap,
+) -> Result<Vec<FollowupMessage>, AgenticLoopError> {
     let Some(raw) = optional_params.get(TOOLS_KEY) else {
         return Ok(Vec::new());
     };

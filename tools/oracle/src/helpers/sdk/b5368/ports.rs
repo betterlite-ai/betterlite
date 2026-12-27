@@ -10,6 +10,7 @@ use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::worker::Admission;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::credentials::{Credential, CredentialLookup};
@@ -123,8 +124,9 @@ impl StreamAssembly for NoAssembly {
 
 pub(super) struct NoMetadata;
 
+#[async_trait]
 impl ResponseMetadataUpdater for NoMetadata {
-    fn update(&self, _logging: &LoggingHandle, _update: MetadataUpdate<'_>) {}
+    async fn update(&self, _hidden: Option<&mut JsonObject>, _update: MetadataUpdate<'_>) {}
 }
 
 // The cases read nothing off the logging object, so the background job is dropped

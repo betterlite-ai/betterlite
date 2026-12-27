@@ -1,0 +1,29 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.test.tsx",
+      "preimage": "dd7ca639d42b7f9566dc6f58188e1919ddc8f3349dc7163c0efa1cb4205cbfdf",
+      "postimage": null
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/view_logs/AuditLogsPanel.tsx",
+      "preimage": "3df325ba47f75517dd4720f0dbf492a07168a52264fee2acec5d81b68551b323",
+      "postimage": "8e6358d1952e681f8a193af33d96ed5d2a6728cec675f08a24bda5eeddb54f31"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/view_logs/index.integration.test.tsx",
+      "preimage": "d596725c15eee936539fe4bcb0ec9f08b2d8392f0e9bce03effb76ed734910ed",
+      "postimage": "4664aed508e3acbf091f412005d54a51f075b579de14a1b2b9c03698de2bf5e8"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/view_logs/index.test.tsx",
+      "preimage": "d558a9c8b7f8c9139bb6afcfde4c05660ad5a2fc6297be1ea2f50784afed79cf",
+      "postimage": "4ee9bd27582467e10d45f74fc89c071efbc3060916d5a88c3437a351212abe0b"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/view_logs/index.tsx",
+      "preimage": "91897cb05532a5943e9243445b4a98594bc0d894ce1e20a5480ec0d0c00e3690",
+      "postimage": "0087815425b22aecbf907c2be68434bc1c4f0ef2d51b08bf7c3097d7787f91c2"
+    }
+  ]
+}

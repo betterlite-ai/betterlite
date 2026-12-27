@@ -20,6 +20,7 @@ use betterlite_server_base::caller_identity::{PROXY_ADMIN_ROLE, audit_identity, 
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 
 #[derive(Serialize)]
 pub(super) struct SearchResponse {
@@ -43,7 +44,7 @@ pub(super) async fn read(
         .map_err(SettingsUpdateError::from)?;
     let (values, active_on_this_pod) = match kind {
         SearchKind::WebSearch => {
-            let registered = active(state).await;
+            let registered = active(state);
             (
                 websearch_values(&config.values, registered),
                 Some(registered),
@@ -82,9 +83,12 @@ fn websearch_values(
     values
 }
 
-async fn active(state: &SearchState) -> bool {
-    let callbacks = state.callbacks.read().await;
-    [
+fn active(state: &SearchState) -> bool {
+    let callbacks = state
+        .callbacks
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let found = [
         CallbackList::Callbacks,
         CallbackList::Success,
         CallbackList::Failure,
@@ -98,7 +102,9 @@ async fn active(state: &SearchState) -> bool {
             identity.class_name.as_str(),
             "WebSearchInterceptionLogger" | "websearch_interception"
         )
-    })
+    });
+    drop(callbacks);
+    found
 }
 
 pub(super) async fn update(

@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::user_repository::RowDecodeError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::error_body::denial_response;
 use jsonwebtoken::errors::Error as JwtError;
@@ -67,17 +68,12 @@ pub enum OnboardingError {
 }
 
 #[derive(Serialize)]
-pub(super) struct Detail<T> {
-    pub(super) detail: T,
-}
-
-#[derive(Serialize)]
 struct Message {
     error: String,
 }
 
 fn detail(status: StatusCode, error: String) -> Response {
-    let body = Detail {
+    let body = DetailBody {
         detail: Message { error },
     };
     (status, Json(body)).into_response()
@@ -92,7 +88,7 @@ pub(super) fn mint_failure(error: &OnboardingError) -> Response {
     {
         let code = StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         return match reason {
-            UpdateDetail::Text(text) => (code, Json(Detail { detail: text })).into_response(),
+            UpdateDetail::Text(text) => (code, Json(DetailBody { detail: text })).into_response(),
             UpdateDetail::Error(text) => detail(code, text.clone()),
         };
     }
@@ -108,7 +104,7 @@ fn missing_query() -> Response {
         loc: vec!["query", "invite_link"],
         msg: "Field required",
     };
-    let body = Detail {
+    let body = DetailBody {
         detail: vec![issue],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()

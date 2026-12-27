@@ -1,10 +1,11 @@
 #![cfg(test)]
 
 use std::error::Error as _;
-use std::future::{Future, ready};
+use std::future::ready;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{RouterSearchRefresh, SearchRefreshError};
+use crate::search_tool_routes::state::PortFuture;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the search tools table is unreachable")]
@@ -15,9 +16,9 @@ struct SucceedingRefresh {
 }
 
 impl RouterSearchRefresh for SucceedingRefresh {
-    fn refresh(&self) -> impl Future<Output = Result<(), SearchRefreshError>> + Send {
+    fn refresh(&self) -> PortFuture<'_, (), SearchRefreshError> {
         self.calls.store(1, Ordering::SeqCst);
-        ready(Ok(()))
+        Box::pin(ready(Ok(())))
     }
 }
 
@@ -26,11 +27,11 @@ struct FailingRefresh {
 }
 
 impl RouterSearchRefresh for FailingRefresh {
-    fn refresh(&self) -> impl Future<Output = Result<(), SearchRefreshError>> + Send {
+    fn refresh(&self) -> PortFuture<'_, (), SearchRefreshError> {
         self.calls.store(1, Ordering::SeqCst);
-        ready(Err(SearchRefreshError {
+        Box::pin(ready(Err(SearchRefreshError {
             source: Box::new(TableUnreachable),
-        }))
+        })))
     }
 }
 

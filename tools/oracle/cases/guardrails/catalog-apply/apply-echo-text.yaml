@@ -1,0 +1,19 @@
+name: guardrails-catalog-apply-echo-text
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: tools
+      guardrail_id: tools-1
+      litellm_params: {guardrail: tool_permission, mode: pre_call}
+env: {ORACLE_CASE_GROUP: guardrails-catalog-tools}
+upstream: []
+request:
+  method: POST
+  path: /guardrails/apply_guardrail
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {guardrail_name: tools, text: hello world}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

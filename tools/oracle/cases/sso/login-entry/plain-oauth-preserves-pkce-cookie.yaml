@@ -1,0 +1,16 @@
+# Generic OIDC without PKCE sets no litellm_oauth_state and leaves a cookie from an earlier PKCE login alone.
+name: sso-login-entry-plain-oauth-preserves-pkce-cookie
+config: |
+  general_settings:
+    master_key: sk-b8770-plain-oauth
+env:
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: https://idp.example/authorize
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+  GENERIC_USERINFO_ENDPOINT: https://idp.example/userinfo
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {cookie: litellm_oauth_state=earlier-login}, body: null}
+    compare: {headers: [], headers_present: [location], upstream_headers: [], ignore: []}

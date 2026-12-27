@@ -6,7 +6,6 @@ use serde::Serialize;
 use betterlite_guardrails::guardrail_base::error::GuardrailBaseError;
 use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
-use betterlite_redact::error::RedactionError;
 
 create_exception!(betterlite_native, NativeGuardrailError, PyException);
 
@@ -44,11 +43,6 @@ pub(crate) enum CallError {
         #[from]
         source: GuardrailRecordError,
     },
-    #[error("the guardrail cache could not be built: {source}")]
-    Cache {
-        #[source]
-        source: RedactionError,
-    },
     #[error("this guardrail invocation is already finished")]
     Finished,
 }
@@ -80,7 +74,6 @@ impl CallError {
                 GuardrailRecordError::MessagesShape { .. } => "MessagesShape",
                 GuardrailRecordError::ResponsesInput(_) => "ResponsesInput",
             },
-            Self::Cache { .. } => "CacheUnavailable",
             Self::Finished => "AlreadyFinished",
         }
     }
@@ -103,7 +96,6 @@ impl CallError {
             | Self::Number { .. }
             | Self::Base { .. }
             | Self::Record { .. }
-            | Self::Cache { .. }
             | Self::Finished => None,
         };
         let payload = NativeErrorPayload {

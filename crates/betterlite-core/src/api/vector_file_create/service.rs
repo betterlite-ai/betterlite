@@ -13,6 +13,9 @@ use indexmap::IndexMap;
 use crate::api::vector_file_contracts::FileParamsKind;
 use crate::api::vector_file_http_create_list::config::FilesParams;
 use crate::api::vector_file_http_create_list::error::FileTransportError;
+use crate::api::vector_file_http_create_list::service::{
+    CreateCall, FileCall as TransportFileCall, FileTarget, ListCall,
+};
 use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const ACREATE_FLAG: &str = "acreate";
@@ -62,6 +65,31 @@ pub struct FileCall<'call> {
     pub extra_query: Option<&'call IndexMap<String, Json>>,
     pub timeout: Duration,
     pub logging: &'call Mutex<LoggingState>,
+}
+
+impl<'call> FileCall<'call> {
+    // The transport call B1072 sends: the target every file call carries, and the fields its operation adds
+    #[must_use]
+    pub const fn transport(&self) -> TransportFileCall<'call> {
+        let target = FileTarget {
+            vector_store_id: self.vector_store_id,
+            params: self.params,
+            extra_headers: self.extra_headers,
+            timeout: Some(self.timeout),
+        };
+        match self.operation {
+            Operation::Create => TransportFileCall::Create(CreateCall {
+                target,
+                create_request: self.fields,
+                extra_body: self.extra_body,
+            }),
+            Operation::List => TransportFileCall::List(ListCall {
+                target,
+                query_params: self.fields,
+                extra_query: self.extra_query,
+            }),
+        }
+    }
 }
 
 pub trait FileService: Send + Sync {

@@ -59,6 +59,7 @@ pub(crate) fn priority_argument(request: &RequestMap) -> Result<Option<i64>, Gen
                 },
                 failed_deployment_id: None,
                 retry_skip_deployment_id: None,
+                response_headers: None,
             })))
         },
         |value| Ok(Some(value)),

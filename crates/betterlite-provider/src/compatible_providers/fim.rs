@@ -7,10 +7,7 @@ use crate::prepared::body::convert;
 use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::agent_and_diffusion_hosts::{
-    inception_fim::InceptionTextCompletionConfig, inception_provider_info,
-};
-use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::agent_and_diffusion_hosts::inception_fim::{FimBaseError, resolve};
 use betterlite_openai::text_completion_policy::transform_completion_request;
 use betterlite_openai::text_completion_transport::TextCompletionTransport;
 use betterlite_openai::text_completion_transport::call::{
@@ -28,45 +25,8 @@ pub enum FimError {
     Transport(#[from] TextCompletionFailure),
     #[error(transparent)]
     Projection(#[from] OpenAiProviderError),
-}
-
-pub fn resolve(
-    request: &mut TextCompletionRequest,
-    settings: &Settings,
-) -> Result<(), OperationError> {
-    let mut selected = request.api_base.clone();
-    if selected.as_ref().is_none_or(String::is_empty) {
-        selected = request
-            .optional_params
-            .remove("api_base")
-            .map(convert)
-            .transpose()?
-            .flatten();
-    }
-    if selected.as_ref().is_none_or(String::is_empty) {
-        selected = request
-            .optional_params
-            .remove("base_url")
-            .map(convert)
-            .transpose()?
-            .flatten();
-    }
-    let (base, key) =
-        inception_provider_info(selected.as_deref(), request.api_key.as_ref(), settings);
-    let resolved = base.unwrap_or_default();
-    let trimmed = resolved.trim_end_matches('/');
-    request.api_base = Some(if trimmed.ends_with("/fim") {
-        trimmed.to_owned()
-    } else {
-        format!("{trimmed}/fim")
-    });
-    request.api_key = key;
-    let input = convert(&request.optional_params)?;
-    let mut mapped = Object::new();
-    InceptionTextCompletionConfig::map_params(&input, &mut mapped);
-    request.optional_params.remove("max_completion_tokens");
-    request.optional_params.extend(mapped);
-    Ok(())
+    #[error(transparent)]
+    Base(#[from] FimBaseError),
 }
 
 pub struct FimCall<'call, Constructor: ClientConstructor> {

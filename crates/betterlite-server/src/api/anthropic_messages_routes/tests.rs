@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-mod support;
+pub(crate) mod support;
 
 mod diagnostics;
 mod failure_text;
@@ -13,3 +13,4 @@ mod restamp;
 mod retry;
 mod stream;
 mod success;
+mod success_log;

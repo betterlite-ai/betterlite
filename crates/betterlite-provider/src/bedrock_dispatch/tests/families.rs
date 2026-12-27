@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::super::mapping::{family_names, map_family};
+use super::super::platform::live_platform_environment;
 use super::super::selection::Probe;
 use super::super::{
     BedrockChatPrepared,
@@ -95,6 +96,8 @@ async fn invoke_reply(model: &str, body: &[u8]) -> Result<Vec<u8>, OperationErro
         chat: &inner.chat,
         call: &inner.completion,
         deployment: &target,
+        platform: &live_platform_environment(&shared.secrets, &inner.completion, runtime, index)
+            .await?,
     };
     let raw = UpstreamResponse {
         status: 200,

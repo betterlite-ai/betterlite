@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::rows::Query;
@@ -86,8 +87,9 @@ impl OrgUserLookup for StoreOrgLookup<'_> {
     }
 }
 
+// every report is a prisma_client.db read, so it answers from the replica while one is available
 pub struct PostgresScopedReportStore {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
@@ -102,14 +104,14 @@ impl ScopedReportStore for PostgresScopedReportStore {
             sql: &sql,
             parameters: vec![request.start, request.end, &request.value],
         };
-        query_service::decoded_rows(&self.store, &query).await
+        query_service::decoded_rows(self.stores.read_target(), &query).await
     }
 
     async fn organization_report(
         &self,
         request: OrganizationReportRequest<'_>,
     ) -> Result<Vec<OrganizationKeySpend>, ScopedReportError> {
-        organization_rows(&self.store, request).await
+        organization_rows(self.stores.read_target(), request).await
     }
 
     async fn organization_team_ids(
@@ -118,8 +120,8 @@ impl ScopedReportStore for PostgresScopedReportStore {
     ) -> Result<Vec<String>, ScopedReportError> {
         let repository = TeamRepository {
             database: TeamDatabase {
-                db: &self.store,
-                writer_db: &self.store,
+                db: self.stores.read_target(),
+                writer_db: &self.stores.writer,
             },
             use_writer: false,
         };
@@ -132,17 +134,24 @@ impl ScopedReportStore for PostgresScopedReportStore {
     }
 
     async fn find_user(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, OrgAccessError> {
-        DatabaseUserLookup { store: &self.store }
-            .find_user(user_id)
-            .await
+        DatabaseUserLookup {
+            store: self.stores.read_target(),
+        }
+        .find_user(user_id)
+        .await
     }
 
     async fn spend_by_team(
         &self,
         request: TeamSpendRequest<'_>,
     ) -> Result<Vec<DailyTeamSpend>, ScopedReportError> {
-        query_service::get_spend_by_team(&self.store, request.start, request.end, request.team_id)
-            .await
+        query_service::get_spend_by_team(
+            self.stores.read_target(),
+            request.start,
+            request.end,
+            request.team_id,
+        )
+        .await
     }
 }
 

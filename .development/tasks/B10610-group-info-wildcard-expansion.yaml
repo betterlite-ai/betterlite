@@ -1,0 +1,115 @@
+id: B10610
+title: /model_group/info expands wildcard deployments into their provider's models over the shared provider listing
+description: >-
+  LiteLLM's model_group_info (GET /model_group/info, proxy_server.py L16513-L16553) lists the caller's groups with
+  return_wildcard_routes=False: an admin through get_complete_model_list over llm_router.get_model_names(), anyone else
+  through get_available_models_for_user (proxy/utils.py L8549). Both expand each wildcard name through
+  _get_wildcard_models (proxy/auth/model_checks.py L380-L410): the wildcard itself leaves the list, and every
+  deployment row behind it adds get_known_models_from_wildcard's provider models (L265-L323, through
+  get_provider_models L38-L48 and get_valid_models). Each expanded name then gets its own row from
+  llm_router.get_model_group_info, which finds the wildcard deployment through the pattern router and names the row
+  after the requested model (router.py L12041-L12078). So a `cerebras/*` deployment lists one row per cerebras model of
+  the cost map and no `cerebras/*` row.
+
+
+  betterlite's routes/model_management/ports.rs passes NO_PROVIDERS, a ProviderModels that answers None, to both
+  listings (complete_catalog and available_models, the ExpansionContext and the ListingSources), so a wildcard
+  expands to nothing; docs/deviations/B060.yaml row 2 records that with a reason ("provider model lists are a live
+  provider API this task does not own") that no longer holds: B10576 keeps one provider listing for the server's life
+  in state/auth_model_lists.rs CatalogModels, the ProviderModels behind /models and /v1/models.
+
+
+  The change. Slot (state/auth_model_lists.rs) keeps its CatalogModels as `pub(crate) providers: Arc<CatalogModels>`
+  and CatalogModels becomes pub(crate), so the routes share the listing and its cache, as LiteLLM's module-level
+  _model_cache serves /models and /model_group/info alike; Slot::authorized_models passes the Arc's target as before.
+  RouteState (routes/model_management/state.rs) holds `Arc::clone(&state.auth_model_lists.providers)`, and both
+  listings in ports.rs pass it where they pass NO_PROVIDERS. Delete NoProviders, NO_PROVIDERS and B060's row 2. The
+  deployment rows already come from the request's router through B10576's RouterListing and B10607's per-request
+  router. The expanded names reach the existing group aggregation (proxy_router/source.rs model_group_info) one by
+  one; if its pattern rows differ from LiteLLM's for an expanded name, fix that here.
+
+
+  Tests in routes/model_management/tests.rs, names starting `wildcard_groups_`, over a state whose router holds a
+  gpt-4o deployment and a cerebras/* deployment: the master key's /model_group/info lists gpt-4o and one row per
+  cerebras model of the bundled cost map (compared as a set: LiteLLM keeps a provider's models in a Python set, whose
+  order changes between processes), and no cerebras/* row; ?model_group=cerebras/llama3.1-8b answers that one row with
+  providers [cerebras]; a key whose models are [cerebras/*] lists the cerebras rows only.
+
+
+  HTTP case tools/oracle/cases/management/model-management/wildcard-group-expansion.yaml: general_settings master_key
+  sk-test; deployments gpt-4o (openai/gpt-4o, api_key sk-openai) and "openai/gpt-4o-mini-2024*" (model
+  openai/gpt-4o-mini-2024*, api_key sk-openai), the partial wildcard management/model-info-v1/wildcard-expansion.yaml
+  uses, which expands to one model, so the whole-body compare cannot depend on a set's order; setup with user user-1
+  and key sk-wildcard-key for user-1 with models ["openai/gpt-4o-mini-2024*"], as admin-and-scoped-group-visibility
+  seeds its key. Steps with whole-body compares: GET /model_group/info as sk-test, GET
+  /model_group/info?model_group=openai/gpt-4o-mini-2024-07-18 as sk-test, and GET /model_group/info as
+  sk-wildcard-key. LiteLLM lists the expanded model and no wildcard row; before this task betterlite lists the
+  wildcard row as written. No request leaves either gateway, since check_provider_endpoint is off. Roughly 250
+  changed lines.
+scope:
+  paths:
+  - crates/betterlite-server/src/state/auth_model_lists.rs
+  - crates/betterlite-server/src/routes/model_management/state.rs
+  - crates/betterlite-server/src/routes/model_management/ports.rs
+  - crates/betterlite-server/src/routes/model_management/tests.rs
+  - crates/betterlite-server/src/routes/model_management/tests/**
+  - crates/betterlite-server/src/proxy_router/source.rs
+  - crates/betterlite-router/src/model_group_info/aggregate.rs
+  - crates/betterlite-router/src/model_group_info/tests.rs
+  - docs/deviations/B060.yaml
+  - tools/oracle/cases/management/model-management/wildcard-group-expansion.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16513-L16553
+  why: Both group listings and their return_wildcard_routes=False.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L380-L410
+  why: The wildcard leaves the list and each of its rows adds the provider's models.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L265-L323
+  why: get_known_models_from_wildcard, the prefix rules for the expanded names.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12041-L12078
+  why: get_model_list answers an expanded name with the pattern deployment renamed after it.
+dod:
+- text: >-
+    /model_group/info expands every wildcard group into the provider models the shared listing answers, for the admin
+    and the caller-scoped listing alike, and lists no wildcard row.
+  proof: [wildcard-tests, oracle]
+- text: The routes pass the Slot's provider listing, NO_PROVIDERS is gone and B060's row 2 is deleted.
+  proof: [one-listing]
+- text: The model management, listing and group info tests keep passing.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: wildcard-tests
+    why: a wildcard group is still listed as written or expands to nothing
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_management::tests::wildcard_groups_/)'
+  - id: one-listing
+    why: the group route still uses its own empty provider listing, or B060 still excuses it
+    run: >-
+      test -z "$(grep -n 'NO_PROVIDERS' crates/betterlite-server/src/routes/model_management/ports.rs)"
+      && test -z "$(grep -n 'listed as written' docs/deviations/B060.yaml)"
+  - id: regressions
+    why: the shared listing broke a model management, listing or group info test
+    run: >-
+      grep -q 'pub(crate) providers' crates/betterlite-server/src/state/auth_model_lists.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_management::/) | test(/^state::auth_model_lists::/) | test(/^model_list::/) | test(/^proxy_router::/)'
+      && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^model_group_info::/)'
+oracle_cases:
+- tools/oracle/cases/management/model-management/wildcard-group-expansion.yaml
+- tools/oracle/cases/management/model-management/admin-and-scoped-group-visibility.yaml
+- tools/oracle/cases/management/model-management/exact-group-filter.yaml
+- tools/oracle/cases/vscode/model-group-info.yaml
+- tools/oracle/cases/self-hosted-native/metadata/ollama-listing.yaml
+deviations: []
+out_of_scope:
+- "The provider listing, its cache and the deployment rows: B10576, before this task. The per-request live router: B10607, before this task."
+- "The credential_list a wildcard row's litellm_credential_name reads stays the empty snapshot both listings pass today."
+pitfalls:
+- "return_wildcard_routes stays false on this route (group_info.rs L156): the wildcard row goes, unlike /models with return_wildcard_routes."
+- "Each expanded name reaches the group aggregation; the cached group info keys on the expanded name, so do not reuse the wildcard's entry for its models."
+- "B10491 and B10447 edit state.rs and ports.rs (the internal-to-public map, the catalog_queries arguments); change only the provider listing lines."
+- "CatalogModels must stay Send and Sync behind its Arc, B10576's Mutex cache included."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

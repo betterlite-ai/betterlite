@@ -2,7 +2,7 @@ id: B10455
 milestone: M8 platform
 title: The complexity router's LLM and capability classifiers call the gateway router's acompletion and aresponses
 status: todo
-depends_on: [B9946, B8354, B400]
+depends_on: [B9946, B8354, B400, B10634]
 file: tasks/B10455-classifier-calls-the-router.yaml
 covers: []
 parent: null

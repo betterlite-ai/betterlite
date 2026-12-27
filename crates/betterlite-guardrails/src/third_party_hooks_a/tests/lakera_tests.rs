@@ -10,11 +10,12 @@ use secrecy::SecretString;
 use super::support::{captured_body, chat_data, list, message, object, serve, text};
 use crate::guardrail_selection::error::GuardrailSelectionError;
 use crate::guardrail_selection::gate::GuardrailSelection;
+use crate::lakera::LegacyLakeraModeration;
 use crate::lakera::LegacyLakeraModerationParams;
 use crate::lakera::rejection::LakeraViolation;
-use crate::lakera::{LegacyLakeraModeration, ModerationCheck};
 use crate::third_party_hooks_a::error::ThirdPartyHookError;
 use crate::third_party_hooks_a::lakera::{self, error::LakeraHookError};
+use betterlite_config::sections::lakera_callback::ModerationCheck;
 
 const LAKERA_OK: &str = r#"{"results":[{"flagged":false}]}"#;
 const LAKERA_FLAGGED: &str = r#"{"results":[{"flagged":true}]}"#;
@@ -107,6 +108,7 @@ fn lakera_hooks(
     lakera::LegacyLakeraHooks::new(
         moderation,
         &Settings {
+            add_function_to_prompt: false,
             items: Vec::new(),
             by_name,
         },

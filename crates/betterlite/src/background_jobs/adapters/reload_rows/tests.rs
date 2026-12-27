@@ -25,6 +25,7 @@ const BETA_HEADERS_PARAM: &str = "anthropic_beta_headers_reload_config";
 fn reload_rows(database: &Database) -> ConfigReloadRows<LocalMemoryOps> {
     let handle = DatabaseHandle {
         store: Arc::clone(&database.store),
+        reader: Arc::clone(&database.store),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };

@@ -18,6 +18,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use axum::response::Response;
 use axum::routing::get;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::list_api::execute::FacetCall;
 use betterlite_server_management::list_api::execute::ListCall;
 use betterlite_server_management::list_api::execute::handle_facet;
@@ -170,7 +171,7 @@ fn hub_rows(
 }
 
 fn unknown_facet() -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ValidationEntry {
             r#type: "literal_error",
             loc: ["path", "facet"],
@@ -178,11 +179,6 @@ fn unknown_facet() -> Response {
         }],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationEntry>,
 }
 
 #[derive(Serialize)]

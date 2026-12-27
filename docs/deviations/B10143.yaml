@@ -1,0 +1,18 @@
+task: B10143
+deviations:
+  - what: An injected GenericCallExecutor creates the batch.
+    why: The route and the Python SDK supply their own provider calls in place of a module global.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6291
+  - what: The provider constructs its own transport unless the request supplies a client.
+    why: GenericRequest cannot pass a cached async client. This follows the provider's uncached path and forgoes connection reuse.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6296
+  - what: An unsuccessful generic provider lookup returns a bad request identifying the model.
+    why: The shared provider port returns an optional name. It cannot convey a more specific lookup error and its server adapter accepts explicit provider names directly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6284
+  - what: Batch creation omits the debug and exception logs containing request arguments.
+    why: The request can contain caller and deployment credentials. The success log records only the deployment model and status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6307
+  - what: Batch failures propagate without scheduling an exception alert.
+    why: The server rejects router_settings.alerting_config at config load and has no router alert sink.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6247
+kept_bugs: []

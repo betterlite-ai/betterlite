@@ -1,0 +1,13 @@
+name: scim-placeholder-invalid-teams
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request: {method: GET, path: /scim/v2/placeholders, headers: {authorization: Bearer oracle-master}, body: null}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+database:
+  seed:
+    users: [{user_id: old}]
+    scim:
+      users: [{user_id: old, teams: wrong-shape}]

@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-fallback-branches-seed
+call: {b10542: {calls: [{model: luminous-base, custom_llm_provider: aleph_alpha, base_model: null}]}}
+env: {}
+compare: {ignore: []}

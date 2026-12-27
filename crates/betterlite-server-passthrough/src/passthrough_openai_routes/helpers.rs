@@ -8,6 +8,7 @@ use axum::response::{IntoResponse as _, Response};
 use indexmap::IndexMap;
 use serde::Serialize;
 
+pub(crate) const ALLOWLISTS_UNREAD: &str = "The model allowlists of the key could not be read";
 pub(crate) const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/";
 pub(crate) const INVALID_BASE_URL: &str = "the pass-through base URL is not a valid URL";
 pub(crate) const MISSING_AUTHENTICATION: &str = "the request was not authenticated";

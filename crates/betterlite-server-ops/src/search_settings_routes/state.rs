@@ -4,8 +4,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_server_mcp::proxy_config_state::{
     database::ConfigStateDatabase, state::ProxyConfigState,
 };
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]
 pub struct SearchState {

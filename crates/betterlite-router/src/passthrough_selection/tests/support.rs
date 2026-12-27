@@ -107,6 +107,7 @@ pub(super) fn json_mode() -> RequestFacts {
         system: None,
         tools: Vec::new(),
         response_format: true,
+        allowed_model_region: None,
         target_order: None,
         input_token_count: None,
         compaction_pending: false,

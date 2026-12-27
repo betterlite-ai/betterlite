@@ -1,0 +1,11 @@
+{
+  "litellm_metadata":{
+    "_autorouter_baseline_route":{"router_name":"router","baseline_model":"m","baseline_deployment_id":"id"},
+    "routing_decision":{"tier":"m","savings_baseline_model":"m","savings_baseline_deployment_id":"id","router_model_name":"router"},
+    "_session_deployment_affinity_ttl":0,
+    "_consumed_request_tags":{"model_group":"middle","tags":["first","tier"]}
+  },
+  "metadata":{"routing_decision":"old"},
+  "timeout":0, "standard_callback_dynamic_params":{"turn_off_message_logging":true},
+  "region":"west", "use_xai_oauth":true, "flag":true, "tags":["first","tier"]
+}

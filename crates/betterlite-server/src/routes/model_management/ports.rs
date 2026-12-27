@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::complete_list::{ListingRequest, get_complete_model_list};
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
-use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_model_lists::wildcard::{
     DeploymentLookup, ExpansionContext, WildcardError,
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::model_management::public_model_groups;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -28,26 +29,35 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use indexmap::IndexMap;
 
 use super::access::RouteAccess;
-use super::state::RouteState;
+use super::state::{RouteState, internal_to_public_names};
 use crate::proxy_router::source::model_group_info as router_model_group_info;
 
-// The Router, listing, visibility and callback facts the group route reads.
+// The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {
     pub(crate) state: &'state RouteState,
+    pub(crate) router: Option<Arc<ProxyRouter>>,
 }
 
 #[async_trait]
 impl GroupInfoPorts for RoutePorts<'_> {
+    // _get_model_group_info reads litellm.public_model_groups per request
     fn public_model_groups(&self) -> Option<Vec<String>> {
-        self.state.public_model_groups.clone()
+        self.state.overrides.current(
+            "public_model_groups",
+            &self.state.public_model_groups,
+            |value| public_model_groups(Some(value)),
+        )
     }
 
     fn internal_to_public(&self) -> BTreeMap<String, String> {
-        self.state.internal_to_public.clone()
+        self.router
+            .as_deref()
+            .map(internal_to_public_names)
+            .unwrap_or_default()
     }
 
     fn router_model_names(&self) -> Result<Vec<String>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(Vec::new());
         };
         let snapshot = router.catalog_snapshot();
@@ -62,7 +72,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         &self,
         request: &CatalogRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(Vec::new());
         };
         let listing = RouterListing {
@@ -70,7 +80,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         };
         let deployments: Option<&dyn DeploymentLookup> = Some(&listing);
         let context = ExpansionContext {
-            providers: &NO_PROVIDERS,
+            providers: &*self.state.providers,
             credentials: &self.state.credentials,
             deployments,
         };
@@ -91,7 +101,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let listing = self.state.router.as_ref().map(|router| RouterListing {
+        let listing = self.router.as_ref().map(|router| RouterListing {
             router: router.as_ref(),
         });
         let access = RouteAccess { state: self.state };
@@ -100,7 +110,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
                 .as_ref()
                 .map(|found| -> &dyn ListingRouter { found }),
             access: &access,
-            providers: &NO_PROVIDERS,
+            providers: &*self.state.providers,
             credentials: &self.state.credentials,
         };
         available_models_for_user(auth, request, &sources)
@@ -114,7 +124,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         team_id: Option<&str>,
     ) -> Result<BTreeSet<String>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.catalog_snapshot();
@@ -128,7 +138,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         &self,
         model_group: &str,
     ) -> Result<Option<ModelGroupInfo>, DependencyError> {
-        let Some(router) = self.state.router.as_ref() else {
+        let Some(router) = self.router.as_ref() else {
             return Ok(None);
         };
         router_model_group_info(router, model_group).map_err(DependencyError::from)
@@ -147,13 +157,14 @@ impl GroupInfoPorts for RoutePorts<'_> {
     }
 }
 
-// model_deprecations: collect_model_deprecations over the router's deployments and the bundled catalog.
+// model_deprecations: collect_model_deprecations over the router's deployments and the map loaded for this request.
 impl DeprecationSource for RoutePorts<'_> {
     fn collect(&self, warn_within_days: i32) -> ModelDeprecationResponse {
-        let Some(router) = self.state.router.as_ref() else {
+        let model_cost = self.state.model_cost.load();
+        let Some(router) = self.router.as_ref() else {
             return collect_model_deprecations(
                 &[],
-                self.state.catalog.as_ref(),
+                model_cost.catalog.as_ref(),
                 &SystemClock,
                 warn_within_days,
                 None,
@@ -164,7 +175,7 @@ impl DeprecationSource for RoutePorts<'_> {
             snapshot.models.iter().map(Deployment::from_spec).collect();
         collect_model_deprecations(
             &deployments,
-            self.state.catalog.as_ref(),
+            model_cost.catalog.as_ref(),
             &SystemClock,
             warn_within_days,
             None,
@@ -242,18 +253,3 @@ impl ListingRouter for RouterListing<'_> {
         None
     }
 }
-
-// No provider enumeration: wildcard names stay unexpanded, as they were before this route.
-struct NoProviders;
-
-impl ProviderModels for NoProviders {
-    fn valid_models(
-        &self,
-        _provider: Option<&str>,
-        _parameters: Option<&ModelParameters>,
-    ) -> Option<Vec<String>> {
-        None
-    }
-}
-
-static NO_PROVIDERS: NoProviders = NoProviders;

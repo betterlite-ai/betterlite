@@ -1,3 +1,4 @@
+use betterlite_core::api::responses_session_history::ColdStorageReader as _;
 use betterlite_logging::spend_bodies::classifier::{
     classifier_audit_fields, decode_classifier_snapshot,
 };

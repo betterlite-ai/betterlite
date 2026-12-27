@@ -12,16 +12,11 @@ use betterlite_core::api::claude_gateway_policy::{
 use betterlite_core::api::claude_gateway_settings::{
     ClaudeGatewaySettingsInput, ClaudeGatewaySettingsResult,
 };
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 
 use super::ClaudeGatewaySettingsState;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
-
-#[derive(Serialize)]
-struct DisabledBody {
-    detail: &'static str,
-}
 
 pub(super) async fn managed_settings(
     State(state): State<Arc<ClaudeGatewaySettingsState>>,
@@ -89,5 +84,5 @@ fn disabled_response(error: &ClaudeGatewayPolicyError) -> Response {
         detail,
     } = error;
     let status = StatusCode::from_u16(*status_code).unwrap_or(StatusCode::NOT_FOUND);
-    (status, Json(DisabledBody { detail })).into_response()
+    (status, Json(DetailBody { detail })).into_response()
 }

@@ -13,14 +13,13 @@ fn url(
     optional: &ParamMap,
     environment: &[(&str, &str)],
 ) -> Result<String, PlatformInputError> {
-    let settings = support::settings(environment);
     complete_url(
         &UrlInputs {
             api_base,
             litellm_api_base,
             optional_params: optional,
         },
-        &settings.environment,
+        &support::environment(environment),
         &support::aws_endpoints(environment),
     )
 }

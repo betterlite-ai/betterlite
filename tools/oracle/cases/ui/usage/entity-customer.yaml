@@ -1,0 +1,37 @@
+# The Usage page's customer view from a UTC+1 browser for 2026-01-14 to 2026-01-16. The fixture cannot seed customer spend rows, so the reads come back empty and the case checks the requests, the admin-only rule and the empty shapes. The admin reads two picked customers, their key page, the model leaders by group and the per-user JSON export; a view-only admin reads them too, and an internal user gets a 403.
+name: ui-usage-entity-customer
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-usage-entity-customer}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: alice, user_email: alice@example.org}
+      - {user_id: usage-viewer}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-alice-laptop, user_id: alice, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+steps:
+  - request: {method: GET, path: "/customer/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&end_user_ids=cust-a%2Ccust-b&timezone=-60",
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/customer/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&end_user_ids=cust-a%2Ccust-b&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/customer/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&end_user_ids=cust-a%2Ccust-b&timezone=-60&model_group=usage-gpt&by_model_group=true",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/customer/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&end_user_ids=cust-a%2Ccust-b&timezone=-60&export_type=daily_with_users&format=json",
+      headers: *admin, body: null}
+    compare: {headers: [content-type, content-disposition, cache-control], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/customer/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&end_user_ids=cust-a%2Ccust-b&timezone=-60",
+      headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/customer/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&end_user_ids=cust-a%2Ccust-b&timezone=-60",
+      headers: {authorization: Bearer sk-alice-laptop}, body: null}
+    compare: *json

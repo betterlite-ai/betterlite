@@ -1,0 +1,40 @@
+# fallback_on_error block turns a 500 from Pillar into a 503 "Pillar Security Guardrail Unavailable" before any model call
+name: guardrails-m-z-runtime-http-pillar-error-block
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: pillar-strict
+      litellm_params:
+        guardrail: pillar
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: oracle-pillar-key
+        on_flagged_action: block
+        fallback_on_error: block
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [pillar-strict]
+    messages:
+      - {role: user, content: Summarize the release notes.}
+upstream:
+  - status: 500
+    headers: {content-type: application/json}
+    body: {error: scanner unavailable}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, plr_scanners, plr_evidence]
+  ignore:
+    - {pointer: /error/provider_specific_fields/original_error, why: it carries the HTTP client's own error text for the failed Pillar call}

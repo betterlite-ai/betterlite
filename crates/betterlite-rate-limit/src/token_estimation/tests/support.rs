@@ -1,8 +1,11 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 
 use super::RequestData;
@@ -28,7 +31,20 @@ pub(crate) fn chat_reply(messages: &str) -> TranslatedChat {
     }
 }
 
+pub(crate) fn test_auth() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("the auth fixture builds")
+}
+
+pub(crate) fn auth_for_key(api_key: &str) -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        String::from("api_key"),
+        JsonData::String(api_key.to_owned()),
+    )])))
+    .expect("the auth fixture builds")
+}
+
 pub(crate) fn estimate<'request>(
+    auth: &'request UserAPIKeyAuth,
     data: &'request RequestData,
     call_type: Option<&'request str>,
     min_configured_tpm_limit: Option<i64>,
@@ -36,6 +52,7 @@ pub(crate) fn estimate<'request>(
 ) -> TokenEstimateRequest<'request> {
     TokenEstimateRequest {
         data,
+        auth,
         call_type,
         model: None,
         min_configured_tpm_limit,
@@ -103,6 +120,7 @@ impl GenAiTranslation for RecordingTranslation {
 pub(crate) struct SeenResponses {
     pub(crate) input: Json,
     pub(crate) instructions: Option<String>,
+    pub(crate) auth: String,
 }
 
 pub(crate) struct FixedResponses {
@@ -128,6 +146,7 @@ impl ResponsesInput for RecordingResponses {
             .push(SeenResponses {
                 input: request.input.clone(),
                 instructions: request.instructions.map(str::to_owned),
+                auth: serde_json::to_string(request.auth).expect("the auth serializes"),
             });
         self.messages.clone()
     }

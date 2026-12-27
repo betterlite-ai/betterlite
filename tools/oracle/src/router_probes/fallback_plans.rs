@@ -46,6 +46,7 @@ pub(crate) fn run(
         context_window_fallbacks: payload.config.context_window_fallbacks.clone(),
         content_policy_fallbacks: payload.config.content_policy_fallbacks.clone(),
         max_fallbacks: payload.config.max_fallbacks,
+        expose_router_debug_in_errors: false,
     };
     let selected = select_chains(&configured, &overrides);
     let disabled = fallbacks_disabled_for_request(&state, payload.state.disable_fallbacks);

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::spend::totals::query::ParsedInteger;
@@ -32,12 +33,6 @@ pub struct SessionQueryIssue {
     pub msg: String,
 }
 
-// the framework's 422 body, rebuilt by the repository convention without pydantic's input and ctx
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SessionQueryIssues {
-    pub detail: Vec<SessionQueryIssue>,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct BoundedInteger {
     name: &'static str,
@@ -63,7 +58,7 @@ const PAGE_SIZE_BOUND: BoundedInteger = BoundedInteger {
 // FastAPI validates the endpoint's own query parameters in their declared order
 pub fn decode_session_query(
     raw_query: Option<&str>,
-) -> Result<SessionExpansionQuery, SessionQueryIssues> {
+) -> Result<SessionExpansionQuery, DetailBody<Vec<SessionQueryIssue>>> {
     let values: BTreeMap<String, String> =
         form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes())
             .into_owned()
@@ -85,7 +80,7 @@ pub fn decode_session_query(
             page,
             page_size,
         }),
-        _ => Err(SessionQueryIssues { detail: issues }),
+        _ => Err(DetailBody { detail: issues }),
     }
 }
 

@@ -66,6 +66,7 @@ pub(super) enum Outcome {
 pub(super) enum FailureKind {
     ContextWindowExceeded,
     BadRequest,
+    Conversion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -13,16 +13,18 @@ use betterlite_openai::assistants::client::SdkClient;
 use rstest::rstest;
 use secrecy::SecretString;
 
+use super::super::params::{ThreadParams, ThreadTimeoutValue, forwarded_azure_timeout};
 use super::super::target::{Operation, PrepareRequest, PreparedThread, Target};
 use super::super::{
     FacadeCall, GetThreadCall, SuppliedClient, ThreadFacade as _, ThreadOperation, execute,
 };
 use super::{
-    Capture, Harness, Recorder, THREAD, UNTYPED_404, assert_sdk_failure, create_call, empty_create,
-    json, kwargs_of, message, secret_text,
+    Capture, Harness, NO_PARAMS, Recorder, THREAD, UNTYPED_404, assert_sdk_failure, create_call,
+    empty_create, json, kwargs_of, message, secret_text,
 };
+use crate::api::resource_sdk_settings::timeout::{StructuredTimeout, TimeoutError};
 
-fn azure_prepare<'call>(
+async fn azure_prepare<'call>(
     harness: &'call Harness,
     kwargs: &'call BTreeMap<String, Json>,
     client: Option<SuppliedClient<'call, Recorder>>,
@@ -37,19 +39,20 @@ fn azure_prepare<'call>(
             facade: ThreadOperation::Get,
             flag: None,
         })
+        .await
         .expect("the call prepares")
 }
 
-#[test]
-fn azure_gets_litellm_params_and_the_shared_settings() {
-    let mut harness = Harness::new();
-    harness.resources.azure_api_base = Some(String::from("https://azure.test"));
-    harness.resources.azure_api_version = Some(String::from("2024-02-01"));
-    harness.resources.azure_openai_api_key = Some(SecretString::from("azure-key"));
+#[tokio::test]
+async fn azure_gets_litellm_params_and_the_shared_settings() {
+    let harness = Harness::new();
+    harness.set_secret("AZURE_API_BASE", "https://azure.test");
+    harness.set_secret("AZURE_API_VERSION", "2024-02-01");
+    harness.set_secret("AZURE_OPENAI_API_KEY", "azure-key");
     let kwargs = kwargs_of(
         r#"{"tenant_id":"tenant","client_secret":"secret","max_retries":5,"timeout":"7.5","azure_ad_token":"param-token"}"#,
     );
-    let prepared = azure_prepare(&harness, &kwargs, None);
+    let prepared = azure_prepare(&harness, &kwargs, None).await;
     let Target::Azure {
         request, client, ..
     } = prepared.target
@@ -76,18 +79,18 @@ fn azure_gets_litellm_params_and_the_shared_settings() {
 #[case::empty_body("{}", "")]
 #[case::null_body("null", "env-token")]
 #[case::body_token(r#"{"azure_ad_token":"body-token"}"#, "body-token")]
-#[test]
-fn azure_token_sources_are_absent_null_or_body(
+#[tokio::test]
+async fn azure_token_sources_are_absent_null_or_body(
     #[case] extra: &'static str,
     #[case] expected: &'static str,
 ) {
-    let mut harness = Harness::new();
-    harness.resources.azure_ad_token = Some(SecretString::from("env-token"));
+    let harness = Harness::new();
+    harness.set_secret("AZURE_AD_TOKEN", "env-token");
     let mut kwargs = BTreeMap::new();
     if !extra.is_empty() {
         kwargs.insert(String::from("extra_body"), json(extra));
     }
-    let prepared = azure_prepare(&harness, &kwargs, None);
+    let prepared = azure_prepare(&harness, &kwargs, None).await;
     let Target::Azure { request, .. } = prepared.target else {
         panic!("azure prepares an azure client");
     };
@@ -153,10 +156,10 @@ async fn azure_drops_the_sync_sdk_classes_only(
 
 #[tokio::test]
 async fn azure_create_posts_to_threads_with_api_key_auth() {
-    let mut harness = Harness::new();
-    harness.resources.azure_api_base = Some(String::from("https://azure.test"));
-    harness.resources.azure_api_version = Some(String::from("2024-02-01"));
-    harness.resources.azure_openai_api_key = Some(SecretString::from("azure-key"));
+    let harness = Harness::new();
+    harness.set_secret("AZURE_API_BASE", "https://azure.test");
+    harness.set_secret("AZURE_API_VERSION", "2024-02-01");
+    harness.set_secret("AZURE_OPENAI_API_KEY", "azure-key");
     harness.recorder.queue(200, THREAD);
     let mut kwargs = BTreeMap::new();
     let mut call = create_call(&mut kwargs, Some(vec![message("hello")]));
@@ -184,9 +187,9 @@ async fn azure_create_posts_to_threads_with_api_key_auth() {
 
 #[tokio::test]
 async fn a_facade_extra_body_token_without_a_key_is_refused_before_the_request() {
-    let mut harness = Harness::new();
-    harness.resources.azure_openai_api_key = None;
-    harness.resources.azure_ad_token = Some(SecretString::from("env-token"));
+    let harness = Harness::new();
+    harness.unset_secret("AZURE_OPENAI_API_KEY");
+    harness.set_secret("AZURE_AD_TOKEN", "env-token");
     let mut kwargs = kwargs_of(r#"{"extra_body":null}"#);
     let mut call = create_call(&mut kwargs, None);
     call.custom_llm_provider = String::from("azure");
@@ -203,8 +206,8 @@ async fn a_facade_extra_body_token_without_a_key_is_refused_before_the_request()
 
 #[tokio::test]
 async fn azure_sends_the_top_level_token_as_bearer_auth_without_a_key() {
-    let mut harness = Harness::new();
-    harness.resources.azure_openai_api_key = None;
+    let harness = Harness::new();
+    harness.unset_secret("AZURE_OPENAI_API_KEY");
     harness.recorder.queue(200, THREAD);
     let mut kwargs = kwargs_of(r#"{"azure_ad_token":"param-token"}"#);
     let mut call = create_call(&mut kwargs, None);
@@ -222,9 +225,9 @@ async fn azure_sends_the_top_level_token_as_bearer_auth_without_a_key() {
 
 #[tokio::test]
 async fn an_azure_provider_404_maps_without_body_fields_asynchronously() {
-    let mut harness = Harness::new();
-    harness.resources.azure_api_base = Some(String::from("https://azure.test"));
-    harness.resources.azure_openai_api_key = Some(SecretString::from("azure-key"));
+    let harness = Harness::new();
+    harness.set_secret("AZURE_API_BASE", "https://azure.test");
+    harness.set_secret("AZURE_OPENAI_API_KEY", "azure-key");
     harness.recorder.queue(404, UNTYPED_404);
     let mut kwargs = BTreeMap::new();
     let call = GetThreadCall {
@@ -250,8 +253,8 @@ async fn an_azure_provider_404_maps_without_body_fields_asynchronously() {
 #[rstest]
 #[case::synchronous(false)]
 #[case::asynchronous(true)]
-#[test]
-fn a_supplied_azure_client_is_kept_only_when_it_is_async(#[case] asynchronous: bool) {
+#[tokio::test]
+async fn a_supplied_azure_client_is_kept_only_when_it_is_async(#[case] asynchronous: bool) {
     let harness = Harness::new();
     let kind = if asynchronous {
         ClientKind::Asynchronous
@@ -268,7 +271,8 @@ fn a_supplied_azure_client_is_kept_only_when_it_is_async(#[case] asynchronous: b
         &harness,
         &kwargs,
         Some(SuppliedClient::Azure(azure_client(kind, Arc::default()))),
-    );
+    )
+    .await;
     let Target::Azure { client, .. } = prepared.target else {
         panic!("azure prepares an azure client");
     };
@@ -278,8 +282,10 @@ fn a_supplied_azure_client_is_kept_only_when_it_is_async(#[case] asynchronous: b
 #[rstest]
 #[case::create(false)]
 #[case::get(true)]
-#[test]
-fn an_openai_facade_prepares_a_supplied_azure_client_for_both_operations(#[case] retrieve: bool) {
+#[tokio::test]
+async fn an_openai_facade_prepares_a_supplied_azure_client_for_both_operations(
+    #[case] retrieve: bool,
+) {
     let harness = Harness::new();
     let kwargs = BTreeMap::new();
     let operation = if retrieve {
@@ -300,9 +306,94 @@ fn an_openai_facade_prepares_a_supplied_azure_client_for_both_operations(#[case]
             facade: ThreadOperation::Create,
             flag: None,
         })
+        .await
         .expect("the call prepares");
     let Target::Azure { client, .. } = prepared.target else {
         panic!("an openai facade keeps the supplied azure client");
     };
     assert_eq!(client.base_url, "https://supplied-azure.test");
+}
+
+#[test]
+fn forwarded_azure_timeout_reads_numbers() {
+    let mut params = NO_PARAMS;
+    params.timeout = Some(ThreadTimeoutValue::Seconds(30.0_f64));
+    assert_eq!(forwarded_azure_timeout(&params), Ok(Some(30.0_f64)));
+    params.timeout = Some(ThreadTimeoutValue::Seconds(f64::INFINITY));
+    assert_eq!(
+        forwarded_azure_timeout(&params),
+        Err(TimeoutError::NonFinite)
+    );
+    params.timeout = Some(ThreadTimeoutValue::Seconds(f64::NEG_INFINITY));
+    assert_eq!(
+        forwarded_azure_timeout(&params),
+        Err(TimeoutError::NonFinite)
+    );
+    params.timeout = Some(ThreadTimeoutValue::Seconds(-5.0));
+    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
+    params.timeout = Some(ThreadTimeoutValue::Seconds(0.0));
+    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
+    params.timeout = None;
+    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
+}
+
+#[test]
+fn forwarded_azure_timeout_reads_phases() {
+    let mut params = NO_PARAMS;
+    params.timeout = Some(ThreadTimeoutValue::Phases(StructuredTimeout {
+        connect: None,
+        read: Some(3.0_f64),
+        write: None,
+        pool: None,
+    }));
+    assert_eq!(forwarded_azure_timeout(&params), Ok(Some(3.0_f64)));
+    params.timeout = Some(ThreadTimeoutValue::Phases(StructuredTimeout {
+        connect: None,
+        read: Some(0.0_f64),
+        write: None,
+        pool: None,
+    }));
+    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
+    params.timeout = Some(ThreadTimeoutValue::Phases(StructuredTimeout {
+        connect: Some(1.0_f64),
+        read: None,
+        write: None,
+        pool: None,
+    }));
+    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
+}
+
+#[rstest]
+#[case::plain("7.5", 7.5_f64, true)]
+#[case::underscores("7_5", 75.0_f64, true)]
+#[case::underscore_after_sign("-_1", 0.0_f64, false)]
+#[case::trailing_underscore("75_", 0.0_f64, false)]
+#[case::leading_underscore("_75", 0.0_f64, false)]
+#[case::double_underscore("1__2", 0.0_f64, false)]
+fn forwarded_azure_timeout_reads_text_like_python_float(
+    #[case] text: &'static str,
+    #[case] expected: f64,
+    #[case] valid: bool,
+) {
+    let mut params = NO_PARAMS;
+    params.timeout = Some(ThreadTimeoutValue::Text(String::from(text)));
+    let result = forwarded_azure_timeout(&params);
+    if valid {
+        assert_eq!(result, Ok(Some(expected)));
+    } else {
+        assert!(matches!(result, Err(TimeoutError::InvalidNumber { .. })));
+    }
+}
+
+#[rstest]
+#[case::negative_number(r#"{"timeout":-5}"#)]
+#[case::zero_number(r#"{"timeout":0}"#)]
+#[case::negative_text(r#"{"timeout":"-5"}"#)]
+#[case::zero_text(r#"{"timeout":"0"}"#)]
+#[case::empty_text(r#"{"timeout":""}"#)]
+#[case::negative_read_phase(r#"{"timeout":{"read":-1}}"#)]
+#[test]
+fn a_non_positive_azure_timeout_leaves_the_client_default(#[case] text: &'static str) {
+    let params = ThreadParams::from_kwargs(&kwargs_of(text)).expect("the kwargs parse");
+    assert_eq!(forwarded_azure_timeout(&params), Ok(None));
 }

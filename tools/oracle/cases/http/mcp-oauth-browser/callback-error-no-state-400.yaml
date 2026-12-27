@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: an IdP error with no state has nothing to round-trip, so it is the 400 HTML page with the error and its description
+name: mcp-oauth-browser-callback-error-no-state-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /callback?error=access_denied&error_description=The%20user%20denied%20access
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

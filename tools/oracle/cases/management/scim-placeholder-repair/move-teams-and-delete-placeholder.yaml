@@ -1,0 +1,59 @@
+name: scim-placeholder-move-teams-and-delete-placeholder
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-b1643-merge
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: old}, {user_id: actual}]
+    teams:
+      - {team_id: zeta, team_alias: Zeta}
+      - {team_id: alpha, team_alias: Alpha}
+    memberships:
+      - {user_id: old, team_id: zeta}
+      - {user_id: old, team_id: alpha}
+      - {user_id: actual, team_id: alpha}
+    scim:
+      users:
+        - {user_id: old, teams: [zeta, alpha]}
+        - {user_id: actual, sso_user_id: old, teams: [alpha]}
+      teams:
+        - team_id: zeta
+          members: [old]
+          members_with_roles: [{user_id: old, role: user}]
+        - team_id: alpha
+          members_with_roles: [{user_id: actual, role: admin}, {user_id: old, role: user}]
+steps:
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/old/merge
+      headers: {authorization: Bearer oracle-b1643-merge}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/placeholders
+      headers: {authorization: Bearer oracle-b1643-merge}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/old/merge
+      headers: {authorization: Bearer oracle-b1643-merge}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

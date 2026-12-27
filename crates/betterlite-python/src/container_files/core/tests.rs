@@ -22,6 +22,7 @@ use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::ports::WrapperClock as _;
+use betterlite_sdk::router_container::stack;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -35,7 +36,6 @@ use super::{Answer, SessionCore, answer, json_text};
 use crate::completion;
 use crate::container_files::convert::{CallWire, ConvertError, NativeFilePayload, parse};
 use crate::container_files::error::{SessionError, SessionFailure, binary, native_error};
-use crate::container_files::stack;
 use crate::container_files::{NativeContainerFileSession, register};
 
 const FILE_JSON: &str = concat!(
@@ -394,7 +394,7 @@ fn init_carries_the_call_type_and_the_call_id() {
         "list_container_files",
         Some("call_1"),
         &stack::SessionIds,
-        &stack::SessionClock::new(),
+        &stack::SessionClock::start(),
     );
     assert_eq!(given.call_type, "list_container_files");
     assert_eq!(given.litellm_call_id, "call_1");
@@ -403,7 +403,7 @@ fn init_carries_the_call_type_and_the_call_id() {
         "upload_container_file",
         None,
         &stack::SessionIds,
-        &stack::SessionClock::new(),
+        &stack::SessionClock::start(),
     );
     assert_eq!(generated.call_type, "upload_container_file");
     assert_eq!(
@@ -422,7 +422,7 @@ fn logging_state_carries_the_call_type_and_the_call_id() {
         Some("call_1"),
         &redactor,
         &stack::SessionIds,
-        &stack::SessionClock::new(),
+        &stack::SessionClock::start(),
     )
     .unwrap();
     let locked = state.lock().unwrap();
@@ -432,7 +432,7 @@ fn logging_state_carries_the_call_type_and_the_call_id() {
 
 #[test]
 fn session_clock_counts_the_time_since_it_was_built() {
-    let clock = stack::SessionClock::new();
+    let clock = stack::SessionClock::start();
     get_runtime().block_on(async {
         let started = clock.monotonic();
         sleep(Duration::from_millis(2)).await;

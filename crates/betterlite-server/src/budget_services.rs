@@ -3,6 +3,7 @@ pub mod error;
 mod model_budget;
 pub mod production;
 mod reservation;
+pub mod reservation_ports;
 mod shared_spend;
 pub(crate) mod tests;
 
@@ -33,6 +34,7 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::startup::register_first;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser;
 use indexmap::IndexMap;
@@ -43,6 +45,7 @@ use self::error::BudgetServicesError;
 use self::model_budget::ModelBudgetPorts;
 use self::model_budget::callback::CALLBACK_NAME;
 use self::reservation::{NoSettlement, SpendCounterEngine};
+use self::reservation_ports::ReservationBackend;
 use self::shared_spend::SpendCounterCache;
 use crate::shadow_eval_job_loading::attempt::SpendCounter;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
@@ -77,6 +80,7 @@ struct SettlementPorts {
     settlement: Arc<dyn ReservationSettlement>,
     releaser: Arc<BudgetReleaser>,
     spend: Option<SpendCounters>,
+    reservations: Option<Arc<dyn ReservationBackend>>,
 }
 
 // _PROXY_VirtualKeyModelMaxBudgetLimiter plus B3003's settlement, all built once over the one spend_counter_cache
@@ -86,9 +90,7 @@ pub struct BudgetServices {
     team_limiter: Arc<dyn TeamModelBudgetLimiter>,
     end_user_limiter: Arc<dyn EndUserModelBudgetLimiter>,
     callback: Arc<dyn CallbackLogger>,
-    settlement: Arc<dyn ReservationSettlement>,
-    releaser: Arc<BudgetReleaser>,
-    spend: Option<SpendCounters>,
+    settled: SettlementPorts,
     identity: CallbackIdentity,
 }
 
@@ -103,6 +105,11 @@ impl BudgetServices {
         Memory: MemoryCacheOps + 'static,
         Rows: SpendCounterRows + DbSpendCounterRows + 'static,
     {
+        // a broken spend cache must stop the boot, not fail the first limiter read
+        let _probe = spend_counter_cache
+            .in_memory_cache
+            .get_cache("")
+            .map_err(BudgetServicesError::Cache)?;
         let limiter = Arc::new(ModelBudgetLimiter {
             cache: BudgetCache::new(
                 Arc::clone(&spend_counter_cache),
@@ -124,16 +131,14 @@ impl BudgetServices {
         let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> =
             Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
         let callback: Arc<dyn CallbackLogger> = shared;
-        let settled = settlement_ports(spend_counter_cache, settlement, reservations_enabled)?;
+        let settled = settlement_ports(spend_counter_cache, settlement, reservations_enabled);
         Ok(Self {
             key_limiter,
             user_limiter,
             team_limiter,
             end_user_limiter,
             callback,
-            settlement: settled.settlement,
-            releaser: settled.releaser,
-            spend: settled.spend,
+            settled,
             identity: CallbackIdentity {
                 class_name: CALLBACK_NAME.to_owned(),
                 attributes: IndexMap::new(),
@@ -174,25 +179,32 @@ impl BudgetServices {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8610 keeps the settlement port beside the services
     pub fn settlement(&self) -> Arc<dyn ReservationSettlement> {
-        Arc::clone(&self.settlement)
+        Arc::clone(&self.settled.settlement)
     }
 
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8680 installs the release layer with this releaser
     pub fn releaser(&self) -> Arc<BudgetReleaser> {
-        Arc::clone(&self.releaser)
+        Arc::clone(&self.settled.releaser)
     }
 
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8610 keeps the shadow job counters beside the services
     pub fn spend_counters(&self) -> Option<SpendCounters> {
-        self.spend.clone()
+        self.settled.spend.clone()
     }
 
-    // the callback list gets the limiter once; a second registration finds the same identity and keeps the list unchanged
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10538 hands the reservation slot the counter engine
+    pub fn reservations(&self) -> Option<Arc<dyn ReservationBackend>> {
+        self.settled.reservations.clone()
+    }
+
+    // LiteLLM adds the limiter at import, so it goes first even after start registered entries; a second call keeps the list
     #[must_use]
     pub fn register(&self, registry: &mut CallbackRegistry) -> Registration {
-        registry.register(
+        register_first(
+            registry,
             self.identity.clone(),
             CallbackSink::Logger(Arc::clone(&self.callback)),
             CallbackList::Callbacks,
@@ -204,17 +216,19 @@ fn settlement_ports<Memory, Rows>(
     spend_counter_cache: Arc<DualCache<Memory>>,
     settlement: Option<SettlementParts<Rows>>,
     reservations_enabled: bool,
-) -> Result<SettlementPorts, BudgetServicesError>
+) -> SettlementPorts
 where
     Memory: MemoryCacheOps + 'static,
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
     let Some(settlement_parts) = settlement else {
         if reservations_enabled {
-            return Err(BudgetServicesError::MissingSettlementBackend);
+            tracing::warn!(
+                "budget reservation is on but no database is configured, so no request reserves budget"
+            );
         }
         let no_settlement = Arc::new(NoSettlement);
-        return Ok(SettlementPorts {
+        return SettlementPorts {
             settlement: Arc::<NoSettlement>::clone(&no_settlement),
             releaser: Arc::<NoSettlement>::clone(&no_settlement),
             spend: Some(SpendCounters {
@@ -223,7 +237,8 @@ where
                 }),
                 writer: Arc::<NoSettlement>::clone(&no_settlement),
             }),
-        });
+            reservations: None,
+        };
     };
     let engine = Arc::new(SpendCounterEngine {
         writes: Arc::new(SpendCounterWrites {
@@ -237,9 +252,10 @@ where
         reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
     };
-    Ok(SettlementPorts {
+    SettlementPorts {
         settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
-    })
+        reservations: Some(engine),
+    }
 }

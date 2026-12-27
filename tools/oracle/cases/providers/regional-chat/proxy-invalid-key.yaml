@@ -1,0 +1,32 @@
+name: regional-chat-proxy-invalid-key
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: giga-chat
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: os.environ/GIGACHAT_API_BASE
+      model_info: {id: giga-chat-deployment}
+env:
+  GIGACHAT_API_BASE: "{{upstream}}/api/v1"
+  GIGACHAT_ACCESS_TOKEN: giga-test-token
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-invalid
+    x-litellm-call-id: call-proxy-invalid-key
+  body:
+    model: giga-chat
+    messages: [{role: user, content: Check my proxy credentials.}]
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-timeout, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

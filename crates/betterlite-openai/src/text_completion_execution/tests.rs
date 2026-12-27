@@ -7,10 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use futures_util::StreamExt as _;
 use http::HeaderMap;
@@ -20,18 +23,19 @@ use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OnceCell, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use tracing::Level;
 use tracing::subscriber::with_default;
 
 use super::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use super::failure::{CompletionFailure, wrapped_failure};
+use super::failure::{CompletionFailure, exception_text, wrapped_failure};
 use super::http::{HttpCompletionConstructor, HttpCompletionSdk, UpstreamFacts};
 use super::log::TracingCompletionLog;
 use super::transport_request;
-use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, answered, status_failure};
+use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, status_failure};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
+use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest};
 use crate::text_completion_transport::error::{ErrorSource, ErrorStatus, TextCompletionError};
 use crate::text_completion_transport::logging::{
@@ -42,6 +46,8 @@ use crate::text_completion_transport::sdk::{
     TextCompletionSdk as _, status_error,
 };
 use betterlite_http::client_kind::ClientKind;
+
+mod hosted;
 
 fn deployment(model: &str) -> ChatDeployment {
     let listed = ModelDeployment {
@@ -205,19 +211,22 @@ fn chat_catalog_selection_scenario() {
     assert_eq!(
         route_for(&deployment("openai/gpt-3.5-turbo-instruct"), &catalog()),
         CompletionRoute::Text {
-            model: String::from("gpt-3.5-turbo-instruct")
+            model: String::from("gpt-3.5-turbo-instruct"),
+            provider: ProviderId::TextCompletionOpenai,
         }
     );
     assert_eq!(
         route_for(&unsupported("text-completion-openai/gpt-4o"), &catalog()),
         CompletionRoute::Text {
-            model: String::from("gpt-4o")
+            model: String::from("gpt-4o"),
+            provider: ProviderId::TextCompletionOpenai,
         }
     );
     assert_eq!(
         route_for(&unsupported("gpt-3.5-turbo-instruct"), &catalog()),
         CompletionRoute::Text {
-            model: String::from("gpt-3.5-turbo-instruct")
+            model: String::from("gpt-3.5-turbo-instruct"),
+            provider: ProviderId::TextCompletionOpenai,
         }
     );
     // an unprefixed name still needs the text catalog, so a completion model newer than the bundle refuses
@@ -327,10 +336,10 @@ fn a_streamed_status_error_answers_the_provider_type_and_param() {
 // getattr(e, field, "None") keeps a null field null, hands a missing one the literal "None" and passes text through
 #[test]
 fn a_missing_exception_field_answers_the_literal_none() {
-    let answered_text = answered(WireField::Text(String::from("prompt")));
+    let answered_text = exception_text(WireField::Text(String::from("prompt")));
     assert_eq!(answered_text.as_deref(), Some("prompt"));
-    assert_eq!(answered(WireField::Null), None);
-    assert_eq!(answered(WireField::MISSING).as_deref(), Some("None"));
+    assert_eq!(exception_text(WireField::Null), None);
+    assert_eq!(exception_text(WireField::MISSING).as_deref(), Some("None"));
 }
 
 fn unsupported_provider_scenario() {
@@ -548,7 +557,57 @@ async fn the_http_sdk_sends_the_credential_and_never_an_organization() {
         sent.contains("authorization: bearer sk-deployment"),
         "{head}"
     );
+    assert!(sent.contains("\r\naccept: application/json\r\n"), "{head}");
     assert!(!sent.contains("openai-organization"), "{head}");
+}
+
+fn completion_data() -> Map<String, Value> {
+    let mut data = Map::new();
+    data.insert(String::from("model"), Value::from("gpt-3.5-turbo-instruct"));
+    data.insert(String::from("prompt"), Value::from("hi"));
+    data
+}
+
+#[tokio::test]
+async fn the_http_sdk_sends_json_accept_when_the_caller_names_none() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let sdk = async_sdk(address, Arc::new(Mutex::new(None)));
+    let mut data = completion_data();
+    data.insert(
+        String::from("extra_headers"),
+        Value::Object(Map::from_iter([(
+            String::from("x-caller"),
+            Value::from("kept"),
+        )])),
+    );
+    let (answer, head) = tokio::join!(sdk.create(&data), serve_text_completion(listener));
+    let created = answer.expect("completion answer");
+    assert!(matches!(created, RawCompletion::Buffered { .. }));
+    let sent = head.to_ascii_lowercase();
+    assert!(sent.contains("\r\naccept: application/json\r\n"), "{head}");
+    assert!(sent.contains("\r\nx-caller: kept\r\n"), "{head}");
+}
+
+#[tokio::test]
+async fn a_caller_accept_header_replaces_the_sdk_accept() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let sdk = async_sdk(address, Arc::new(Mutex::new(None)));
+    let mut data = completion_data();
+    data.insert(
+        String::from("extra_headers"),
+        Value::Object(Map::from_iter([(
+            String::from("accept"),
+            Value::from("text/plain"),
+        )])),
+    );
+    let (answer, head) = tokio::join!(sdk.create(&data), serve_text_completion(listener));
+    let created = answer.expect("completion answer");
+    assert!(matches!(created, RawCompletion::Buffered { .. }));
+    let sent = head.to_ascii_lowercase();
+    assert!(sent.contains("\r\naccept: text/plain\r\n"), "{head}");
+    assert_eq!(sent.matches("\r\naccept:").count(), 1_usize, "{head}");
 }
 
 // a provider that writes its first event and then waits for the client to read it before the rest
@@ -685,6 +744,13 @@ async fn read_streamed_completion(
     assert!(rest_text.ends_with("data: [DONE]\n\n"), "{rest_text}");
 }
 
+// an executor over the bundled catalog whose client goes straight out, the way the route builds it
+fn executor() -> CompletionExecutor {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
+    CompletionExecutor::new(client, Arc::new(CatalogStore::bundled()))
+}
+
 // The answer shape a transport or an executor was built for.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -700,19 +766,18 @@ async fn crossed_send(
 ) -> Result<CompletionCallAnswer, CompletionFailure> {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
-    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
-    let executor = CompletionExecutor {
-        client,
-        bundled_catalog: BundledCatalog::default().get(),
-        catalog: OnceCell::new(),
-    };
+    let executor = executor();
     let mut deployment = deployment("openai/gpt-3.5-turbo-instruct");
     deployment.api_base = format!("http://{address}/v1");
     let request = completion(r#""hi""#);
     let transport_streamed = matches!(transport_shape, Shape::Streamed);
     let transport = executor
-        .text_transport(&deployment, &request, transport_streamed)
+        .text_transport(
+            &deployment,
+            &request,
+            transport_streamed,
+            &Settings::default(),
+        )
         .await
         .expect("transport");
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
@@ -842,4 +907,25 @@ async fn a_streamed_provider_refusal_answers_its_body_through_the_executor() {
     assert_eq!(refused.status, 400);
     assert_eq!(refused.error_type.as_deref(), Some("invalid_request_error"));
     assert_eq!(refused.param.as_deref(), Some("prompt"));
+}
+
+fn text_map(model: &str) -> Arc<CatalogSnapshot> {
+    let json = format!(r#"{{"{model}": {{"litellm_provider": "text-completion-openai"}}}}"#);
+    let catalog = ModelCatalog::parse(json.as_bytes(), UnknownFields::Reject).expect("the map");
+    Arc::new(CatalogSnapshot::from(Arc::new(catalog)))
+}
+
+#[test]
+fn completion_executor_follows_a_swapped_cost_map() {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("client");
+    let store = Arc::new(CatalogStore::from(text_map("first-text-model")));
+    let executor = CompletionExecutor::new(client, Arc::clone(&store));
+    let first = unsupported("first-text-model");
+    let second = unsupported("second-text-model");
+    assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
+    assert_eq!(executor.endpoint(&second), CompletionEndpoint::Chat);
+    store.store(text_map("second-text-model"));
+    assert_eq!(executor.endpoint(&second), CompletionEndpoint::Text);
+    assert_eq!(executor.endpoint(&first), CompletionEndpoint::Text);
 }

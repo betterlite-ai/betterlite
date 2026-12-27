@@ -1,0 +1,51 @@
+# Without LEGACY_MULTI_INSTANCE_RATE_LIMITING the v3 limiter serves the key: its descriptor headers answer and the legacy header names stay away.
+name: proxy-rate-limits-default-selection
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-default-limiter, object: chat.completion, created: 1700000000, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Hello!, refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, rpm_limit: 2, tpm_limit: 1000}
+    captures:
+      - {name: default-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:default-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Say hello.}], max_tokens: 20, stream: false}
+    compare:
+      # the legacy handler's names would be x-ratelimit-limit-requests and friends, so they compare as absent on both sides
+      headers: [content-type, x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests, x-ratelimit-api_key-limit-tokens, x-ratelimit-api_key-remaining-tokens, x-ratelimit-limit-requests, x-ratelimit-remaining-requests, x-ratelimit-limit-tokens, x-ratelimit-remaining-tokens]
+      headers_present: [x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests, x-ratelimit-api_key-limit-tokens, x-ratelimit-api_key-remaining-tokens]
+      upstream_headers: [authorization, content-type]
+      ignore: []

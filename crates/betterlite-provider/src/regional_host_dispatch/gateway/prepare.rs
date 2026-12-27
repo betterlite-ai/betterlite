@@ -171,37 +171,41 @@ fn options(
     stream: Option<bool>,
 ) -> Result<Object, OperationError> {
     let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
-    let supported = supported_names(regional, deployment, catalog);
+    // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
+    let reasons = matches!(regional, Regional::Minimax)
+        && deployment.regional.as_deref().is_some_and(|runtime| {
+            runtime
+                .reasoning_flags(&deployment.model, minimax_chat::PROVIDER)
+                .supports_reasoning
+        });
+    let supported = supported_names(regional, &deployment.model, catalog, reasons);
     let mapping = body::listed_parameters(params, &supported, &deployment.model, deployment)?;
     let mut optional = options_body(regional, mapping, stream)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     regional_logging::convert(&optional).map_err(dispatch_error)
 }
 
-// _check_valid_arg runs against GigaChat's own list, or MiniMax's config list, before any name is mapped.
-fn supported_names(
+// _check_valid_arg runs against GigaChat's own list, or MiniMax's config list, before any name is mapped; ChatParams asks it for these two members.
+pub(crate) fn supported_names(
     regional: Regional,
-    deployment: &Deployment,
+    model: &str,
     catalog: &CatalogCapabilities,
+    supports_reasoning: bool,
 ) -> Vec<&'static str> {
     if matches!(regional, Regional::Gigachat) {
         return SUPPORTED_OPENAI_PARAMS.to_vec();
     }
-    // _complete_minimax runs an OpenAI config of its own; the deployment's key and base are resolved later.
+    // MinimaxChatConfig extends the plain OpenAIGPTConfig, so an unknown model gets no reasoning_effort from the base list
     let config = OpenAiConfig {
-        family: ConfigFamily::OpenAi,
+        family: ConfigFamily::Other,
         api_key: None,
         headers: Headers::new(),
         settings: OpenAiSettings::default(),
     };
-    // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
-    let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
-        runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
-    });
-    minimax_chat::supported_params(&deployment.model, &config, catalog, reasons)
+    minimax_chat::supported_params(model, &config, catalog, supports_reasoning)
 }
 
-// GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through with the stream options its config adds.
+// GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through as given, since base_llm_http_handler adds no stream_options
 fn options_body(
     regional: Regional,
     mapping: ParameterMapping,
@@ -226,10 +230,6 @@ fn options_body(
     // LiteLLM's OpenAI transform_request writes the stream flag it was given, and the text route gives none
     if let Some(named) = stream {
         optional.insert(String::from("stream"), JsonValue::Bool(named));
-        if named && !optional.contains_key("stream_options") {
-            let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
-            optional.insert(String::from("stream_options"), JsonValue::Object(usage));
-        }
     }
     Ok(optional)
 }

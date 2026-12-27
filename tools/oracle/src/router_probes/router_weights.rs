@@ -2,8 +2,8 @@ use std::iter::repeat_n;
 
 use betterlite_models::decisions::Json;
 use betterlite_router::simple_shuffle::Candidate;
+use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_server::routing::router_weights::parse;
-use betterlite_server_inference::router_weights::select;
 use betterlite_server_management::router_weight_references::settings::validate_settings_weights;
 use futures_executor::block_on;
 use serde::{Deserialize, Serialize};

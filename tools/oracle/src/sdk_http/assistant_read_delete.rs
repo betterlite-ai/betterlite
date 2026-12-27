@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::native::failure as mapped_failure;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
@@ -146,6 +147,7 @@ impl Harness<'_> {
             },
             limits: ApiLimits::default(),
             settings: self.settings.clone(),
+            secrets: case_secrets(self.env),
         };
         match facade.run(&request).await {
             Ok(result) => Ok(step_view(result.step)),

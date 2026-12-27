@@ -91,6 +91,7 @@ impl AwsCredentialChain {
         let cache = CredentialCache::new(DualLocalCache {
             memory: Arc::new(Mutex::new(memory)),
             default_in_memory_ttl: None,
+            scope: None,
             diagnostics: Diagnostics {
                 redactor: Arc::new(redactor),
                 emit: Arc::new(|_event| {}),

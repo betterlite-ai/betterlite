@@ -62,6 +62,7 @@ where
     let call = TextCompletionCallInput {
         deployment,
         request: &request.request,
+        logging: request.logging.as_deref(),
     };
     // a chat-catalog deployment streams from the chat endpoint, and the wrapper converts its chunks
     match endpoint {

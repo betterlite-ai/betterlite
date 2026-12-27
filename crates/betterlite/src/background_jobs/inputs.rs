@@ -13,11 +13,13 @@ use super::ports::{
     PtuRollupJobs, SlackAlerting, SpendExports, SpendLockManager, StartTask, TuningGate,
     WorkerHeartbeat,
 };
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::deployment_sync::ports::{ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
-use crate::job_scheduler::{Clock, JobFn, ProxyScheduler};
+use crate::job_scheduler::{BoxFuture, Clock, JobFn, ProxyScheduler};
 
-pub type CurrentGeneralSettings = Arc<dyn Fn() -> SettingsStore + Send + Sync>;
+// _current_general_settings: the general_settings the last database sync bound, read again on every run
+pub type CurrentGeneralSettings = Arc<dyn Fn() -> BoxFuture<'static, SettingsStore> + Send + Sync>;
 pub type LockedJobFactory = Arc<dyn Fn(Arc<dyn SpendLockManager>) -> JobFn + Send + Sync>;
 
 // One job body that locks through the spend writer's shared manager; the factory receives that one manager.
@@ -28,8 +30,6 @@ pub struct BackgroundJobHandles {
     pub spend_logs_monitor: Option<StartTask>,
     pub periodic_reload: JobFn,
     pub fallback_stats: LockedJobFactory,
-    pub key_rotation: LockedJobFactory,
-    pub ui_session_cleanup: LockedJobFactory,
     pub cleanup: JobFn,
 }
 
@@ -71,4 +71,6 @@ pub struct BackgroundJobInputs {
 pub struct RegisteredJobs {
     pub scheduler: ProxyScheduler,
     pub heartbeat: Arc<dyn WorkerHeartbeat>,
+    // the schedule the startup cleanup registration tried, which the first sync after it compares against
+    pub cleanup: CleanupScheduleState,
 }

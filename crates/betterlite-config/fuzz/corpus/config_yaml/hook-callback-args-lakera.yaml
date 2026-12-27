@@ -1,0 +1,9 @@
+litellm_settings:
+  callbacks: [prometheus, lakera_prompt_injection]
+callback_settings:
+  lakera_prompt_injection:
+    api_key: sk-lakera
+    moderation_check: in_parallel
+    category_thresholds:
+      prompt_injection: 0.1
+      jailbreak: 0.1

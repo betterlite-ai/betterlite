@@ -1,0 +1,12 @@
+name: dashboard-bootstrap-public-discovery-aliases
+config: |
+  model_list: []
+  general_settings: {master_key: sk-bootstrap}
+env: {}
+upstream: []
+steps:
+  # the exported shell's first request, then the alias B3211 serves beside it
+  - request: {method: GET, path: /litellm/.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}

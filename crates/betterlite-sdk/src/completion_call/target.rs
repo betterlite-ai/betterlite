@@ -21,6 +21,7 @@ use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock;
 use betterlite_core::operation::chat::ChatCall;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
@@ -104,8 +105,7 @@ impl CompletionTarget<'_> {
         ) else {
             return Err(CompletionCallError::MissingMock);
         };
-        let prompt_tokens = call.prompt_tokens;
-        plan.prompt_tokens = prompt_tokens.and_then(|count| u64::try_from(count).ok());
+        plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
         if call.call.stream {
@@ -124,6 +124,7 @@ impl CompletionTarget<'_> {
                 model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
                 json_mode: false,
                 converted_from_mock: true,
+                additional_headers: AdditionalHeaders::new(),
             }));
         }
         let response =

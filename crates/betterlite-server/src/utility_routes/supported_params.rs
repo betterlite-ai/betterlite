@@ -7,7 +7,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource as _;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
-use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
+use betterlite_provider::api::chat_params::ChatParams;
 use serde::{Deserialize, Serialize};
 
 use super::UtilityRouteError;
@@ -53,8 +53,11 @@ pub(super) fn lookup(
         .and_then(|deployment| deployment.litellm_params.model.clone())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| model.to_owned());
-    let metadata = MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
-        .map_err(|_error| could_not_map(model))?;
+    let metadata = MetadataState::build(
+        &state.config,
+        &state.executor.model_cost.load(),
+        state.shared.router.get().as_deref(),
+    );
     let resolution = metadata.resolution();
     let (litellm_model, provider) =
         if let Some(declared) = authenticating_provider(Some(&target), None) {
@@ -95,7 +98,7 @@ pub(super) fn supported_openai_params(
     provider: Option<&str>,
 ) -> Option<Vec<String>> {
     let resolution = metadata.resolution();
-    let parameters = OpenAiParameters {
+    let parameters = ChatParams {
         resolution: &resolution,
         cost_map: &metadata.cost_map,
     };

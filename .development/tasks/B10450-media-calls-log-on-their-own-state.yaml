@@ -49,7 +49,7 @@ description: >-
   built from the server state: ImageState (api/image_routes.rs, built in routes/image.rs), ProductionCalls
   (api/audio_routes/production.rs, built in routes/audio.rs), ModerationState (routes/moderations.rs), DirectRerank
   (DirectRerank::from_server) and the router executors in app/inference/router_calls (image_executors.rs,
-  audio_executors.rs, responses_executors.rs) and app/inference/route_ports.rs.
+  audio_executors.rs, and B10430's responses_read_executors.rs for moderation) and app/inference/route_ports.rs.
 
 
   The classifier. SlotClassifierRouter holds only a Weak of the server state, so it builds OwnCallLogging from the
@@ -65,7 +65,7 @@ description: >-
 
 
   Results. Every media answer above is a typed result LiteLLM's success helper recognizes and prices from its
-  `_hidden_params` (litellm_logging.py L1798-L1868, L2579-L2620), so each logs B10449's SuccessResult::Typed, never
+  `_hidden_params` (litellm_logging.py L1798-L1868, L2579-L2620), so each logs B10578's SuccessResult::Typed, never
   Other, since B10453 reads no hidden params from Other. Image generation, transcription, moderation and rerank log the
   answer's JSON with its `_hidden_params`. Speech logs the logging summary LiteLLM builds for
   HttpxBinaryResponseContent, an object with "object" binary, "content_type" the answer's content type or null and
@@ -117,8 +117,8 @@ scope:
   - crates/betterlite-server/src/app/inference/router_calls/audio_executors/**
   - crates/betterlite-server/src/routes/moderations.rs
   - crates/betterlite-server/src/routes/moderations/**
-  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
-  - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors/**
   - crates/betterlite-server/src/api/rerank_routes.rs
   - crates/betterlite-server/src/api/rerank_routes/**
   - crates/betterlite-server/src/app/inference/route_ports.rs
@@ -198,7 +198,7 @@ oracle_cases:
 - tools/oracle/cases/routing/router-own-state-cooldowns/image-generation-auth-failure-cools.yaml
 deviations: []
 out_of_scope:
-- "OwnCallLogging and its exits: B10451, B10346 and B10353. AttemptLogging and AttemptExecutor: B10434. SuccessResult::Typed: B10449."
+- "OwnCallLogging and its exits: B10451, B10346 and B10353. AttemptLogging and AttemptExecutor: B10434. SuccessResult::Typed: B10578."
 - "The moves onto the router and their executors: B10420, B10429, B10430 and B8636. The classifier's router port: B10455."
 - "Pricing the logged answers: B10452's calculator, B10453's success-log step and B10469's production port price a Typed result by the log's call type."
 - "The audio and moderation routes' preparation (add_litellm_data_to_request), pre_call_hook and the other handler hooks: B10481 for audio and B10504 for moderations, both landing before this task; keep its steps around the moved provider functions."

@@ -1,0 +1,6 @@
+task: B362
+deviations:
+  - what: "When the full Claude Code session binding key exceeds 1024 bytes, betterlite stores the binding under claude_code_session_router:sha256: followed by the SHA-256 digest of the full LiteLLM key. LiteLLM uses the original key at every length."
+    why: The routing store limits keys to 1024 bytes. Hashing the complete caller and session key preserves inheritance and isolation without truncation. Mixed deployments cannot share these oversized keys with LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13717-L13728
+kept_bugs: []

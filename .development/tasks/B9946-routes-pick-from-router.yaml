@@ -6,9 +6,10 @@ description: >-
   (Router._acompletion, router.py L3672-L3835, after _update_kwargs_with_deployment at L3992-L4075). The proxy's
   logging object rides in those kwargs as litellm_logging_obj, so the client wrapper of each attempt updates that one
   object with the attempt's litellm_params (main.py L5741-L5747, update_environment_variables) and, when the attempt
-  raises, runs its failure_handler and async_failure_handler before the router retries (utils.py L2208-L2224). B8630
-  assembles betterlite's RouterCompletion in crates/betterlite-server/src/app/inference/router_completion.rs with an
-  async and a sync CallTarget built over B5656's AsyncCompletionTarget and CompletionTarget, but that target does not
+  raises, runs its failure_handler and async_failure_handler before the router retries (utils.py L2208-L2224). B10548
+  assembles betterlite's RouterCompletion in crates/betterlite-server/src/app/inference/router_completion.rs with
+  B10547's SdkAsyncTarget and SdkBlockingTarget, owned CallTargets over B5656's AsyncCompletionTarget and
+  CompletionTarget (app/inference/completion_target), but that target does not
   know the gateway's deployments and does nothing with the request's logging state. B10463 gives every attempt the
   request's LoggingHandle, keys the SDK dispatch by model_info.id and keeps the upstream headers; this task builds
   the server's target on them, so the routes that move onto the router (B10418 chat, B10419 completions and
@@ -30,8 +31,9 @@ description: >-
 
 
   The target. In app/inference/router_completion/chat_target.rs (declare it in router_completion.rs) write
-  `ChatTarget`, the CallTarget B8630's assembly hands RouterCompletionParts as async_target and sync_target in place
-  of the one it built; delete that one, so the assembly has one target. Per call it finds the deployment: the
+  `ChatTarget`, the CallTarget B10548's assembly hands RouterCompletionParts as async_target and sync_target in
+  place of B10547's two targets, so the assembly has one target; B10547's module stays, since usage chat runs on it,
+  and ChatTarget builds its B5656 targets through B10547's shared target function and ports (betterlite-server-ops policy_catalog_routes/sdk) instead of a second set. Per call it finds the deployment: the
   request's model_info.id names the executor's startup ChatDeployment (it keeps the outbound client and the ssl
   settings it got at startup), else it builds a row from the request map (model_name the metadata's model_group or
   the request model, litellm_params the request's merged params) and resolves it with the function above. A request
@@ -156,7 +158,7 @@ deviations: []
 out_of_scope:
 - "RouterCompletion's handle parameter, the dispatch key, the upstream headers in _hidden_params and the pub function_setup builder: B10463."
 - "The chat route's move onto RouterCompletion: B10418. Completions and embeddings onto RouterSingleCalls: B10419."
-- "The assembly's other adapters and settings: B8630. RouterCalls and completion_parts: B8631. The metadata port and its step: B10435."
+- "The adapters: B8630. The assembly's other parts and settings: B10548. The owned SDK targets and their ports: B10547. RouterCalls and completion_parts: B8631. The metadata port and its step: B10435."
 - "The failure exit itself and its route step: B10353. The cooldown writers that read the stamped state: B10404."
 - "The CLI user_model row built in place: B10320, which calls the resolve function this task moves."
 pitfalls:

@@ -31,6 +31,7 @@ use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_tokenizer::engine::Engine;
 use betterlite_tokenizer::engine::assets::bundled;
 use betterlite_tokenizer::engine::error::EngineError;
@@ -39,7 +40,7 @@ use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::context;
-use crate::anthropic_dispatch::base::{Environment, Globals};
+use crate::anthropic_dispatch::base::Globals;
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
@@ -47,8 +48,6 @@ use crate::operation::OperationError;
 
 pub struct AnthropicBases {
     pub globals: Globals,
-    pub environment: Environment,
-    pub disable_suffix: bool,
 }
 
 impl AnthropicBases {
@@ -62,12 +61,6 @@ impl AnthropicBases {
                 anthropic_key: credentials.anthropic_key.clone(),
                 api_key: sdk.api_key.clone(),
             },
-            environment: Environment {
-                api_base: Some(credentials.api_base.clone()),
-                base_url: None,
-                api_key: credentials.api_key.clone(),
-            },
-            disable_suffix: credentials.disable_url_suffix,
         }
     }
 }
@@ -81,7 +74,7 @@ pub struct AnthropicRuntime {
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
-    pub beta: BetaConfigLoader,
+    pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
@@ -106,6 +99,7 @@ pub struct AnthropicRuntime {
     pub stream_logger: TracingStreamLogger,
     pub max_event_bytes: usize,
     pub max_error_body_bytes: usize,
+    pub secrets: LiveSecrets,
 }
 
 impl fmt::Debug for AnthropicRuntime {
@@ -129,6 +123,8 @@ impl AnthropicRuntime {
         config: &Config,
         client: &ProxiedClient,
         catalog: Arc<ModelCatalog>,
+        beta: Arc<BetaConfigLoader>,
+        secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
@@ -138,7 +134,7 @@ impl AnthropicRuntime {
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
-            beta: beta_config(config, client),
+            beta,
             catalog,
             map,
             patterns,
@@ -163,6 +159,7 @@ impl AnthropicRuntime {
             stream_logger: TracingStreamLogger,
             max_event_bytes: ApiLimits::default().max_event_bytes,
             max_error_body_bytes: client.limits.body_bytes,
+            secrets,
         })
     }
 }
@@ -251,7 +248,7 @@ fn fetcher(
     client: &ProxiedClient,
 ) -> Result<Fetcher<SystemResolver>, RuntimeError> {
     let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    let fetcher = Fetcher::new(
+    Ok(Fetcher::new(
         client.clone(),
         user_urls(config),
         max_download_size_mb,
@@ -260,8 +257,7 @@ fn fetcher(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
         }),
-    )?;
-    Ok(fetcher)
+    )?)
 }
 
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {

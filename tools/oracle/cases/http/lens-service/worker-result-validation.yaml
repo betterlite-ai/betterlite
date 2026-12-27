@@ -1,0 +1,175 @@
+# Without tracing the worker's sample read answers 501 and an outside execution 404, result membership is checked before saving, and an error result fails the job for good while keeping its last progress coverage.
+name: lens-service-worker-result-validation
+config: |
+  general_settings:
+    master_key: lens-result-master
+  model_list:
+    - model_name: lens-review
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: lens-result-owner}]
+    keys: [{token: sk-lens-result-billing, user_id: lens-result-owner}]
+steps:
+  # analysis_key_id is the sha256 of sk-lens-result-billing
+  - request:
+      method: POST
+      path: /lens/workers/register
+      headers: &admin {authorization: Bearer lens-result-master, content-type: application/json}
+      body: {analysis_key_id: "40c1c3f12df820971702a3e6aa7d63397be1903c73e453bd3e9fe60bc8b39122", name: Result worker}
+    captures:
+      - {name: worker-token, source: {body: {pointer: /token}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /worker/id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /token, why: each proxy draws its own random worker token}
+  - request:
+      method: POST
+      path: /lens
+      headers: *admin
+      body: {name: Result review, model: lens-review, context: Refunds quote the order number back to the customer., enabled: false}
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+      - {name: job-id, source: {body: {pointer: /jobs/0/id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  - request:
+      method: POST
+      path: "/lens/worker/claim?protocol_version=2"
+      headers: &worker {authorization: "Bearer {{capture:worker-token:raw}}"}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /lens_id, why: *uuid}
+        - {pointer: /job/id, why: *uuid}
+        - {pointer: /job/created_at, why: *clock}
+        - {pointer: /job/start, why: *clock}
+        - {pointer: /job/end, why: *clock}
+        - {pointer: /job/worker_id, why: *uuid}
+        - {pointer: /job/lease_until, why: *clock}
+  # the job has no frozen sample yet, so reading one needs the trace store that tracing would provide
+  - request: {method: GET, path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/sample", headers: *worker, body: null}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: betterlite words its own HTTPException detail}
+  # membership is checked against the empty sample before any storage read
+  - request: {method: GET, path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/content?execution_id=outside", headers: *worker, body: null}
+    compare: *refused
+  # two assessments of one execution are refused before membership is looked at
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/result"
+      headers: &worker-json {authorization: "Bearer {{capture:worker-token:raw}}", content-type: application/json}
+      body:
+        assessments:
+          - {execution_id: outside, issue_checks: [expected_behavior]}
+          - {execution_id: outside, cannot_assess: true}
+        findings: []
+        coverage: {eligible: 1, selected: 1, screened: 1}
+    compare: *refused
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/result"
+      headers: *worker-json
+      body:
+        assessments:
+          - {execution_id: outside, issue_checks: [expected_behavior]}
+        findings: []
+        coverage: {eligible: 1, selected: 1, screened: 1}
+    compare: *refused
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/progress"
+      headers: *worker-json
+      body: {stage: Screening executions, coverage: {eligible: 1, selected: 1, screened: 1}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # an error result fails the job, keeps the progress coverage instead of the empty one sent here, and leaves last_scan_at null
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/result"
+      headers: *worker-json
+      body:
+        assessments: []
+        findings: []
+        coverage: {}
+        error: Reading trace data failed (HTTP 501). Check proxy and model availability, then retry the investigation.
+    compare: &failed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+        - {pointer: /jobs/0/worker_id, why: *uuid}
+        - {pointer: /jobs/0/lease_until, why: *clock}
+        - {pointer: /jobs/0/finished_at, why: *clock}
+  # a successful retry of the failed job returns the lens unchanged instead of completing it
+  - request:
+      method: POST
+      path: "/lens/worker/{{capture:lens-id:query}}/{{capture:job-id:query}}/result"
+      headers: *worker-json
+      body:
+        assessments: []
+        findings: []
+        coverage: {eligible: 1, selected: 1, screened: 1, investigated: 1}
+    compare: *failed
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/{{capture:job-id:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /start, why: *clock}
+        - {pointer: /end, why: *clock}
+        - {pointer: /worker_id, why: *uuid}
+        - {pointer: /lease_until, why: *clock}
+        - {pointer: /finished_at, why: *clock}
+  # the list entry keeps status, stage, error and coverage but drops sample, findings and assessments
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs?offset=0", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/id, why: *uuid}
+        - {pointer: /0/created_at, why: *clock}
+        - {pointer: /0/start, why: *clock}
+        - {pointer: /0/end, why: *clock}
+        - {pointer: /0/worker_id, why: *uuid}
+        - {pointer: /0/lease_until, why: *clock}
+        - {pointer: /0/finished_at, why: *clock}

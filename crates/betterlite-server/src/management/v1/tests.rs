@@ -1,10 +1,7 @@
 #![cfg(test)]
 
 use crate::auth::route_match::admit;
-use crate::routes::{
-    router,
-    tests::{empty_config, state_for},
-};
+use crate::routes::tests::{empty_config, router, state_for};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};

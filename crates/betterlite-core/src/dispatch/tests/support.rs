@@ -338,6 +338,7 @@ pub(crate) fn chat_request_from(
         calls,
         call_id: call_id.to_owned(),
         model_id: model_id.to_owned(),
+        logging: None,
     }
 }
 

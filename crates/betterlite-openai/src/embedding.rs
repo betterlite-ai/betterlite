@@ -137,6 +137,9 @@ pub enum EmbeddingError {
     UnknownModel { model: String },
     #[error("betterlite does not serve {model} embeddings yet")]
     UnsupportedProvider { model: String },
+    // LiteLLM's LiteLLMUnknownProvider: no built-in arm and no custom_provider_map entry serves the provider
+    #[error("the {provider} provider does not serve embeddings")]
+    UnknownProvider { provider: String },
     #[error("no API key is set for this deployment, in litellm_settings or in OPENAI_API_KEY")]
     MissingApiKey,
     #[error("the mock embedding answer failed: {source}")]

@@ -4,9 +4,10 @@ use async_trait::async_trait;
 use betterlite_config::sections::passthrough_request_policies::Settings as PassThroughTimeoutSettings;
 use betterlite_config::sections::tinyfish_route::Settings as TinyfishRouteSettings;
 use betterlite_models::price_lookup::PriceLookup;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::SecretString;
 
-use crate::pass_through_credentials::{PassthroughEndpointRouter, error::PassThroughSecretError};
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 
 // what the three SaaS routes read: B3615's factory port, B3602's key lookup, the price table and the two sections
@@ -26,18 +27,18 @@ pub trait ProviderCredentials: Send + Sync {
         &self,
         custom_llm_provider: &str,
         region: Option<&str>,
-    ) -> Result<Option<SecretString>, PassThroughSecretError>;
+    ) -> Result<Option<SecretString>, SecretLookupError>;
 }
 
 // The route tests fake this port, so only the wire-up to B3602's router goes uncovered here.
 #[async_trait]
-impl ProviderCredentials for PassthroughEndpointRouter {
+impl ProviderCredentials for SharedEndpointRouter {
     #[cfg_attr(test, mutants::skip)]
     async fn provider_key(
         &self,
         custom_llm_provider: &str,
         region: Option<&str>,
-    ) -> Result<Option<SecretString>, PassThroughSecretError> {
+    ) -> Result<Option<SecretString>, SecretLookupError> {
         Self::get_credentials(self, custom_llm_provider, region).await
     }
 }

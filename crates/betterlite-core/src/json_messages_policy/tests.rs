@@ -14,13 +14,15 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::SecretString;
 
 use super::{
-    DEFAULT_ANTHROPIC_API_VERSION, JsonMessagesPolicy, MessagesCredentials, generic_complete_url,
-    generic_transform_request, generic_validate_environment,
+    DEFAULT_ANTHROPIC_API_VERSION, JsonMessagesPolicy, JsonMessagesPolicyError,
+    MessagesCredentials, generic_complete_url, generic_transform_request,
+    generic_validate_environment,
 };
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::messages_native_transform::capabilities::{
     LegacyShapes, Thinking, ThinkingCapabilities,
 };
+use crate::api::messages_native_transform::error::TransformError;
 
 const KEY_ENV: &str = "PROBE_API_KEY";
 const BASE_ENV: &str = "PROBE_API_BASE";
@@ -465,6 +467,7 @@ async fn generic_transform_keeps_billing_and_strips_the_ttl_hint() {
         "example-model",
         messages(CACHED_MESSAGES),
         object(REQUEST_PARAMS),
+        false,
     )
     .await
     .expect("the request builds");
@@ -475,12 +478,46 @@ async fn generic_transform_keeps_billing_and_strips_the_ttl_hint() {
 }
 
 #[tokio::test]
+async fn generic_transform_keeps_the_ttl_when_the_deployment_opts_in() {
+    let body = generic_transform_request(
+        &mut NoCapabilities::default(),
+        "example-model",
+        messages(CACHED_MESSAGES),
+        object(r#"{"max_tokens":32}"#),
+        true,
+    )
+    .await
+    .expect("the request builds");
+    assert_object(
+        &body,
+        r#"{"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral","ttl":"1h"}}]}],"max_tokens":32,"model":"example-model"}"#,
+    );
+}
+
+#[rstest::rstest]
+#[case::base_required(JsonMessagesPolicyError::BaseRequired, None, "BadRequestError")]
+#[case::transform(
+    JsonMessagesPolicyError::Transform(TransformError::MissingMaxTokens),
+    Some(400),
+    "AnthropicError"
+)]
+fn policy_errors_name_their_class_and_status(
+    #[case] error: JsonMessagesPolicyError,
+    #[case] status: Option<u16>,
+    #[case] class: &str,
+) {
+    assert_eq!(error.status_code(), status);
+    assert_eq!(error.class_name(), class);
+}
+
+#[tokio::test]
 async fn transform_without_max_tokens_is_an_error() {
     let error = generic_transform_request(
         &mut NoCapabilities::default(),
         "example-model",
         messages("[]"),
         Object::new(),
+        false,
     )
     .await
     .expect_err("max_tokens is required");
@@ -518,6 +555,7 @@ async fn the_json_subclass_reports_its_slug_and_the_generic_class_anthropic() {
         "example-model",
         messages("[]"),
         object(adaptive),
+        false,
     )
     .await
     .expect("the request builds");

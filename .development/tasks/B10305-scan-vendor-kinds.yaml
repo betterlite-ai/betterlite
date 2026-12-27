@@ -71,6 +71,8 @@ description: >-
   prompt verdict. The booted-proxy cases for these kinds are B104, B106, B107, B109 and B9465's.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/mcp_token_claims.rs"
+    - "crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs"
     - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/**
@@ -85,6 +87,9 @@ scope:
     - crates/betterlite-guardrails/src/alice.rs
     - crates/betterlite-guardrails/src/alice/tests.rs
     - tools/oracle/src/helpers/guardrails/b3752.rs
+    - crates/betterlite-server/src/state/shared/offline.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
+    - crates/betterlite-server-mcp/src/mcp/tool_listing/prepare.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L35-L101
@@ -130,6 +135,7 @@ deviations: []
 out_of_scope:
   - "Content filter, judge and the completion slot: B10304. Cisco, PANW, Purview and Straiker: B10306. The IBM to Repello group: B10307. The AIM to Javelin group: B10308."
   - "Rubrik's event logging as a success and failure callback for a held Rubrik guardrail: B10332."
+  - "The streaming_* attributes OpenAI moderation and Rubrik hand the unified stream hook (VendorHook::streaming_attributes on their hooks): B10567."
   - "The mcp_end_user_permission and mcp_security kinds: B3815."
 pitfalls:
   - "Ovalix takes a built reqwest::Client while Onyx, OpenAI moderation and Noma v2 take a builder; give each the shape its constructor asks for."
@@ -138,5 +144,5 @@ pitfalls:
   - "The JWT signer's pre_call must write the data back even when sign fails, as LiveCallback's pre_call does for the other hooks."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0

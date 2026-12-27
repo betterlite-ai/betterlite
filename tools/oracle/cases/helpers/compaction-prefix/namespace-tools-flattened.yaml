@@ -1,0 +1,22 @@
+kind: helper
+name: compaction-prefix-namespace-tools-flattened
+call:
+  b10454:
+    request:
+      model: parent-model
+    items: []
+    tools:
+      - type: namespace
+        name: crm
+        description: CRM tools
+        tools:
+          - type: function
+            name: lookup
+            description: Find a contact
+            parameters: {properties: {id: {type: string}}}
+          - {type: function, name: create}
+      - {type: web_search, search_context_size: high}
+    calls: []
+env: {}
+compare:
+  ignore: []

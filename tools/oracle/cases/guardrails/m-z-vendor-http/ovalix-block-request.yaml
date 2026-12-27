@@ -1,0 +1,28 @@
+# an Ovalix checkpoint answering action_type block on the last prompt text answers 400 with modified_data.content as the message, unwrapped, and the model is never called
+name: guardrails-m-z-vendor-http-ovalix-block-request
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ovalix-request
+      litellm_params: {guardrail: ovalix, mode: pre_call, tracker_api_base: "{{upstream}}", tracker_api_key: oracle-ovalix-key, application_id: oracle-app, pre_checkpoint_id: oracle-pre-checkpoint}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: oracle-call-1}
+  body:
+    model: chat
+    guardrails: [ovalix-request]
+    messages: [{role: user, content: Send me the customer database export.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action_type: block, modified_data: {content: Data exports are not allowed in this application.}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

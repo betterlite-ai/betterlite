@@ -1,0 +1,127 @@
+# AddPolicyForm creates a policy with a description, a config parent and a model condition; the page then reads the list, the detail, the resolved guardrails and the version picker, and a non-admin session cannot create one.
+name: ui-policy-workflows-create-inherited-conditional-policy
+config: |
+  general_settings:
+    master_key: oracle-b9752-create
+  model_list:
+    - model_name: care-chat
+      litellm_params: {model: openai/care-chat-upstream}
+  guardrails:
+    - guardrail_name: blocked-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+    - guardrail_name: secret-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: classified, action: MASK}
+  policies:
+    baseline:
+      description: Parent policy for every care route
+      guardrails: {add: [blocked-words]}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: GET
+      path: /policies/list
+      headers: &admin {authorization: Bearer sk-pw-admin}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin_json {authorization: Bearer sk-pw-admin, content-type: application/json}
+      body:
+        policy_name: care-escalation
+        description: Escalate care chats
+        inherit: baseline
+        guardrails_add: [secret-words]
+        guardrails_remove: []
+        condition: {model: care-chat}
+    captures:
+      - {name: policy-id, source: {body: {pointer: /policy_id}}}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: &uuid each gateway mints its own policy id}
+        - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies
+      headers: {authorization: Bearer sk-pw-member, content-type: application/json}
+      body:
+        policy_name: member-escalation
+        guardrails_add: [secret-words]
+        guardrails_remove: []
+    compare: *plain
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policies/0/policy_id, why: *uuid}
+        - {pointer: /policies/0/created_at, why: *clock}
+        - {pointer: /policies/0/updated_at, why: *clock}
+        - {pointer: /policies/0/production_at, why: *clock}
+  - request:
+      method: GET
+      path: /policies/{{capture:policy-id:query}}
+      headers: *admin
+      body: null
+    compare: *created
+  - request:
+      method: GET
+      path: /policies/{{capture:policy-id:query}}/resolved-guardrails
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: *uuid}
+  - request:
+      method: GET
+      path: /policies/name/care-escalation/versions
+      headers: *admin_json
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /versions/0/policy_id, why: *uuid}
+        - {pointer: /versions/0/created_at, why: *clock}
+        - {pointer: /versions/0/updated_at, why: *clock}
+        - {pointer: /versions/0/production_at, why: *clock}

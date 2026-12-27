@@ -12,11 +12,15 @@ use axum::http::{HeaderMap, Uri};
 use betterlite_config::sections::guardrail_identity::config_models::GuardrailConfigModelIdentity as _;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::full_listener::FullListener;
 use reqwest::StatusCode;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -30,8 +34,9 @@ use super::logging::{
 use super::transport::async_make_request;
 use super::wire::ModerationResponse;
 use super::{
-    CONNECT_TIMEOUT, DEFAULT_TIMEOUT, EventHook, GlobalApiKeys, Inputs, ModerationModel,
-    ModerationParams, OpenAiModerationGuardrail, RequestData, SUPPORTED_EVENT_HOOKS,
+    CONNECT_TIMEOUT, DEFAULT_TIMEOUT, EventHook, GlobalApiKeys, Inputs, KeySources,
+    ModerationModel, ModerationParams, OpenAiModerationGuardrail, RequestData,
+    SUPPORTED_EVENT_HOOKS,
 };
 use crate::content_filter::risk_scoring::GuardrailStatus;
 
@@ -88,12 +93,21 @@ async fn mock(status: StatusCode, payload: String) -> Mock {
     }
 }
 
-fn build(
+async fn build(
     params: ModerationParams,
     global_keys: GlobalApiKeys,
     lookup: &BTreeMap<String, String>,
 ) -> Result<OpenAiModerationGuardrail, ModerationError> {
-    OpenAiModerationGuardrail::new(params, global_keys, lookup, base_builder(), CLOCK)
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    };
+    let keys = KeySources {
+        environment: lookup,
+        global_keys,
+        secrets: &secrets,
+    };
+    OpenAiModerationGuardrail::new(params, keys, base_builder(), CLOCK).await
 }
 
 fn params(api_key: Option<SecretString>, api_base: Option<String>) -> ModerationParams {
@@ -108,10 +122,12 @@ fn params(api_key: Option<SecretString>, api_base: Option<String>) -> Moderation
     }
 }
 
-fn guardrail(api_base: &str) -> OpenAiModerationGuardrail {
+async fn guardrail(api_base: &str) -> OpenAiModerationGuardrail {
     let key = SecretString::from("sk-test".to_owned());
     let given = params(Some(key), Some(api_base.to_owned()));
-    build(given, GlobalApiKeys::default(), &BTreeMap::new()).unwrap()
+    build(given, GlobalApiKeys::default(), &BTreeMap::new())
+        .await
+        .unwrap()
 }
 
 fn response(body: &str) -> ModerationResponse {
@@ -122,10 +138,12 @@ fn inputs(text: &str) -> Inputs {
     serde_json::from_str(text).unwrap()
 }
 
-#[test]
-fn init_defaults_cover_base_url_model_streaming_and_timeout() {
+#[tokio::test]
+async fn init_defaults_cover_base_url_model_streaming_and_timeout() {
     let given = params(Some(SecretString::from("sk".to_owned())), None);
-    let built = build(given, GlobalApiKeys::default(), &BTreeMap::new()).unwrap();
+    let built = build(given, GlobalApiKeys::default(), &BTreeMap::new())
+        .await
+        .unwrap();
     assert_eq!(built.api_base, "https://api.openai.com/v1");
     assert_eq!(built.model, ModerationModel::OmniModerationLatest);
     assert!(!built.streaming_end_of_stream_only);
@@ -133,8 +151,8 @@ fn init_defaults_cover_base_url_model_streaming_and_timeout() {
     assert_eq!(built.timeout, Duration::from_secs(600));
 }
 
-#[test]
-fn init_keeps_every_explicit_setting_including_zero_and_false() {
+#[tokio::test]
+async fn init_keeps_every_explicit_setting_including_zero_and_false() {
     let params = ModerationParams {
         guardrail_name: "mod".to_owned(),
         api_key: Some(SecretString::from("sk".to_owned())),
@@ -144,7 +162,9 @@ fn init_keeps_every_explicit_setting_including_zero_and_false() {
         streaming_sampling_rate: Some(0),
         timeout: Some(Duration::from_secs(3)),
     };
-    let built = build(params, GlobalApiKeys::default(), &BTreeMap::new()).unwrap();
+    let built = build(params, GlobalApiKeys::default(), &BTreeMap::new())
+        .await
+        .unwrap();
     assert_eq!(built.guardrail_name, "mod");
     assert_eq!(built.api_base, "https://proxy.test/v1");
     assert_eq!(built.model, ModerationModel::TextModerationLatest);
@@ -153,13 +173,15 @@ fn init_keeps_every_explicit_setting_including_zero_and_false() {
     assert_eq!(built.timeout, Duration::from_secs(3));
 }
 
-#[test]
-fn init_treats_an_empty_api_base_as_unset() {
+#[tokio::test]
+async fn init_treats_an_empty_api_base_as_unset() {
     let given = params(
         Some(SecretString::from("sk".to_owned())),
         Some(String::new()),
     );
-    let built = build(given, GlobalApiKeys::default(), &BTreeMap::new()).unwrap();
+    let built = build(given, GlobalApiKeys::default(), &BTreeMap::new())
+        .await
+        .unwrap();
     assert_eq!(built.api_base, "https://api.openai.com/v1");
 }
 
@@ -170,7 +192,8 @@ fn init_treats_an_empty_api_base_as_unset() {
 #[case::openai_key_is_the_last_resort(None, None, None, Some("openai"), "openai")]
 #[case::empty_argument_falls_through(Some(""), Some("env"), None, None, "env")]
 #[case::empty_environment_counts_as_unset(None, Some(""), Some("global"), None, "global")]
-fn api_key_follows_the_precedence_chain(
+#[tokio::test]
+async fn api_key_follows_the_precedence_chain(
     #[case] argument: Option<&str>,
     #[case] environment: Option<&str>,
     #[case] litellm_api_key: Option<&str>,
@@ -187,17 +210,18 @@ fn api_key_follows_the_precedence_chain(
         api_key: secret(litellm_api_key),
         openai_key: secret(litellm_openai_key),
     };
-    let built = build(given, global_keys, &lookup).unwrap();
+    let built = build(given, global_keys, &lookup).await.unwrap();
     assert_eq!(built.api_key.expose_secret(), expected);
 }
 
-#[test]
-fn init_without_any_api_key_fails_with_the_litellm_message() {
+#[tokio::test]
+async fn init_without_any_api_key_fails_with_the_litellm_message() {
     let error = build(
         params(None, None),
         GlobalApiKeys::default(),
         &BTreeMap::new(),
     )
+    .await
     .unwrap_err();
     assert!(matches!(error, ModerationError::MissingApiKey));
     assert_eq!(
@@ -209,7 +233,7 @@ fn init_without_any_api_key_fails_with_the_litellm_message() {
 #[tokio::test]
 async fn make_request_posts_model_and_input_with_bearer_and_json_headers() {
     let server = mock(StatusCode::OK, FLAGGED_BODY.to_owned()).await;
-    let parsed = async_make_request(&guardrail(&server.base), "some text")
+    let parsed = async_make_request(&guardrail(&server.base).await, "some text")
         .await
         .unwrap();
     assert_eq!(parsed.id, "modr-1");
@@ -227,7 +251,7 @@ async fn make_request_posts_model_and_input_with_bearer_and_json_headers() {
 #[tokio::test]
 async fn make_request_sends_the_configured_text_model() {
     let server = mock(StatusCode::OK, CLEAN_BODY.to_owned()).await;
-    let mut instance = guardrail(&server.base);
+    let mut instance = guardrail(&server.base).await;
     instance.model = ModerationModel::TextModerationLatest;
     async_make_request(&instance, "x").await.unwrap();
     assert_eq!(
@@ -244,7 +268,7 @@ async fn make_request_sends_the_configured_text_model() {
 #[tokio::test]
 async fn make_request_raises_the_upstream_status_on_any_non_200(#[case] status: StatusCode) {
     let server = mock(status, "upstream said no".to_owned()).await;
-    let error = async_make_request(&guardrail(&server.base), "x")
+    let error = async_make_request(&guardrail(&server.base).await, "x")
         .await
         .unwrap_err();
     assert_eq!(error.status_code(), status);
@@ -261,7 +285,7 @@ async fn make_request_keeps_the_status_when_the_error_body_is_not_utf8() {
     let answer = || async { (StatusCode::BAD_GATEWAY, vec![0xff_u8, 0xfe_u8]) };
     let mut server = JoinSet::new();
     server.spawn(axum::serve(listener, Router::new().fallback(answer)).into_future());
-    let error = async_make_request(&guardrail(&base), "x")
+    let error = async_make_request(&guardrail(&base).await, "x")
         .await
         .unwrap_err();
     assert!(matches!(error, ModerationError::ApiBodyNotUtf8 { .. }));
@@ -272,7 +296,7 @@ async fn make_request_keeps_the_status_when_the_error_body_is_not_utf8() {
 async fn make_request_times_out_when_the_server_never_answers() {
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", silent.local_addr().unwrap());
-    let mut instance = guardrail(&base);
+    let mut instance = guardrail(&base).await;
     instance.timeout = Duration::from_millis(100);
     let error = async_make_request(&instance, "x").await.unwrap_err();
     assert!(matches!(error, ModerationError::Timeout { .. }));
@@ -295,7 +319,9 @@ async fn make_request_stops_connecting_at_the_connect_limit(
     let key = SecretString::from("sk-test".to_owned());
     let mut given = params(Some(key), Some(format!("http://{}/v1", full.address)));
     given.timeout = configured;
-    let instance = build(given, GlobalApiKeys::default(), &BTreeMap::new()).unwrap();
+    let instance = build(given, GlobalApiKeys::default(), &BTreeMap::new())
+        .await
+        .unwrap();
     assert_eq!(instance.timeout, configured.unwrap_or(DEFAULT_TIMEOUT));
     let started = Instant::now();
     let error = async_make_request(&instance, "x").await.unwrap_err();
@@ -307,7 +333,7 @@ async fn make_request_stops_connecting_at_the_connect_limit(
 
 #[tokio::test]
 async fn make_request_reports_an_unreachable_server_as_a_request_error() {
-    let error = async_make_request(&guardrail(UNREACHABLE), "x")
+    let error = async_make_request(&guardrail(UNREACHABLE).await, "x")
         .await
         .unwrap_err();
     assert!(matches!(error, ModerationError::Request { .. }));
@@ -316,7 +342,7 @@ async fn make_request_reports_an_unreachable_server_as_a_request_error() {
 #[tokio::test]
 async fn make_request_rejects_a_body_that_is_not_a_moderation_object() {
     let server = mock(StatusCode::OK, r#"{"id":"x"}"#.to_owned()).await;
-    let error = async_make_request(&guardrail(&server.base), "x")
+    let error = async_make_request(&guardrail(&server.base).await, "x")
         .await
         .unwrap_err();
     assert!(matches!(error, ModerationError::ResponseJson { .. }));
@@ -325,7 +351,7 @@ async fn make_request_rejects_a_body_that_is_not_a_moderation_object() {
 #[tokio::test]
 async fn make_request_caps_the_response_size() {
     let server = mock(StatusCode::OK, "a".repeat(2 * 1024 * 1024)).await;
-    let error = async_make_request(&guardrail(&server.base), "x")
+    let error = async_make_request(&guardrail(&server.base).await, "x")
         .await
         .unwrap_err();
     assert!(matches!(error, ModerationError::ResponseTooLarge { .. }));
@@ -334,7 +360,7 @@ async fn make_request_caps_the_response_size() {
 #[tokio::test]
 async fn make_request_keeps_the_status_when_an_error_body_is_oversized() {
     let server = mock(StatusCode::BAD_GATEWAY, "b".repeat(2 * 1024 * 1024)).await;
-    let error = async_make_request(&guardrail(&server.base), "x")
+    let error = async_make_request(&guardrail(&server.base).await, "x")
         .await
         .unwrap_err();
     assert_eq!(error.status_code(), StatusCode::BAD_GATEWAY);
@@ -423,6 +449,7 @@ async fn apply_guardrail_moderates_the_last_user_block_not_the_texts() {
             {"role":"user","content":"second part"}]}"#,
     );
     guardrail(&server.base)
+        .await
         .apply_guardrail(given, &mut RequestData::default())
         .await
         .unwrap();
@@ -436,6 +463,7 @@ async fn apply_guardrail_moderates_the_last_user_block_not_the_texts() {
 async fn apply_guardrail_joins_texts_with_newlines_without_structured_messages() {
     let server = mock(StatusCode::OK, CLEAN_BODY.to_owned()).await;
     guardrail(&server.base)
+        .await
         .apply_guardrail(
             inputs(r#"{"texts":["one","two","three"]}"#),
             &mut RequestData::default(),
@@ -455,6 +483,7 @@ async fn apply_guardrail_falls_back_to_texts_when_no_user_message_exists() {
         r#"{"texts":["from texts"],"structured_messages":[{"role":"assistant","content":"only assistant"}]}"#,
     );
     guardrail(&server.base)
+        .await
         .apply_guardrail(given, &mut RequestData::default())
         .await
         .unwrap();
@@ -473,6 +502,7 @@ async fn apply_guardrail_skips_the_api_when_there_is_no_text(#[case] text: &str)
     let given = inputs(text);
     let mut request_data = RequestData::default();
     let returned = guardrail(UNREACHABLE)
+        .await
         .apply_guardrail(given.clone(), &mut request_data)
         .await
         .unwrap();
@@ -491,6 +521,7 @@ async fn apply_guardrail_returns_the_inputs_unchanged_with_unknown_keys() {
     let given =
         inputs(r#"{"texts":["hello"],"images":["data:image/png;base64,AAAA"],"model":"gpt-4o"}"#);
     let returned = guardrail(&server.base)
+        .await
         .apply_guardrail(given.clone(), &mut RequestData::default())
         .await
         .unwrap();
@@ -506,6 +537,7 @@ async fn moderate_stashes_the_full_response_under_the_metadata_key() {
     let server = mock(StatusCode::OK, CLEAN_BODY.to_owned()).await;
     let mut metadata = RequestMetadata::default();
     guardrail(&server.base)
+        .await
         .moderate(&inputs(r#"{"texts":["hi"]}"#), &mut metadata)
         .await
         .unwrap();
@@ -522,6 +554,7 @@ async fn moderate_stashes_the_response_even_when_the_content_is_blocked() {
     let server = mock(StatusCode::OK, FLAGGED_BODY.to_owned()).await;
     let mut metadata = RequestMetadata::default();
     let error = guardrail(&server.base)
+        .await
         .moderate(&inputs(r#"{"texts":["bad"]}"#), &mut metadata)
         .await
         .unwrap_err();
@@ -537,6 +570,7 @@ async fn apply_guardrail_logs_success_with_the_popped_response_and_timing() {
     let server = mock(StatusCode::OK, CLEAN_BODY.to_owned()).await;
     let mut request_data = RequestData::default();
     guardrail(&server.base)
+        .await
         .apply_guardrail(inputs(r#"{"texts":["hi"]}"#), &mut request_data)
         .await
         .unwrap();
@@ -560,6 +594,7 @@ async fn apply_guardrail_blocks_with_400_and_logs_an_intervention() {
     let server = mock(StatusCode::OK, FLAGGED_BODY.to_owned()).await;
     let mut request_data = RequestData::default();
     let error = guardrail(&server.base)
+        .await
         .apply_guardrail(inputs(r#"{"texts":["bad"]}"#), &mut request_data)
         .await
         .unwrap_err();
@@ -598,6 +633,7 @@ async fn upstream_failures_are_classified_by_status_and_reraised(
     let server = mock(status, "denied".to_owned()).await;
     let mut request_data = RequestData::default();
     let error = guardrail(&server.base)
+        .await
         .apply_guardrail(inputs(r#"{"texts":["hi"]}"#), &mut request_data)
         .await
         .unwrap_err();
@@ -768,4 +804,80 @@ fn base_config_model_defaults_the_model_to_omni(
 ) {
     let base: BaseModerationConfigModel = serde_json::from_str(text).unwrap();
     assert_eq!(base.model, expected);
+}
+
+const KEY_VARIABLE: &str = "OPENAI_API_KEY";
+
+async fn build_managed(
+    global_keys: GlobalApiKeys,
+    environment: &BTreeMap<String, String>,
+    answers: &[(&str, &str)],
+) -> (
+    Result<OpenAiModerationGuardrail, ModerationError>,
+    Vec<String>,
+) {
+    let reader = Arc::new(RecordingReader::default());
+    for &(name, value) in answers {
+        reader
+            .answers
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![KEY_VARIABLE.to_owned()]),
+        Arc::new(AsyncMutex::new(BTreeMap::new())),
+    );
+    let keys = KeySources {
+        environment,
+        global_keys,
+        secrets: &secrets,
+    };
+    let built =
+        OpenAiModerationGuardrail::new(params(None, None), keys, base_builder(), CLOCK).await;
+    let reads = reader.reads.lock().unwrap().clone();
+    (built, reads)
+}
+
+#[tokio::test]
+async fn managed_hosted_key_fills_in_when_nothing_else_sets_one() {
+    let (built, reads) = build_managed(
+        GlobalApiKeys::default(),
+        &BTreeMap::new(),
+        &[(KEY_VARIABLE, "vault-key")],
+    )
+    .await;
+    assert_eq!(built.unwrap().api_key.expose_secret(), "vault-key");
+    assert_eq!(reads, [KEY_VARIABLE]);
+}
+
+#[rstest]
+#[case::environment(Some("env-key"), None, "env-key")]
+#[case::openai_key(None, Some("global-key"), "global-key")]
+#[tokio::test]
+async fn managed_an_earlier_key_leaves_the_recorder_empty(
+    #[case] environment_key: Option<&str>,
+    #[case] openai_key: Option<&str>,
+    #[case] expected: &str,
+) {
+    let environment: BTreeMap<String, String> = environment_key
+        .map(|value| (KEY_VARIABLE.to_owned(), value.to_owned()))
+        .into_iter()
+        .collect();
+    let global_keys = GlobalApiKeys {
+        api_key: None,
+        openai_key: openai_key.map(|value| SecretString::from(value.to_owned())),
+    };
+    let (built, reads) =
+        build_managed(global_keys, &environment, &[(KEY_VARIABLE, "vault-key")]).await;
+    assert_eq!(built.unwrap().api_key.expose_secret(), expected);
+    assert!(reads.is_empty(), "{reads:?}");
+}
+
+#[tokio::test]
+async fn managed_no_key_anywhere_keeps_the_missing_key_error() {
+    let (built, reads) = build_managed(GlobalApiKeys::default(), &BTreeMap::new(), &[]).await;
+    assert!(matches!(built, Err(ModerationError::MissingApiKey)));
+    assert_eq!(reads, [KEY_VARIABLE]);
 }

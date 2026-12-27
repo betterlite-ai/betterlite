@@ -22,12 +22,12 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::model::{ModelDefaults, resolve_inference_model};
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use betterlite_tokenizer::count::Counter;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
 use super::names::ProductionNames;
 use super::rule::AuthAdmissionRule;
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::{CommonChecksRule, CommonChecksStageInput};
 use crate::auth::auth_context_sources::rewrite::{Markers, RawBodyAvailable, RewriteRule};
@@ -39,6 +39,7 @@ use crate::auth::query_json;
 use crate::key_headers::headers_json;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::CentralPorts;
+use crate::state::shared::routed_stores;
 
 pub(crate) struct AdmissionFacts<'request> {
     pub(crate) token: &'request UserAPIKeyAuth,
@@ -91,6 +92,7 @@ struct RuleSetup {
     ports: Arc<CentralPorts>,
     stage: CommonChecksStageInput,
     release: Option<ReservationSlot<ReservationHandle>>,
+    counter: Option<Arc<Counter>>,
 }
 
 fn rule_setup(
@@ -112,7 +114,7 @@ fn rule_setup(
         state
             .virtual_key_auth
             .central_ports
-            .install(&state, || cli_writer_store(&state), &tasks)
+            .install(&state, || routed_stores(&state), &tasks)
     else {
         // a cache the ports need could not be built: refuse rather than skip admission
         return Err(StageFailure::Unhandled);
@@ -129,6 +131,7 @@ fn rule_setup(
             .extensions()
             .get::<ReservationSlot<ReservationHandle>>()
             .cloned(),
+        counter: request.extensions().get::<Arc<Counter>>().cloned(),
     }))
 }
 
@@ -142,6 +145,7 @@ fn checks_gate(
         ports: Arc::clone(&setup.ports),
         stage: setup.stage.clone(),
         release: setup.release.clone(),
+        counter: setup.counter.clone(),
     });
     let rule = central_checks_rule(&setup.state, &setup.ports, facts, revision, &policy);
     Arc::new(ProductionGate {

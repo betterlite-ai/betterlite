@@ -1,0 +1,76 @@
+# pre_call and post_call scans share one token refresh: token, sanitizeUserPrompt, the chat call, then sanitizeModelResponse
+name: guardrails-cloud-http-model-armor-both-scans
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: armor
+      litellm_params:
+        guardrail: model_armor
+        mode: [pre_call, post_call]
+        template_id: oracle-template
+        project_id: oracle-project
+        location: us-central1
+        api_endpoint: "{{upstream}}"
+        credentials: '{"type": "authorized_user", "client_id": "oracle-client", "client_secret": "oracle-secret", "refresh_token": "oracle-refresh", "token_uri": "{{upstream}}/token"}'
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-model-armor-both-scans
+  body:
+    model: chat
+    guardrails: [armor]
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: oracle-armor-token, token_type: Bearer, expires_in: 3600}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      sanitizationResult:
+        filterMatchState: NO_MATCH_FOUND
+        invocationResult: SUCCESS
+        filterResults:
+          rai:
+            raiFilterResult: {executionState: EXECUTION_SUCCESS, matchState: NO_MATCH_FOUND}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-model-armor-both-scans
+      object: chat.completion
+      created: 1700000000
+      model: gpt-oracle-2024
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Try a classic novel., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 5, total_tokens: 11}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      sanitizationResult:
+        filterMatchState: NO_MATCH_FOUND
+        invocationResult: SUCCESS
+        filterResults:
+          rai:
+            raiFilterResult: {executionState: EXECUTION_SUCCESS, matchState: NO_MATCH_FOUND}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/0/body, why: google-auth posts the token refresh as a form body and betterlite's Google auth posts it as JSON}

@@ -1,0 +1,54 @@
+name: regional-native-dashscope-image
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: dashscope-image
+      litellm_params:
+        model: dashscope/qwen-image-2.0
+        # a chat-shaped base is discarded for images, so DASHSCOPE_API_BASE_IMAGE decides the endpoint
+        api_base: "{{upstream}}/compatible-mode/v1"
+      model_info: {id: dashscope-image-deployment}
+env:
+  DASHSCOPE_API_BASE_IMAGE: "{{upstream}}/api/v1/services/aigc/multimodal-generation/generation"
+  DASHSCOPE_API_KEY: dashscope-image-key
+request:
+  method: POST
+  path: /v1/images/generations
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-dashscope-image
+  body:
+    model: dashscope-image
+    prompt: A lighthouse on a basalt cliff at dusk.
+    n: 2
+    size: 800x600
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      output:
+        choices:
+          # only entries with an image become data[].url, the text entry is dropped
+          - finish_reason: stop
+            message:
+              role: assistant
+              content:
+                - {image: "https://dashscope-result.example/lighthouse-1.png"}
+                - {text: A lighthouse at dusk.}
+          - finish_reason: stop
+            message:
+              role: assistant
+              content:
+                - {image: "https://dashscope-result.example/lighthouse-2.png"}
+      usage: {width: 800, height: 600, image_count: 2}
+      request_id: dashscope-image-request
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /created, why: each proxy timestamps its own image reply}

@@ -1,6 +1,5 @@
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::ChatRequest;
 
 use super::failure::{HandledFailure, RouteFailure};
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
@@ -13,17 +12,10 @@ pub(crate) fn prepare(caller: &IntakeCaller, body: &[u8]) -> Result<RequestData,
             "the assistant route is not attached to the server",
         ))));
     };
-    let original = empty_chat_request()?;
-    match request_setup::prepare(server, caller, &original, body) {
-        Ok(outcome) => Ok(outcome.result.data),
+    match request_setup::prepare(server, caller, body) {
+        Ok(outcome) => Ok(outcome.data),
         Err(failure) => Err(http_failure(&failure)),
     }
-}
-
-// the tail replays into a chat request the three handlers never read
-fn empty_chat_request() -> Result<ChatRequest, HandledFailure> {
-    serde_json::from_str("{\"messages\":[]}")
-        .map_err(|error| HandledFailure::Raised(RouteFailure::plain(error.to_string())))
 }
 
 // add_litellm_data_to_request raises HTTPExceptions whose detail is the message text

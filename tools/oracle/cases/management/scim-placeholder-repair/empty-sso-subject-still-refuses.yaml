@@ -1,0 +1,26 @@
+name: scim-placeholder-empty-sso-subject-still-refuses
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-b1643-sso
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: signed}, {user_id: actual}]
+    scim:
+      users:
+        - {user_id: signed, sso_user_id: ""}
+        - {user_id: actual, sso_user_id: signed}
+steps:
+  - request:
+      method: POST
+      path: /scim/v2/placeholders/signed/merge
+      headers: {authorization: Bearer oracle-b1643-sso}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own error message}]

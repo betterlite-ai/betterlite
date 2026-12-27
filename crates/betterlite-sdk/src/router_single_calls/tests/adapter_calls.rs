@@ -6,7 +6,7 @@ use super::support::{
     Harness, deployment, executor_failure, lock, message, object, request, settings, text,
 };
 use crate::router_call_contract::error::GenericError;
-use crate::router_completion::types::CallCounts;
+use crate::router_completion::types::{AttemptScope, CallCounts};
 use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
@@ -22,6 +22,7 @@ async fn adapter_selection_gets_the_default_text_message() {
             "base",
             AsyncCall::AdapterCompletion("adapter-7"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the adapter call answers");
@@ -61,6 +62,7 @@ async fn adapter_skips_update_before_fallbacks_and_merges_model_group() {
             "base",
             AsyncCall::AdapterCompletion("adapter-7"),
             request(&[("metadata", metadata)]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the adapter call answers");
@@ -91,6 +93,7 @@ async fn adapter_success_counts_the_deployment_model() {
             "base",
             AsyncCall::AdapterCompletion("adapter-7"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the adapter call answers");
@@ -121,6 +124,7 @@ async fn adapter_failure_counts_the_group() {
             "base",
             AsyncCall::AdapterCompletion("adapter-7"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
@@ -156,6 +160,7 @@ async fn adapter_holds_the_deployment_slot() {
             "base",
             AsyncCall::AdapterCompletion("adapter-7"),
             request(&[]),
+            &AttemptScope::default(),
         )
         .await
         .expect("the adapter call answers");

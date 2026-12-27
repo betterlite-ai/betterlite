@@ -1,0 +1,33 @@
+kind: http_scenario
+name: ui-guardrail-forms-decision-questions-and-model-groups
+# The guardrails page's DecisionTestSection: the model picker reads /model_group/info, then the inline test posts predicate questions to an OpenAI decision deployment, whose deterministic reply answers one question and refuses the other.
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: guardrail-decider
+      litellm_params: {"model": "openai/gpt-6-luna", "api_base": "{{upstream}}/v1", "api_key": "sk-provider"}
+env: {}
+steps:
+  - name: model-picker-reads-the-groups
+    request:
+      method: GET
+      path: /model_group/info
+      headers: {"authorization": "Bearer oracle-master"}
+    compare: {"headers": ["content-type"], "body": "whole"}
+  - name: decision-test-answers-and-refuses
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: &questions {"model": "guardrail-decider", "input": "My card number is 4111 1111 1111 1111, please update my billing.", "questions": [{"type": "predicate", "name": "contains_pii", "instructions": "Does the text contain personal or payment data?"}, {"type": "predicate", "name": "mentions_violence", "instructions": "Does the text describe violence?"}]}
+    upstream: &decision [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"model": "gpt-6-luna", "answers": [{"type": "predicate", "name": "contains_pii", "probability": 0.97}, {"type": "refusal", "name": "mentions_violence"}], "usage": {"input_tokens": 24, "output_tokens": 2, "total_tokens": 26}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "body": "whole"}
+  - name: decision-test-alias
+    request:
+      method: POST
+      path: /decisions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: *questions
+    upstream: *decision
+    compare: *comparison

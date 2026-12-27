@@ -1,4 +1,5 @@
 use super::gateway::{classified, malformed, unavailable};
+use super::runtime::{call_values, regions};
 use super::transform::{Environment, Inputs};
 use super::wire::{Signed, signing};
 use betterlite_bedrock::{
@@ -176,8 +177,9 @@ fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'r
     let runtime=input.runtime;
     let sources=runtime.sources;
     let now=(sources.now)();
-    let endpoints=&runtime.endpoints;
     let aws=runtime.settings.deployments.get(input.index).ok_or_else(unavailable)?;
+    let values=call_values(runtime,aws,input.deployment);
+    let region_inputs=regions(aws,values);
     let mut params:Object=convert(&call.metadata)?;
     params.insert("custom_prompt_dict".to_owned(), convert(&call.prompts)?);
     let mut optional_params=call.optional.clone();
@@ -194,9 +196,9 @@ fn call_input<'request>(input:&'request Inputs<'_>, settings:ConverseSettings<'r
             usage: None, service_tier: None, trace: None,
         },
         environment: ConverseEnvironment {
-            region_name: aws.region_name.as_deref().or(endpoints.aws_region_name.as_deref()),
-            region: endpoints.aws_region.as_deref(), session_region: endpoints.session_region.as_deref(),
-            runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.as_deref(), bearer_token: aws.bearer_token.as_ref(),
+            region_name: region_inputs.environment_region_name,
+            region: region_inputs.environment_region, session_region: region_inputs.session_region,
+            runtime_endpoint: values.runtime_endpoint, bearer_token: values.bearer,
         },
     })
 }

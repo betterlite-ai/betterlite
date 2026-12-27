@@ -13,6 +13,10 @@ use crate::chat::{
 use crate::codestral_records::options::SUPPORTED_PARAMS as FIM_PARAMS;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
+use self::extra_body::{EXTRA_BODY_PARAMS, attach_extra_body};
+
+pub mod extra_body;
+
 // completion() turns these five kwargs into one custom prompt template and never forwards them to a provider
 pub const CUSTOM_PROMPT_PARAMS: [&str; 5] = [
     "bos_token",
@@ -262,6 +266,7 @@ impl CompletionRequest {
                 || SUPPORTED_PARAMS.contains(&name.as_str())
                 || FIM_PARAMS.contains(&name.as_str())
                 || CUSTOM_PROMPT_PARAMS.contains(&name.as_str())
+                || EXTRA_BODY_PARAMS.contains(&name.as_str())
             {
                 continue;
             }
@@ -287,6 +292,7 @@ impl CompletionRequest {
             params.remove("stream");
         }
         params.retain(|name, _| SUPPORTED_PARAMS.contains(&name.as_str()));
+        attach_extra_body(&self.passthrough, &mut params);
         Ok(params)
     }
 }

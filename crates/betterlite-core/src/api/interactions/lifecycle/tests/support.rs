@@ -9,6 +9,9 @@ use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
+use betterlite_http::interactions::base::access::{
+    AccessFuture, InteractionAccess, ProviderAccess,
+};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{
     ErrorClasses, Logging, Params, PreparedRequest, RequestHeaders, ResponseHeaders,
@@ -32,10 +35,12 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::interactions::lifecycle::InteractionLifecycleDeps;
 use crate::api::interactions::lifecycle::request::InteractionLifecycleRequest;
+use crate::api::interactions::utils::selection::InteractionConfigs;
 
 // the provider config's own error: the status the upstream answered with and the body it carried
 #[derive(Debug, thiserror::Error)]
@@ -64,25 +69,80 @@ impl ProviderFailure for FixtureError {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Observed {
+    pub(crate) api_key: Option<String>,
+    pub(crate) params: Params,
+}
+
 pub(crate) struct Config {
-    params: Mutex<Option<Params>>,
+    environments: Mutex<Vec<Observed>>,
+    requests: Mutex<Vec<Observed>>,
 }
 
 #[must_use]
 pub(crate) fn fixture() -> Config {
     Config {
-        params: Mutex::new(None),
+        environments: Mutex::new(Vec::new()),
+        requests: Mutex::new(Vec::new()),
     }
+}
+
+pub(crate) fn pair_of_fixtures() -> (InteractionConfigs<Config>, Arc<Config>, Arc<Config>) {
+    let studio = Arc::new(fixture());
+    let vertex = Arc::new(fixture());
+    let configs = InteractionConfigs {
+        studio: Arc::clone(&studio),
+        vertex: Arc::clone(&vertex),
+    };
+    (configs, studio, vertex)
 }
 
 impl Config {
     pub(crate) fn params(&self) -> Params {
-        self.params
+        self.environments()
+            .last()
+            .map(|seen| seen.params.clone())
+            .expect("the environment was validated")
+    }
+
+    pub(crate) fn environments(&self) -> Vec<Observed> {
+        self.environments
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .expect("the environment was validated")
     }
+
+    pub(crate) fn requests(&self) -> Vec<Observed> {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn observe_request(&self, request: &InteractionIdRequest<'_>) {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Observed {
+                api_key: request.api_key.map(|key| key.expose_secret().to_owned()),
+                params: request.litellm_params.clone(),
+            });
+    }
+}
+
+pub(crate) fn assert_only_config_used(used: &Config, unused: &Config) {
+    assert_eq!(used.environments().len(), 1);
+    assert_eq!(used.requests().len(), 1);
+    assert!(unused.environments().is_empty());
+    assert!(unused.requests().is_empty());
+}
+
+pub(crate) fn assert_neither_config_used(first: &Config, second: &Config) {
+    assert!(first.environments().is_empty());
+    assert!(first.requests().is_empty());
+    assert!(second.environments().is_empty());
+    assert!(second.requests().is_empty());
 }
 
 impl ErrorClasses for Config {
@@ -101,6 +161,23 @@ impl ErrorClasses for Config {
     }
 }
 
+impl InteractionAccess for Config {
+    fn access<'call>(
+        &'call self,
+        _litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        let answer: Result<Option<ProviderAccess>, FixtureError> = Ok(None);
+        Box::pin(ready(answer))
+    }
+
+    fn access_blocking(
+        &self,
+        _litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        Ok(None)
+    }
+}
+
 impl InteractionLifecycleConfig for Config {
     type DeleteOutput = DeleteInteractionResult;
     type CancelOutput = CancelInteractionResult;
@@ -109,8 +186,13 @@ impl InteractionLifecycleConfig for Config {
         &self,
         request: &EnvironmentRequest<'_>,
     ) -> Result<RequestHeaders, FixtureError> {
-        *self.params.lock().unwrap_or_else(PoisonError::into_inner) =
-            request.litellm_params.cloned();
+        self.environments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Observed {
+                api_key: request.api_key.map(|key| key.expose_secret().to_owned()),
+                params: request.litellm_params.cloned().unwrap_or_default(),
+            });
         Ok(request.headers.clone())
     }
 
@@ -118,6 +200,7 @@ impl InteractionLifecycleConfig for Config {
         &self,
         request: &InteractionIdRequest<'_>,
     ) -> Result<PreparedRequest, FixtureError> {
+        self.observe_request(request);
         Ok(prepared_request(request, ""))
     }
 
@@ -136,6 +219,7 @@ impl InteractionLifecycleConfig for Config {
         &self,
         request: &InteractionIdRequest<'_>,
     ) -> Result<PreparedRequest, FixtureError> {
+        self.observe_request(request);
         let mut cancel = prepared_request(request, ":cancel");
         cancel
             .params
@@ -297,6 +381,30 @@ pub(crate) fn text(value: &str) -> Json {
 
 pub(crate) fn base(address: SocketAddr) -> String {
     format!("http://{address}")
+}
+
+pub(crate) fn assert_typed_key_handed_over(config: &Config, http: &Logging) {
+    let environments = config.environments();
+    let [environment] = environments.as_slice() else {
+        panic!("expected one environment observation, got {environments:?}");
+    };
+    assert_eq!(environment.api_key.as_deref(), Some("kwarg-secret"));
+    let requests = config.requests();
+    let [request] = requests.as_slice() else {
+        panic!("expected one request observation, got {requests:?}");
+    };
+    assert_eq!(request.api_key.as_deref(), Some("kwarg-secret"));
+    for seen in [environment, request] {
+        assert!(seen.params.contains_key("api_base"));
+        assert!(!seen.params.contains_key("api_key"));
+        assert!(
+            !serde_json::to_string(&seen.params)
+                .unwrap()
+                .contains("kwarg-secret")
+        );
+    }
+    let pre_call = http.pre_call.as_ref().expect("the pre call is recorded");
+    assert_eq!(pre_call.api_key.expose_secret(), "");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

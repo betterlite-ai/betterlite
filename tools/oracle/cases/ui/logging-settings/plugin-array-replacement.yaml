@@ -1,0 +1,148 @@
+# PluginSettings reads GET /config/field/info?field_name=plugins and lists field_value; a failed read shows no plugins.
+# Every change POSTs /config/field/update with field_name plugins, config_type general_settings and the whole array
+# the page holds: an add appends the form values, an edit replaces one entry and a delete resubmits the shorter
+# array. The read redacts each plugin_key to "***" and the edit form starts the key blank, so the page sends the
+# placeholder or a blank back; the handler keeps the stored key for either and drops a blank that has no stored key.
+name: ui-logging-settings-plugin-array-replacement
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-plugin-array-replacement}
+upstream: []
+database:
+  seed:
+    users: [{user_id: plugin-admin, user_email: admin@example.com}]
+    keys: [{token: sk-plugin-admin, user_id: plugin-admin, role: proxy_admin}]
+steps:
+  # the mount read before any plugin is stored is refused, so the table starts empty
+  - request: &read
+      method: GET
+      path: /config/field/info?field_name=plugins
+      headers: &admin {authorization: Bearer sk-plugin-admin, content-type: application/json}
+      body: null
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # add: the first plugin with its own key
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: plugins
+        field_value:
+          - {name: docs-helper, display_name: Docs Helper, url: "https://docs-helper.example.test", plugin_key: docs-helper-secret}
+        config_type: general_settings
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/plugins/0/plugin_key
+          reference: docs-helper-secret
+          rust: docs-helper-secret
+          why: a real key replaces nothing stored and lands in the general_settings row the update answers with
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18258-L18370"
+  # a page reload: the table now holds the redacted read, not the typed key
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /field_value/0/plugin_key
+          reference: "***"
+          rust: "***"
+          why: the field read redacts every stored plugin key
+          link: &info "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18525-L18585"
+  # add a second plugin without a key: the page appends it to the array it read, placeholder included
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: plugins
+        field_value:
+          - {name: docs-helper, display_name: Docs Helper, url: "https://docs-helper.example.test", plugin_key: "***"}
+          - {name: status-board, display_name: Status Board, url: "https://status-board.example.test"}
+        config_type: general_settings
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/plugins/0/plugin_key
+          reference: docs-helper-secret
+          rust: docs-helper-secret
+          why: the redaction placeholder keeps the key stored for that plugin name
+          link: *update
+  # another reload before the edit
+  - request: *read
+    compare: *json
+  # edit the first plugin's label: the edit form starts its key blank, and the page sends the rest as it holds them
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: plugins
+        field_value:
+          - {name: docs-helper, display_name: Docs Helper Two, url: "https://docs-helper.example.test", plugin_key: ""}
+          - {name: status-board, display_name: Status Board, url: "https://status-board.example.test"}
+        config_type: general_settings
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/plugins/0/plugin_key
+          reference: docs-helper-secret
+          rust: docs-helper-secret
+          why: a blank key on edit also keeps the stored one
+          link: *update
+        - pointer: /param_value/plugins/0/display_name
+          reference: Docs Helper Two
+          rust: Docs Helper Two
+          why: the edited label replaces the old one
+          link: *update
+  # with no reload between, the page edits the second plugin from the array it just sent, so the first keeps its
+  # blank key; the second gets a blank key too, and with nothing stored for it the field is dropped
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: plugins
+        field_value:
+          - {name: docs-helper, display_name: Docs Helper Two, url: "https://docs-helper.example.test", plugin_key: ""}
+          - {name: status-board, display_name: Status Board, url: "https://status-board.example.test/v2", plugin_key: ""}
+        config_type: general_settings
+    compare: *json
+  # a reload shows the second plugin with no key and the first still redacted
+  - request: *read
+    compare: *json
+  # delete the first plugin: the page resubmits the shorter array
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body:
+        field_name: plugins
+        field_value:
+          - {name: status-board, display_name: Status Board, url: "https://status-board.example.test/v2"}
+        config_type: general_settings
+    compare: *json
+  # the last reload lists only the remaining plugin
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /field_value/0/name
+          reference: status-board
+          rust: status-board
+          why: the shorter array replaces the stored list
+          link: *update

@@ -38,7 +38,7 @@ pub fn requested_optional_params(
         Some(value) => Some(supplied_media(value)?),
     };
     // ast-grep-ignore: no-long-names
-    let video = VideoCreateOptionalRequestParams {
+    let mut video = VideoCreateOptionalRequestParams {
         input_reference: reference,
         image: params.shift_remove("image"),
         parameters: take(&mut params, "parameters", MAP)?,
@@ -50,11 +50,12 @@ pub fn requested_optional_params(
         user: take(&mut params, "user", STRING)?,
         extra_headers: take(&mut params, "extra_headers", TEXT_MAP)?,
         extra_body: take(&mut params, EXTRA_BODY, TEXT_MAP)?,
+        extra: Params::new(),
     };
-    Ok(RequestedOptions {
-        video,
-        extra_query: take(&mut params, "extra_query", MAP)?,
-    })
+    let extra_query = take(&mut params, "extra_query", MAP)?;
+    // what is left are the loose keywords and the flattened extra_body entries the dict still holds
+    video.extra = params;
+    Ok(RequestedOptions { video, extra_query })
 }
 
 // the options as LiteLLM's dict builds them, before they are narrowed to the typed struct

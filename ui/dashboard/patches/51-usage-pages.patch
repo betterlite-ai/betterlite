@@ -1,0 +1,19 @@
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usage.tsx b/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usage.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usage.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/old-usage/_components/usage.tsx
+@@ -102,5 +102,5 @@
+ };
+
+-const UsagePage: React.FC<UsagePageProps> = ({ accessToken, token, userRole, userID, keys, premiumUser }) => {
++const UsagePage: React.FC<UsagePageProps> = ({ accessToken, token, userRole, userID, keys }) => {
+   const anchor = useComboboxAnchor();
+   const canViewGlobalSpend = hasCapability(userRole, "viewGlobalSpend");
+@@ -143,6 +143,6 @@
+       .map((tag) => ({
+         value: tag,
+-        label: premiumUser ? tag : `✨ ${tag} (Enterprise only Feature)`,
+-        disabled: !premiumUser,
++        label: tag,
++        disabled: false,
+       })),
+   ];

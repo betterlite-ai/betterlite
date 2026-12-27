@@ -96,8 +96,8 @@ scope:
     - crates/betterlite-server/src/state/regional_runtime.rs
     - crates/betterlite-server/src/state/request_intake.rs
     - crates/betterlite-server/src/state/request_intake/**
-    - crates/betterlite-server/src/pass_through_lifecycle/request_prep/prepare.rs
-    - crates/betterlite-server/src/pass_through_lifecycle/websocket.rs
+    - crates/betterlite-server-ops/src/pass_through_lifecycle/request_prep/prepare.rs
+    - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4847-L4858
@@ -134,13 +134,13 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_validation/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_provider_url_destination_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_enable_anthropic_prompt_caching/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_anthropic_prompt_caching_ttl/)'
     - id: url-override-regression
       why: a section, the validator or a provider dispatch the change touched behaves differently for config-only setups
-      run: grep -q 'UserUrlPolicySource' crates/betterlite-http/src/user_url/validate.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::user_url_policy::/) | test(/^sections::provider_url_destination::/) | test(/^sections::prompt_cache_accounting::/)' && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^regional_host_dispatch::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::messages_advisor::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^utility_routes::/) | test(/^server::/) | test(/^state::/) | test(/^pass_through_lifecycle::/)'
+      run: grep -q 'UserUrlPolicySource' crates/betterlite-http/src/user_url/validate.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::user_url_policy::/) | test(/^sections::provider_url_destination::/) | test(/^sections::prompt_cache_accounting::/)' && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^regional_host_dispatch::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::messages_advisor::/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^routes::/) | test(/^utility_routes::/) | test(/^server::/) | test(/^state::/) | test(/^pass_through_lifecycle::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
   - "The URL-valued fallback and request field refusals: B884's deviation keeps them whatever provider_url_destination_allowed_hosts says."
   - "Readers of the URL policy that only tests build today (the PointFive and PostHog catalog arms, the OTel proxy runtime, executed batches, Langfuse pass-through, guardrail outbound HTTP, hosted_vllm videos, MCP spec fetchers) and the SDK-only RAG fetch: each takes the live source when its production wiring is built."
-  - "The router's prompt caching injection defaults: RouterServices::from_config has no caller at the base."
+  - "The router's prompt caching injection defaults: B10544, which builds RouterServices at startup."
 pitfalls:
   - "A row that sets only user_url_validation must keep the config host list; storing the two as one policy would clear it."
   - "LiteLLM's enable check is `is not True`, so a stored string \"true\" does not turn caching on."

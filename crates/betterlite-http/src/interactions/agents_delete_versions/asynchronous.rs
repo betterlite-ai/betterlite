@@ -1,16 +1,17 @@
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use reqwest::Client;
 
 use super::{
     AgentRequest, AgentsConfig, AgentsDeleteVersionsError, CallKind, PreparedCall, ensure_success,
-    handle_failure, prepare, record_post_call,
+    handle_failure, prepare,
 };
 use crate::interactions::base::clients::HttpClients;
 use crate::interactions::base::clients::async_client;
 use crate::interactions::base::transport::response::response_headers;
 use crate::interactions::base::transport::{refuse_unusable_proxy, request_headers, request_url};
 use crate::interactions::base::{
-    ClientError, Logging, MAX_RESPONSE_BYTES, RequestFailure, UpstreamResponse,
+    ClientError, Logging, MAX_RESPONSE_BYTES, Params, RequestFailure, UpstreamResponse,
 };
 use crate::proxy::limits::read_bounded;
 
@@ -34,7 +35,10 @@ macro_rules! async_agent_entries {
                     .await
                     .and_then(ensure_success)
                     .map_err(|failure| handle_failure(config, failure))?;
-                record_post_call(logging, &response);
+                logging.record_post_call(
+                    &decode_replacing_invalid(&response.body),
+                    Params::new(),
+                );
                 config
                     .$transform(&response, request.name)
                     .map_err(AgentsDeleteVersionsError::Provider)

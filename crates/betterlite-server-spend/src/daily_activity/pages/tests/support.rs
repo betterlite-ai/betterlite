@@ -130,6 +130,7 @@ pub(crate) fn row(id: &str, date: &str, api_key: &str) -> DailyActivityRow {
         custom_llm_provider: None,
         mcp_namespaced_tool_name: None,
         endpoint: None,
+        entity_id: None,
         prompt_tokens: 0,
         completion_tokens: 0,
         cache_read_input_tokens: 0,

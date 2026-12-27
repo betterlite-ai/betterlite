@@ -1,0 +1,13 @@
+id: B10623
+milestone: R2 bug fixes
+title: The server's run tests wait for the answers they assert, with no 30 second deadline
+status: done
+depends_on: []
+file: tasks/B10623-server-tests-without-deadlines.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4368

@@ -8,6 +8,7 @@ mod factory_cases;
 mod failure_cases;
 mod http_call_cases;
 mod invariants;
+mod live_cases;
 mod logs;
 mod records;
 mod result_cases;

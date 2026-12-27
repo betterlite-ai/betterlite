@@ -1,6 +1,6 @@
 pub mod arming;
 pub mod guardrail_run;
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -107,6 +107,15 @@ pub fn has_post_call_guardrails(
     })
 }
 
+// _has_post_call_guardrails over litellm.callbacks; without installed stream parts no callback has a base to answer it
+pub async fn post_call_guardrails_active(logging: &ProxyLogging) -> bool {
+    let Some(parts) = stream_parts(logging) else {
+        return false;
+    };
+    let listed = callbacks::callbacks(logging).await;
+    has_post_call_guardrails(&listed, parts.pipelines.hooks.bases.as_ref())
+}
+
 // dispatch_success_handlers(response, cache_hit, start_time=None, end_time=None, prefer_async_handlers=True)
 fn logged_success(
     success: &Arc<dyn DeferredSuccess>,
@@ -134,6 +143,8 @@ pub struct RequestParking {
     pub state: Arc<Mutex<LoggingState>>,
     pub parked_job: Mutex<Option<StreamLoggingJob>>,
     pub costs: Arc<dyn ResponseCostService>,
+    // the request data the stream guardrails write into; the armed closure reads it when it fires
+    pub request_data: SharedRequestData,
     // LiteLLM's create_task: the fired work runs on the server's tracker, so shutdown drains it
     pub tasks: TaskTracker,
 }
@@ -198,30 +209,9 @@ impl ParkedStreamLogging for RequestParking {
         self.tasks.spawn(job.work);
     }
 
-    // record_assembled_response_for_failure: only a Usage is billed, and a cost the calculator refuses is zero
     fn record_assembled_for_failure(&self, assembled: &Json) {
-        let Json::Object(fields) = assembled else {
-            return;
-        };
-        let Some(Json::Object(usage_fields)) = fields.get("usage") else {
-            return;
-        };
-        let usage = match usage_from_mapping(usage_fields) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                tracing::warn!(%error, "the parked stream's usage was not billed on the failure row");
-                return;
-            }
-        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let priced = compute_response_cost(self.costs.as_ref(), assembled, &state.model, &state);
-        let cost = priced.as_ref().ok().copied();
-        // ast-grep-ignore: no-long-names - B3632's free function name
-        record_assembled_response_for_failure(&mut state, &AssembledUsage(usage), |_response| cost);
-        drop(state);
-        if let Err(error) = priced {
-            tracing::warn!(%error, "the parked stream's response cost could not be computed");
-        }
+        bill_partial_usage(&mut state, Some(self.costs.as_ref()), assembled);
     }
 }
 
@@ -231,6 +221,37 @@ impl DeferredStreamLogging for RequestParking {
             .parked_job
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(job);
+    }
+}
+
+// record_assembled_response_for_failure: only a Usage is billed, and a cost the calculator refuses or no cost service is zero
+pub fn bill_partial_usage(
+    state: &mut LoggingState,
+    costs: Option<&dyn ResponseCostService>,
+    assembled: &Json,
+) {
+    let Json::Object(fields) = assembled else {
+        return;
+    };
+    let Some(Json::Object(usage_fields)) = fields.get("usage") else {
+        return;
+    };
+    let usage = match usage_from_mapping(usage_fields) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::warn!(%error, "the stream's usage was not billed on the failure row");
+            return;
+        }
+    };
+    let priced =
+        costs.map(|service| compute_response_cost(service, assembled, &state.model, state));
+    let cost = priced
+        .as_ref()
+        .and_then(|outcome| outcome.as_ref().ok().copied());
+    // ast-grep-ignore: no-long-names - B3632's free function name
+    record_assembled_response_for_failure(state, &AssembledUsage(usage), |_response| cost);
+    if let Some(Err(error)) = priced {
+        tracing::warn!(%error, "the stream's response cost could not be computed");
     }
 }
 

@@ -13,6 +13,7 @@ use super::convert::{CallPayload, RawAnswer, ResponseAnswer};
 use super::error::{Failure, native_error};
 use super::session::SessionState;
 use super::stream::{live_stream, synthetic_stream};
+use super::tool_calls::NativeToolCalls;
 
 // One Python responses session: the environment, the clients and the MCP ports every call of it owns.
 #[pyclass(module = "betterlite._native")]
@@ -25,9 +26,15 @@ impl NativeResponsesSession {
     // building a session parses the catalog and the clients, so the calling thread's GIL is released
     #[new]
     #[cfg_attr(test, mutants::skip)]
-    fn new(py: Python<'_>, settings: &str) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        settings: &str,
+        tool_calls: PyRef<'_, NativeToolCalls>,
+    ) -> PyResult<Self> {
         let owned_settings = settings.to_owned();
-        let core = py.detach(move || SessionState::build(&owned_settings))?;
+        let cache = Arc::clone(&tool_calls.cache);
+        drop(tool_calls);
+        let core = py.detach(move || SessionState::build(&owned_settings, cache))?;
         Ok(Self {
             core: Arc::new(core),
         })

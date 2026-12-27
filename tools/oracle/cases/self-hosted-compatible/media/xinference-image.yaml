@@ -1,0 +1,52 @@
+kind: http_scenario
+name: xinference-image
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: xinference-image
+      litellm_params: {model: xinference/test-image, api_base: "{{upstream}}/v1", api_key: xinference-image-key}
+      model_info: {id: xinference-image-id}
+env: {}
+steps:
+  # XInferenceImageGenerationConfig keeps n, size and response_format
+  - name: images-generations-v1
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: xinference-image-v1}
+      body: &image_body
+        model: xinference-image
+        prompt: a lighthouse at dusk
+        n: 1
+        size: 256x256
+        response_format: b64_json
+    upstream: &image_reply
+      - status: 200
+        headers: {content-type: application/json, x-request-id: upstream-xinference-image}
+        body:
+          created: 1700000400
+          data:
+            - {b64_json: iVBORw0KGgo=}
+    compare: &image_compare
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []
+  - name: images-generations-short
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: xinference-image-short}
+      body: *image_body
+    upstream: *image_reply
+    compare: *image_compare
+  - name: images-generations-deployment-path
+    request:
+      method: POST
+      path: /openai/deployments/xinference-image/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: xinference-image-deployment}
+      body: *image_body
+    upstream: *image_reply
+    compare: *image_compare

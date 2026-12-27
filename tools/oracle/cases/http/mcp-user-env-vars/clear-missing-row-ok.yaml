@@ -1,0 +1,33 @@
+# B4724 through B8700's mount: DELETE with no stored row is not an error, it answers 200 with every referenced user var unset
+name: mcp-user-env-vars-clear-missing-row-ok
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env:
+      server_id: oracle-env
+      url: https://mcp.example.test/env/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        x-user-token: "${USER_TOKEN}"
+      env_vars:
+        - {name: USER_TOKEN, scope: user, description: Your personal upstream token}
+env: {}
+database:
+  seed:
+    users: [{user_id: env-user}]
+    keys: [{token: sk-env-user, user_id: env-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/oracle-env/user-env-vars
+      headers: {authorization: Bearer sk-env-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

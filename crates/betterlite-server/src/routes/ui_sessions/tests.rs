@@ -35,7 +35,6 @@ use super::flow::{SessionCall, change_password, invoke};
 use super::state::UiSessionState;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
 struct EmptyPasswords;
@@ -355,7 +354,7 @@ fn breach_checker_is_built_from_the_environment() {
 fn ui_sessions_route_audits_through_the_shared_pipeline() {
     let server = state_for(&shared_config());
     let built = UiSessionState::from_server(&server);
-    let parts = AuditSinkSlot::parts(&server);
+    let parts = &server.audit_sink.parts;
     let audit: Arc<dyn UiSessionAudit> = Arc::<AuditEventSink>::clone(&parts.sink);
     assert!(Arc::ptr_eq(&built.audit, &audit));
 }

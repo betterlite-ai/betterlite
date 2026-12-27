@@ -8,6 +8,7 @@ use super::decision::{
 use super::failure::{ErrorStatus, FailureClass, FailureFacts, Seconds, TimeoutFacts};
 use super::policy::{AllowedFailsPolicy, CooldownPolicy, FailureThresholds};
 
+mod config;
 mod error_class_mapping;
 
 #[derive(Debug, Clone, Copy)]

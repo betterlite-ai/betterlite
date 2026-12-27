@@ -6,6 +6,7 @@ use rand::Rng;
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::BackgroundJobInputs;
 use crate::background_jobs::ports::BackgroundScheduler;
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::job_scheduler::triggers::IntervalTrigger;
 use crate::job_scheduler::{JobFn, JobSpec};
 use crate::scheduled_job_stagger::NextRunTime;
@@ -20,7 +21,7 @@ pub(crate) async fn register_on<R>(
     scheduler: &mut dyn BackgroundScheduler,
     inputs: &BackgroundJobInputs,
     rng: &mut R,
-) -> Result<(), BackgroundJobError>
+) -> Result<CleanupScheduleState, BackgroundJobError>
 where
     R: Rng + Send + ?Sized,
 {
@@ -28,8 +29,7 @@ where
     reloads::register(scheduler, inputs).await?;
     alerting::register(scheduler, inputs, &mut *rng).await?;
     spend::register(scheduler, inputs).await?;
-    finish::register(scheduler, inputs, &mut *rng)?;
-    Ok(())
+    finish::register(scheduler, inputs, &mut *rng)
 }
 
 // A general settings bool: absent or null takes the default, any other type is an error that names the key.

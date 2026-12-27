@@ -1,26 +1,16 @@
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_db::postgres_store::errors::DbError;
 use betterlite_roi::estimator::models::EstimatorModel;
-use betterlite_roi::records::{ROIReport, ROISpendRecord, ROISyncStatus};
+use betterlite_roi::records::{ROIReport, ROISyncStatus};
 use betterlite_roi::settings::ROISettings;
-use chrono::NaiveDate;
 
 use crate::roi_connections::error::RoiConnectionsError;
 use crate::roi_estimator::CompletionCaller;
 use crate::roi_settings::repository::SettingsRepository;
+use crate::roi_spend::SpendReads;
 
 use super::error::RoiRoutesError;
-
-pub type SpendFuture<'read> =
-    Pin<Box<dyn Future<Output = Result<Vec<ROISpendRecord>, DbError>> + Send + 'read>>;
-
-pub trait SpendReads: Send + Sync {
-    fn read_spend(&self, start: NaiveDate, end: NaiveDate) -> SpendFuture<'_>;
-}
 
 pub type SpendReaderFactory = Arc<dyn Fn() -> Arc<dyn SpendReads> + Send + Sync>;
 

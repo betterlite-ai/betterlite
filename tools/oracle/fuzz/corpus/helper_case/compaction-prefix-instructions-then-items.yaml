@@ -1,0 +1,14 @@
+kind: helper
+name: compaction-prefix-instructions-then-items-seed
+call:
+  b10454:
+    request:
+      model: parent-model
+      instructions: Follow the guide.
+    items:
+      - {type: message, role: user, content: hi}
+    tools: []
+    calls: []
+env: {}
+compare:
+  ignore: []

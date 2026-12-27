@@ -1,0 +1,26 @@
+# B8702: with no allowlist set, an https redirect on another host is neither same-origin nor loopback, so /authorize answers LiteLLM's 400 invalid_request
+name: mcp-oauth-browser-authorize-untrusted-origin-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    github:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: oauth2
+      client_id: oracle-client
+      authorization_url: https://idp.example.test/authorize
+      token_url: https://idp.example.test/token
+env: {}
+request:
+  method: GET
+  path: /github/authorize?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&state=oracle-state&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -99,7 +99,7 @@ scope:
     - crates/betterlite-server/src/state/shared/**
     - crates/betterlite-server/src/state/custom_auth/tests.rs
     - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
-    - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
+    - crates/betterlite-server-ops/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
     - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
     - crates/betterlite-server/src/server.rs
     - crates/betterlite-server/src/server/tests.rs
@@ -116,7 +116,7 @@ scope:
     - crates/betterlite-server/src/routes/audio.rs
     - crates/betterlite-server/src/routes/model_management.rs
     - crates/betterlite-server/src/routes/anthropic_messages.rs
-    - crates/betterlite-server/src/invitation_routes/state.rs
+    - crates/betterlite-server-ops/src/invitation_routes/state.rs
     - crates/betterlite-server/src/virtual_key_auth/lifecycle.rs
     - crates/betterlite-server/src/virtual_key_auth/internal_job.rs
     - crates/betterlite-server/src/routing/simple_shuffle.rs
@@ -128,8 +128,8 @@ scope:
     - crates/betterlite-server-management/src/pre_call/rewrites.rs
     - crates/betterlite-server-management/src/pre_call/tests.rs
     - crates/betterlite-server/src/api/vector_search_routes.rs
-    - crates/betterlite-server/src/pre_call_step/tests.rs
-    - crates/betterlite-server/src/invitation_routes/tests/queue.rs
+    - crates/betterlite-server-ops/src/pre_call_step/tests.rs
+    - crates/betterlite-server-ops/src/invitation_routes/tests/queue.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9143-L9275
@@ -173,7 +173,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::tests::cli_model_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::cli_model_/)'
     - id: cli-regression
       why: a route or lifespan test that builds the changed values broke
-      run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^pre_call::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^pre_call_step::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
+      run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^pre_call::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^pre_call_step::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
     - id: cli-flag-fixes
       why: --max_tokens, --alias or --headers is still read and then dropped, as in LiteLLM
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::initialize_cases::cli_alias_maps_to_the_cli_model/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cli_max_tokens_and_headers_reach_started/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^pre_call::tests::cli_headers_merge_into_extra_headers/)'

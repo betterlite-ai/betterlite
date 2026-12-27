@@ -1,13 +1,13 @@
 id: B10439
 milestone: M8 platform
 title: /key/generate runs custom_key_generate, custom_key_policy and the generated key event hook
-status: todo
+status: done
 depends_on: [B10391]
 file: tasks/B10439-key-generate-hooks.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4268

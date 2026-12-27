@@ -1,0 +1,38 @@
+# B4725's toolset_delete_not_found_404: deleting an id with no row is the 404, and a deleted toolset is gone for the next delete
+kind: http_scenario
+name: mcp-toolset-delete-not-found-404
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: admin-deletes-a-missing-toolset
+    request:
+      method: DELETE
+      path: /v1/mcp/toolset/missing-toolset
+      headers: {authorization: Bearer sk-test-master}
+    compare:
+      body: whole
+  - name: admin-creates-a-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: doomed-toolset, tools: []}
+    capture:
+      - name: toolset_id
+        pointer: /body/toolset_id
+  - name: admin-deletes-it
+    request:
+      method: DELETE
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-test-master}
+    compare:
+      body: whole
+  # the 404 names each proxy's own uuid, so this step compares the status only
+  - name: a-second-delete-is-not-found
+    request:
+      method: DELETE
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-test-master}

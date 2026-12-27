@@ -31,13 +31,13 @@ use secrecy::SecretString;
 use tokio_postgres::Client;
 
 use super::{application, database};
-use crate::app::spend::cli_writer_store;
 use crate::routes::bulk_user::Backend;
 use crate::routes::bulk_user::backend::{Dependencies, JitterFactory, SharedNonces};
 use crate::routes::bulk_user::collaborators::Creation;
 use crate::routes::bulk_user::error::CollaboratorError;
 use crate::routes::organization_members;
 use crate::state::auth_key_lookup::Slot;
+use crate::state::shared::routed_stores;
 
 #[tokio::test]
 async fn production_collaborators() {
@@ -53,7 +53,7 @@ async fn production_collaborators() {
     let live = Arc::clone(&Slot::composed(&state.auth_key_lookup).unwrap().invalidation);
     let backend = Backend {
         server: Arc::clone(&state),
-        store: cli_writer_store(&state).unwrap(),
+        stores: routed_stores(&state).unwrap(),
         organizations: organization_members::routes(&state),
         dependencies: Dependencies::from_environment(&state.shared.environment),
     };

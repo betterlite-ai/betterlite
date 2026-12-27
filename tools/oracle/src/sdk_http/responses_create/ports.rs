@@ -55,6 +55,7 @@ impl ChatBridge<()> for Bridge {
 fn bridge_failure(message: &str) -> BridgeError {
     BridgeError {
         message: message.to_owned(),
+        class: None,
     }
 }
 fn chat_request(call: &BridgeCall<'_>) -> Result<Json, BridgeError> {

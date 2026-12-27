@@ -157,7 +157,7 @@ fn configured_deployments(api_base: &str, deployments: &[(&str, &str)]) -> Confi
     ))
 }
 async fn run_list_request(state: Arc<ServerState>, uri: &str, body: Body) -> Response {
-    routes::router(state, Router::new(), Router::new())
+    routes::tests::router(state, Router::new(), Router::new())
         .oneshot(
             Request::get(uri)
                 .header("authorization", "Bearer batch-list-test-key")
@@ -256,6 +256,7 @@ async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRou
     super::transport::list(
         &server.shared.client,
         &route_state.provider_settings,
+        &server.shared.live_secrets,
         &route_state.xai_settings,
         request,
     )
@@ -611,7 +612,7 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
 }
 
 fn configured_route(state: Arc<ServerState>) -> Router {
-    routes::router(state, Router::new(), Router::new())
+    routes::tests::router(state, Router::new(), Router::new())
 }
 
 async fn assert_target_pages(application: Router, requests: Arc<AtomicUsize>) {
@@ -699,14 +700,10 @@ async fn batch_list_body_projection_reads_model() {
     let configuration = load_batch_config("general_settings:\n  master_key: batch-list-test-key\n");
     let server = state_for(&configuration);
     let state = super::BatchListRouteState::new(&server);
-    let body = super::request::request_body(
-        &state,
-        Request::post("/v1/batches")
-            .body(Body::from(r#"{"model":"body-model"}"#))
-            .expect("the request builds"),
-    )
-    .await
-    .expect("the body decodes");
+    let body: JsonObject =
+        super::request::request_body(&state.limits, Body::from(r#"{"model":"body-model"}"#))
+            .await
+            .expect("the body decodes");
     assert_eq!(
         body.get("model"),
         Some(&ProjectedJson::Text(String::from("body-model")))

@@ -1,0 +1,24 @@
+name: passthrough-vgw-routes-gigachat-chat-no-model-400
+# A chat completions call whose body has no model answers 400 with the detail error and reaches no upstream.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+env:
+  GIGACHAT_API_BASE: "{{upstream}}"
+  GIGACHAT_ACCESS_TOKEN: oracle-vgw-gigachat-token
+request:
+  method: POST
+  path: /gigachat/chat/completions
+  headers:
+    authorization: Bearer oracle-vgw-master
+    content-type: application/json
+  body:
+    messages:
+      - role: user
+        content: Say hello.
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

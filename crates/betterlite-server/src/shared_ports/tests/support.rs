@@ -13,7 +13,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::audit_events::Settings as AuditSettings;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -29,6 +29,8 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as PolicySettings;
 use betterlite_router::routing_state_store::BreakerClock;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -532,12 +534,14 @@ pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
     let router = with_router.then(|| {
         ProxyRouter::build(RouterParts {
             entries: Vec::new(),
+            generated_ids: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
-            construction: ConstructionSettings::default(),
+            environment: BTreeMap::new(),
+            construction: RouterConstruction::default(),
             timezones: TimeZoneDatabase::from_env(),
         })
         .expect("the empty router builds")
@@ -560,6 +564,10 @@ pub(crate) fn cache_runtime(
         usage,
         caches.targets(),
         CacheRuntimeEnv {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(variables.clone())),
+            },
             environment: variables,
             wiring: Arc::new(wiring()),
             router,

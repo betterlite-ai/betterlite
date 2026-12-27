@@ -1,3 +1,5 @@
+use std::sync::PoisonError;
+
 use super::assembled::{claim_final_stream_dispatch, is_assembled_stream_success};
 use super::delivery::global_loggers;
 use super::handler::{SuccessHandler, async_success_handler, success_handler};
@@ -38,12 +40,15 @@ pub fn handle_sync_success_callbacks_for_async_calls(
     correlation: &mut CorrelationContext,
     request: &SuccessRequest,
 ) -> bool {
-    // ast-grep-ignore: no-long-names
-    if !should_run_sync_success_callbacks_for_async_calls(
-        state,
-        handler.registry,
-        handler.known_callback,
-    ) {
+    let registry = handler
+        .registry
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let runs =
+        // ast-grep-ignore: no-long-names
+        should_run_sync_success_callbacks_for_async_calls(state, &registry, handler.known_callback);
+    drop(registry);
+    if !runs {
         return false;
     }
     success_handler(handler, state, correlation, request);

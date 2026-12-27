@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::tls::Verification;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 
-use super::otel::maybe;
 use super::otel::shared::SharedOtel;
-use super::{ArmBuild, CatalogError, CatalogInputs, listed_in_settings};
+use super::{CatalogError, CatalogInputs, listed_in_settings};
 use crate::callback_logger::CallbackLogger;
 use crate::finops::pointfive::logger::client::{PointFiveService, UploadClientSource as _};
 use crate::finops::pointfive::logger::{CALLBACK_NAME, PointFiveDeps, PointFiveLogger};
@@ -81,26 +79,6 @@ pub fn build(
         },
     );
     Ok(logger)
-}
-
-// with_pointfive hands the startup client to the arm through the catalog's own build closure
-#[must_use]
-pub(super) fn wrap(dispatch: ArmBuild, startup: PointFiveStartup) -> ArmBuild {
-    Arc::new(
-        move |name: CallbackName,
-              inputs: &CatalogInputs,
-              runtime: Option<&LoggerRuntime>,
-              shared: &SharedOtel,
-              in_memory: &mut Vec<Arc<dyn CallbackLogger>>|
-              -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-            if name == CallbackName::Pointfive {
-                let logger = build(inputs, runtime, shared, in_memory, Some(&startup))?;
-                maybe::push_once(in_memory, &logger);
-                return Ok(logger);
-            }
-            dispatch(name, inputs, runtime, shared, in_memory)
-        },
-    )
 }
 
 fn upload_source(inputs: &CatalogInputs) -> PointFiveService {

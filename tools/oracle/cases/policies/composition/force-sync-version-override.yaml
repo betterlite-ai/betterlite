@@ -1,0 +1,176 @@
+# A new draft is not in the request-time policy_<id> cache, so selecting it still runs the production scanner;
+# force_sync loads it and the next request runs the draft's scanner while named production resolution stays put.
+name: policy-composition-force-sync-version-override
+config: |
+  model_list:
+    - model_name: chat-b079
+      litellm_params:
+        model: openai/chat-b079-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        id: b079-sync-deployment
+  general_settings:
+    master_key: oracle-b079-sync
+  guardrails:
+    - guardrail_name: production-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/production-guard"
+        api_key: production-guard-key
+    - guardrail_name: draft-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: false
+        api_base: "{{upstream}}/draft-guard"
+        api_key: draft-guard-key
+  policies:
+    baseline:
+      description: Unattached config policy
+      guardrails:
+        add: [production-guard]
+  policy_attachments:
+    - policy: versioned
+      scope: "*"
+env: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    dashboard_governance: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: &completion
+      id: chatcmpl-b079-sync
+      object: chat.completion
+      created: 1700000000
+      model: chat-b079-upstream
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Checked., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 6
+        completion_tokens: 2
+        total_tokens: 8
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *completion
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: NONE}
+  - status: 200
+    headers: {content-type: application/json}
+    body: *completion
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin-json {authorization: Bearer oracle-b079-sync, content-type: application/json}
+      body: {policy_name: versioned, description: Production definition, guardrails_add: [production-guard]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+        - {pointer: /production_at, why: each gateway stamps its own promotion time}
+  - request:
+      method: POST
+      path: /policies/name/versioned/versions
+      headers: *admin-json
+      body: {}
+    captures:
+      - {name: draft-id, source: {body: {pointer: /policy_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &draft-row
+        - {pointer: /policy_id, why: each database generates its own policy id}
+        - {pointer: /parent_version_id, why: the parent is the production id each database generated}
+        - {pointer: /created_at, why: each database stamps its own creation time}
+        - {pointer: /updated_at, why: each database stamps its own update time}
+  - request:
+      method: PUT
+      path: /policies/{{capture:draft-id:query}}
+      headers: *admin-json
+      body: {description: Draft definition, guardrails_add: [draft-guard]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *draft-row
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-sync
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-sync-before
+        x-litellm-trace-id: oracle-b079-sync-before-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the draft version.}
+        policies: ["policy_{{capture:draft-id:raw}}"]
+    compare: &chat
+      headers: [content-type, x-litellm-applied-policies, x-litellm-policy-sources, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
+  - request:
+      method: POST
+      path: /policies/resolve?force_sync=true
+      headers: *admin-json
+      body: {model: chat-b079}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-sync
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-sync-after
+        x-litellm-trace-id: oracle-b079-sync-after-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the draft version.}
+        policies: ["policy_{{capture:draft-id:raw}}"]
+    compare: *chat
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        authorization: Bearer oracle-b079-sync
+        content-type: application/json
+        x-litellm-call-id: oracle-b079-sync-named
+        x-litellm-trace-id: oracle-b079-sync-named-trace
+      body:
+        model: chat-b079
+        messages:
+          - {role: user, content: Check the production version.}
+    compare: *chat
+  - request:
+      method: GET
+      path: /policy/info/versioned
+      headers: {authorization: Bearer oracle-b079-sync}
+      body: null
+    compare: *plain

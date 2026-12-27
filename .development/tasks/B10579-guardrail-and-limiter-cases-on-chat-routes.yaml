@@ -1,0 +1,99 @@
+id: B10579
+title: The guardrail and rate-limit HTTP cases run against the chat, completions and embeddings routes once startup installs the hooks service
+description: >-
+  B8803 makes the chat, completions and embeddings routes run the shared pre-call step and ProxyLogging's four call
+  hooks, and B10341 installs ProxyLogging's hooks service at startup. Until both are on main, a booted proxy runs no
+  guardrail and no proxy hook on these routes: route_hooks::pre_call_hook, during_call_hook and
+  post_call_success_hook answer the data unchanged while the service is empty
+  (crates/betterlite-server/src/proxy_logging/state/route_hooks.rs L41-L102). So the HTTP cases that prove guardrail
+  blocks and the v3 limiter on these routes wait for both tasks, and this task runs them. It adds no production code
+  of its own. When a case fails on a small bug in B8803's shared hook sequence, fix it in routes/chat/call_hooks.rs,
+  which this scope holds; a bug in another file goes back to the architect as a scope request, never as a changed case.
+
+
+  Proxy-logging cases. Write four HTTP cases in tools/oracle/cases/guardrails/proxy-logging/ that boot the proxy with
+  `generic_guardrail_api` guardrails (B3771) against the mock provider on POST /v1/chat/completions: pre-call-block.yaml,
+  a pre_call guardrail that blocks the request (status, error type and message, and no model call);
+  during-call-block.yaml, a during_call guardrail that blocks; post-call-block.yaml, a post_call guardrail that blocks
+  the model's answer; and applied-guardrails-header.yaml, a passing pre_call guardrail whose name comes back in
+  x-litellm-applied-guardrails (list that header under compare.headers). LiteLLM runs them in
+  _process_llm_request (common_request_processing.py L2526-L2978) through ProxyLogging.during_call_hook (utils.py
+  L2925-L2994), post_call_success_hook (L3494-L3602) and the pre-call guardrails.
+
+
+  Content filter cases. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote HTTP cases in
+  tools/oracle/cases/guardrails/unified-lifecycle/ that boot both gateways with a `litellm_content_filter` guardrail
+  (B3693, a held guardrail since B10304) blocking the word "forbidden". They need B3680's UnifiedGuardrailHooks in the
+  hooks service and a route that calls ProxyLogging, so six of them run here as they are: chat-pre-call-block,
+  chat-pre-call-mask, chat-during-call-block, chat-post-call-block, embeddings-pre-call-block and
+  text-completion-pre-call-block. Their seventh, unmapped-route-post-call-skipped, needs a route with no guardrail
+  call type and runs in B8774 on /v1beta/agents.
+
+
+  Limiter cases. B3055 wrote four HTTP cases in tools/oracle/cases/limiter (rpm-limit-429, within-limit-headers,
+  fail-closed-503 and fail-open-passes) and checked them only under --self-check. B10374 installs the v3 limiter as
+  the parallel_request_limiter proxy hook, B8742 registers its loggers, B8803's chat route runs the pre-call step that
+  calls it and B10341's hooks service carries it, so they run here against the gateway. A request over its limit
+  answers B3030's 429 with LiteLLM's body and headers, and with fail-closed enforcement on and an unreachable cache the
+  route answers 503 with {"detail":{"error":...}}. Change a case file only where the gateway config it needs is wrong,
+  never to fit betterlite's answer.
+scope:
+  paths:
+  - tools/oracle/cases/limiter/**
+  - tools/oracle/cases/guardrails/proxy-logging/**
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-mask.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-during-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-post-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/embeddings-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/text-completion-pre-call-block.yaml
+  - crates/betterlite-server/src/routes/chat/call_hooks.rs
+  - crates/betterlite-server/src/routes/chat/call_hooks/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2526-L2690
+    why: _process_llm_request runs the pre-call, gathers the during-call hook with the call and awaits the stream headers hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2925-L3031
+    why: ProxyLogging.during_call_hook, where a during_call guardrail blocks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3663
+    why: ProxyLogging.post_call_success_hook, where a post_call guardrail blocks the answer.
+dod:
+  - text: Pre-call, during-call and post-call generic_guardrail_api blocks and the x-litellm-applied-guardrails header on chat match LiteLLM through the booted proxy in four new proxy-logging cases.
+    proof: [guardrail-cases, oracle]
+  - text: B3680's content filter cases match LiteLLM through the booted proxy for the chat pre-call block and mask, the chat during-call and post-call blocks, and the embeddings and text completion pre-call blocks.
+    proof: [oracle]
+  - text: A chat request over a rate limit gets LiteLLM's 429 status, body and headers, and with fail-closed enforcement on and an unreachable cache it gets 503 with {"detail":{"error":...}}, in the four limiter cases.
+    proof: [oracle]
+checks:
+  optional: []
+  commands:
+    - id: guardrail-cases
+      why: without the new proxy-logging case files the oracle compares no generic_guardrail_api block on chat
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/guardrails/proxy-logging)"
+oracle_cases:
+  - tools/oracle/cases/guardrails/proxy-logging/pre-call-block.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/during-call-block.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/post-call-block.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/applied-guardrails-header.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-mask.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-during-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-post-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/embeddings-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/text-completion-pre-call-block.yaml
+  - tools/oracle/cases/limiter/rpm-limit-429.yaml
+  - tools/oracle/cases/limiter/within-limit-headers.yaml
+  - tools/oracle/cases/limiter/fail-closed-503.yaml
+  - tools/oracle/cases/limiter/fail-open-passes.yaml
+deviations: []
+out_of_scope:
+  - "The routes' pre-call step and the hook sequence: B8803. Installing the hooks service: B10341. The v3 limiter hook and its loggers: B10374 and B8742."
+  - "The guardrail stream cases (unified-stream-hook, proxy-stream-wrapper): B10540."
+  - "unmapped-route-post-call-skipped: B8774."
+pitfalls:
+  - "The during-call guardrail request and the model request reach the one mock in arrival order, and the oracle pairs the two gateways' provider requests by index; when during-call-block.yaml differs only in that order, the join in call_hooks.rs polls the wrong future first, so fix it there, not in the case."
+  - "fail-closed-503 relies on nothing listening on its cache_params redis at 127.0.0.1:6399, so both gateways see an unreachable cache; never move that port or drop the cache to make the gateway pass."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

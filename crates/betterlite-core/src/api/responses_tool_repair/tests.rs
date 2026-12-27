@@ -1,14 +1,29 @@
 #![cfg(test)]
 
+use std::sync::{Arc, Mutex};
+
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::{DualLocalCache, Ttl};
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
+use serde_json::Number;
+use tracing::subscriber::set_default;
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+use tracing_subscriber::registry;
 
+use super::ToolCallCache as _;
 use super::definition::{
     append_tool_call, create_tool_call_chunk, normalize_definition, reconstruct_from_tools,
 };
 use super::error::RepairError;
 use super::value::Value;
 use super::{call_exists, recover_call_id, repair_tool_results, tool_calls_of};
+use crate::api::responses_tool_namespaces::records::{
+    CacheWrite, FunctionRecord, ProviderFields, ToolCallRecord,
+};
+use crate::api::responses_tool_results::tool_output::store_tool_calls;
 
 fn value(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -636,4 +651,105 @@ fn appended_calls(#[case] assistant: &str, #[case] expected: &str) {
     let mut message = value(assistant);
     append_tool_call(&mut message, value(r#"{"id":"c"}"#));
     assert_eq!(message, value(expected));
+}
+
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<Level>>>);
+
+impl<Inner: Subscriber> Layer<Inner> for Warnings {
+    fn on_event(&self, event: &Event<'_>, _context: Context<'_, Inner>) {
+        if *event.metadata().level() == Level::WARN {
+            self.0.lock().unwrap().push(*event.metadata().level());
+        }
+    }
+}
+
+fn tool_cache() -> DualLocalCache {
+    DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds")
+}
+
+fn write_call(key: &str, name: &str, arguments: &str) -> CacheWrite {
+    CacheWrite {
+        key: key.to_owned(),
+        value: ToolCallRecord {
+            id: key.to_owned(),
+            kind: "function".to_owned(),
+            function: FunctionRecord {
+                name: name.to_owned(),
+                arguments: Json::Text(arguments.to_owned()),
+                status: None,
+                provider_specific_fields: None,
+            },
+            provider_specific_fields: None,
+        },
+    }
+}
+
+#[test]
+fn dual_cache_restores_a_cached_call() {
+    let cache = tool_cache();
+    store_tool_calls(
+        &cache,
+        vec![write_call("call_1", "weather", r#"{"city":"Paris"}"#)],
+    );
+    let messages = values(
+        r#"[{"role":"user","content":"hi"},{"role":"assistant","content":null},{"role":"tool","tool_call_id":"call_1","content":"r"}]"#,
+    );
+    let fixed = repair_tool_results(&messages, &[], &cache).unwrap();
+    assert_eq!(
+        fixed,
+        values(
+            r#"[{"role":"user","content":"hi"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"},"index":0}]},{"role":"tool","tool_call_id":"call_1","content":"r"}]"#
+        )
+    );
+}
+
+#[test]
+fn dual_cache_miss_answers_none() {
+    let cache = tool_cache();
+    assert_eq!(cache.cached_definition("call_1"), None);
+    store_tool_calls(
+        &cache,
+        vec![write_call("call_1", "weather", r#"{"city":"Paris"}"#)],
+    );
+    assert_eq!(cache.cached_definition("call_other"), None);
+    assert_ne!(cache.cached_definition("call_1"), None);
+}
+
+#[test]
+fn dual_cache_warns_and_answers_none_for_bytes() {
+    let cache = tool_cache();
+    cache.set(
+        "call_bytes",
+        CacheValue::Bytes(vec![0xff, 0xfe]),
+        Ttl::Absent,
+    );
+    let warnings = Warnings::default();
+    let guard = set_default(registry().with(warnings.clone()));
+    let found = cache.cached_definition("call_bytes");
+    drop(guard);
+    assert_eq!(found, None);
+    assert_eq!(*warnings.0.lock().unwrap(), vec![Level::WARN]);
+}
+
+#[test]
+fn dual_cache_keeps_float_provider_fields() {
+    let cache = tool_cache();
+    let mut call = write_call("call_1", "weather", "{}");
+    call.value.provider_specific_fields = Some(ProviderFields::Mapping(IndexMap::from([(
+        "score".to_owned(),
+        Json::Number(Number::from_f64(0.25).unwrap()),
+    )])));
+    store_tool_calls(&cache, vec![call]);
+    let definition = cache.cached_definition("call_1").unwrap();
+    let Value::Dict(fields) = definition else {
+        panic!("the cached call is a dict");
+    };
+    let Some(Value::Dict(provider)) = fields.get("provider_specific_fields") else {
+        panic!("the cached call carries provider fields");
+    };
+    let Some(Value::Number(score)) = provider.get("score") else {
+        panic!("the provider score is a number");
+    };
+    assert_eq!(score.as_f64(), Some(0.25_f64));
 }

@@ -1,0 +1,31 @@
+name: prompts-preview-schema-bypass
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /prompts/test
+  headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+  body: {"dotprompt_content": "---\nmodel: gpt-4o-mini\ninput: {schema: {name: integer}}\n---\nUser: Hi {{name}}", "prompt_variables": {"name": "Alice"}}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-demo","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-demo","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-demo","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: Each gateway generates its own stream identifier.}
+    - {pointer: /0/created, why: Each gateway timestamps its stream chunks.}
+    - {pointer: /1/id, why: Each gateway generates its own stream identifier.}
+    - {pointer: /1/created, why: Each gateway timestamps its stream chunks.}
+    - {pointer: /2/id, why: Each gateway generates its own stream identifier.}
+    - {pointer: /2/created, why: Each gateway timestamps its stream chunks.}

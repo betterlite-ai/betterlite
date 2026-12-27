@@ -81,13 +81,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "vigil_runtime"
-path = "fuzz_targets/vigil_runtime.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "policy_settings"
 path = "fuzz_targets/policy_settings.rs"
 test = false

@@ -11,7 +11,7 @@ use rstest::rstest;
 
 use super::input_text::responses_chat_messages;
 use super::services::responses::CachedResponsesInput;
-use super::support::{RecordingResponses, request, value};
+use super::support::{RecordingResponses, auth_for_key, request, test_auth, value};
 
 fn empty_cache() -> DualLocalCache {
     let diagnostics = Diagnostics {
@@ -28,12 +28,13 @@ fn empty_cache() -> DualLocalCache {
 }
 
 fn converted(body: &str) -> Vec<Json> {
+    let auth = test_auth();
     let cache = empty_cache();
     let converter = CachedResponsesInput {
         cache: &cache,
         limits: ApiLimits::default(),
     };
-    responses_chat_messages(&converter, &request(body))
+    responses_chat_messages(&converter, &request(body), &auth)
 }
 
 #[test]
@@ -85,7 +86,8 @@ fn the_transformer_receives_the_input_field(#[case] body: &str, #[case] expected
         messages: Vec::new(),
         seen: Mutex::new(Vec::new()),
     };
-    let _messages = responses_chat_messages(&fake, &request(body));
+    let auth = test_auth();
+    let _messages = responses_chat_messages(&fake, &request(body), &auth);
     let recorded = {
         let seen = fake.seen.lock().expect("the responses recording lock");
         seen[0].clone()
@@ -100,8 +102,12 @@ fn the_transformer_receives_text_instructions() {
         messages: Vec::new(),
         seen: Mutex::new(Vec::new()),
     };
-    let _messages =
-        responses_chat_messages(&fake, &request(r#"{"input":"hi","instructions":"follow"}"#));
+    let auth = test_auth();
+    let _messages = responses_chat_messages(
+        &fake,
+        &request(r#"{"input":"hi","instructions":"follow"}"#),
+        &auth,
+    );
     let recorded = {
         let seen = fake.seen.lock().expect("the responses recording lock");
         seen[0].clone()
@@ -115,10 +121,30 @@ fn a_non_text_instructions_value_is_not_forwarded() {
         messages: Vec::new(),
         seen: Mutex::new(Vec::new()),
     };
-    let _messages = responses_chat_messages(&fake, &request(r#"{"input":"hi","instructions":5}"#));
+    let auth = test_auth();
+    let _messages =
+        responses_chat_messages(&fake, &request(r#"{"input":"hi","instructions":5}"#), &auth);
     let recorded = {
         let seen = fake.seen.lock().expect("the responses recording lock");
         seen[0].clone()
     };
     assert_eq!(recorded.instructions, None);
+}
+
+#[test]
+fn responses_chat_messages_hands_on_the_auth() {
+    let fake = RecordingResponses {
+        messages: Vec::new(),
+        seen: Mutex::new(Vec::new()),
+    };
+    let auth = auth_for_key("sk-probe");
+    let _messages = responses_chat_messages(&fake, &request(r#"{"input":"hi"}"#), &auth);
+    let recorded = {
+        let seen = fake.seen.lock().expect("the responses recording lock");
+        seen[0].clone()
+    };
+    assert_eq!(
+        recorded.auth,
+        serde_json::to_string(&auth).expect("the auth serializes")
+    );
 }

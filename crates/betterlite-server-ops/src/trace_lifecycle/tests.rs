@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::clickhouse::clickhouse_logging::context::LensAnalysis;
@@ -24,15 +24,24 @@ use support::{
 
 async fn start_tracing(
     factory: &FakeFactory,
-    registry: &mut CallbackRegistry,
+    registry: &RwLock<CallbackRegistry>,
 ) -> Option<Started<FakeReceiver>> {
     let loggers = spend_loggers(spend_settings(10, 3));
     start(true, factory, &loggers, registry).await.unwrap()
 }
 
-fn started_loggers(registry: &CallbackRegistry, phase: CallbackPhase) -> Arc<dyn CallbackLogger> {
-    registry
-        .loggers(phase)
+fn phase_loggers(
+    registry: &RwLock<CallbackRegistry>,
+    phase: CallbackPhase,
+) -> Vec<Arc<dyn CallbackLogger>> {
+    registry.read().unwrap().loggers(phase)
+}
+
+fn started_loggers(
+    registry: &RwLock<CallbackRegistry>,
+    phase: CallbackPhase,
+) -> Arc<dyn CallbackLogger> {
+    phase_loggers(registry, phase)
         .first()
         .cloned()
         .expect("the started lifecycle registers its spend logger")
@@ -40,26 +49,24 @@ fn started_loggers(registry: &CallbackRegistry, phase: CallbackPhase) -> Arc<dyn
 
 #[tokio::test]
 async fn disabled_never_builds() {
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let loggers = spend_loggers(spend_settings(10, 3));
-    let started = start(false, &factory, &loggers, &mut registry)
-        .await
-        .unwrap();
+    let started = start(false, &factory, &loggers, &registry).await.unwrap();
     assert!(started.is_none());
     assert_eq!(factory.build_count(), 0);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
 }
 
 #[tokio::test]
 async fn factory_missing_setting() {
     let (log, guard) = capture_log();
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let failing = factory.with_build(BuildBehavior::MissingSetting);
-    let started = start_tracing(&failing, &mut registry).await;
+    let started = start_tracing(&failing, &registry).await;
     assert!(started.is_none());
     assert_eq!(failing.build_count(), 1);
     assert_eq!(failing.start_count(), 0);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
     drop(guard);
     let text = log_text(&log);
     assert!(text.contains("Agent tracing unavailable"));
@@ -70,13 +77,13 @@ async fn factory_missing_setting() {
 #[tokio::test]
 async fn schema_io_failure() {
     let (log, guard) = capture_log();
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let broken = factory.with_start(StartBehavior::Io);
-    let started = start_tracing(&broken, &mut registry).await;
+    let started = start_tracing(&broken, &registry).await;
     assert!(started.is_none());
     assert_eq!(broken.start_count(), 1);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
-    assert!(registry.loggers(CallbackPhase::Failure).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Failure).is_empty());
     drop(guard);
     let text = log_text(&log);
     assert!(text.contains("Agent tracing unavailable"));
@@ -87,12 +94,12 @@ async fn schema_io_failure() {
 #[tokio::test]
 async fn start_runtime_failure() {
     let (log, guard) = capture_log();
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let broken = factory.with_start(StartBehavior::Runtime);
-    let started = start_tracing(&broken, &mut registry).await;
+    let started = start_tracing(&broken, &registry).await;
     assert!(started.is_none());
     assert_eq!(broken.start_count(), 1);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
     drop(guard);
     let text = log_text(&log);
     assert!(text.contains("Agent tracing unavailable"));
@@ -102,12 +109,12 @@ async fn start_runtime_failure() {
 #[tokio::test]
 async fn invalid_start_value() {
     let (log, guard) = capture_log();
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let broken = factory.with_start(StartBehavior::InvalidValue);
-    let started = start_tracing(&broken, &mut registry).await;
+    let started = start_tracing(&broken, &registry).await;
     assert!(started.is_none());
     assert_eq!(broken.start_count(), 1);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
     drop(guard);
     let text = log_text(&log);
     assert!(text.contains("Agent tracing unavailable"));
@@ -116,10 +123,10 @@ async fn invalid_start_value() {
 
 #[tokio::test]
 async fn unexpected_error_propagates() {
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let broken = factory.with_build(BuildBehavior::Unexpected);
     let loggers = spend_loggers(spend_settings(10, 3));
-    let error = start(true, &broken, &loggers, &mut registry)
+    let error = start(true, &broken, &loggers, &registry)
         .await
         .err()
         .unwrap();
@@ -129,13 +136,13 @@ async fn unexpected_error_propagates() {
             source: FakeReceiverError::Unexpected
         }
     ));
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
 }
 
 #[tokio::test]
 async fn logger_build_error_propagates() {
-    let (factory, _storage, mut registry) = setup();
-    let error = start(true, &factory, &FailingLoggers, &mut registry)
+    let (factory, _storage, registry) = setup();
+    let error = start(true, &factory, &FailingLoggers, &registry)
         .await
         .err()
         .unwrap();
@@ -146,14 +153,14 @@ async fn logger_build_error_propagates() {
         }
     ));
     assert_eq!(factory.start_count(), 1);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
-    assert!(registry.loggers(CallbackPhase::Failure).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Failure).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn shared_storage_identity() {
-    let (factory, storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     assert_eq!(factory.build_count(), 1);
@@ -165,7 +172,7 @@ async fn shared_storage_identity() {
         .await
         .unwrap();
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     let insertions = storage.insertions();
     assert_eq!(insertions.len(), 1);
     assert_eq!(insertions[0].table, "spend_logs");
@@ -175,13 +182,13 @@ async fn shared_storage_identity() {
 
 #[tokio::test(start_paused = true)]
 async fn five_lists_same_instance() {
-    let (factory, _storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, _storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
-    let success = registry.loggers(CallbackPhase::Success);
-    let failure = registry.loggers(CallbackPhase::Failure);
-    let stream = registry.loggers(CallbackPhase::Stream);
+    let success = phase_loggers(&registry, CallbackPhase::Success);
+    let failure = phase_loggers(&registry, CallbackPhase::Failure);
+    let stream = phase_loggers(&registry, CallbackPhase::Stream);
     assert_eq!(success.len(), 1);
     assert_eq!(failure.len(), 1);
     assert_eq!(stream.len(), 1);
@@ -191,23 +198,23 @@ async fn five_lists_same_instance() {
     assert_only_identity(&registry, &[CallbackList::Callbacks], CALLBACK_NAME);
     assert_only_identity(&registry, &[CallbackList::Success], CALLBACK_NAME);
     assert_only_identity(&registry, &[CallbackList::Failure], CALLBACK_NAME);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn full_callbacks_list_keeps_the_phase_lists() {
     let storage = Arc::new(RecordingStorage::default());
     let factory = FakeFactory::new(Arc::clone(&storage));
-    let mut registry = CallbackRegistry::new(1);
-    register_operator(&mut registry, &[CallbackList::Callbacks]);
-    let started = start_tracing(&factory, &mut registry)
+    let registry = RwLock::new(CallbackRegistry::new(1));
+    register_operator(&registry, &[CallbackList::Callbacks]);
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("a full callbacks list does not fail startup");
     assert_only_identity(&registry, &[CallbackList::Callbacks], "clickhouse");
     assert_only_identity(&registry, &[CallbackList::Success], CALLBACK_NAME);
     assert_only_identity(&registry, &[CallbackList::Failure], CALLBACK_NAME);
-    let success = registry.loggers(CallbackPhase::Success);
-    let failure = registry.loggers(CallbackPhase::Failure);
+    let success = phase_loggers(&registry, CallbackPhase::Success);
+    let failure = phase_loggers(&registry, CallbackPhase::Failure);
     assert_eq!(success.len(), 2);
     assert_eq!(failure.len(), 2);
     let spend = success
@@ -224,7 +231,7 @@ async fn full_callbacks_list_keeps_the_phase_lists() {
         .async_log_success_event(event("completion", "success"))
         .await
         .unwrap();
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     assert_eq!(storage.insertions().len(), 1);
 }
 
@@ -232,29 +239,34 @@ async fn full_callbacks_list_keeps_the_phase_lists() {
 async fn full_list_keeps_prior_entries() {
     let storage = Arc::new(RecordingStorage::default());
     let factory = FakeFactory::new(Arc::clone(&storage));
-    let mut registry = CallbackRegistry::new(1);
-    register_operator(&mut registry, &[CallbackList::Success]);
+    let registry = RwLock::new(CallbackRegistry::new(1));
+    register_operator(&registry, &[CallbackList::Success]);
     let (log, guard) = capture_log();
-    let started = start_tracing(&factory, &mut registry)
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("a full list does not fail startup");
     drop(guard);
     assert!(log_text(&log).contains("at capacity"));
     assert_only_identity(&registry, &[CallbackList::Success], "clickhouse");
     assert_only_identity(&registry, &[CallbackList::Failure], CALLBACK_NAME);
-    assert_eq!(registry.list_identities(CallbackList::Callbacks).len(), 1);
-    started.session.close(&mut registry).await;
+    let callbacks = registry
+        .read()
+        .unwrap()
+        .list_identities(CallbackList::Callbacks)
+        .len();
+    assert_eq!(callbacks, 1);
+    started.session.close(&registry).await;
     assert_only_identity(&registry, &[CallbackList::Success], "clickhouse");
     assert_eq!(
-        registry.loggers(CallbackPhase::Success)[0].callback_name(),
+        phase_loggers(&registry, CallbackPhase::Success)[0].callback_name(),
         "clickhouse"
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn failure_event_is_logged() {
-    let (factory, storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     let logger = started_loggers(&registry, CallbackPhase::Failure);
@@ -263,7 +275,7 @@ async fn failure_event_is_logged() {
         .await
         .unwrap();
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     let insertions = storage.insertions();
     assert_eq!(insertions.len(), 1);
     assert_eq!(insertions[0].rows.len(), 1);
@@ -274,8 +286,8 @@ async fn failure_event_is_logged() {
 
 #[tokio::test(start_paused = true)]
 async fn session_id_falls_back_to_the_payload_trace_id() {
-    let (factory, storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     let logger = started_loggers(&registry, CallbackPhase::Success);
@@ -284,7 +296,7 @@ async fn session_id_falls_back_to_the_payload_trace_id() {
         .await
         .unwrap();
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     let insertions = storage.insertions();
     assert_eq!(insertions.len(), 1);
     assert_eq!(insertions[0].rows[0].session_id, "t1");
@@ -292,8 +304,8 @@ async fn session_id_falls_back_to_the_payload_trace_id() {
 
 #[tokio::test(start_paused = true)]
 async fn trace_ingest_event_is_not_logged() {
-    let (factory, storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     let logger = started_loggers(&registry, CallbackPhase::Success);
@@ -302,25 +314,25 @@ async fn trace_ingest_event_is_not_logged() {
         .await
         .unwrap();
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     assert!(storage.insertions().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn unrelated_logger_survives() {
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     register_operator(
-        &mut registry,
+        &registry,
         &[
             CallbackList::Callbacks,
             CallbackList::Success,
             CallbackList::Failure,
         ],
     );
-    let started = start_tracing(&factory, &mut registry)
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     assert_only_identity(
         &registry,
         &[
@@ -330,15 +342,15 @@ async fn unrelated_logger_survives() {
         ],
         "clickhouse",
     );
-    let loggers = registry.loggers(CallbackPhase::Success);
+    let loggers = phase_loggers(&registry, CallbackPhase::Success);
     assert_eq!(loggers.len(), 1);
     assert_eq!(loggers[0].callback_name(), "clickhouse");
 }
 
 #[tokio::test(start_paused = true)]
 async fn unregister_before_flush() {
-    let (factory, storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     let logger = started_loggers(&registry, CallbackPhase::Failure);
@@ -348,17 +360,17 @@ async fn unregister_before_flush() {
         .await
         .unwrap();
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     assert_eq!(storage.probe_counts(), vec![1]);
     assert_eq!(storage.insertions().len(), 1);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
-    assert!(registry.loggers(CallbackPhase::Failure).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Failure).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn exceptional_exit_flushes() {
-    let (factory, storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     let logger = started_loggers(&registry, CallbackPhase::Failure);
@@ -368,32 +380,30 @@ async fn exceptional_exit_flushes() {
         .await
         .unwrap();
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     assert_eq!(storage.attempts(), 2);
     assert_eq!(storage.insertions().len(), 1);
-    assert!(registry.loggers(CallbackPhase::Success).is_empty());
+    assert!(phase_loggers(&registry, CallbackPhase::Success).is_empty());
 }
 
 #[tokio::test]
 async fn enabled_is_logged_after_registration() {
     let (log, guard) = capture_log();
-    let (factory, _storage, mut registry) = setup();
-    let started = start_tracing(&factory, &mut registry)
+    let (factory, _storage, registry) = setup();
+    let started = start_tracing(&factory, &registry)
         .await
         .expect("the lifecycle starts");
     drop(guard);
     assert!(log_text(&log).contains("Agent tracing enabled (store=clickhouse)"));
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
 }
 
 #[tokio::test]
 async fn disabled_logs_nothing() {
     let (log, guard) = capture_log();
-    let (factory, _storage, mut registry) = setup();
+    let (factory, _storage, registry) = setup();
     let loggers = spend_loggers(spend_settings(10, 3));
-    let started = start(false, &factory, &loggers, &mut registry)
-        .await
-        .unwrap();
+    let started = start(false, &factory, &loggers, &registry).await.unwrap();
     assert!(started.is_none());
     drop(guard);
     assert!(!log_text(&log).contains("Agent tracing enabled"));
@@ -401,14 +411,14 @@ async fn disabled_logs_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn lens_scope_marks_the_row() {
-    let (factory, storage, mut registry) = setup();
+    let (factory, storage, registry) = setup();
     let lens = LensAnalysis::default();
     let loggers = ClickHouseSpendLoggers {
         settings: spend_settings(10, 3),
         tasks: TaskTracker::new(),
         lens: lens.clone(),
     };
-    let started = start(true, &factory, &loggers, &mut registry)
+    let started = start(true, &factory, &loggers, &registry)
         .await
         .expect("the lifecycle starts")
         .expect("the lifecycle keeps its receiver");
@@ -420,7 +430,7 @@ async fn lens_scope_marks_the_row() {
         .unwrap();
     drop(scope);
     drop(logger);
-    started.session.close(&mut registry).await;
+    started.session.close(&registry).await;
     let insertions = storage.insertions();
     assert_eq!(insertions.len(), 1);
     assert!(

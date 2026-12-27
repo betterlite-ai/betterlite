@@ -19,6 +19,7 @@ use betterlite_tokenizer::engine::assets;
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use http::Method;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde_json::Error as JsonError;
 
 use crate::aiohttp_openai_dispatch::{AiohttpChatResponse, AiohttpChoice, AiohttpMessage};
@@ -81,9 +82,7 @@ fn chat_call(chat: &ChatOperation, deployment: &Deployment) -> Result<Call, Oper
             message: error.to_string(),
         })
     })?;
-    let settings = Settings::default();
-    let api_key = settings.resolve_aleph_alpha_key(deployment.api_key.as_ref(), None);
-    let api_base = settings.resolve_aleph_alpha_base(Some(deployment.api_base.as_str()), None);
+    let (api_key, api_base) = credentials(deployment);
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -103,6 +102,26 @@ fn chat_call(chat: &ChatOperation, deployment: &Deployment) -> Result<Call, Oper
         client_model: chat.request.model.clone(),
         timeout: deployment.timeout,
     })
+}
+
+// without the server's legacy settings a deployment keeps B044's deployment-only reads
+fn credentials(deployment: &Deployment) -> (Option<SecretString>, String) {
+    let own_key = deployment.api_key.as_ref();
+    deployment.legacy.as_ref().map_or_else(
+        || {
+            let settings = Settings::default();
+            (
+                settings.resolve_aleph_alpha_key(own_key, None),
+                settings.resolve_aleph_alpha_base(Some(deployment.api_base.as_str()), None),
+            )
+        },
+        |legacy| {
+            (
+                legacy.aleph_key(own_key),
+                legacy.aleph_base(&deployment.api_base),
+            )
+        },
+    )
 }
 
 // Aleph Alpha is not OpenAI-compatible: every non-null call param is forwarded, nulls are not

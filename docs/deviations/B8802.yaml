@@ -1,0 +1,18 @@
+task: B8802
+deviations:
+  - what: The pre-call step sends no Datadog APM span tags; it uses B3930's NullTracer.
+    why: The server holds no tracer yet. tag_call_id and tag_request are still called, so tags appear once a tracer is wired.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2146-L2150
+  - what: The production step arms no auto-router compression guardrail and suppresses none, since it hands B8805's compression port an empty list of active guardrails.
+    why: The runtime guardrail handler (the in-memory guardrail list and the callback list) lives in the binary's startup, not on ServerState, so the pre-call step cannot reach the guardrails LiteLLM's _arm_auto_router_compression walks. The port arms them once that list is on the server state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2204
+  - what: The router port's arm_prefetch does nothing, so the routing reads for the request go to the cache one by one instead of in one batched Redis read.
+    why: The proxy router holds no per-request read batch to declare a prefetch on. LiteLLM treats an unarmed prefetch as a miss and reads each key itself, so routing decisions are the same and only the number of cache round trips differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2208-L2210
+  - what: A rate-limit fallback whose target is written as a parameter dict (a fallback entry like {model, ...} instead of a group name) retries the pre-call with that dict's model name. LiteLLM writes the whole dict into data["model"], and the retry then fails with 400 "'model' must be a string.".
+    why: The step's fallback models are model group names, and the dict's model field names the group the caller meant. A setup that lists a dict target gets a 400 on every local rate limit in LiteLLM, so no working setup depends on that answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2350-L2359
+  - what: A request the production pre-call step prepares schedules no PROXY_PRE_CALL success service event, so a configured service logger sees no pre-call timing for it. The chat edge's own preparation (api::request_intake::run) still schedules one.
+    why: The only code that builds and schedules that event is the private schedule_service_success in api/request_intake.rs, outside this task's scope. Writing a second copy in the preparer would duplicate it, so the step skips the event until that function is shared.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2568-L2571
+kept_bugs: []

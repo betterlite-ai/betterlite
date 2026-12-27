@@ -1,0 +1,24 @@
+model_list:
+  - model_name: primary
+    model_info:
+      id: primary-one
+    litellm_params:
+      model: gemini/gemini-2.0-flash
+      api_base: http://127.0.0.1:1
+      api_key: studio-key
+  - model_name: team-internal
+    model_info:
+      id: team-one
+      team_id: team-a
+      team_public_model_name: team-gemini
+    litellm_params:
+      model: gemini/gemini-1.5-flash
+      api_base: http://127.0.0.1:1
+      api_key: studio-key
+  - model_name: paused
+    model_info:
+      id: paused-one
+    litellm_params:
+      model: gemini/gemini-1.5-pro
+      api_base: http://127.0.0.1:1
+      api_key: studio-key

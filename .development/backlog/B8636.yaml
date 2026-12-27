@@ -2,7 +2,7 @@ id: B8636
 milestone: M8 platform
 title: Production stream generator and router calls for responses, cursor, rerank and vector store routes
 status: todo
-depends_on: [B8631, B8632, B8633, B080, B085, B1067, B8353, B8354, B042, B10435, B10434]
+depends_on: [B8631, B8632, B8633, B080, B085, B1067, B8353, B8354, B042, B10435]
 file: tasks/B8636-route-production-ports.yaml
 covers: []
 parent: null

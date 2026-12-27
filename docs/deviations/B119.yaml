@@ -1,0 +1,25 @@
+task: B119
+deviations:
+  - what: >-
+      AgenticCallback's run_chat_agentic_loop returns the follow-up request, and the OpenAI and HTTP-handler loops
+      send it through B8294's ChatContinuation. LiteLLM's web search hook calls litellm.acompletion itself and
+      returns the answer.
+    why: >-
+      The trait lives in betterlite-context, below the continuation in betterlite-core. The request, the order of
+      calls and the answer the client gets are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/websearch_interception/handler.py#L1802-L1834
+  - what: >-
+      Both provider loops end with ProviderHookError::Tools when optional_params.tools is present and not a list.
+      LiteLLM hands whatever value it finds there to each chat gate.
+    why: >-
+      docs/compatibility.md makes a value of the wrong type an error that names the field, chat tools are a list,
+      and B8294's chat loop refuses the same input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L5922
+  - what: >-
+      The HTTP-handler loop treats a plan's response_override that is not a chat completion as a hook error, logs
+      it and asks the next callback. LiteLLM returns whatever object the hook set.
+    why: >-
+      The loop's caller answers the client with a chat completion, and no callback at the pin sets a
+      response_override on a chat plan.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L5996-L5997
+kept_bugs: []

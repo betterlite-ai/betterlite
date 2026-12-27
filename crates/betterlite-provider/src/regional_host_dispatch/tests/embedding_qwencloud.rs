@@ -1,15 +1,16 @@
 use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::error::DispatchError;
+use crate::regional_host_dispatch::gateway::Regional;
 
 use super::embedding::call_for;
-use super::support::{EmbeddingFixture, secret};
+use super::support::{EmbeddingFixture, resolved, secret};
 
 const QWENCLOUD_MESSAGE: &str = "Missing API key for QwenCloud. Set QWENCLOUD_API_KEY or DASHSCOPE_API_KEY environment variable or pass api_key parameter.";
 
-// QwenCloud reads its own key before DASHSCOPE_API_KEY, the request key before either, and litellm.api_key last
+// the credential step reads QwenCloud's own key before DASHSCOPE_API_KEY, the request key before either, and litellm.api_key last
 #[rstest]
 #[case::request_key(
     Some("sk-request"),
@@ -35,7 +36,8 @@ const QWENCLOUD_MESSAGE: &str = "Missing API key for QwenCloud. Set QWENCLOUD_AP
     Some("sk-dashscope")
 )]
 #[case::global_key(None, None, None, Some("sk-global"), Some("sk-global"))]
-fn qwencloud_key_chain(
+#[tokio::test]
+async fn qwencloud_key_chain(
     #[case] request_key: Option<&str>,
     #[case] brand_key: Option<&str>,
     #[case] dashscope_key: Option<&str>,
@@ -45,20 +47,31 @@ fn qwencloud_key_chain(
     let mut fixture = EmbeddingFixture::baseline();
     fixture.api_key = request_key.map(secret);
     fixture.settings.api_key = global_key.map(secret);
-    fixture.settings.environment.qwencloud_key = brand_key.map(secret);
-    fixture.settings.environment.dashscope_api_key = dashscope_key.map(secret);
-    let call = call_for(ProviderId::Qwencloud, &fixture).expect("the arm answers");
-    assert_eq!(
-        call.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        expected.map(str::to_owned)
-    );
+    let passed = Passed {
+        api_key: fixture.api_key.as_ref(),
+        api_base: None,
+    };
+    let variables = [
+        ("QWENCLOUD_API_KEY", brand_key),
+        ("DASHSCOPE_API_KEY", dashscope_key),
+    ];
+    let (key, base) = resolved(
+        Regional::Qwencloud,
+        Purpose::Embedding,
+        passed,
+        &fixture.settings,
+        &variables,
+    )
+    .await;
+    assert_eq!(key, expected.map(str::to_owned));
+    assert!(base.is_none());
 }
 
 #[test]
 fn qwencloud_without_a_key_names_its_own_variables() {
-    let fixture = EmbeddingFixture::baseline();
+    let mut fixture = EmbeddingFixture::baseline();
+    // the arm reads no section key, since the credential step already ran the chain
+    fixture.settings.api_key = Some(secret("sk-global"));
     let outcome = call_for(ProviderId::Qwencloud, &fixture);
     assert!(matches!(
         outcome,

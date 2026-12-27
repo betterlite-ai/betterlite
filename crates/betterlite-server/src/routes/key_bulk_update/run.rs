@@ -10,8 +10,7 @@ use betterlite_auth::{
 };
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::{
-    auxiliary_repository::repository::PrismaClient, database_replica::availability::Availability,
-    mcp::table_access::store::McpTableStore,
+    auxiliary_repository::repository::PrismaClient, mcp::table_access::store::McpTableStore,
 };
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -95,12 +94,7 @@ pub(super) struct Executor<'run> {
 impl Executor<'_> {
     #[cfg_attr(test, mutants::skip)]
     async fn with_policy(&self) -> Result<BulkUpdateKeyResponse, BulkError> {
-        let availability = Availability::default();
-        let client = PrismaClient {
-            writer: &self.services.store,
-            reader: &self.services.store,
-            availability: &availability,
-        };
+        let client = self.services.stores.client();
         let registry = Arc::new(RwLock::new(ServerRegistry::new(
             RegistrySettings {
                 public_mcp_servers: Vec::new(),

@@ -1,0 +1,54 @@
+# B4725's toolset_delete_admin_only_403: only a proxy admin deletes a toolset, an internal user and an admin viewer get the 403
+kind: http_scenario
+name: mcp-toolset-delete-admin-only-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {}
+setup:
+  users:
+    - user_id: toolset-user
+    - user_id: toolset-viewer
+  keys:
+    - token: sk-toolset-user
+      user_id: toolset-user
+      role: internal_user
+    - token: sk-toolset-viewer
+      user_id: toolset-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: admin-creates-a-toolset
+    request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: kept-toolset, tools: []}
+    capture:
+      - name: toolset_id
+        pointer: /body/toolset_id
+  - name: internal-user-cannot-delete
+    request:
+      method: DELETE
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-toolset-user}
+    compare:
+      body: whole
+  - name: admin-viewer-cannot-delete
+    request:
+      method: DELETE
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-toolset-viewer}
+    compare:
+      body: whole
+  - name: the-toolset-is-still-there
+    request:
+      method: GET
+      path: /v1/mcp/toolset/${capture.toolset_id}
+      headers: {authorization: Bearer sk-test-master}
+    compare:
+      body: whole
+      ignore:
+        - {pointer: /toolset_id, why: each proxy mints its own toolset uuid}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}

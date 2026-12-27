@@ -1,0 +1,6 @@
+task: B10499
+deviations:
+  - what: POST /guardrails answers the os.environ/ reference text the request gave in api_key and api_base. LiteLLM answers the resolved values, so a key only the secret manager holds comes back in the response body.
+    why: initialize_guardrail writes the resolved secret into the request's own LitellmParams object, which create_guardrail then returns. betterlite resolves a copy while it builds the guardrail and answers the request as written, so the route never hands out a managed secret.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py#L528-L532
+kept_bugs: []

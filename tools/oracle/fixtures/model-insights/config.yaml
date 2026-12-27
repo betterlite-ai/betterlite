@@ -1,0 +1,14 @@
+general_settings:
+  master_key: oracle-master
+model_list:
+  # the spend-log rows name this deployment id, so savings price from these dyadic tariffs, exact in binary floating point
+  - model_name: claude-cache
+    litellm_params:
+      model: anthropic/claude-sonnet-4-20250514
+      api_key: sk-ant-b075-never-called
+      input_cost_per_token: 0.00000762939453125
+      output_cost_per_token: 0.000030517578125
+      cache_read_input_token_cost: 0.00000095367431640625
+      cache_creation_input_token_cost: 0.0000095367431640625
+    model_info:
+      id: claude-cache-deployment

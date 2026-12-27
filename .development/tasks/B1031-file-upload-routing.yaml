@@ -126,6 +126,7 @@ dod:
   proof: [config-tests, config-corpus, decoder-corpus, case-seeds, new-cases, oracle, python-adapters]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::file_upload_routing::tests::/) | test(/^api::file_upload_routing::tests::/)'
   commands:
   - id: behavior-tests
     why: destination precedence or upload gates lack native cases

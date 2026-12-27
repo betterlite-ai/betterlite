@@ -1,3 +1,4 @@
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 
 use crate::call_setup::correlation::CallOutcome;
@@ -12,6 +13,7 @@ fn chat_stream() -> CallOutcome {
         model_response: Json::Null,
         json_mode: false,
         converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
     })
 }
 

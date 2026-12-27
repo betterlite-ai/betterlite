@@ -166,11 +166,3 @@ async fn a_config_with_redis_writes_the_queue_the_shared_tier_holds() {
         ])))
     );
 }
-
-// str(uuid.uuid4()) is the hyphenated 36-character form
-#[test]
-fn request_ids_are_uuids() {
-    let generated = super::request_ids()();
-    assert_eq!(generated.len(), 36);
-    assert_eq!(generated.matches('-').count(), 4);
-}

@@ -1,0 +1,20 @@
+- status: 400
+  # a 400 is not retried by the OpenAI client, so the first call fails once and the second is served
+  headers: {content-type: application/json}
+  body:
+    error: {message: The provider refused this request., type: invalid_request_error, param: null, code: refused}
+- &served
+  status: 200
+  headers: {content-type: application/json}
+  body:
+    id: chatcmpl-budget-lifecycle
+    object: chat.completion
+    created: 1700000000
+    model: gpt-4o-mini-2024-07-18
+    system_fingerprint: fp_oracle
+    choices:
+      - index: 0
+        message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+        logprobs: null
+        finish_reason: stop
+    usage: {prompt_tokens: 64, completion_tokens: 32, total_tokens: 96}

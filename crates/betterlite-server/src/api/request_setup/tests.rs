@@ -26,13 +26,13 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::fmt;
 
-use crate::api::request_intake::IntakeCaller;
+use crate::api::request_intake::{IntakeCaller, replay};
 use crate::auth::auth_identity::AuthContext;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
-use super::prepare;
+use super::{RoutePreparation as _, ServerPreparation, prepare};
 
 const MODEL_LIST: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key, timeout: 30}}\n";
 const CHAT: &str = r#"{"model":"g","messages":[]}"#;
@@ -53,7 +53,7 @@ fn server(config: &Config) -> Arc<ServerState> {
     let executor =
         chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(3)).expect("the executor");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -131,9 +131,9 @@ fn prepared(intake_caller: &IntakeCaller, body: &str) -> (ChatRequest, RequestIn
         .server
         .as_deref()
         .expect("the caller's server");
-    let outcome =
-        prepare(server, intake_caller, &request, body.as_bytes()).expect("the request prepares");
-    (outcome.request, outcome.result)
+    let result = prepare(server, intake_caller, body.as_bytes()).expect("the request prepares");
+    let chat = replay(&result, &request).expect("chat replays the prepared data");
+    (chat, result)
 }
 
 fn slot(result: &RequestIntakeResult) -> &IndexMap<String, Json> {
@@ -327,6 +327,33 @@ fn credential_override_after_ff29(#[case] extra: &str, #[case] applied: bool) {
     }
 }
 
+const ROUTE_KEY: &str = r#"{"api_key":"hashed-route-key","key_alias":"route-alias"}"#;
+const ROUTE_BODY: &str =
+    r#"{"model":"g","query":"q","documents":["a","b"],"litellm_call_id":"route-call"}"#;
+
+// a handler-level route hands its own body, so the key's facts land beside fields no chat request has
+#[test]
+fn route_preparation_adds_the_key_hash_and_keeps_the_body() {
+    let server = state("");
+    let mut call = caller(&server, &auth_for(key(ROUTE_KEY)), &[], None);
+    call.uri = Uri::from_static("/v1/rerank");
+    let preparation = ServerPreparation {
+        server: Arc::clone(&server),
+    };
+    let data = preparation
+        .prepare(&call, ROUTE_BODY.as_bytes())
+        .expect("the route data");
+    let metadata = object(&data, "metadata");
+    assert_eq!(
+        text(metadata, "user_api_key_hash"),
+        Some("hashed-route-key")
+    );
+    assert_eq!(text(metadata, "user_api_key_alias"), Some("route-alias"));
+    assert_eq!(text(&data, "query"), Some("q"));
+    assert_eq!(texts(&data, "documents"), ["a", "b"]);
+    assert_eq!(text(&data, "litellm_call_id"), Some("route-call"));
+}
+
 const GUARDRAIL_KEY: &str = r#"{"api_key":"sk-guard"}"#;
 const GUARDRAIL_BODY: &str = r#"{"model":"g","messages":[],"guardrails":["req-g"]}"#;
 
@@ -379,14 +406,37 @@ fn enforced_param_after_credential_override() {
 fn enforced_param_missing_is_a_400() {
     let server = state(ENFORCED_ONLY_EXTRA);
     let call = caller(&server, &auth_for(key(CREDENTIAL_KEY)), &[], None);
-    let request = ChatRequest::parse(CHAT.as_bytes()).expect("the chat request");
     let target = call.server.as_deref().expect("the caller's server");
-    let Err(failure) = prepare(target, &call, &request, CHAT.as_bytes()) else {
+    let Err(failure) = prepare(target, &call, CHAT.as_bytes()) else {
         panic!("the enforced param must fail");
     };
     assert_eq!(failure.status, StatusCode::BAD_REQUEST);
     assert_eq!(failure.error_type, "invalid_request_error");
     assert_eq!(failure.param.as_deref(), Some("api_key"));
+}
+
+const SPEECH_KEY: &str = r#"{"api_key":"hashed-route-key"}"#;
+const SPEECH_BODY: &str = r#"{"model":"g","input":"hello","voice":"alloy"}"#;
+
+// a handler-level route's preparation writes the key's facts into the metadata and keeps the body's own fields
+#[test]
+fn speech_keeps_body_and_key_hash() {
+    let server = state("");
+    let mut call = caller(&server, &auth_for(key(SPEECH_KEY)), &[], None);
+    call.uri = Uri::from_static("/v1/audio/speech");
+    let preparation = ServerPreparation {
+        server: Arc::clone(&server),
+    };
+    let data = preparation
+        .prepare(&call, SPEECH_BODY.as_bytes())
+        .expect("the route data prepares");
+    assert_eq!(text(&data, "input"), Some("hello"));
+    assert_eq!(text(&data, "voice"), Some("alloy"));
+    let metadata = object(&data, "metadata");
+    assert_eq!(
+        text(metadata, "user_api_key_hash"),
+        Some("hashed-route-key")
+    );
 }
 
 #[derive(Debug)]

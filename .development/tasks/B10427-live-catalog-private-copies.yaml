@@ -5,7 +5,7 @@ description: >-
   themselves, and the rest keep an `Arc<ModelCatalog>` their builder hands them once. LiteLLM has one model_cost and
   one models_by_provider that every reader sees after a swap (get_model_cost_map.py L562-L564), and the no-copies rule
   allows one recipe. Each value below keeps `Arc<CatalogStore>` (Shared.model_cost, or the store its builder already
-  has) and loads the snapshot once per call; a value derived from the map lives in a `CatalogDerived` (B10411).
+  has) and loads the snapshot once per call; a value derived from the map lives in a `CatalogDerived` (B10410).
 
 
   Private parses. (1) CopilotModelInfo (betterlite-core api/subscription_dispatch/model_info.rs L62-L80) parses the
@@ -29,8 +29,7 @@ description: >-
   Holders built once. `RuntimeInputs.catalog` (passthrough_runtime.rs L60, read at graph.rs L206) becomes
   `model_cost: Arc<CatalogStore>`, which B8640 fills from Shared.model_cost when it mounts the runtime.
   VertexResolution (vertex_passthrough_routes/deps.rs L106-L125), which B8608 builds at mount, keeps the store and loads
-  in its context call. The spend activity ProviderResolution (spend/activity/deployments.rs L23-L40) keeps the store
-  for the task that wires ActivityState. ClassPorts.catalog and ClassPortInputs.catalog (betterlite-server-guardrails
+  in its context call. The spend activity ProviderResolution is B8662's, which wires ActivityState. ClassPorts.catalog and ClassPortInputs.catalog (betterlite-server-guardrails
   guardrail_dispatch/ports.rs L45 and L72) become the store: the Bedrock guardrail runtime
   (builtin_kinds/bedrock.rs L243, bedrock_runtime.rs L85) and the Pillar runtime (pillar.rs L30, betterlite-guardrails
   pillar_runtime.rs `with_catalog`) keep it and load per scan, and B8613's build_classes
@@ -43,8 +42,8 @@ description: >-
   gets its info, and an entry cached before the swap is gone); betterlite-server-management model_info_v1/tests.rs (a
   wildcard row expands to a model only the new map lists and keeps the old ones); betterlite-server-ops
   prometheus_hooks/tests.rs and fallback_management tests (the provider resolved for a bare model follows the map);
-  betterlite-server-passthrough vertex_predict_logging/tests.rs; betterlite-server vertex_passthrough_routes/tests.rs,
-  spend/activity/tests.rs and passthrough_runtime/tests.rs; betterlite-server-guardrails guardrail_dispatch tests (the
+  betterlite-server-passthrough vertex_predict_logging/tests.rs; betterlite-server vertex_passthrough_routes/tests.rs
+  and passthrough_runtime/tests.rs; betterlite-server-guardrails guardrail_dispatch tests (the
   Bedrock runtime's model info follows the map).
 scope:
   paths:
@@ -78,9 +77,6 @@ scope:
     - crates/betterlite-server/src/vertex_passthrough_routes/deps.rs
     - crates/betterlite-server/src/vertex_passthrough_routes/tests.rs
     - crates/betterlite-server/src/vertex_passthrough_routes/tests/**
-    - crates/betterlite-server/src/spend/activity/deployments.rs
-    - crates/betterlite-server/src/spend/activity/tests.rs
-    - crates/betterlite-server/src/spend/activity/tests/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_runtime.rs
@@ -102,7 +98,7 @@ references:
 dod:
   - text: CopilotModelInfo, the model_info_v1 listing, the fallback management service, the Prometheus provider resolution and the Vertex predict logger parse no bundled asset and read the live store, the listing through the provider sets B10412 derives.
     proof: [copies-follow-swaps, no-private-copies, copies-regression]
-  - text: The passthrough runtime inputs, VertexResolution, the spend activity resolution and the guardrail ClassPorts keep the store and load per call.
+  - text: The passthrough runtime inputs, VertexResolution and the guardrail ClassPorts keep the store and load per call.
     proof: [holders-follow-swaps, no-private-copies, holders-regression]
 checks:
   optional: []
@@ -117,13 +113,13 @@ checks:
     - id: holders-follow-swaps
       why: a holder still reads the catalog its builder handed it
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(vertex_passthrough_routes|spend::activity|passthrough_runtime)::.*follows_a_swapped_cost_map$/)'
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(vertex_passthrough_routes|passthrough_runtime)::.*follows_a_swapped_cost_map$/)'
         && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::.*follows_a_swapped_cost_map$/)'
     - id: no-private-copies
       why: a listed value still parses the asset or keeps a catalog Arc
       run: >-
         test -z "$(git grep -n 'BundledCatalog' -- crates/betterlite-core/src/api/subscription_dispatch/model_info.rs crates/betterlite-server-management/src/model_info_v1/providers.rs crates/betterlite-server-ops/src/fallback_management.rs crates/betterlite-server-ops/src/prometheus_hooks/provider.rs crates/betterlite-server-passthrough/src/pass_through_logging/vertex_predict_logging.rs)"
-        && test -z "$(git grep -n 'catalog: Arc<ModelCatalog>' -- crates/betterlite-server/src/passthrough_runtime.rs crates/betterlite-server/src/vertex_passthrough_routes/deps.rs crates/betterlite-server/src/spend/activity/deployments.rs crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs)"
+        && test -z "$(git grep -n 'catalog: Arc<ModelCatalog>' -- crates/betterlite-server/src/passthrough_runtime.rs crates/betterlite-server/src/vertex_passthrough_routes/deps.rs crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs)"
     - id: copies-regression
       why: the store arguments broke the subscription, model info, fallback, Prometheus or passthrough logging tests
       run: >-
@@ -146,7 +142,7 @@ out_of_scope:
   - "The store, CatalogDerived, the provider sets and the earlier readers: B10410 to B10413. The token counter and the completion sets: B10426."
   - "The proxy router's registry and the router crate's prompt_affinity and jev_classifier services: B10428."
   - "SlackAlertingEvents and RouterOutagePorts: B8891 builds them per event from Shared, so it fills their catalog from a per-event load of Shared.model_cost; no type change here."
-  - "Mounting the passthrough runtime, the Vertex passthrough routes and the spend activity routes: B8640, B8608 and the ActivityState wiring task; each passes Shared.model_cost to the field this task retypes."
+  - "Mounting the passthrough runtime and the Vertex passthrough routes: B8640 and B8608; each passes Shared.model_cost to the field this task retypes. The spend activity ProviderResolution, retyped and wired with ActivityState: B8662."
 pitfalls:
   - "CopilotModelInfo's cache and keys must start empty after a swap; keeping them serves the old map's entries, which LiteLLM clears."
   - "The listing must read the provider sets B10412 keeps, not a fold of its own; two folds are two models_by_provider."

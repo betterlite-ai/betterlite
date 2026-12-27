@@ -11,8 +11,10 @@ use serde_json::Value;
 use super::write;
 use crate::OracleError;
 use crate::case::{Case, decode_case};
+use crate::http::saml_idp::driver::{METADATA_MARKER, SamlSigner};
 use crate::runner::group_key;
 use crate::runner::native_feature_eligibility::child_environment;
+use betterlite_oracle_runner::helpers::sync_litellm;
 
 const UPSTREAM: &str = "http://127.0.0.1:9";
 const CHATGPT_AUTH: &str = r#"{"access_token": "chatgpt-token", "refresh_token": "chatgpt-refresh", "expires_at": 4102444800}"#;
@@ -222,6 +224,30 @@ fn replaces_the_upstream_placeholder_in_the_env_as_before() {
     let gateway_files = write(root.path(), &case, UPSTREAM).unwrap();
     let environment = child_environment(&case, true, UPSTREAM, &gateway_files.litellm).unwrap();
     assert_eq!(environment["MOCK_BASE"], format!("{UPSTREAM}/v1"));
+}
+
+#[test]
+fn gives_both_gateways_the_signers_idp_metadata_for_the_saml_marker() {
+    sync_litellm(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+    let environment = BTreeMap::from([(
+        "SAML_IDP_METADATA_XML".to_owned(),
+        METADATA_MARKER.to_owned(),
+    )]);
+    let case = decode(BTreeMap::new(), BTreeMap::new(), environment).unwrap();
+    let files = Path::new("/files");
+    let litellm_env = child_environment(&case, true, UPSTREAM, files).unwrap();
+    let betterlite_env = child_environment(&case, false, UPSTREAM, files).unwrap();
+    let directory = SamlSigner::new().directory;
+    let certificate = fs::read_to_string(directory.join("cert.pem")).unwrap();
+    let body = certificate
+        .lines()
+        .filter(|line| !line.contains("CERTIFICATE"))
+        .collect::<String>();
+    assert!(litellm_env["SAML_IDP_METADATA_XML"].contains(&format!("<X509Certificate>{body}<")));
+    assert_eq!(
+        litellm_env["SAML_IDP_METADATA_XML"],
+        betterlite_env["SAML_IDP_METADATA_XML"]
+    );
 }
 
 #[test]

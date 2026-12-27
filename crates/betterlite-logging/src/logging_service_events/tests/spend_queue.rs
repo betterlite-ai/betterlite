@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_db::redis_spend::events::{RedisBufferEvent, RedisBufferEventSink};
 use betterlite_db::redis_spend::keys::SpendBufferQueue;
@@ -6,6 +6,7 @@ use betterlite_db::spend_queues::events::{
     SpendQueueEvent, SpendQueueEventSink, SpendQueueService,
 };
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::logging_service_events::pipeline::{PipelineConfig, ServicePipeline};
@@ -51,7 +52,7 @@ fn filled_slot() -> (Arc<RecordingSink>, Arc<ServicePipeline>, PipelineSlot) {
             settings: WorkerSettings::default(),
             clock: Arc::new(FixedClock(moment())),
             sink: Arc::<RecordingSink>::clone(&sink),
-            registry: Arc::new(CallbackRegistry::new(8)),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
         })
         .unwrap(),
     );
@@ -77,6 +78,7 @@ fn gauge_event(service: ServiceType, label: &str, size: f64) -> ServiceEvent {
             event_metadata: Some(ServiceEventMetadata {
                 gauge_labels: Some(label.to_owned()),
                 gauge_value: Some(size),
+                fields: IndexMap::new(),
             }),
         },
         start_time: moment(),

@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_block::error::KeyBlockError;
 use betterlite_server_management::key_block::ports::{KeyBlockStore, UpdatedToken};
@@ -18,19 +19,18 @@ use betterlite_server_management::key_block::service::{
     BlockDependencies, BlockRequest, set_blocked,
 };
 use chrono::Utc;
-use serde::Serialize;
 
 use super::deps::KeyBlockState;
 use super::failure::{facts, failure_response};
 use super::record::prisma_record;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 use crate::key_create_caller::CreateCaller;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
-use crate::tracing_routes::router::unauthenticated;
 
 const BLOCK_PATH: &str = "/key/block";
 const UNBLOCK_PATH: &str = "/key/unblock";
@@ -60,11 +60,6 @@ struct Change<'change> {
     route: &'change str,
     function_name: &'change str,
     blocked: bool,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -238,8 +233,8 @@ async fn run_block(change: &Change<'_>) -> Result<Option<UpdatedToken>, KeyBlock
     let table = change
         .state
         .database
-        .as_deref()
-        .map(|store| PostgresKeyBlock { store });
+        .as_ref()
+        .map(|stores| PostgresKeyBlock { stores });
     let store: Option<&dyn KeyBlockStore> =
         table.as_ref().map(|block| -> &dyn KeyBlockStore { block });
     let team_caller = change.caller.team_caller();
@@ -273,7 +268,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 fn unprocessable(message: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: message.to_owned(),
         }),
     )
