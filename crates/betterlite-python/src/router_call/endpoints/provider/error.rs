@@ -10,7 +10,7 @@ use betterlite_openai::files::error::StatusError;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use std::error::Error;
+use std::{error::Error, str};
 #[derive(Debug, thiserror::Error)]
 pub(super) enum EndpointError<E> {
     #[error("router endpoint request failed: {0}")]
@@ -100,7 +100,9 @@ pub(super) fn upstream(
 ) -> GenericError {
     let mut details = StatusError::from_response(response.status, &response.body);
     if matches!(mode, UpstreamMode::Wrapped | UpstreamMode::Vector) {
-        details.message = String::from_utf8_lossy(&response.body).into_owned();
+        details.message = str::from_utf8(&response.body)
+            .unwrap_or("invalid UTF-8")
+            .to_owned();
         details.error_type = None;
         details.param = None;
         details.code = None;
