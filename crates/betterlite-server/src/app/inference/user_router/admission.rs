@@ -123,7 +123,10 @@ fn restore_declared_providers(parts: &mut RouterParts, config: &Config) {
     let declared = &config.sections.provider_resolution.deployments;
     for (entry, provider) in parts.entries.iter_mut().zip(declared) {
         if let Some(provider) = provider {
-            insert_param(entry, "custom_llm_provider", Json::Text(provider.clone()));
+            entry.litellm_params.insert(
+                "custom_llm_provider".to_owned(),
+                Json::Text(provider.clone()),
+            );
         }
     }
 }
@@ -143,14 +146,10 @@ fn apply_limit_defaults(parts: &mut RouterParts, config: &Config) {
         ];
         for (key, value) in limited {
             if let Some(value) = value {
-                insert_param(entry, key, value.clone());
+                entry.litellm_params.insert(key.to_owned(), value.clone());
             }
         }
     }
-}
-
-fn insert_param(entry: &mut ModelEntry, key: &str, value: Json) {
-    entry.litellm_params.insert(key.to_owned(), value);
 }
 
 fn parse_config(
