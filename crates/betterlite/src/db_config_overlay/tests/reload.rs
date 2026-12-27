@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use betterlite_config::sections::includes::MAX_CONFIG_BYTES;
+use betterlite_config::sections::includes::{IncludeError, MAX_CONFIG_BYTES};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use rstest::rstest;
@@ -164,6 +164,34 @@ async fn reload_rejects_oversized_yaml_before_parsing() {
         .unwrap_err();
     assert!(matches!(error, OverlayError::ReadConfigFile { source, .. }
         if source.kind() == ErrorKind::FileTooLarge));
+}
+
+#[tokio::test]
+async fn reload_charges_nested_includes_to_the_root_budget() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(directory.path(), "include: [first.yaml]\n");
+    fs::write(
+        directory.path().join("first.yaml"),
+        "include: [last.yaml]\n",
+    )
+    .unwrap();
+    let last = directory.path().join("last.yaml");
+    let mut source = b"model_list: []\n# ".to_vec();
+    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    fs::write(&last, source).unwrap();
+    let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
+    let error = reload_config(
+        &mut overlay,
+        &file_source(&path),
+        None,
+        &mut BTreeMap::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, OverlayError::Includes(IncludeError::Read { path: failed, source: cause })
+        if failed == last && cause.kind() == ErrorKind::FileTooLarge)
+    );
 }
 
 #[tokio::test]

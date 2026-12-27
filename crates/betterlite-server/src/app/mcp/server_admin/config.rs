@@ -5,7 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::sections::includes::{IncludeError, read_config, resolve_includes};
+use betterlite_config::sections::includes::{
+    IncludeError, MAX_CONFIG_BYTES, read_config, resolve_includes,
+};
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
 use betterlite_server_mcp::mcp::server_admin::ports::{ConfigStore, StoredConfig};
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
@@ -140,13 +142,17 @@ impl ConfigStore for ProxyConfig {
         let before = staged.litellm_settings.clone();
         let database = self.database.as_ref().map(|backing| backing.store.as_ref());
         // Merge includes before editing, while environment references are still safe to persist.
-        let values = if database.is_some() && staged.store_model_in_db_enabled() {
+        let in_database = database.is_some() && staged.store_model_in_db_enabled();
+        let values = if in_database {
             staged.snapshot()
         } else {
             file_values(&staged.config_file_path).await?
         };
         let mut next = ConfigWithBaseline::from_values(values);
         set_list(&mut next.values, list.clone())?;
+        if !in_database {
+            check_file_size(&staged.config_file_path, &next.values)?;
+        }
         save_config(&mut staged, &mut next, false, database).await?;
         let mut live = self.live.lock().await;
         set_list(&mut live.snapshot, list.clone())?;
@@ -158,6 +164,18 @@ impl ConfigStore for ProxyConfig {
         live.litellm_settings.apply_runtime_values(settings);
         Ok(())
     }
+}
+
+fn check_file_size(path: &Path, values: &StoredConfig) -> Result<(), ConfigStateError> {
+    let yaml = serde_saphyr::to_string(values)
+        .map_err(|source| ConfigStateError::SerializeConfig { source })?;
+    if u64::try_from(yaml.len()).unwrap_or(u64::MAX) > MAX_CONFIG_BYTES {
+        return Err(ConfigStateError::WriteConfigFile {
+            path: path.to_path_buf(),
+            source: io::Error::from(ErrorKind::FileTooLarge),
+        });
+    }
+    Ok(())
 }
 
 async fn file_values(root: &Path) -> Result<StoredConfig, ConfigStateError> {

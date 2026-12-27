@@ -244,6 +244,43 @@ async fn failed_snapshot_is_not_an_absent_server() {
 }
 
 #[rstest]
+#[case::existing(
+    "",
+    StatusCode::UNPROCESSABLE_ENTITY,
+    r#""loc":["body","credentials"]"#
+)]
+#[case::conflict(
+    r#""alias":"hidden","#,
+    StatusCode::BAD_REQUEST,
+    "alias 'hidden' already exists (server_id=other)"
+)]
+#[tokio::test]
+async fn oversized_client_secret_respects_identifier_checks(
+    #[case] extra: &str,
+    #[case] status: StatusCode,
+    #[case] reason: &str,
+) {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    seed_identifier_cases(&db, &app).await;
+    let initial = r#"{"server_id":"docs","credentials":{"client_id":"original"}}"#;
+    send(&app, "PUT", SERVER, initial, StatusCode::ACCEPTED).await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    assert!(before.credentials.is_some());
+    let secret = "x".repeat(0x000c_8000);
+    let body =
+        format!(r#"{{"server_id":"docs",{extra}"credentials":{{"client_secret":"{secret}"}}}}"#);
+    let reply = send(&app, "PUT", SERVER, &body, status).await;
+    assert!(str::from_utf8(&reply).unwrap().contains(reason));
+    let after = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(after.updated_at, before.updated_at);
+    assert!(after.credentials.unwrap().client_secret.is_none());
+    db.close().await;
+}
+
+#[rstest]
 #[case::headers("static_headers", r#"{"REGION":"VALUE"}"#, 0x000b_ffc5)]
 #[case::environment("env", r#"{"REGION":"VALUE"}"#, 0x000b_ffc5)]
 #[case::global(

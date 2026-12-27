@@ -373,21 +373,104 @@ async fn publication_reads_the_config_at_the_byte_limit_only(#[case] name: &str)
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
     let target = folder.path().join(name);
+    let mut remaining = usize::try_from(MAX_CONFIG_BYTES).unwrap();
     if target != path {
-        fs::write(&path, "include: [child.yaml]").await.unwrap();
+        let root = "include: [first.yaml, child.yaml]\n";
+        let first = "include: [child.yaml]\nlitellm_settings: {}\n";
+        fs::write(&path, root).await.unwrap();
+        fs::write(folder.path().join("first.yaml"), first)
+            .await
+            .unwrap();
+        remaining = remaining
+            .checked_sub(root.len())
+            .unwrap()
+            .checked_sub(first.len())
+            .unwrap();
     }
     let mut source = b"model_list: []\n# ".to_vec();
-    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    source.resize(remaining, b'x');
     fs::write(&target, &source).await.unwrap();
     let values = file_values(&path).await.unwrap();
     assert_eq!(values["model_list"], JsonValue::Array(Vec::new()));
-    source.push(u8::MAX);
+    source.push(b'x');
     fs::write(&target, source).await.unwrap();
     let error = file_values(&path).await.unwrap_err();
     assert!(
-        matches!(error, ConfigStateError::WriteConfigFile { source, .. }
-        if source.kind() == ErrorKind::FileTooLarge)
+        matches!(error, ConfigStateError::WriteConfigFile { path: failed, source: cause }
+        if failed == target && cause.kind() == ErrorKind::FileTooLarge)
     );
+}
+
+#[tokio::test]
+async fn publication_merges_two_includes_and_reloads_the_root() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    fs::write(&path, "include: [first.yaml, second.yaml]")
+        .await
+        .unwrap();
+    fs::write(folder.path().join("first.yaml"), "model_list: []")
+        .await
+        .unwrap();
+    fs::write(
+        folder.path().join("second.yaml"),
+        "litellm_settings: {drop_params: true}",
+    )
+    .await
+    .unwrap();
+    let state = publication_file_state(path.clone());
+    let app = router(state, Router::new(), Router::new());
+    let clear = r#"{"mcp_server_ids":[]}"#;
+    send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
+    let text = fs::read_to_string(&path).await.unwrap();
+    assert!(!text.contains("include"));
+    let saved = file_values(&path).await.unwrap();
+    assert_eq!(saved["model_list"], JsonValue::Array(Vec::new()));
+    assert_eq!(
+        saved["litellm_settings"]["drop_params"],
+        JsonValue::Bool(true)
+    );
+    assert_eq!(
+        saved["litellm_settings"]["public_mcp_servers"],
+        JsonValue::Array(Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn publication_refuses_to_write_an_oversized_root() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    let mut source = b"environment_variables:\n  PADDING: ".to_vec();
+    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    fs::write(&path, &source).await.unwrap();
+    assert!(
+        file_values(&path)
+            .await
+            .unwrap()
+            .contains_key("environment_variables")
+    );
+    let state = publication_file_state(path.clone());
+    let registry = &state.shared.mcp_registry.servers;
+    registry
+        .write()
+        .await
+        .set_public_mcp_servers(vec!["docs".to_owned()]);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let clear = r#"{"mcp_server_ids":[]}"#;
+    let body = send(
+        &app,
+        "POST",
+        PUBLIC,
+        clear,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    let detail: BTreeMap<String, String> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        detail["detail"],
+        format!("the config file {} could not be written", path.display())
+    );
+    assert_eq!(fs::read(path).await.unwrap(), source);
+    assert_eq!(registry.read().await.public_mcp_servers(), ["docs"]);
 }
 
 #[rstest]

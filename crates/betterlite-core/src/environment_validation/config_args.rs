@@ -13,7 +13,8 @@ pub const MAX_CONFIG_BYTES: u64 = includes::MAX_CONFIG_BYTES;
 pub fn read_config_args(
     config_path: &Path,
 ) -> Result<IndexMap<String, Box<RawValue>>, EnvironmentValidationError> {
-    let bytes = includes::read_config_bytes(config_path).map_err(|source| {
+    let mut remaining = MAX_CONFIG_BYTES;
+    let bytes = includes::read_config_bytes(config_path, &mut remaining).map_err(|source| {
         let path = config_path.to_path_buf();
         if source.kind() == ErrorKind::FileTooLarge {
             EnvironmentValidationError::ConfigTooLarge {

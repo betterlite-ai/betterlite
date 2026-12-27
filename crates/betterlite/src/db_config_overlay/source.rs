@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use betterlite_config::sections::includes::{
-    ConfigMap, parse_document, read_source, resolve_includes,
+    ConfigMap, Document, MAX_CONFIG_BYTES, parse_document, read_source, resolve_includes,
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_pyhost::json_values::JsonObject;
@@ -49,7 +49,8 @@ pub async fn read_config(
 }
 
 fn read_file(root: &Path) -> Result<ConfigMap, OverlayError> {
-    let text = read_source(root).map_err(|source| {
+    let mut remaining = MAX_CONFIG_BYTES;
+    let text = read_source(root, &mut remaining).map_err(|source| {
         let path = root.to_path_buf();
         if source.kind() == ErrorKind::NotFound {
             OverlayError::ConfigFileMissing { path }
@@ -57,8 +58,8 @@ fn read_file(root: &Path) -> Result<ConfigMap, OverlayError> {
             OverlayError::ReadConfigFile { path, source }
         }
     })?;
-    let config = parse_config_file(root, &text)?;
-    resolve_includes(config, root).map_err(OverlayError::Includes)
+    let values = parse_config_file(root, &text)?;
+    resolve_includes(Document { values, remaining }, root).map_err(OverlayError::Includes)
 }
 
 // The YAML step on its own: the fuzz target and the corpus replay parse exactly what a reload parses.

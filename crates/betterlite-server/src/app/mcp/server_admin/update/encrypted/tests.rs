@@ -7,6 +7,24 @@ use rstest::rstest;
 use super::oversized;
 
 #[rstest]
+#[case::combined_credentials(
+    Algorithm::XSalsa20Poly1305,
+    "credentials",
+    r#"{"auth_value":"VALUE","client_id":"VALUE","aws_access_key_id":"VALUE","aws_secret_access_key":"VALUE","aws_session_token":"VALUE","scopes":["read"]}"#,
+    0x0002_662a
+)]
+#[case::credential_blob(
+    Algorithm::XSalsa20Poly1305,
+    "credentials",
+    r#"{"client_secret":"VALUE","audience":"separate column"}"#,
+    0x000b_ffc9
+)]
+#[case::aes_credential(
+    Algorithm::Aes256Gcm,
+    "credentials",
+    r#"{"client_private_key":"VALUE"}"#,
+    0x000b_ffcc
+)]
 #[case::legacy_map(
     Algorithm::XSalsa20Poly1305,
     "env",

@@ -1,7 +1,10 @@
 task: B8627
 deviations:
-  - what: File-backed publication updates public_mcp_servers in the merged configuration and writes it to the root file with environment references intact. Included files remain unchanged. Each source must be readable and at most 10 MiB.
+  - what: File-backed publication updates public_mcp_servers in the merged configuration and writes it to the root file with environment references intact. Included files remain unchanged.
     why: Writing the runtime snapshot to disk can disclose credentials resolved from environment variables. Retaining the include directive could override the new list on reload.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
+  - what: The root and all includes share a 10 MiB read limit. POST /v1/mcp/make_public returns 500 without writing if the serialized root exceeds the same limit. LiteLLM has no size limit.
+    why: Bounding the complete input limits memory use. Checking the merged YAML before saving keeps the file readable on restart.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
   - what: PUT /v1/mcp/server returns 422 with the location of an unsupported field, including lifecycle fields and unknown names inside credentials or env_vars.
     why: Ignoring fields outside UpdateMCPServerRequest can clear approval metadata or give an environment variable the default global scope when the caller misspells scope.
@@ -21,7 +24,7 @@ deviations:
   - what: An otherwise writable PUT returns 422 at the affected field if a stored JSON value exceeds 1 MiB or max_concurrent_requests cannot fit the request model's signed 64-bit integer.
     why: The storage decoder bounds each mcp_info entry independently and reads other fields as complete values except for env_vars, which the encoder builds separately. Rejecting an unrepresentable value before writing prevents partial updates and integer clamping.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2973-L2987
-  - what: An otherwise writable PUT returns 422 if the encrypted static_headers or env map, or any global env_vars value, would exceed the 1 MiB decoder limit.
-    why: Encryption and base64 expand the stored value. Committing unreadable ciphertext would hide a server on reload or silently clear a global environment value.
+  - what: An otherwise writable PUT returns 422 if the serialized encrypted credentials, encrypted static_headers or env map, or any global env_vars value would exceed the 1 MiB decoder limit.
+    why: Encryption and base64 expand the stored value. Oversized ciphertext can break credential merging before identifier checks, hide a server on reload or silently clear a global environment value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3046-L3054
 kept_bugs: []
