@@ -1,7 +1,5 @@
 use super::codecs::Mode;
-mod rope;
 mod wide;
-use rope::TextRope;
 use wide::Sci35;
 struct OverflowDelta {
     residue: u128,
@@ -17,7 +15,7 @@ enum NumberResult {
     Malformed,
 }
 struct PunycodeDecoder {
-    base: TextRope,
+    insertions: Vec<(usize, char)>,
     mode: Mode,
     bias_value: u32,
     ext_position: usize,
@@ -26,19 +24,58 @@ struct PunycodeDecoder {
 }
 pub(super) fn decode_punycode_text(body: &[u8], mode: Mode) -> Option<String> {
     let (base_bytes, extended) = punycode_parts(body);
-    let base_chars = decode_punycode_base(base_bytes, mode)?;
-    let base = TextRope::from_chars(base_chars);
+    let base = decode_punycode_base(base_bytes, mode)?;
     let mut decoder = PunycodeDecoder {
-        base,
+        insertions: Vec::new(),
         mode,
         bias_value: 72_u32,
         ext_position: 0_usize,
         previous_pos: None,
         codepoint: 0x80_u128,
     };
-    decoder.run(extended)?;
-    Some(decoder.base.into_string())
+    decoder.run(extended, base.len())?;
+    assemble(base, decoder.insertions)
 }
+
+fn assemble(base: Vec<char>, insertions: Vec<(usize, char)>) -> Option<String> {
+    if insertions.is_empty() {
+        return Some(base.into_iter().collect());
+    }
+    let length = base.len().checked_add(insertions.len())?;
+    let mut slots = vec![None; length];
+    // With every slot free, each one-based Fenwick count equals its interval width.
+    let mut free: Vec<_> = (0..=length).map(|end| end & end.wrapping_neg()).collect();
+    // Undoing later insertions makes the original index a rank among the remaining slots.
+    for (rank, codepoint) in insertions.into_iter().rev() {
+        let slot = take_slot(&mut free, rank)?;
+        *slots.get_mut(slot)? = Some(codepoint);
+    }
+    let mut basic = base.into_iter();
+    slots
+        .into_iter()
+        .map(|slot| slot.or_else(|| basic.next()))
+        .collect()
+}
+
+fn take_slot(free: &mut [usize], mut rank: usize) -> Option<usize> {
+    let mut prefix = 0_usize;
+    let mut step = 1_usize.checked_shl(free.len().checked_ilog2()?)?;
+    while step > 0_usize {
+        let end = prefix.checked_add(step)?;
+        if let Some(count) = free.get_mut(end) {
+            if let Some(remaining) = rank.checked_sub(*count) {
+                prefix = end;
+                rank = remaining;
+            } else {
+                // Only intervals containing the selected slot need their count decremented.
+                *count = count.checked_sub(1_usize)?;
+            }
+        }
+        step >>= 1_u32;
+    }
+    Some(prefix)
+}
+
 fn punycode_parts(body: &[u8]) -> (&[u8], &[u8]) {
     let Some(split) = body.iter().rposition(|&byte| byte == b'-') else {
         return (&[], body);
@@ -64,10 +101,12 @@ fn decode_punycode_base(base: &[u8], mode: Mode) -> Option<Vec<char>> {
     Some(chars)
 }
 impl PunycodeDecoder {
-    fn run(&mut self, extended: &[u8]) -> Option<()> {
+    fn run(&mut self, extended: &[u8], base_len: usize) -> Option<()> {
         while self.ext_position < extended.len() {
             let start = self.ext_position;
-            let length = self.base.length.checked_add(1_usize)?;
+            let length = base_len
+                .checked_add(self.insertions.len())?
+                .checked_add(1_usize)?;
             let modulus = u128::try_from(length).ok()?;
             let outcome = decode_generalized(extended, start, self.bias_value, modulus);
             let NumberResult::Complete { next, delta } = outcome else {
@@ -76,13 +115,11 @@ impl PunycodeDecoder {
                     Mode::Strict => None,
                 };
             };
-            self.apply(start, next, delta)?;
+            self.apply(start, next, delta, modulus)?;
         }
         Some(())
     }
-    fn apply(&mut self, start: usize, next: usize, delta: DeltaValue) -> Option<()> {
-        let length = self.base.length.checked_add(1_usize)?;
-        let modulus = u128::try_from(length).ok()?;
+    fn apply(&mut self, start: usize, next: usize, delta: DeltaValue, modulus: u128) -> Option<()> {
         let (exact_total, overflow_modulo) = total_position(self.previous_pos, &delta, modulus);
         let insert_at = match exact_total {
             Some(total) => total.rem_euclid(modulus),
@@ -93,7 +130,7 @@ impl PunycodeDecoder {
             None => self.recover_codepoint()?,
         };
         let index = usize::try_from(insert_at).ok()?;
-        self.base.insert(index, codepoint)?;
+        self.insertions.push((index, codepoint));
         self.previous_pos = Some(insert_at);
         self.bias_value = match delta {
             DeltaValue::Exact(value) => adapt(value, start == 0_usize, modulus),

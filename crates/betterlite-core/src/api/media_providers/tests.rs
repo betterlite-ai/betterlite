@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use sha2::{Digest as _, Sha256};
 
 use super::{Mapping, Profile};
 use crate::api::fal::images::settings::FalImageSettings;
@@ -336,6 +337,7 @@ fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
 #[case::punycode_base_non_utf8("punycode", b"R\xff-", "R\u{fffd}")]
 #[case::punycode_invalid_extended("punycode", b"Request timed out-!", "Request timed out")]
 #[case::punycode_stops_at_invalid("punycode", b"Request timed out-!dtb", "Request timed out")]
+#[case::punycode_keeps_prior_insertions("punycode", b"xyz-badd!", "\u{81}x\u{80}y\u{81}z")]
 #[case::punycode_overflow_digit(
     "punycode",
     b"Request timed out-9999999999a",
@@ -533,6 +535,8 @@ fn non_text_codec_artifact_text_is_a_decode_failure(#[case] label: &str) {
     Some("Request timed out\u{10ffff}")
 )]
 #[case::punycode_malformed("punycode", b"hz-0", None)]
+#[case::punycode_reordered("punycode", b"xyz-badd", Some("\u{81}x\u{80}y\u{81}z"))]
+#[case::punycode_bad_tail("punycode", b"xyz-badd!", None)]
 #[case::punycode_bad_digit("punycode", b"Request timed out-\xff", None)]
 #[case::punycode_bad_base("punycode", b"R\xff-", None)]
 #[case::johab_valid("johab", b"Request timed out", Some("Request timed out"))]
@@ -588,8 +592,26 @@ fn punycode_large_malformed_artifact_stops_at_invalid_digit() {
 }
 
 #[test]
-fn punycode_large_zero_delta_body_uses_bounded_insertions() {
-    let count = 1_000_000_usize;
+fn punycode_sorted_priorities() {
+    let mut body = "x".repeat(129_usize);
+    body.push('-');
+    // For 10fa17dab5a's priorities, runs at offset one of each sorted predecessor force a chain.
+    let runs = include_str!("fixtures/punycode-splits.txt").split_ascii_whitespace();
+    let zeros = "a".repeat(127_usize);
+    body.extend(runs.flat_map(|run| [run, zeros.as_str()]));
+    let decoded = decode_artifact("punycode", body.as_bytes()).unwrap();
+    // Pin the full UTF-8 output of CPython 3.13.5 without storing another megabyte.
+    assert_eq!(
+        hex::encode(Sha256::digest(decoded.as_bytes())),
+        "03a78b6063ad14d43a1148a7f9861782a04771bf73fe3ad0e36417104d2190b7"
+    );
+    assert_eq!(decode_parameter("punycode", body.as_bytes()), Some(decoded));
+}
+
+#[rstest]
+#[case::million(1_000_000_usize)]
+#[case::power_of_two(524_288_usize)]
+fn punycode_large_zero_delta_body_uses_bounded_insertions(#[case] count: usize) {
     let mut body = vec![b'x'; count];
     body.push(b'-');
     let after_delimiter = body.len();
@@ -623,9 +645,27 @@ fn punycode_overflow_preserves_adapt_bias() {
 fn hz_gb2312_repertoire_accepts_assigned_pairs_only() {
     let assigned = (0x21_u8..=0x7e_u8)
         .flat_map(|lead| {
-            (0x21_u8..=0x7e_u8).map(move |trail| [b'~', b'{', lead, trail, b'~', b'}'])
+            // CPython 3.13.5 strict gb2312 decoding of high-bit pairs, bit zero is trail 0x21.
+            let mask = match lead {
+                0x21 | 0x23 | 0x30..=0x56 | 0x58..=0x77 => 0x3fff_ffff_ffff_ffff_ffff_ffff_u128,
+                0x22 => 0x0fff_3ff3_ffff_ffff_ffff_0000,
+                0x24 => 0x0007_ffff_ffff_ffff_ffff_ffff,
+                0x25 => 0x003f_ffff_ffff_ffff_ffff_ffff,
+                0x26 => 0x0000_0000_00ff_ffff_00ff_ffff,
+                0x27 => 0x0001_ffff_ffff_0001_ffff_ffff,
+                0x28 => 0x0000_01ff_ffff_fff0_03ff_ffff,
+                0x29 => 0x0000_7fff_ffff_ffff_ffff_fff8,
+                0x57 => 0x01ff_ffff_ffff_ffff_ffff_ffff,
+                _ => 0,
+            };
+            (0x21_u8..=0x7e_u8).filter(move |&trail| {
+                let body = [b'~', b'{', lead, trail, b'~', b'}'];
+                let accepted = decode_parameter("hz", &body).is_some();
+                let bit = 1_u128 << trail.saturating_sub(0x21_u8);
+                assert_eq!(accepted, mask & bit != 0, "pair {lead:#x} {trail:#x}");
+                accepted
+            })
         })
-        .filter(|body| decode_parameter("hz", body).is_some())
         .count();
     assert_eq!(assigned, 7445_usize);
 }
