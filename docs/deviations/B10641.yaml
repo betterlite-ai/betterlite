@@ -1,0 +1,6 @@
+task: B10641
+deviations: []
+kept_bugs:
+  - what: LiteLLM silently filters style out of image edit requests before building the multipart form, even though Recraft advertises support for it. Betterlite also omits style from Recraft edits.
+    why: Clients that share style settings across image generation and editing can rely on Recraft's default style for edits. Forwarding the shared setting would change the appearance of those edits.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L737-L755
