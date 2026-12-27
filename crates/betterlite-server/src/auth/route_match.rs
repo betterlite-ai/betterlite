@@ -16,6 +16,7 @@ pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
+use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
 use std::sync::Arc;
 
 mod agents;
@@ -62,6 +63,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = management::admits(route)
         || models::admits(route)
         || spend::admits(route)
+        || route == AGENT_ACTIVITY
         || agents::admits(route, method)
         || inference::admits(route, method)
         || operations::admits(route);

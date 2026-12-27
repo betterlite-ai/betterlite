@@ -3,6 +3,7 @@
 mod http;
 mod logs;
 mod support;
+mod team;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

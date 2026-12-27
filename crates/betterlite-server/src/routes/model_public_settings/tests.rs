@@ -13,7 +13,6 @@ use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
-use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_management::model_public_settings::service::ModelPublicSettings;
 use betterlite_server_management::model_public_settings::store::{SettingsStore, StoreError};
@@ -23,6 +22,7 @@ use tower::ServiceExt as _;
 use super::{MAKE_PUBLIC_PATH, Operation, OverrideCell, handle, routes};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::routes::model_info_shared::tests::state_of as state_with_router;
 use crate::routes::model_management::routes as group_routes;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -292,12 +292,7 @@ async fn public_groups(group_info: Router) -> Vec<String> {
 
 #[tokio::test]
 async fn db_override_public_model_groups_make_public() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(GROUPS_CONFIG)
-    .expect("the config loads");
-    let state = state_for(&config);
+    let state = state_with_router(GROUPS_CONFIG);
     let overrides = Arc::clone(&state.shared.config_sync.runtime_overrides);
     let settings = Arc::new(ModelPublicSettings::new(
         Arc::new(Store::default()),
