@@ -9,27 +9,32 @@ use crate::routes::anthropic_messages::dispatch_and_routing;
 use crate::routes::tests::{state_for, state_in};
 
 const NATIVE_ADVISOR: &str = "anthropic/claude-3-haiku-20240307";
+const CHAT: &str = "use_chat_completions_url_for_anthropic_messages: true";
 
 #[rstest]
-#[case::ssl_verify_env_is_false("null", "false", "openai/gpt-4o", "null", false)]
-#[case::file_refuses_despite_env("false", "true", "openai/gpt-4o", "null", false)]
-#[case::deployment_enables_tls("true", "false", "openai/gpt-4o", "true", true)]
-#[case::deployment_disables_tls("true", "true", "openai/gpt-4o", "false", false)]
-#[case::native_uses_default_tls("true", "false", NATIVE_ADVISOR, "true", false)]
+#[case::ssl_verify_env_is_false(("null", "false"), CHAT, "openai/gpt-4o", "null", false)]
+#[case::file_refuses_despite_env(("false", "true"), CHAT, "openai/gpt-4o", "null", false)]
+#[case::deployment_enables_tls(("true", "false"), CHAT, "openai/gpt-4o", "true", true)]
+#[case::deployment_disables_tls(("true", "true"), CHAT, "openai/gpt-4o", "false", false)]
+#[case::native_uses_default_tls(("true", "false"), CHAT, NATIVE_ADVISOR, "true", false)]
+#[case::perplexity_responses(("true", "true"), "", "perplexity/perplexity/sonar", "false", true)]
+#[case::perplexity_chat(("true", "true"), "", "perplexity/sonar", "false", false)]
+#[case::network_mock(("true", "true"), "network_mock: true", "perplexity/sonar", "false", true)]
 #[tokio::test]
 async fn advisor_caller_api_base_tls(
-    #[case] file: &str,
-    #[case] env: &str,
+    #[case] defaults: (&str, &str),
+    #[case] routing: &str,
     #[case] advisor: &str,
     #[case] deployment: &str,
     #[case] accepted: bool,
 ) {
+    let (file, env) = defaults;
     let config = load(&format!(
         "general_settings:
   allow_client_side_credentials: true
   user_url_allowed_hosts: [localhost]
 litellm_settings:
-  use_chat_completions_url_for_anthropic_messages: true
+  {routing}
   ssl_verify: {file}
 model_list:
   - model_name: executor

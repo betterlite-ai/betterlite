@@ -9,15 +9,18 @@ use betterlite_core::api::messages_advisor::sub_call::AdvisorSubCalls;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector as _;
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::messages_reasoning_route::seams::{
-    ProviderLookup, ProviderResolution as _,
+    BridgePolicy as _, BridgeRequest, ProviderLookup, ProviderResolution as _, ResolvedTarget,
 };
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
+use betterlite_core::responses_bridge::ModelInfoError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth};
+use indexmap::IndexMap;
 use uuid::Uuid;
 
 use super::super::{AdvisorPolicy, advisor_policy};
 use super::chat::GatewayChatCompletion;
+use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::{
     GatewayMessagesDispatch, GatewayParts, GatewaySetupError, cache, call_settings, context,
     gateway_selector, host,
@@ -66,13 +69,16 @@ impl AdvisorPolicy {
         })?;
         let selector = &self.parts.selector;
         if selector.select(&target.provider, &target.model).is_some()
-            || (target.provider == "openai" && !self.parts.settings.use_chat_completions_url)
+            || (!self.parts.settings.use_chat_completions_url
+                && routes_to_responses(host, model, &target).ok()?)
         {
             return None;
         }
         // Direct advisor calls carry no model_info, so the bridge picks the first matching model.
-        let deployments = &self.parts.chat.as_ref().ok()?.calls.executor.deployments;
+        let executor = &self.parts.chat.as_ref().ok()?.calls.executor;
+        let deployments = &executor.deployments;
         let selected = deployments.iter().find(|row| row.litellm_model == model)?;
+        executor.client.deployments.get(&selected.model_id)?;
         // outbound_client keys clients by id, so the last row with that id wins.
         let (_, entry) = deployments
             .iter()
@@ -80,6 +86,38 @@ impl AdvisorPolicy {
             .rfind(|(row, _)| row.model_id == selected.model_id)?;
         entry.litellm_params.ssl_verify
     }
+}
+
+fn routes_to_responses(
+    host: &host::GatewayHost,
+    requested: &str,
+    target: &ResolvedTarget,
+) -> Result<bool, ModelInfoError> {
+    if target.provider == "openai" {
+        return Ok(true);
+    }
+    let metadata = GatewayMetadata {
+        cost: &host.anthropic.map,
+    };
+    let bridge = GatewayBridge {
+        capabilities: GatewayBridgeCapabilities {
+            metadata: &metadata,
+        },
+    };
+    let responses_mode = |model: &str| {
+        bridge
+            .bridge(&BridgeRequest {
+                model,
+                custom_llm_provider: &target.provider,
+                web_search_options: None,
+                tools: None,
+                reasoning_effort: &IndexMap::new(),
+                api_base: None,
+            })
+            .map(|outcome| outcome.mode.as_deref() == Some("responses"))
+    };
+    // The native dispatcher preserves Responses mode when stripping the provider would lose it.
+    Ok(requested != target.model && responses_mode(requested)? && !responses_mode(&target.model)?)
 }
 
 #[async_trait]
