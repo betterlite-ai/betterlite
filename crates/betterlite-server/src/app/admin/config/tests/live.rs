@@ -1,5 +1,4 @@
-use super::super::update_state;
-use super::{Config, ServerState, StartupOutputs};
+use super::super::{callbacks, update_state};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_server_ops::config_update::store::ConfigUpdateStore;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
@@ -14,8 +13,8 @@ use axum::{
     Router,
     http::{Method, StatusCode},
 };
-use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
-use betterlite_server_management::ui_theme_routes::ports::ThemeStorage;
+use betterlite_config::sections::settings::{DbRow, FieldSource, JsonValue, Section};
+use betterlite_server_management::ui_theme_routes::ports::ThemeStorage as _;
 use betterlite_server_mcp::proxy_config_state::{
     database::{ConfigStateDatabase, SectionWrite},
     error::ConfigStateError,
@@ -28,9 +27,9 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 
 use super::{
-    ConfigOverlayPort, ConfigOverlayPortError, ErrorDetail, MASTER, MASTER_KEY, Ordering,
-    SavedCallbacks, callback_reply, config, database, outputs_with, patch, router_from_config,
-    routes, send, settings, started_service, state_for, with_overlay,
+    Config, ConfigOverlayPort, ConfigOverlayPortError, ErrorDetail, MASTER, MASTER_KEY, Ordering,
+    SavedCallbacks, ServerState, StartupOutputs, callback_reply, config, database, outputs_with,
+    patch, router_from_config, routes, send, settings, started_service, state_for, with_overlay,
 };
 use crate::shared_ports::settings::ProxySettingsStore;
 
@@ -112,6 +111,25 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.ui.config.store_model_in_db());
     assert!(!ports.theme.storage.store_model_in_db());
+    let disabled = ConfigSaver::save_config(
+        state.shared.general_settings.as_ref(),
+        ConfigWithBaseline::from_values(BTreeMap::new()),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        disabled,
+        ConfigStateError::InvalidSetting {
+            field: "store_model_in_db",
+            ..
+        }
+    ));
+    let overlay = callbacks::settings(&state).overlay;
+    assert!(matches!(
+        overlay.serve_pass_through_endpoints(&[]).await,
+        Err(ConfigOverlayPortError::PassThrough)
+    ));
+    drop(overlay);
     let (status, bytes) = send(
         &app,
         Method::POST,
@@ -150,14 +168,19 @@ impl ConfigStateDatabase for ConcurrentSave {
             .0
             .try_lock()
             .expect("persistence must release the config lock");
-        let concurrent = serde_json::from_str(r#"{"max_parallel_requests":9}"#).unwrap();
+        let concurrent =
+            serde_json::from_str(r#"{"max_parallel_requests":9,"removed":true,"kept":11}"#)
+                .unwrap();
         live.general_settings
             .apply_db_row(DbRow::GeneralSettings, concurrent);
         live.snapshot.insert(
             "general_settings".to_owned(),
-            serde_json::from_str(r#"{"max_parallel_requests":9}"#).unwrap(),
+            serde_json::from_str(r#"{"max_parallel_requests":9,"removed":true,"kept":11}"#)
+                .unwrap(),
         );
-        Ok(Some(write.changed.clone()))
+        let mut written = write.changed.clone();
+        written.insert("kept".to_owned(), JsonValue::from(11_i64));
+        Ok(Some(written))
     }
     async fn insert_config(&self, _rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
         panic!("no unmanaged rows")
@@ -193,11 +216,24 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
         state: fields,
         overlay: Arc::clone(&shared.overlay),
     };
-    let config_values =
-        serde_json::from_str(r#"{"general_settings":{"ui_theme":"dark"}}"#).unwrap();
-    ConfigSaver::save_config(&store, ConfigWithBaseline::from_values(config_values))
+    let original = serde_json::from_str(r#"{"removed":true,"kept":11}"#).unwrap();
+    store
+        .state
+        .config
+        .lock()
         .await
-        .unwrap();
+        .general_settings
+        .apply_db_row(DbRow::GeneralSettings, original);
+    let baseline =
+        serde_json::from_str(r#"{"general_settings":{"removed":true,"kept":11}}"#).unwrap();
+    let config_values =
+        serde_json::from_str(r#"{"general_settings":{"ui_theme":"dark","kept":11}}"#).unwrap();
+    ConfigSaver::save_config(
+        &store,
+        ConfigWithBaseline::with_baseline(config_values, baseline),
+    )
+    .await
+    .unwrap();
     {
         let current = store.state.config.lock().await;
         let settings = &current.general_settings;
@@ -212,6 +248,10 @@ async fn oneshot_saver_preserves_changes_during_database_io() {
         );
         assert_eq!(settings.get("ui_theme"), Some(&JsonValue::from("dark")));
         assert_eq!(snapshot.get("ui_theme"), settings.get("ui_theme"));
+        assert_eq!(snapshot.get("removed"), None);
+        assert_eq!(settings.get("removed"), None);
+        assert_eq!(settings.get("kept"), snapshot.get("kept"));
+        assert_eq!(snapshot.get("kept"), Some(&JsonValue::from(11_i64)));
     }
     let updates = BTreeMap::from([("UI_LOGO_URL".to_owned(), Some("logo".to_owned()))]);
     store.save_environment_variables(updates).await.unwrap();
@@ -236,6 +276,11 @@ async fn oneshot_ui_flags_wait_for_a_busy_store_before_caching() {
     assert_eq!(live.lock().await.general_settings.get(key), flags.get(key));
     assert_eq!(ui.config.allowlisted_settings().get(key), flags.get(key));
     assert_eq!(ui.config.general_settings().get(key), flags.get(key));
+    assert_eq!(
+        ui.config
+            .source(key, &JsonValue::Bool(true), ui.ptu.as_ref()),
+        FieldSource::Db
+    );
 }
 
 #[derive(Default)]

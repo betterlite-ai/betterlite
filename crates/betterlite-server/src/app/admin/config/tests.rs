@@ -885,17 +885,28 @@ async fn oneshot_team_budget_requires_the_team_handler_to_accept_the_update() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oneshot_coordination_follows_the_response_cache() {
-    let state = state_for(&empty_config());
-    let redis = settings::build(&state).coordination.settings;
-    let env = BTreeMap::new();
-    assert_eq!(redis.source(None, false, &env), None);
+    let state = state_for(&config(MASTER));
+    let app = routes::tests::router(Arc::clone(&state), Router::new(), Router::new());
+    let source = || async {
+        let path = "/coordination_redis/settings";
+        let (status, body) = send(&app, Method::GET, path, Some(MASTER_KEY), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let response: RedisSource = serde_json::from_slice(&body).unwrap();
+        response.source
+    };
+    assert_eq!(source().await, None);
     let params = serde_json::from_str(r#"{"type":"redis","host":"127.0.0.1","port":1}"#).unwrap();
     let reinit = &state.shared.cache_reinit;
     assert!(reinit.init_cache_usage(&params).unwrap().is_some());
-    assert_eq!(redis.source(None, false, &env), Some("cache_backend"));
+    assert_eq!(source().await.as_deref(), Some("cache_backend"));
     let local = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     assert!(reinit.init_cache_usage(&local).unwrap().is_none());
-    assert_eq!(redis.source(None, true, &env), None);
+    assert_eq!(source().await, None);
+}
+
+#[derive(Deserialize)]
+struct RedisSource {
+    source: Option<String>,
 }
 
 struct StalledOverlay;
