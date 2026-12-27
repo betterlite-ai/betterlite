@@ -8,13 +8,8 @@ use betterlite_router::fallback_attempts::engine::{
     AttemptState, FailedHop, FallbackRun as EngineRun, FallbackSuccessors as _, RetrySettings,
     Walk, async_function_with_fallbacks,
 };
-use betterlite_router::fallback_attempts::error::FallbackError;
-use betterlite_router::fallback_attempts::hops::{
-    FallbackAccessCheck, FallbackBudgetCheck, request_integer,
-};
-use betterlite_router::fallback_attempts::metadata::{
-    include_fallback_errors, model_group, router_metadata_key,
-};
+use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
+use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
@@ -36,13 +31,14 @@ use rand::rngs::{StdRng, SysRng};
 use super::chains::ParsedChains;
 use super::error_classes::timeout_error;
 use super::errors::text;
-use super::fallback_helpers::{Answer, AttemptKind, Source};
+use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source};
 use super::fallback_support::{
-    NameTables, answer_from_response, fallback_error, into_async, into_sync, provider_failure,
+    NameTables, answer_from_response, fallback_error, into_async, into_sync,
 };
 use super::routing_helpers::stamped_attempts;
 use super::successors::Successors;
 use crate::call_ports::chains::chain_json;
+use crate::call_ports::fallbacks::WalkErrors;
 use crate::router_source::RouterSource;
 
 // B310's retry and fallback walk settings, the access and budget gates, and the router timeouts.
@@ -62,34 +58,32 @@ pub struct FallbacksAdapter {
     pub config: Arc<FallbacksConfig>,
 }
 
-// common_utils' arguments for a hop that already failed, read from the request before the walk takes it
-struct Resumed {
-    error: FallbackError,
-    group: Option<String>,
-    depth: i64,
-    max_fallbacks: i64,
-    include_fallback_errors: bool,
-}
-
 impl FallbacksAdapter {
-    // a mid-stream fallback enters common_utils with the hop's failure, so only the successors run and the failed hop is not retried
     pub async fn run_after_failure(
         &self,
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
         failure: ErrorClass,
     ) -> Result<AsyncAnswer, RouterError> {
-        let request = &run.request;
-        let integer = |key| request_integer(request, key).map_err(fallback_error);
-        let resumed = Resumed {
-            error: FallbackError::Provider(Box::new(provider_failure(RouterError::from(failure)))),
-            group: model_group(request).map_err(fallback_error)?,
-            depth: integer("fallback_depth")?.unwrap_or(0_i64),
-            max_fallbacks: integer("max_fallbacks")?.unwrap_or(self.config.max_fallbacks),
-            include_fallback_errors: include_fallback_errors(request),
-        };
+        let resumed = Resumed::new(&run.request, failure, self.config.max_fallbacks)?;
         into_async(
-            self.execute(*run, AttemptKind::Async(attempt), Some(resumed))
+            self.execute(*run, AttemptKind::Async(attempt), Some(resumed), None)
+                .await?,
+        )
+    }
+
+    pub(crate) async fn run_generic(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn AsyncAttempt>,
+        failure: Option<ErrorClass>,
+        errors: &Mutex<WalkErrors>,
+    ) -> Result<AsyncAnswer, RouterError> {
+        let resumed = failure
+            .map(|class| Resumed::new(&run.request, class, self.config.max_fallbacks))
+            .transpose()?;
+        into_async(
+            self.execute(*run, AttemptKind::Async(attempt), resumed, Some(errors))
                 .await?,
         )
     }
@@ -155,6 +149,7 @@ impl FallbacksAdapter {
         mut run: FallbackRun,
         kind: AttemptKind,
         resumed: Option<Resumed>,
+        errors: Option<&Mutex<WalkErrors>>,
     ) -> Result<Answer, RouterError> {
         let router = self.source.current()?;
         let snapshot = router.catalog_snapshot();
@@ -172,7 +167,7 @@ impl FallbacksAdapter {
             kind,
             snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
-            held: Mutex::new(Vec::new()),
+            held: errors.is_none().then(Mutex::default),
             router: Arc::clone(&router),
             services: Arc::clone(&self.config.services),
             chains: Arc::clone(&chains),
@@ -181,6 +176,7 @@ impl FallbacksAdapter {
             chains,
             router,
             snapshot,
+            errors,
         };
         let request = &mut run.request;
         let walked = walk_hops(&mut source, &mut next, request, &engine_run, resumed);
@@ -203,7 +199,7 @@ fn attempt_state(request: &RequestMap, resumed: bool) -> AttemptState {
 // a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
 async fn walk_hops(
     source: &mut Source,
-    successors: &mut Successors,
+    successors: &mut Successors<'_>,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
     resumed: Option<Resumed>,
@@ -251,7 +247,7 @@ impl FallbackRuns for FallbacksAdapter {
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
         into_async(
-            self.execute(*run, AttemptKind::Async(attempt), None)
+            self.execute(*run, AttemptKind::Async(attempt), None, None)
                 .await?,
         )
     }
@@ -261,7 +257,10 @@ impl FallbackRuns for FallbacksAdapter {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        into_sync(self.execute(*run, AttemptKind::Sync(attempt), None).await?)
+        into_sync(
+            self.execute(*run, AttemptKind::Sync(attempt), None, None)
+                .await?,
+        )
     }
 
     // Router.fallbacks and context_window_fallbacks as update_settings left them; the walk itself reports a missing router

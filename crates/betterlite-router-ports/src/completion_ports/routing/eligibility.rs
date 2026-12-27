@@ -1,11 +1,10 @@
 use super::RoutingAdapter;
 use super::route_inputs::{RouteShape, prepared_route, route_context};
 use crate::completion_ports::error_classes::{context, selection_error};
-use crate::completion_ports::errors::RETRY_SKIPPED;
 use async_trait::async_trait;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
-use betterlite_error::error::details::{ApiDetails, ResponseDetails};
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ApiDetails;
 use betterlite_models::decisions::Json;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
@@ -20,13 +19,9 @@ use betterlite_router::router_core::services::{
 };
 use betterlite_router::routing_groups::group::RoutingGroup;
 use betterlite_router::static_eligibility::rpm::RpmUsage;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::types::{FallbackRun, RouterError, Selection};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::Hasher as _;
-use std::sync::{Arc, Mutex, PoisonError};
+use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use std::sync::Arc;
 pub(crate) struct SyncRouteServices(pub(crate) Arc<dyn RouteServices>);
 impl RouteServices for SyncRouteServices {
     fn min_cooldown(&self, model_ids: &[String]) -> f64 {
@@ -142,92 +137,6 @@ fn verdict(group: &str, error: &RouterError) -> EligibilityError {
         },
     }
 }
-pub(crate) type HealthLog = Arc<Mutex<Vec<usize>>>;
-pub(crate) struct CoolingRecorder {
-    pub(crate) inner: Arc<dyn RouteServices>,
-    pub(crate) healthy: HealthLog,
-}
-impl RouteServices for CoolingRecorder {
-    fn cooling_deployments<'read>(
-        &'read self,
-        model_ids: &'read [String],
-    ) -> CoolingDeploymentsFuture<'read> {
-        let cooling = self.inner.cooling_deployments(model_ids);
-        let log = Arc::clone(&self.healthy);
-        Box::pin(async move {
-            let cooled = cooling.await;
-            let healthy = model_ids.iter().filter(|id| !cooled.contains(*id)).count();
-            let mut held = log.lock().unwrap_or_else(PoisonError::into_inner);
-            held.push(healthy);
-            cooled
-        })
-    }
-}
-pub(crate) const MOCK_MARKER: &str = "_fallback_mock_handler";
-pub(crate) const MOCK_FALLBACKS: &str = "mock_testing_fallbacks";
-pub(crate) const MOCK_CONTEXT: &str = "mock_testing_context_fallbacks";
-pub(crate) const MOCK_POLICY: &str = "mock_testing_content_policy_fallbacks";
-pub(crate) fn mark_mock_targets(run: &mut FallbackRun) {
-    let mut next = 0_u32;
-    mark_json(&mut run.fallbacks, &mut next);
-    mark_json(&mut run.context_window_fallbacks, &mut next);
-    mark_json(&mut run.content_policy_fallbacks, &mut next);
-}
-fn mark_json(value: &mut Json, next: &mut u32) {
-    match value {
-        Json::List(items) => {
-            for item in items {
-                mark_json(item, next);
-            }
-        }
-        Json::Object(object) => {
-            let Some(switch) = [MOCK_FALLBACKS, MOCK_CONTEXT, MOCK_POLICY]
-                .into_iter()
-                .find(|key| switch_on(object.get(*key)))
-            else {
-                for child in object.values_mut() {
-                    mark_json(child, next);
-                }
-                return;
-            };
-            for key in [MOCK_FALLBACKS, MOCK_CONTEXT, MOCK_POLICY] {
-                object.shift_remove(key);
-            }
-            *next = next.saturating_add(1);
-            let marker = format!("{switch}:{next}");
-            object.insert(String::from(MOCK_MARKER), Json::Text(marker));
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {}
-    }
-}
-fn switch_on(value: Option<&Json>) -> bool {
-    matches!(value, Some(Json::Bool(true)))
-        || matches!(value, Some(Json::Text(text)) if text.trim().eq_ignore_ascii_case("true"))
-}
-pub(crate) fn stamp_len(request: &RequestMap) -> Option<usize> {
-    let Json::List(values) = request.get(ATTEMPTED_TARGETS)? else {
-        return None;
-    };
-    Some(values.len())
-}
-pub(crate) fn marker_of(request: &RequestMap) -> Option<(&'static str, String)> {
-    let Json::Text(value) = request.get(MOCK_MARKER)? else {
-        return None;
-    };
-    let (switch, id) = value.split_once(':')?;
-    let kind = [MOCK_FALLBACKS, MOCK_CONTEXT, MOCK_POLICY]
-        .into_iter()
-        .find(|candidate| *candidate == switch)?;
-    Some((kind, id.to_owned()))
-}
-pub(crate) fn request_key(request: &RequestMap) -> (u64, usize) {
-    let mut clean = request.clone();
-    clean.shift_remove(RETRY_SKIPPED);
-    let encoded = serde_json::to_vec(&clean).unwrap_or_default();
-    let mut hasher = DefaultHasher::new();
-    hasher.write(&encoded);
-    (hasher.finish(), encoded.len())
-}
 pub(crate) fn passthrough_router(error: &PassthroughCallError) -> RouterError {
     let message = error.to_string();
     match error {
@@ -257,38 +166,4 @@ fn with_headers(mut router: RouterError, headers: &[(String, String)]) -> Router
         router.response_headers = Some(Box::new(held));
     }
     router
-}
-pub(crate) type Counts = (Option<u32>, Option<u32>);
-const fn assign_response<const LEVEL: u16>(target: &mut ResponseDetails<LEVEL>, counts: Counts) {
-    target.max_retries = counts.0;
-    target.num_retries = counts.1;
-}
-const fn assign_context(context: &mut ErrorContext, counts: Counts) {
-    context.max_retries = counts.0;
-    context.num_retries = counts.1;
-}
-pub(crate) fn set_retry_counts(class: &mut ErrorClass, counts: Counts) {
-    match class {
-        ErrorClass::Authentication(details) => assign_response(details, counts),
-        ErrorClass::NotFound(details) => assign_response(details, counts),
-        ErrorClass::PermissionDenied(details) => assign_response(details, counts),
-        ErrorClass::BadRequest(details)
-        | ErrorClass::ContextWindowExceeded(details)
-        | ErrorClass::ContentPolicyViolation(details) => assign_response(details, counts),
-        ErrorClass::UnprocessableEntity(details) => assign_response(details, counts),
-        ErrorClass::Timeout(details) => assign_context(&mut details.context, counts),
-        ErrorClass::RateLimit(details) => assign_context(&mut details.context, counts),
-        ErrorClass::Api(details) => assign_context(&mut details.context, counts),
-        ErrorClass::ServiceUnavailable(context)
-        | ErrorClass::BadGateway(context)
-        | ErrorClass::InternalServer(context)
-        | ErrorClass::ApiConnection(context)
-        | ErrorClass::ApiResponseValidation(context)
-        | ErrorClass::UnsupportedParams(context) => assign_context(context, counts),
-        ErrorClass::JsonSchemaValidation(_)
-        | ErrorClass::BudgetExceeded(_)
-        | ErrorClass::GuardrailRaised(_)
-        | ErrorClass::MidStreamFallback(_)
-        | ErrorClass::Unclassified(_) => {}
-    }
 }

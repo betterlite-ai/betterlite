@@ -14,8 +14,8 @@ use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::controls::FallbackControlsAdapter;
 use crate::call_ports::deployments::GenericDeploymentsAdapter;
 use crate::call_ports::endpoints::EndpointModelsAdapter;
-use crate::call_ports::errors::{FallbackState, router_from_generic};
-use crate::call_ports::fallbacks::{BlockingFallbacksAdapter, GenericFallbacksAdapter};
+use crate::call_ports::errors::router_from_generic;
+use crate::call_ports::fallbacks::{BlockingFallbacksAdapter, GenericFallbacksAdapter, WalkErrors};
 use crate::call_ports::messages_call::MessagesCallAdapter;
 use crate::call_ports::messages_entry::MessagesEntryAdapter;
 use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
@@ -720,10 +720,8 @@ fn upstream_error() -> GenericError {
 #[test]
 fn fallback_keeps_upstream_status() {
     let mapped = router_from_generic(upstream_error());
-    let run = fallback_run(chat_request("chat"), "null");
-    let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
-    let frame = state.begin(&run.request, None).unwrap();
-    let retry = state.record_failed(frame, upstream_error());
+    let mut errors = WalkErrors::default();
+    let retry = errors.record(upstream_error());
     assert_eq!(retry.response_headers, mapped.response_headers);
     assert!(class_status(&mapped.class).is_none() && class_name(&mapped.class) == "Exception");
     let headers = mapped.response_headers.as_deref().unwrap();
@@ -970,36 +968,4 @@ async fn mocked_ordered_backup_propagates_next_order_failure() {
     assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2");
     assert_upstream_failure(error, 503_u16, b"next order down");
     assert_eq!(reads.load(Ordering::Relaxed), 6_usize);
-}
-type Hop = (i64, i64, Option<usize>);
-fn enter(state: &mut FallbackState, model: &str, hop: Hop) -> usize {
-    let mut request = chat_request(model);
-    request.insert(String::from("fallback_depth"), json(&hop.0.to_string()));
-    request.insert(String::from("max_fallbacks"), json(&hop.1.to_string()));
-    if let Some(count) = hop.2 {
-        let listed = (0..count).map(|_| text("x")).collect();
-        request.insert(ATTEMPTED_TARGETS.to_owned(), Json::List(listed));
-    }
-    state.begin(&request, None).unwrap()
-}
-fn parent_for(state: &mut FallbackState, parent: Hop, child: Hop) -> usize {
-    state.frames.clear();
-    let index = enter(state, "chat", parent);
-    let _failed = state.record_failed(index, upstream_error());
-    enter(state, "backup", child)
-}
-#[test]
-fn frames_require_strict_depth_bounds_and_stamps() {
-    let run = fallback_run(chat_request("chat"), "null");
-    let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
-    enter(&mut state, "chat", (0_i64, i64::MAX, None));
-    let child = enter(&mut state, "backup", (1_i64, i64::MAX, None));
-    let live = Arc::new(Live(AtomicUsize::new(0), AtomicUsize::new(0)));
-    let retry = state.record_failed(child, tracked_upstream(7_u8, &live));
-    assert!(live.0.load(Ordering::SeqCst) == 1_usize && class_status(&retry.class).is_none());
-    assert!(parent_for(&mut state, (0, i64::MAX, None), (0, i64::MAX, None)) == 0_usize);
-    assert!(parent_for(&mut state, (1, i64::MAX, None), (2, i64::MAX, None)) == 1_usize);
-    assert!(parent_for(&mut state, (1, 1, None), (2, i64::MAX, None)) == 0_usize);
-    assert!(parent_for(&mut state, (1, i64::MAX, Some(1)), (2, i64::MAX, Some(1))) == 0_usize);
-    assert!(parent_for(&mut state, (1, i64::MAX, Some(1)), (2, i64::MAX, Some(2))) == 1_usize);
 }

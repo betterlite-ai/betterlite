@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
@@ -30,18 +30,21 @@ use rand::Rng;
 use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, object, text};
 use super::fallback_support::provider_failure;
+use crate::call_ports::fallbacks::WalkErrors;
 use crate::proxy_router::router::ProxyRouter;
 
-pub(super) struct Successors {
+pub(super) struct Successors<'walk> {
     pub(super) chains: Arc<ParsedChains>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) snapshot: Arc<DeploymentCatalog>,
+    pub(super) errors: Option<&'walk Mutex<WalkErrors>>,
 }
 
 // the targets common_utils hands run_async_fallback, owned so the walk can borrow the request again
 enum Next {
     Stop,
     Run(Vec<FallbackTarget>),
+    Ordered(Vec<FallbackTarget>),
     WeightedFailover,
 }
 
@@ -85,7 +88,7 @@ impl Resolved<'_> {
     }
 }
 
-impl Successors {
+impl Successors<'_> {
     fn resolved(&self, lookup: &[&str], walk: &Walk<'_, '_>) -> Resolved<'_> {
         let names = walk.run.names;
         let attempted = &walk.state.attempted;
@@ -184,7 +187,7 @@ impl Successors {
                 } else {
                     run.extend(resolved.ordinary.targets().iter().copied().cloned());
                 }
-                run
+                return Ok(Next::Ordered(run));
             }
         };
         Ok(Next::Run(targets))
@@ -250,26 +253,31 @@ fn stamp_attempted(request: &mut JsonMap, walk: &Walk<'_, '_>, group: Option<&st
 }
 
 #[async_trait]
-impl FallbackSuccessors for Successors {
+impl FallbackSuccessors for Successors<'_> {
     async fn fallback_after_failure<S, R>(
         &mut self,
         source: &mut S,
         walk: &mut Walk<'_, '_>,
-        failed: FailedHop<'_>,
+        mut failed: FailedHop<'_>,
         random: &mut R,
     ) -> Result<Response, FallbackError>
     where
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let targets = match self.next(&failed, walk)? {
+        let decision = self.next(&failed, walk);
+        let original = self.errors.and_then(|errors| {
+            let mut held = errors.lock().unwrap_or_else(PoisonError::into_inner);
+            held.select(&mut failed.error, matches!(&decision, Ok(Next::Run(_))))
+        });
+        let targets = match decision? {
             Next::Stop => return Err(failed.error),
             Next::WeightedFailover => {
                 return Err(FallbackError::Unsupported {
                     feature: "weighted failover",
                 });
             }
-            Next::Run(targets) => targets,
+            Next::Run(targets) | Next::Ordered(targets) => targets,
         };
         stamp_attempted(failed.request, walk, failed.group.as_deref());
         let chain: Vec<&FallbackTarget> = targets.iter().collect();
@@ -277,6 +285,14 @@ impl FallbackSuccessors for Successors {
             failed,
             chain: &chain,
         };
-        run_async_fallback(source, self, hop, walk, random).await
+        let result = run_async_fallback(source, self, hop, walk, random).await;
+        if let (Some(errors), Some(failure)) = (self.errors, original) {
+            errors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .release();
+            return result.or(Err(failure));
+        }
+        result
     }
 }

@@ -5,7 +5,6 @@ use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
 use super::fallback_support::NameTables;
-use super::retry_after::retry_after_seconds as retry_after;
 use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
@@ -43,7 +42,6 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 pub(crate) mod eligibility;
 mod pre_call;
 pub(crate) mod route_inputs;
@@ -77,15 +75,6 @@ pub(crate) fn generic_failure_router(failure: &GenericFailure) -> RouterError {
         .or_else(|| failure.failed_deployment_id.clone());
     router.response_headers = failure.response_headers.clone().or(router.response_headers);
     router
-}
-pub(crate) fn retry_error(mapped: &RouterError) -> RouterError {
-    let mut retry = RouterError::from(mapped.class.clone());
-    retry.failed_deployment_id = mapped.failed_deployment_id.clone();
-    if let Some(s) = retry_after(mapped.response_headers.as_deref(), SystemTime::now()) {
-        let delay = (String::from("retry-after"), s.to_string());
-        retry.response_headers = Some(Box::new([delay].into_iter().collect()));
-    }
-    retry
 }
 impl From<NoRouter> for GenericError {
     fn from(error: NoRouter) -> Self {

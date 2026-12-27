@@ -7,7 +7,9 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource};
+use betterlite_router::fallback_attempts::error::FallbackError;
+use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource, request_integer};
+use betterlite_router::fallback_attempts::metadata::{include_fallback_errors, model_group};
 use betterlite_router::retry_policy::eligibility::Availability;
 use betterlite_router::router_core::candidates::without_blocked;
 use betterlite_router::router_core::error::RoutingError;
@@ -16,6 +18,7 @@ use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_retries::attempt::{
     AttemptDispatch, AttemptFailure, AttemptRequest,
 };
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, NoDeploymentFacts, RouterError, SyncAnswer, SyncAttempt,
@@ -24,8 +27,34 @@ use rand::Rng;
 
 use super::chains::ParsedChains;
 use super::errors::RETRY_SKIPPED;
-use super::fallback_support::provider_failure;
+use super::fallback_support::{fallback_error, provider_failure};
 use crate::proxy_router::router::ProxyRouter;
+
+// common_utils' arguments for a hop that already failed, read from the request before the walk takes it
+pub(super) struct Resumed {
+    pub(super) error: FallbackError,
+    pub(super) group: Option<String>,
+    pub(super) depth: i64,
+    pub(super) max_fallbacks: i64,
+    pub(super) include_fallback_errors: bool,
+}
+
+impl Resumed {
+    pub(super) fn new(
+        request: &RequestMap,
+        failure: ErrorClass,
+        max_fallbacks: i64,
+    ) -> Result<Self, RouterError> {
+        let integer = |key| request_integer(request, key).map_err(fallback_error);
+        Ok(Self {
+            error: FallbackError::Provider(Box::new(provider_failure(RouterError::from(failure)))),
+            group: model_group(request).map_err(fallback_error)?,
+            depth: integer("fallback_depth")?.unwrap_or(0_i64),
+            max_fallbacks: integer("max_fallbacks")?.unwrap_or(max_fallbacks),
+            include_fallback_errors: include_fallback_errors(request),
+        })
+    }
+}
 
 pub(super) enum AttemptKind {
     Async(Arc<dyn AsyncAttempt>),
@@ -50,7 +79,7 @@ pub(super) struct Source {
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
     // the walk keeps only an attempt's class and stamps its retry counts, so the facts it drops wait here by message for the error the walk returns
-    pub(super) held: Mutex<Vec<(String, HeldFacts)>>,
+    pub(super) held: Option<Mutex<Vec<(String, HeldFacts)>>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
@@ -70,12 +99,15 @@ impl Source {
         {
             return;
         }
+        let Some(recorded) = &self.held else {
+            return;
+        };
         let facts = HeldFacts {
             no_deployment: error.no_deployment.clone(),
             response_headers: error.response_headers.clone(),
             context: error.context.clone(),
         };
-        self.held
+        recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((error.to_string(), facts));
@@ -83,7 +115,10 @@ impl Source {
 
     // the latest attempt that failed with the returned error's message gives back what the walk dropped
     pub(super) fn with_held_facts(&self, mut error: RouterError) -> RouterError {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(recorded) = &self.held else {
+            return error;
+        };
+        let held = recorded.lock().unwrap_or_else(PoisonError::into_inner);
         let message = error.to_string();
         let Some((_, facts)) = held
             .iter()
