@@ -1,0 +1,154 @@
+use std::borrow::Borrow;
+use std::sync::Arc;
+
+use crate::app::inference::router_completion::RouterSeam;
+use crate::state::ServerState;
+use betterlite_config::types::Config;
+use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget, from_config};
+use betterlite_vertex::credential_sources::sdk::{
+    CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
+};
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::super::standins::SummaryTarget;
+use super::super::{
+    GatewayMessagesDispatch, GatewayParts, GatewayRouterMessages, GatewaySetupError, host, parts,
+};
+use super::logging::BridgeLogging;
+use crate::app::inference::success_logging::SuccessExit;
+
+// The route and the router own the server logging wiring. The skills advisor borrows a bare state for unlogged subcalls.
+pub(crate) trait GatewayServer: Borrow<ServerState> {
+    fn logging_server(&self) -> Option<&Arc<ServerState>>;
+}
+
+impl GatewayServer for Arc<ServerState> {
+    fn logging_server(&self) -> Option<&Arc<ServerState>> {
+        Some(self)
+    }
+}
+
+impl GatewayServer for ServerState {
+    fn logging_server(&self) -> Option<&Arc<ServerState>> {
+        None
+    }
+}
+
+fn summary_target(
+    group: &str,
+    aliases: &AliasMap,
+    executor: &ChatExecutor,
+    rows: &Config,
+) -> Option<SummaryTarget> {
+    let target = aliases
+        .get(group)
+        .and_then(AliasTarget::resolved)
+        .unwrap_or(group);
+    let index = executor.deployments.iter().position(|deployment| {
+        deployment.model_group == target || deployment.litellm_model == target
+    })?;
+    // chat_deployments preserves model_list order, but resolves and sanitizes the transport base.
+    let entry = rows.model_list.get(index)?;
+    Some(SummaryTarget {
+        index,
+        api_base: entry.litellm_params.api_base.clone(),
+    })
+}
+
+impl GatewayParts {
+    fn wire<Server>(mut self, server: &Server, rows: &Config) -> Self
+    where
+        Server: GatewayServer,
+    {
+        self.polyfill = self.polyfill.and_then(|mut polyfill| {
+            polyfill.aliases = from_config(&rows.sections.deployment_catalog.model_group_alias);
+            polyfill.target = self
+                .summary_model
+                .as_deref()
+                .and_then(|group| summary_target(group, &polyfill.aliases, &self.executor, rows));
+            if let Some(state) = server.logging_server() {
+                let success = SuccessExit::for_server(state)
+                    .map_err(|error| GatewaySetupError::Success(Box::new(error)))?;
+                polyfill.logging = Some(BridgeLogging {
+                    success,
+                    loggers: state.callback_loggers.resolver(),
+                    redactor: Arc::clone(&state.redactor),
+                    next_id: Uuid::new_v4,
+                });
+            }
+            Ok(polyfill)
+        });
+        self
+    }
+}
+
+impl GatewayMessagesDispatch {
+    pub(crate) fn new<Server>(
+        server: &Server,
+        interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+        clock: host::Clock,
+    ) -> Self
+    where
+        Server: GatewayServer,
+    {
+        let state: &ServerState = server.borrow();
+        let google = GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        };
+        let vertex_clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
+        Self::new_with_vertex_auth(server, interceptors, clock, google, vertex_clock)
+    }
+
+    pub(crate) fn new_with_vertex_auth<Server>(
+        server: &Server,
+        interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+        clock: host::Clock,
+        vertex_google: GoogleAuth,
+        vertex_credential_clock: Arc<dyn CredentialClock>,
+    ) -> Self
+    where
+        Server: GatewayServer,
+    {
+        let state: &ServerState = server.borrow();
+        let rows = parts::GatewayRows {
+            config: &state.config,
+            executor: Arc::clone(&state.executor),
+            calls: state.chat_calls(),
+        };
+        let built =
+            parts::gateway_parts(state, rows, clock, vertex_google, vertex_credential_clock);
+        Self {
+            parts: Arc::new(built.wire(server, &state.config)),
+            interceptors,
+            callbacks: state.sdk_callbacks.clone(),
+            logging: Arc::clone(&state.shared.proxy_logging),
+        }
+    }
+}
+
+impl GatewayRouterMessages {
+    // the seam's rows and ChatCalls, so a user_config row never resolves to a config.yaml deployment or its key
+    pub(crate) fn new(
+        state: &Arc<ServerState>,
+        seam: &RouterSeam<'_>,
+    ) -> Result<Self, Arc<GatewaySetupError>> {
+        let clock: host::Clock = Arc::new(|| Utc::now().fixed_offset());
+        let google = GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        };
+        let rows = parts::GatewayRows {
+            config: seam.config,
+            executor: Arc::clone(&seam.calls.executor),
+            calls: Ok(Arc::clone(&seam.calls)),
+        };
+        let built = parts::gateway_parts(state, rows, clock, google, Arc::new(SystemClock));
+        let parts = Arc::new(built.wire(state, seam.config));
+        let host = parts.host.clone()?;
+        Ok(Self { parts, host })
+    }
+}
