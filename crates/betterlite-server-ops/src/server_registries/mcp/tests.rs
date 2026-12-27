@@ -95,6 +95,37 @@ fn registry(config: &Config) -> McpRegistry {
     .unwrap()
 }
 
+#[test]
+fn byok_cache_has_litellm_limits() {
+    let loaded = config();
+    let worker = Arc::new(registry(&loaded));
+    let reader = Arc::clone(&worker);
+    let subscriber = Arc::clone(&worker);
+    assert_eq!(worker.byok_credentials.max_size, 4096_usize);
+    assert_eq!(worker.byok_credentials.ttl, Duration::from_secs(60));
+    assert!(worker.byok_credentials.entries.lock().unwrap().is_empty());
+    assert!(Arc::ptr_eq(
+        &reader.byok_credentials,
+        &subscriber.byok_credentials
+    ));
+
+    reader
+        .byok_credentials
+        .cache_byok_credential("user", "server", None);
+    let peer = registry(&loaded);
+    assert!(
+        peer.byok_credentials
+            .get_cached_byok_credential("user", "server")
+            .is_none()
+    );
+    assert!(
+        subscriber
+            .byok_credentials
+            .get_cached_byok_credential("user", "server")
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn mcp_config_load_and_reload_share_the_readers_registry() {
     let loaded = config();
