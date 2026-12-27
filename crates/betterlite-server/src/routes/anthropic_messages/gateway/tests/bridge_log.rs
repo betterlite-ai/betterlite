@@ -111,6 +111,13 @@ impl Fixture {
         drain_tasks(&self.server).await;
         self.seen.rows.lock().unwrap().clone()
     }
+
+    fn assert_inner_claim(&self) {
+        let held = self.state.lock().unwrap();
+        assert_eq!(held.call_type, "anthropic_messages");
+        assert!(held.stream_options.is_none());
+        assert!(held.deferred.async_success_scheduled);
+    }
 }
 
 fn assert_chat(response: &Json, content: &str, total: u64) {
@@ -135,12 +142,7 @@ async fn gateway_bridge_log_full_reply() {
             .body
             .contains("litellm_logging_obj")
     );
-    {
-        let held = run.state.lock().unwrap();
-        assert_eq!(held.call_type, "anthropic_messages");
-        assert!(held.stream_options.is_none());
-        assert!(held.deferred.async_success_scheduled)
-    };
+    run.assert_inner_claim();
     let outer = SuccessExit::for_server(&run.server).unwrap();
     let later = chat_reply(br#"{"id":"outer"}"#, outer.handler.clock.now()).unwrap();
     outer.log_full_reply(&run.state, later);
