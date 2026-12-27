@@ -1,5 +1,6 @@
 use std::fmt::Display;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
@@ -8,7 +9,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::operation::{Operation, chat::ChatFailure};
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::parse::extract_facts;
-use betterlite_logging::logging_failure::FailureReport;
+use betterlite_logging::logging_failure::{FailureReport, FailureTiming};
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
@@ -31,6 +32,7 @@ use betterlite_sdk::completion_request::{call::PreparedCompletion, prepare_acomp
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use chrono::Utc;
 use secrecy::SecretString;
+use serde_json::Number;
 
 use crate::api::request_intake::apply_edge_overrides;
 use crate::app::inference::completion_target::Client;
@@ -101,9 +103,8 @@ impl Target {
             chat.request.model = None;
             if !call.headers.is_empty() {
                 let headers = serde_json::to_value(&call.headers)?;
-                chat.request
-                    .passthrough
-                    .insert("headers".to_owned(), headers);
+                let fields = &mut chat.request.passthrough;
+                fields.insert("headers".to_owned(), headers);
             }
         }
         let limit = target.stream_bytes;
@@ -134,14 +135,49 @@ impl Target {
         mapped
     }
 
-    async fn log_failure(&self, log: &LoggingHandle, error: &CallError) -> Result<(), CallError> {
+    fn update_log(
+        &self,
+        handle: &LoggingHandle,
+        model: String,
+        request: &RequestMap,
+        failure: Option<(FailureTiming, Duration)>,
+    ) -> Result<(), CallError> {
+        let mut env = setup_environment(model, request);
+        let params = &mut env.litellm_params;
+        for name in ["model_info", "api_base"] {
+            if let Some(value) = request.get(name) {
+                params.insert(name.to_owned(), value.clone());
+            }
+        }
+        let mut state = handle
+            .state
+            .lock()
+            .map_err(|error| plain_error(&error.to_string()))?;
+        if let Some((timing, timeout)) = failure {
+            state.start_time = timing.start_time;
+            let caller = self.intake.backend.client_side_timeout;
+            params.insert("client_side_timeout".to_owned(), Json::Bool(caller));
+            let seconds = Number::from_f64(timeout.as_secs_f64())
+                .ok_or_else(|| field_error("timeout", "a number"))?;
+            params.insert("timeout".to_owned(), Json::Number(seconds));
+        }
+        update_environment_variables(&mut state, params, env.update)
+            .map_err(|error| CallError::from(plain_error(&error.to_string())))
+    }
+
+    async fn log_failure(
+        &self,
+        log: &LoggingHandle,
+        error: &CallError,
+        timing: FailureTiming,
+    ) -> Result<(), CallError> {
         let class = &error.class;
         let facts = failure_facts(class_name(class), error.to_string(), class_status(class));
         let report = FailureReport {
             exception: Arc::new(facts),
             traceback: String::new(),
-            start_time: None,
-            end_time: Some(Utc::now().fixed_offset()),
+            start_time: Some(timing.start_time),
+            end_time: Some(timing.end_time),
         };
         FailureExit::for_server(&self.state)
             .map_err(|setup| CallError::from(plain_error(&setup.to_string())))?
@@ -187,38 +223,27 @@ impl CallTarget for Target {
             field(&request, "model")?.ok_or_else(|| field_error("model", "a string"))?;
         let deployment = self.pick(&request)?;
         let provider = Provider::slug(&deployment).to_owned();
-        let result = Box::pin(self.send(&request, deployment))
-            .await
-            .map_err(|error| self.classify(&error, &model, provider));
+        let timeout = deployment.timeout;
+        let start_time = Utc::now().fixed_offset();
+        let sent = Box::pin(self.send(&request, deployment)).await;
+        let timing = FailureTiming {
+            start_time,
+            end_time: Utc::now().fixed_offset(),
+        };
+        let result = sent.map_err(|error| self.classify(&error, &model, provider));
         // A deployment may have supplied its own credentials while the router was choosing this row.
         request.retain(|name, _| !matches!(name.as_str(), "api_key" | "headers" | "extra_headers"));
-        let log_error = |cause: &dyn Display| CallError::from(plain_error(&cause.to_string()));
-        let failed;
-        let handle = if result.is_err() {
+        if let Err(failure) = &result {
+            let log_error = |cause: &dyn Display| CallError::from(plain_error(&cause.to_string()));
             let routers = shadow_routers(&self.state).map_err(|error| log_error(&error))?;
-            failed = routers
+            let failed = routers
                 .logging
                 .start(&request)
                 .map_err(|error| log_error(&error))?;
-            &failed
+            self.update_log(&failed, model, &request, Some((timing, timeout)))?;
+            self.log_failure(&failed, failure, timing).await?;
         } else if let Some(current) = logging {
-            current
-        } else {
-            return result;
-        };
-        {
-            let mut env = setup_environment(model, &request);
-            for name in ["model_info", "api_base"] {
-                if let Some(value) = request.get(name) {
-                    env.litellm_params.insert(name.to_owned(), value.clone());
-                }
-            }
-            let mut state = handle.state.lock().map_err(|error| log_error(&error))?;
-            update_environment_variables(&mut state, &env.litellm_params, env.update)
-                .map_err(|error| log_error(&error))?;
-        }
-        if let Err(error) = &result {
-            self.log_failure(handle, error).await?;
+            self.update_log(current, model, &request, None)?;
         }
         result
     }

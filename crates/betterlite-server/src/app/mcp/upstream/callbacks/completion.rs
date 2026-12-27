@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts as _, OriginalUri};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::api::request_headers::{ForwardedHeaders, HeaderValue};
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -68,6 +69,26 @@ pub(super) fn hook_error(error: ProxyHookError) -> SamplingCallError {
 
 type RequestStep = Result<RequestData, SamplingCallError>;
 
+// Intake resolves the model group after global forwarding. Only the transport needs the final values.
+fn take_headers(data: &mut RequestData) -> Result<Option<ForwardedHeaders>, SamplingCallError> {
+    let Some(value) = data.shift_remove("headers") else {
+        return Ok(None);
+    };
+    let Json::Object(headers) = value else {
+        return Err(SamplingCallError::Failed(
+            "Invalid sampling headers".to_owned(),
+        ));
+    };
+    let mut forwarded = ForwardedHeaders::new();
+    for (name, header) in headers {
+        let Json::Text(text) = header else {
+            return Err(SamplingCallError::Failed(format!("Invalid header {name}")));
+        };
+        forwarded.insert(name, HeaderValue::Credential(SecretString::from(text)));
+    }
+    Ok(Some(forwarded))
+}
+
 #[async_trait]
 impl SamplingPipeline for Gateway {
     async fn enrich(
@@ -85,7 +106,7 @@ impl SamplingPipeline for Gateway {
         })?;
         let mut enriched = mem::take(&mut output.data);
         enriched.shift_remove("secret_fields");
-        enriched.shift_remove("headers");
+        output.backend.headers = take_headers(&mut enriched)?;
         output.secret_fields.raw_headers.clear();
         let key = if let Some(Json::Text(secret)) = enriched.shift_remove("api_key") {
             Some(SecretString::from(secret))
