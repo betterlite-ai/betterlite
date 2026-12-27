@@ -5,7 +5,6 @@ mod tables;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
 
 const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs";
-
 pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, DecodeError> {
     if body.is_empty() {
         return Ok(String::new());
@@ -15,56 +14,37 @@ pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, Decode
     };
     decode_module(module, body)
 }
-
 type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
-
-const NON_TEXT: DecodeFn = |_| Err(DecodeError::MissingUtf32Bom);
+const NON_TEXT_NAMES: &str =
+    "base64_codec bz2_codec hex_codec idna quopri_codec rot_13 undefined uu_codec zlib_codec";
 const LATIN: DecodeFn = |body| Ok(body.iter().map(|&byte| char::from(byte)).collect());
 const EXACT_CODECS: &[(&str, DecodeFn)] = &[
     ("ascii", |body| Ok(decode_ascii(body))),
-    ("base64_codec", NON_TEXT),
-    ("bz2_codec", NON_TEXT),
     ("charmap", LATIN),
-    ("hex_codec", NON_TEXT),
-    ("idna", NON_TEXT),
     ("latin_1", LATIN),
-    ("quopri_codec", NON_TEXT),
-    ("rot_13", NON_TEXT),
-    ("undefined", NON_TEXT),
     ("utf_16", decode_utf16),
-    ("utf_16_be", |body| decode_fallback("utf_16_be", body)),
-    ("utf_16_le", |body| decode_fallback("utf_16_le", body)),
-    ("utf_32", |body| decode_fallback("utf_32", body)),
-    ("utf_32_be", |body| decode_fallback("utf_32_be", body)),
-    ("utf_32_le", |body| decode_fallback("utf_32_le", body)),
     ("utf_7", |body| Ok(decode_utf7(body))),
     ("utf_8", |body| body_text(&HeaderMap::new(), body)),
-    ("utf_8_sig", decode_utf8_sig),
-    ("uu_codec", NON_TEXT),
-    ("zlib_codec", NON_TEXT),
+    ("utf_8_sig", |body| {
+        body_text(&HeaderMap::new(), body)
+            .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+    }),
 ];
-
 fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
+    if NON_TEXT_NAMES.split_whitespace().any(|name| name == module) {
+        return Err(DecodeError::MissingUtf32Bom);
+    }
     EXACT_CODECS
         .iter()
         .find(|entry| entry.0 == module)
         .map_or_else(|| decode_fallback(module, body), |entry| (entry.1)(body))
 }
-
-const REPLACEMENT: char = char::REPLACEMENT_CHARACTER;
-
 fn decode_ascii(body: &[u8]) -> String {
     body.iter()
         .map(|&byte| char::from(byte))
-        .map(|ch| if ch.is_ascii() { ch } else { REPLACEMENT })
+        .map(|ch| if ch.is_ascii() { ch } else { '\u{fffd}' })
         .collect()
 }
-
-fn decode_utf8_sig(body: &[u8]) -> Result<String, DecodeError> {
-    body_text(&HeaderMap::new(), body)
-        .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
-}
-
 fn decode_fallback(module: &str, body: &[u8]) -> Result<String, DecodeError> {
     if let Some(text) = decode_single_byte(module, body) {
         return Ok(text);
@@ -73,7 +53,6 @@ fn decode_fallback(module: &str, body: &[u8]) -> Result<String, DecodeError> {
         table_lookup(CODEC_LABELS, module).map_or_else(|| module.replace('_', "-"), str::to_owned);
     decode_with_label(&label, body)
 }
-
 fn normalize_encoding(label: &str) -> String {
     let mut normalized = String::with_capacity(label.len());
     let mut punct = false;
