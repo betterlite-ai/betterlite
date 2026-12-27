@@ -14,6 +14,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use crate::daily_activity_entities::EntityScopeContext;
+use crate::daily_activity_entities::testing::DisabledAgents;
 use crate::daily_activity_scopes::query::EntityQuery;
 
 pub(super) const EMPTY_QUERY: EntityQuery = EntityQuery {
@@ -73,8 +74,9 @@ pub(super) fn context<'caller>(
     auth: &'caller UserAPIKeyAuth,
     lookup: &'caller UserLookup,
     database: Option<Arc<PostgresStore>>,
-) -> EntityScopeContext<'caller> {
+) -> EntityScopeContext<'caller, DisabledAgents> {
     EntityScopeContext {
+        agents: &DisabledAgents,
         auth,
         lookup,
         database: database.map(RoutedStores::writer_only),
