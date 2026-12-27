@@ -162,7 +162,7 @@ debug = false # nobody reads debug info here; dropping it cut a full CI test bui
 betterlite-models = { opt-level = 3 }
 # The server test build hit the 180-minute limit with 9 GB of swap in run 51982091114.
 # Keep LLVM units small even with CI's incremental builds off. The oracle and tests share this profile.
-betterlite-server = { codegen-units = 512 }
+betterlite-server = { codegen-units = 256 }
 granit-parser = { opt-level = 3 } # with serde-saphyr and serde_ignored, the 352-file config corpus loads in 19.7 s instead of 37.6 s
 kitoken = { opt-level = 3 } # a tiktoken vocabulary builds twice as fast
 lopdf = { opt-level = 3 } # with nom, a 33 MiB PDF text stream parses in 1.0 s instead of 20 s

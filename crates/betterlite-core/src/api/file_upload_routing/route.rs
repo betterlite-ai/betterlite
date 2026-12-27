@@ -248,15 +248,13 @@ fn managed_hook_missing() -> ProxyException {
 fn upload_purpose<Logger, Client>(
     upload: &UploadInput<Logger, Client>,
 ) -> Result<Purpose<'_>, Box<ProxyException>> {
-    if let Some(fields) = &upload.extra_body
-        && let Some(name) = fields.get("purpose")
-    {
+    let extra = upload.extra_body.as_ref();
+    if let Some(name) = extra.and_then(|fields| fields.get("purpose")) {
         return Purpose::try_from(name.as_str());
     }
-    Ok(Purpose {
-        name: upload.purpose.wire_name(),
-        kind: files_purpose(upload.purpose),
-    })
+    let name = upload.purpose.wire_name();
+    let kind = files_purpose(upload.purpose);
+    Ok(Purpose { name, kind })
 }
 
 // the CreateFileRequest purposes as OpenAIFilesPurpose, the storage record's field

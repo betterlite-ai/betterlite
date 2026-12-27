@@ -115,8 +115,7 @@ impl Providers<'_> {
         }
         .open()
         .map_err(internal)?;
-        let operation = Operation::Create(data);
-        match azure_files::call(&opened, &self.0.shared.client, operation).await {
+        match azure_files::call(&opened, &self.0.shared.client, Operation::Create(data)).await {
             Ok(Reply::Object(file)) => Ok(file),
             Ok(Reply::Content(_) | Reply::Page(_) | Reply::Deleted(_)) => {
                 Err(internal("expected file object"))

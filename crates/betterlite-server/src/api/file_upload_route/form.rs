@@ -219,16 +219,12 @@ impl<'form> Form<'form> {
 }
 
 fn metadata(tree: MetadataTree) -> JsonValue {
+    use FormValue::{List, NonFinite, Number, Other, Text, Upload};
+
     let fields = tree.into_iter().filter_map(|(name, value)| match value {
         MetadataValue::Object(nested) => Some((name, metadata(nested))),
-        MetadataValue::Leaf(FormValue::Text(text)) => Some((name, JsonValue::String(text))),
-        MetadataValue::Leaf(
-            FormValue::List(_)
-            | FormValue::Number(_)
-            | FormValue::Upload(_)
-            | FormValue::NonFinite(_)
-            | FormValue::Other(_),
-        ) => None,
+        MetadataValue::Leaf(Text(text)) => Some((name, JsonValue::String(text))),
+        MetadataValue::Leaf(List(_) | Number(_) | Upload(_) | NonFinite(_) | Other(_)) => None,
     });
     JsonValue::Object(fields.collect())
 }
