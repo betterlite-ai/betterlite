@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
@@ -20,7 +20,7 @@ use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_models::decisions::Json;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server_management::model_alerts::ModelAlertSender as _;
 use betterlite_server_management::model_alerts::fallback_stats::FallbackMetricSource as _;
 use betterlite_server_ops::periodic_reloads::config_rows::ReloadConfigRows as _;
@@ -95,11 +95,15 @@ impl Fakes {
         spend_runtime: Option<Arc<SpendRuntime>>,
     ) -> JobBodyInputs {
         let cleanup = cleanup_job(self.cleanup_inputs(&handle));
+        let slot = SpendRuntimeSlot::default();
+        if let Some(runtime) = spend_runtime {
+            let _installed = slot.get_or_init(|| runtime);
+        }
         JobBodyInputs {
             budget_reset_settings: reset_settings(),
             budget_phases: Arc::<RecordingPhases>::clone(&self.phases),
             database: handle,
-            spend_runtime: Arc::new(spend_runtime.map(OnceLock::from).unwrap_or_default()),
+            spend_runtime: slot,
             spend_flush: SpendFlushInputs {
                 redis_pass: Arc::<RecordingPass>::clone(&self.redis_pass),
                 memory_pass: Arc::<RecordingPass>::clone(&self.memory_pass),

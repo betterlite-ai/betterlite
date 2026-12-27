@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use jiff::tz::TimeZoneDatabase;
@@ -46,7 +46,7 @@ pub struct JobBodyInputs {
     pub budget_reset_settings: BudgetResetSettings,
     pub budget_phases: Arc<dyn ResetPhasePort>,
     pub database: DatabaseHandle,
-    pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
+    pub spend_runtime: SpendRuntimeSlot,
     pub spend_flush: SpendFlushInputs,
     pub current_general_settings: CurrentGeneralSettings,
     pub timezones: TimeZoneDatabase,

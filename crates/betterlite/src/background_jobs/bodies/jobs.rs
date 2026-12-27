@@ -1,12 +1,12 @@
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use betterlite_db::budget_sweep::{BudgetSweep, settings::BudgetResetSettings};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::spend_flush::redis::jobs::{DailyTagSpendFlush, SpendUpdateJob};
 use betterlite_db::spend_flush::redis::leader::dispatch::SpendUpdateTransactionHandler;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use tokio_util::task::TaskTracker;
 
 use super::super::inputs::LockedJobFactory;
@@ -64,10 +64,7 @@ pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<Sta
     )
 }
 
-fn monitor_start(
-    slot: Arc<OnceLock<Arc<SpendRuntime>>>,
-    logs: Arc<dyn SpendLogsPort>,
-) -> StartTask {
+fn monitor_start(slot: SpendRuntimeSlot, logs: Arc<dyn SpendLogsPort>) -> StartTask {
     let service = Arc::new(LogsAdapter(logs));
     Arc::new(move || {
         let Some(owned) = slot.get() else {
@@ -87,12 +84,7 @@ fn monitor_start(
     })
 }
 
-fn flush_job<R, M, F, Fut>(
-    slot: Arc<OnceLock<Arc<SpendRuntime>>>,
-    redis: Arc<R>,
-    memory: Arc<M>,
-    run: F,
-) -> JobFn
+fn flush_job<R, M, F, Fut>(slot: SpendRuntimeSlot, redis: Arc<R>, memory: Arc<M>, run: F) -> JobFn
 where
     R: Send + Sync + ?Sized + 'static,
     M: Send + Sync + ?Sized + 'static,
@@ -113,7 +105,7 @@ fn spend_update_job(
     redis_pass: Arc<dyn SpendFlushPassPort>,
     memory_pass: Arc<dyn SpendFlushPassPort>,
     logs: Arc<dyn SpendLogsPort>,
-    slot: Arc<OnceLock<Arc<SpendRuntime>>>,
+    slot: SpendRuntimeSlot,
 ) -> JobFn {
     flush_job(
         slot,
