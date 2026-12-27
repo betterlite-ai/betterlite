@@ -16,6 +16,7 @@ use betterlite_server_management::{
     config_override_support::environment::RuntimeEnvironment,
     proxy_request_contracts::user::NewUserRequestTeam, team_update::error::TeamUpdateError,
 };
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::{
     config_overlay_port::{ConfigOverlayPort, runtime_overrides::RuntimeOverrides},
     db_settings_reload::{
@@ -31,6 +32,7 @@ use betterlite_server_ops::{
     signup_defaults_routes::{budgets::TeamBudgets, references::References, state::SignupState},
 };
 use serde::Serialize;
+use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use self::audit::SettingsAudit;
@@ -105,7 +107,7 @@ fn defaults(state: &ServerState, log: &Arc<ConfigAuditLog>) -> (SignupState, Sea
     let fields = &shared.general_settings.state;
     let references = shared.db.clone().map(|db| -> Arc<dyn References> { db });
     let signup = SignupState {
-        config: Arc::clone(&shared.proxy_config),
+        config: Arc::<AsyncMutex<ProxyConfigState>>::clone(&shared.config_sync.live_config),
         references,
         budgets: Arc::<Teams>::clone(&state.settings.teams),
         database: fields.database.as_ref().map(|db| Arc::clone(&db.store)),

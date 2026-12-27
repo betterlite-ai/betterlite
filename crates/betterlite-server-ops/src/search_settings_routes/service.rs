@@ -17,7 +17,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server_base::caller_identity::{PROXY_ADMIN_ROLE, audit_identity, caller_identity};
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
@@ -132,15 +131,7 @@ pub(super) async fn update(
         success_message: &success_message,
         admin: &identity,
     };
-    let mut current = ProxyConfigState {
-        general_settings: state.config.general_settings.clone(),
-        router_settings: state.config.router_settings.clone(),
-        litellm_settings: state.config.litellm_settings.clone(),
-        environment_variables: state.config.environment_variables.clone(),
-        config_file_path: state.config.config_file_path.clone(),
-        store_model_in_db: state.config.store_model_in_db,
-        snapshot: state.config.snapshot.clone(),
-    };
+    let mut current = state.config.settings_snapshot().await;
     let response = update_litellm_setting(ports, &mut current, &command).await?;
     if kind != SearchKind::ToolSearch
         && state.database.is_some()

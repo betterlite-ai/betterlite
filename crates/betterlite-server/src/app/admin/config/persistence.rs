@@ -1,3 +1,4 @@
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
@@ -7,7 +8,7 @@ use betterlite_config::sections::settings::{
 };
 use betterlite_server_mcp::proxy_config_state::{
     database::merge_section_values, error::ConfigStateError, save::save_config,
-    snapshot::ConfigWithBaseline, state::ProxyConfigState,
+    snapshot::ConfigWithBaseline,
 };
 use betterlite_server_ops::{
     cache_settings_update::route::StoreModelInDbSettings, callback_config::ports::ConfigSaver,
@@ -38,18 +39,7 @@ pub(super) async fn persist(
     require_storage: bool,
 ) -> Result<(), ConfigStateError> {
     let database = store.state.database.as_ref().map(|db| db.store.as_ref());
-    let mut staged = {
-        let live = store.state.config.lock().await;
-        ProxyConfigState {
-            general_settings: live.general_settings.clone(),
-            router_settings: live.router_settings.clone(),
-            litellm_settings: live.litellm_settings.clone(),
-            environment_variables: SettingsStore::from(Section::EnvironmentVariables),
-            config_file_path: live.config_file_path.clone(),
-            store_model_in_db: live.store_model_in_db,
-            snapshot: live.snapshot(),
-        }
-    };
+    let mut staged = store.state.config.settings_snapshot().await;
     // A reload between the guard and persistence must never redirect a database edit to the file.
     let enabled = staged.store_model_in_db_enabled();
     if !enabled && require_storage {

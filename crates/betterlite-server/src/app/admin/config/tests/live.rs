@@ -130,17 +130,37 @@ async fn oneshot_writes_see_storage_disabled_after_mount() {
         Err(ConfigOverlayPortError::PassThrough)
     ));
     drop(overlay);
-    let (status, bytes) = send(
-        &app,
-        Method::POST,
-        "/config/callback/delete",
-        Some(MASTER_KEY),
-        r#"{"callback_name":"langfuse"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let error: ErrorDetail = serde_json::from_slice(&bytes).unwrap();
-    assert!(error.detail.error.contains("STORE_MODEL_IN_DB"));
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/config/callback/delete",
+            r#"{"callback_name":"langfuse"}"#,
+        ),
+        (
+            Method::PATCH,
+            "/update/internal_user_settings",
+            r#"{"teams":[]}"#,
+        ),
+        (
+            Method::PATCH,
+            "/update/mcp_semantic_filter_settings",
+            r#"{"enabled":true}"#,
+        ),
+        (
+            Method::POST,
+            "/coordination_redis/settings",
+            r#"{"settings":{"host":"cache"}}"#,
+        ),
+    ] {
+        let (status, bytes) = send(&app, method, path, Some(MASTER_KEY), body).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{path} {bytes:?}"
+        );
+        let error: ErrorDetail = serde_json::from_slice(&bytes).unwrap();
+        assert!(error.detail.error.contains("STORE_MODEL_IN_DB"), "{path}");
+    }
     assert_eq!(refresh.0.load(Ordering::SeqCst), 0);
     started.service.shutdown().await;
     drop(ports);

@@ -27,7 +27,7 @@ pub async fn save(
     let Some(database) = state.database.as_deref() else {
         return Err(RouteError::NoDatabase);
     };
-    if !state.config.store_model_in_db_enabled() {
+    if !state.settings.storage_enabled(&state.config).await {
         return Err(RouteError::StorageDisabled);
     }
     let saved = state.settings.current().await.map_err(RouteError::Read)?;

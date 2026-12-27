@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_cache::configuration::cache::Backend;
@@ -37,7 +38,7 @@ pub(super) fn coordination(
     let environment = Arc::new(shared.environment.clone());
     let settings = Settings {
         cache: Arc::clone(&shared.response_cache),
-        config: Arc::clone(&shared.proxy_config),
+        config: Arc::clone(&shared.config_sync.live_config),
         store: shared
             .db
             .as_ref()
@@ -73,7 +74,7 @@ pub(super) fn coordination(
 
 struct Settings {
     cache: Arc<ResponseCacheSlot>,
-    config: Arc<ProxyConfigState>,
+    config: Arc<Mutex<ProxyConfigState>>,
     store: Option<DatabaseGeneralSettingsStore>,
     secrets: Arc<SecretLookup>,
     environment: Arc<BTreeMap<String, String>>,
@@ -81,6 +82,10 @@ struct Settings {
 
 #[async_trait]
 impl CoordinationSettings for Settings {
+    async fn storage_enabled(&self, _config: &ProxyConfigState) -> bool {
+        self.config.lock().await.store_model_in_db_enabled()
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
         decode_coordination_settings(bytes).map_err(|error| match error {
             DecodeError::Bounded(_) => SettingsDecodeError::InvalidJson,
@@ -91,7 +96,7 @@ impl CoordinationSettings for Settings {
     }
 
     async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure> {
-        let config = JsonValue::Object(self.config.snapshot().into_iter().collect());
+        let config = JsonValue::Object(self.config.lock().await.snapshot().into_iter().collect());
         let store = self
             .store
             .as_ref()
