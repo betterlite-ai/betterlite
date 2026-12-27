@@ -1,12 +1,9 @@
-use std::ptr;
-use std::sync::Arc;
+use std::{collections::BTreeMap, io, ptr, sync::Arc};
 
 pub(crate) use super::admission::create;
 use super::answer::{AnswerRequest, CalledRequest};
-use super::chat::BridgedReply;
-use super::failed::CreateExit;
-use super::stream::StreamCall;
-use super::{blocked, hooked, processing};
+use super::{blocked, hooked, processing, provider::Provider};
+use super::{chat::BridgedReply, failed::CreateExit, stream::StreamCall};
 use crate::app::inference::failure_logging::{FailureExit, FailureSlot, route_exit};
 use crate::app::inference::response_cache::{CacheStepSlot, cache_step};
 use crate::app::inference::sdk_hooks::SdkHooks;
@@ -15,27 +12,20 @@ use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::{http::HeaderMap, response::Response};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
-use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_core::routes::CallType;
+use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
-use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json as DecisionJson;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::openai_base_config::Object;
+use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
+use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
-use indexmap::IndexMap;
-use std::collections::BTreeMap;
-use std::io;
 
-use super::provider::Provider;
 use crate::api::responses_read_routes::error::{denial_response, failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
@@ -43,8 +33,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::{PreCall, PreCallOutput};
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
-use crate::routes::chat::call_hooks::RouteHooks;
-use crate::routes::chat::streaming::ChatCalls;
+use crate::routes::chat::{call_hooks::RouteHooks, streaming::ChatCalls};
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
@@ -67,9 +56,7 @@ pub(crate) struct CreateState {
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
     // built once per mount, like the Messages gateway keeps its chat; a setup error answers at request time
     pub(crate) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
-    // B9560's cache step, built on the first create that needs it
     pub(crate) cache: CacheStepSlot,
-    // B10353's failure exit, built on the first create that needs it
     pub(crate) failures: FailureSlot,
 }
 
@@ -150,22 +137,9 @@ async fn complete(
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            // The router borrows the selected row, so repeated names cannot select another row's prices.
-            let rows = &state.server.config.sections.deployment_pricing_params;
-            let deployments = &state.server.executor.deployments;
-            let rates = deployments
-                .iter()
-                .position(|candidate| ptr::addr_eq(candidate, deployment))
-                .and_then(|index| rows.deployments.get(index))
-                .and_then(|row| {
-                    transcode(row)
-                        .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
-                        .ok()
-                })
-                .filter(takes_custom_pricing);
+            let pricing = pricing_for(&state.server, deployment);
             let data = &served.hooked.data;
-            let priced =
-                Box::pin(processing::priced(state, created, deployment, rates, data)).await;
+            let priced = Box::pin(processing::priced(state, created, &pricing, data)).await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
@@ -181,6 +155,48 @@ async fn complete(
     // the headers hook's answer goes over the route's own headers
     target.extend(hook_headers);
     response
+}
+
+// The router also registers model_info prices and inherited cache, tier and output rates.
+fn pricing_for<'call>(
+    server: &'call ServerState,
+    deployment: &'call ChatDeployment,
+) -> processing::Pricing<'call> {
+    let mut pricing = processing::Pricing {
+        deployment,
+        base_model: None,
+        rates: None,
+    };
+    let rows = &server.executor.deployments;
+    let Some(index) = rows.iter().position(|row| ptr::addr_eq(row, deployment)) else {
+        return pricing;
+    };
+    let sections = &server.config.sections;
+    let params = sections.vertex_embedding_dispatch.deployments.get(index);
+    let info = sections.model_info_v1.deployments.get(index);
+    pricing.base_model = processing::text(params.and_then(|row| row.0.get("base_model")))
+        .or_else(|| info?.base_model.as_deref());
+    let router = server.shared.router_views.handle.get();
+    let snapshot = router.as_ref().map(|active| active.catalog_snapshot());
+    if let (Some(active), Some(catalog)) = (router, snapshot)
+        && let Some(listed) = server.config.model_list.get(index)
+        && let Some(spec) = catalog.models.get(index)
+        && let Some(id) = spec.id()
+        && (listed.model_info.id.is_none() || id == deployment.model_id)
+        && catalog.id_index.get(id) == Some(&index)
+        && spec.model_name == deployment.model_group
+        && litellm_model(spec) == deployment.litellm_model
+        && (takes_custom_pricing(&spec.litellm_params) || takes_custom_pricing(&spec.model_info))
+        && let Some(raw) = active.cost_map_snapshot().entries.get(id)
+    {
+        pricing.rates = serde_json::from_str(raw.get()).ok();
+    } else if let Some(row) = sections.deployment_pricing_params.deployments.get(index) {
+        pricing.rates = transcode(row)
+            .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
+            .ok()
+            .filter(takes_custom_pricing);
+    }
+    pricing
 }
 
 fn plan<'state>(
@@ -233,10 +249,8 @@ fn prepare_call<'state>(
     let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
     let call = projected(&fields)?;
     let deployment = pick_deployment(&state.server.executor, &call.model).map_err(|_error| {
-        Box::new(failure_response(
-            &ProviderFailure::deployment(Some(&call.model)),
-            None,
-        ))
+        let failure = ProviderFailure::deployment(Some(&call.model));
+        Box::new(failure_response(&failure, None))
     })?;
     Ok((placed(call, deployment), deployment))
 }
@@ -248,10 +262,8 @@ pub(super) fn projected(
     let projection = public_request(PublicSignature::Async, &[], fields)
         .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
     projection.create_call().map_err(|error| {
-        Box::new(failure_response(
-            &ProviderFailure::status(400, format!("{error:?}")),
-            None,
-        ))
+        let failure = ProviderFailure::status(400, format!("{error:?}"));
+        Box::new(failure_response(&failure, None))
     })
 }
 
@@ -273,19 +285,14 @@ fn authorize(
     context: Option<&AuthContext>,
 ) -> Result<(), Box<Response>> {
     if let Some(caller) = context {
-        let mut fields: IndexMap<String, DecisionJson> =
+        let mut fields: JsonObject =
             transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
-        state
-            .read
-            .policy
-            .authorize(ResponsesCall::Create, &mut fields, &caller.principal)
-            .map_err(|error| {
-                Box::new(denial_response(
-                    error.to_string(),
-                    error.status_code(),
-                    None,
-                ))
-            })?;
+        let policy = &state.read.policy;
+        if let Err(error) = policy.authorize(ResponsesCall::Create, &mut fields, &caller.principal)
+        {
+            let denied = denial_response(error.to_string(), error.status_code(), None);
+            return Err(Box::new(denied));
+        }
         *data = transcode(&fields).map_err(|error| Box::new(internal(&error.to_string())))?;
     }
     Ok(())

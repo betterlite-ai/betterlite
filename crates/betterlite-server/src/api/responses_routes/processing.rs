@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::response_tail::{header_cost, logging_view};
+use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::responses_read_routes::error::internal;
 use crate::cost_service::{CostService, NeverCounts, Policies, calculation::ServiceCost};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
@@ -12,13 +12,13 @@ use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::step_port::PreCallOutput;
 use crate::sse_error_frames::SseFailure;
-use axum::http::HeaderValue;
-use axum::response::Response;
+use axum::{http::HeaderValue, response::Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest, PortFailure};
@@ -26,12 +26,13 @@ use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_models::{price_lookup::PriceLookup as _, tiered_pricing::Scalar};
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
-use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use indexmap::IndexMap;
 use serde_json::value::to_raw_value;
@@ -49,12 +50,9 @@ pub(super) async fn respond(
         Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, caller)).await)
     };
     let mut response =
-        match open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
+        open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
             .await
-        {
-            Ok(response) => response,
-            Err(error) => sse_wrap_failure(&error),
-        };
+            .unwrap_or_else(|error| sse_wrap_failure(&error));
     if let Ok(value) = HeaderValue::from_str(&call_id) {
         response.headers_mut().insert("x-litellm-call-id", value);
     }
@@ -94,32 +92,26 @@ pub(super) fn headers(
     let auth = default_management_auth(source_key)?;
     let (logging, request_data) = logging_view(prepared)?;
     let key = KeyHeaderView::from_key(&auth)?;
-    let model_region = key.allowed_model_region.clone();
-    Ok(CustomHeadersInput {
-        key,
-        call_id: Some(prepared.logging.litellm_call_id.clone()),
-        version: Some(version.to_owned()),
-        model_region,
-        request_data,
-        logging: Some(logging),
-        read_timing_from_logging: true,
-        model_id: None,
-        cache_key: None,
-        api_base: None,
-        response_cost: None,
-        hidden_params: Object::default(),
-        fastest_batch: None,
-        timeout: None,
-        extra: Vec::new(),
-    })
+    let call_id = &prepared.logging.litellm_call_id;
+    let empty = Object::new();
+    let mut input = header_input(key, Some(call_id), &empty, &empty, None);
+    input.request_data = request_data;
+    input.version = Some(version.to_owned());
+    input.logging = Some(logging);
+    Ok(input)
+}
+
+pub(super) struct Pricing<'call> {
+    pub(super) deployment: &'call ChatDeployment,
+    pub(super) base_model: Option<&'call str>,
+    pub(super) rates: Option<JsonObject>,
 }
 
 // Price the native response before the route replaces its model with the client's alias.
 pub(super) async fn priced(
     state: &CreateState,
     mut created: ResponsesResult,
-    deployment: &ChatDeployment,
-    rates: Option<JsonObject>,
+    pricing: &Pricing<'_>,
     data: &Object,
 ) -> ResponsesResult {
     let ResponsesResult::Responses(stamped) = &mut created else {
@@ -127,23 +119,24 @@ pub(super) async fn priced(
     };
     let hidden = &mut stamped.hidden;
     let usage = stamped.response.usage.as_ref();
-    let id = deployment.model_id.as_str();
+    let rates = pricing.rates.as_ref();
+    let id = pricing.deployment.model_id.as_str();
     // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
-    if matches!(hidden.get(CUSTOM_LLM_PROVIDER), Some(Json::Text(name)) if name == "edenai") {
+    if text(hidden.get(CUSTOM_LLM_PROVIDER)) == Some("edenai") {
         set_response_cost(hidden, usage.and_then(|value| value.cost));
     }
     if matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
         if let Ok(Some(cost)) = hidden_response_cost(Some(hidden)) {
             hidden.insert("response_cost".to_owned(), decimal_json(cost));
-        } else if let (Some(tokens), Ok(service)) = (usage, &state.server.cost_service.service)
-            && let Ok(inputs) = CostInputs::read(data, &stamped.response, tokens, hidden)
+        } else if let Ok(service) = &state.server.cost_service.service
+            && let Ok(inputs) = CostInputs::read(data, &stamped.response, hidden)
             && let Ok(scoped) = rates
                 .map(|entry| deployment_service(state, service, id, entry))
                 .transpose()
                 .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
         {
             let empty = JsonObject::new();
-            let request = cost_request(deployment, scoped.is_some(), hidden, &inputs, &empty);
+            let request = cost_request(pricing, hidden, &inputs, &empty);
             let calculator = ServiceCost {
                 service: scoped.as_ref().unwrap_or(service),
                 counter: &NeverCounts,
@@ -156,23 +149,33 @@ pub(super) async fn priced(
     created
 }
 
-// Custom prices belong to the selected deployment ID, never the shared backend model.
+fn registration_key(lookup: &CatalogLookup, id: &str) -> Option<String> {
+    match lookup.effective_model_info(id, None)?.remove("key") {
+        Some(Scalar::Text(key)) => Some(key),
+        _ => None,
+    }
+}
+
 fn deployment_service(
     state: &CreateState,
     shared: &CostService<ProviderFormulas>,
     id: &str,
-    mut entry: JsonObject,
+    rates: &JsonObject,
 ) -> Result<CostService<ProviderFormulas>, PortFailure> {
-    // Decimal serializes scalar rates as strings, while the catalog consumes JSON numbers.
-    for value in entry.values_mut() {
-        if let Json::Text(text) = value {
-            *value = Json::Number(text.parse()?);
-        }
-    }
-    let raw = to_raw_value(&entry)?;
     let snapshot = state.server.shared.model_cost.load();
-    let mut entries = IndexMap::from([(id, raw.as_ref())]);
-    for (name, price) in &snapshot.cost_map.entries {
+    let catalog = &snapshot.cost_map.entries;
+    // A provider-prefixed alias can resolve to a different registration key.
+    let resolved = registration_key(&shared.lookup, id);
+    let key = resolved
+        .as_deref()
+        .filter(|name| !catalog.contains_key(id) && catalog.contains_key(*name))
+        .unwrap_or(id);
+    let source = catalog.get(key).map_or("{}", |row| row.get());
+    let mut entry = serde_json::from_str(source)?;
+    update_dictionary(&mut entry, rates);
+    let raw = to_raw_value(&entry)?;
+    let mut entries = IndexMap::from([(key, raw.as_ref())]);
+    for (name, price) in catalog {
         entries.entry(name.as_str()).or_insert(price.as_ref());
     }
     let bytes = serde_json::to_vec(&entries)?;
@@ -206,7 +209,6 @@ impl<'reply> CostInputs<'reply> {
     fn read(
         data: &Object,
         response: &'reply ResponsesApiResponse,
-        tokens: &'reply ResponseApiUsage,
         hidden: &'reply JsonObject,
     ) -> Result<Self, ResponseRewriteError> {
         let params = transcode(data)?;
@@ -217,11 +219,7 @@ impl<'reply> CostInputs<'reply> {
         if let Ok(Some(file)) = get_file_search_tool_call(&params) {
             tools.insert("file_search".to_owned(), Json::Object(file.fields));
         }
-        let service_tier = if let Some(Json::Text(tier)) = response.extra.get("service_tier") {
-            Some(tier.as_str())
-        } else {
-            None
-        };
+        let usage = response.usage.as_ref();
         Ok(Self {
             params,
             tools,
@@ -229,41 +227,43 @@ impl<'reply> CostInputs<'reply> {
             view: ResponseView::Typed(TypedResponse {
                 kind: ResponseKind::Responses,
                 model: response.model.as_deref(),
-                usage: BillingUsage::Response(tokens),
-                service_tier,
+                usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
+                service_tier: text(response.extra.get("service_tier")),
                 hidden_params: Some(hidden),
             }),
         })
     }
 }
 
+pub(super) const fn text(value: Option<&Json>) -> Option<&str> {
+    match value {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
 fn cost_request<'call>(
-    deployment: &'call ChatDeployment,
-    custom_pricing: bool,
+    pricing: &'call Pricing<'_>,
     hidden: &'call JsonObject,
     inputs: &'call CostInputs<'_>,
     empty: &'call JsonObject,
 ) -> CostRequest<'call> {
+    let deployment = pricing.deployment;
     let model = deployment.litellm_model.as_str();
-    let provider = if let Some(Json::Text(name)) = hidden.get(CUSTOM_LLM_PROVIDER) {
-        Some(name.as_str())
-    } else {
-        None
-    };
     // A replay resets optional parameters but keeps the original tool settings.
     let replay = matches!(hidden.get("cache_hit"), Some(Json::Bool(true)));
     CostRequest {
         model,
         // LiteLLM prices the replay for the header before recording the cache hit for spend.
         cache_hit: Some(false),
-        custom_llm_provider: provider,
-        base_model: None,
+        custom_llm_provider: text(hidden.get(CUSTOM_LLM_PROVIDER)),
+        base_model: pricing.base_model,
         call_type: "aresponses",
         optional_params: if replay { empty } else { &inputs.params },
-        custom_pricing,
+        custom_pricing: pricing.rates.is_some(),
         prompt: "",
         standard_built_in_tools_params: &inputs.tools,
-        router_model_id: custom_pricing.then_some(deployment.model_id.as_str()),
+        router_model_id: Some(&deployment.model_id),
         data_residency: None,
         vertex_location: None,
         region_name: None,
@@ -292,7 +292,8 @@ pub(super) async fn answered(
         if let Some(JsonValue::Object(extra)) = hidden.get("additional_headers") {
             headers.extra.extend(extra.clone());
         }
-        headers.response_cost = header_cost(&hidden, &called.hooked.data);
+        headers.response_cost =
+            header_cost(&hidden, &called.hooked.data).filter(|cost| is_truthy(Some(cost)));
         headers.hidden_params = hidden;
     }
     answer(state, created, request, &headers.hidden_params, called).await
