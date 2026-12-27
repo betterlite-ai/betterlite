@@ -195,19 +195,13 @@ async fn eligible(
     walk.state.attempted.keys.insert(attempt_key(target))
 }
 
-const STAMPS: [&str; 5] = [
-    metadata::MODEL_GROUP_KEY,
-    metadata::ORIGINAL_MODEL_GROUP_KEY,
-    metadata::ATTEMPTED_FALLBACKS_KEY,
-    metadata::PRE_ROUTING_SELECTED_MODEL_KEY,
-    metadata::DISABLE_FALLBACKS_METADATA_KEY,
-];
+type SavedFields = Vec<(String, Option<Json>)>;
 
 // Only overwritten fields need to survive a recursive call. Checks borrow the active request.
 #[derive(Default)]
 struct Changes {
-    fields: Vec<(String, Option<Json>)>,
-    buckets: Vec<(&'static str, JsonMap)>,
+    fields: SavedFields,
+    buckets: Vec<(&'static str, SavedFields)>,
 }
 
 fn prepare_target(
@@ -223,15 +217,11 @@ fn prepare_target(
         if next.contains_key(key) {
             continue;
         }
-        if let Some(Json::Object(fields)) = request.get(key) {
-            let saved: JsonMap = fields
-                .iter()
-                .filter(|(name, _)| STAMPS.contains(&name.as_str()))
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect();
-            next.insert(key.to_owned(), Json::Object(saved.clone()));
-            changes.buckets.push((key, saved));
-        } else if let Some(value) = request.get(key) {
+        if let Some(Json::Object(_)) = request.get(key) {
+            changes.buckets.push((key, Vec::new()));
+        } else if key == level.metadata_key
+            && let Some(value) = request.get(key)
+        {
             next.insert(key.to_owned(), value.clone());
         }
     }
@@ -253,12 +243,24 @@ fn prepare_target(
 
 impl Changes {
     fn apply(&mut self, request: &mut JsonMap, mut next: JsonMap) {
-        for (key, _) in &self.buckets {
-            if let Some(Json::Object(fields)) = request.get_mut(*key)
-                && let Some(Json::Object(stamps)) = next.shift_remove(*key)
-            {
-                fields.extend(stamps);
+        for (key, saved) in &mut self.buckets {
+            let Some(Json::Object(fields)) = request.get_mut(*key) else {
+                continue;
+            };
+            // begin_hop rewrites these controls in both buckets, even without a target stamp.
+            for name in [
+                metadata::PRE_ROUTING_SELECTED_MODEL_KEY,
+                metadata::DISABLE_FALLBACKS_METADATA_KEY,
+            ] {
+                saved.push((name.to_owned(), fields.get(name).cloned()));
             }
+            let Some(Json::Object(mut stamps)) = next.shift_remove(*key) else {
+                continue;
+            };
+            if fields.contains_key(metadata::ORIGINAL_MODEL_GROUP_KEY) {
+                stamps.shift_remove(metadata::ORIGINAL_MODEL_GROUP_KEY);
+            }
+            replace_fields(fields, stamps, saved);
         }
         if !next.contains_key("_target_order")
             && let Some(order) = request.shift_remove("_target_order")
@@ -266,27 +268,32 @@ impl Changes {
             self.fields
                 .push((String::from("_target_order"), Some(order)));
         }
-        for (key, value) in next {
-            let previous = request.insert(key.clone(), value);
-            self.fields.push((key, previous));
-        }
+        replace_fields(request, next, &mut self.fields);
     }
 
     fn restore(self, request: &mut JsonMap) {
         for (key, saved) in self.buckets {
             if let Some(Json::Object(fields)) = request.get_mut(key) {
-                for name in STAMPS {
-                    fields.shift_remove(name);
-                }
-                fields.extend(saved);
+                restore_fields(fields, saved);
             }
         }
-        for (key, previous) in self.fields {
-            if let Some(value) = previous {
-                request.insert(key, value);
-            } else {
-                request.shift_remove(&key);
-            }
+        restore_fields(request, self.fields);
+    }
+}
+
+fn replace_fields(fields: &mut JsonMap, next: JsonMap, saved: &mut SavedFields) {
+    for (key, value) in next {
+        let previous = fields.insert(key.clone(), value);
+        saved.push((key, previous));
+    }
+}
+
+fn restore_fields(fields: &mut JsonMap, saved: SavedFields) {
+    for (key, previous) in saved {
+        if let Some(value) = previous {
+            fields.insert(key, value);
+        } else {
+            fields.shift_remove(&key);
         }
     }
 }

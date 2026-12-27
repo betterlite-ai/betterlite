@@ -833,12 +833,12 @@ fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
     })
 }
 fn distinct_targets(count: usize, first: &str, extra: &str) -> String {
-    let padding = "m".repeat(1024_usize);
     let entries: Vec<String> = (0_usize..count)
         .map(|index| {
             let fields = if index == 0 { first } else { extra };
-            format!(r#"{{"model":"backup-{index}","metadata":{{"index":{index},"padding":"{padding}"}}{fields}}}"#)
-        }).collect();
+            format!(r#"{{"model":"backup-{index}","padding":"{index:01024}"{fields}}}"#)
+        })
+        .collect();
     format!("[{}]", entries.join(","))
 }
 #[derive(Default)]
@@ -856,6 +856,9 @@ impl GenericAttempt for TrackedWalk {
         assert!(request.contains_key("tools"));
         if backup {
             assert!(serde_json::to_string(messages).unwrap().len() >= 0x0002_0000_usize);
+            let group = Json::Text("x".repeat(0x0002_0000));
+            let metadata = &request["metadata"];
+            assert!(matches!(metadata, Json::Object(map) if map["original_model_group"] == group));
         }
         self.calls.fetch_add(1, Ordering::SeqCst);
         let now = FALLBACK_ALLOCATOR.stats();
@@ -867,22 +870,19 @@ impl GenericAttempt for TrackedWalk {
     }
 }
 fn wide_run(wildcard: bool) -> Box<FallbackRun> {
-    let mut run = fallback_run(chat_request("chat"), "null");
     let padding = "x".repeat(0x0002_0000);
-    let first = format!(r#","messages":[{{"role":"user","content":"{padding}"}}]"#);
-    let targets = distinct_targets(64, &first, "");
-    run.fallbacks = if wildcard {
-        json(&format!(r#"[{{"*":{targets}}}]"#))
-    } else {
-        json(&targets)
-    };
+    let metadata = format!(r#","metadata":{{"original_model_group":"{padding}"}}"#);
+    let first = format!(r#"{metadata},"messages":[{{"role":"user","content":"{padding}"}}]"#);
+    let mut targets = distinct_targets(64, &first, "");
+    if wildcard {
+        targets = format!(r#"[{{"*":{targets}}}]"#);
+    }
+    let mut run = fallback_run(chat_request("chat"), &targets);
     let tools = Json::List(vec![Json::Text(padding)]);
     run.request.insert(String::from("tools"), tools);
     run.request
         .insert(String::from("fallbacks"), run.fallbacks.clone());
-    let history = (0_u8..128)
-        .map(|key| format!("{key:01024}"))
-        .map(Json::Text);
+    let history = (0_u8..128).map(|key| Json::Text(format!("{key:01024}")));
     let stamp = Json::List(history.collect());
     run.request.insert(String::from(ATTEMPTED_TARGETS), stamp);
     Box::new(run)
