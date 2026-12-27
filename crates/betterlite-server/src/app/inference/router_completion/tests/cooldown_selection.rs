@@ -1,6 +1,9 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -10,13 +13,19 @@ use betterlite_router::cooldown_decisions::failure::{
 };
 use betterlite_router::cooldown_policy::service::{CooldownCall, CooldownSource};
 use betterlite_router::router_core::services::DEFAULT_MIN_COOLDOWN;
+use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::ports::Routing as _;
-use betterlite_sdk::router_completion::types::{NoDeploymentFacts, Selection};
+use betterlite_sdk::router_completion::types::{FallbackRun, NoDeploymentFacts, Selection};
+use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks as _};
 
 use super::{chat_request, environment, install_router, routing_adapter, server_state};
 use crate::app::inference::router_completion::inputs::Inputs;
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::routing::router_core::startup::startup_services;
 use crate::state::ServerState;
 
 fn fixture_answer() -> Serving {
@@ -193,4 +202,63 @@ async fn cooldown_reads_exist_only_with_the_routing_runtime() {
         bare_services.min_cooldown(&ids).to_bits(),
         DEFAULT_MIN_COOLDOWN.to_bits()
     );
+}
+
+struct Down(AtomicUsize);
+
+#[async_trait]
+impl GenericAttempt for Down {
+    async fn call(&self, _request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let class = ErrorClass::InternalServer(Box::new(ErrorContext {
+            message: String::from("first deployment failed"),
+            model: Some(String::from("chat")),
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        }));
+        let mut error = GenericError::from(class);
+        if let GenericError::Failed(failure) = &mut error {
+            failure.failed_deployment_id = Some(String::from("dep-one-weighted"));
+        }
+        Err(error)
+    }
+}
+
+#[tokio::test]
+async fn indexes_generic_weighted_walk_skips_the_only_cooling_alternative() {
+    let base = "http://127.0.0.1:1/v1";
+    let groups = two_groups("weighted", base, base, base, "");
+    let state = cooldown_state(&format!(
+        "{groups}  enable_weighted_failover: true\n  num_retries: 0\n"
+    ));
+    let seam = proxy_seam(&state).unwrap();
+    let inputs = Inputs::load(&state, &seam).unwrap();
+    let mut config = inputs.fallbacks_config(&state, seam.config);
+    config.services =
+        Arc::new(startup_services(&state, seam.config, seam.runtime, &seam.cache).unwrap());
+    let walk = GenericFallbacksAdapter {
+        source: seam.router,
+        config: Arc::new(config),
+    };
+    let run = || {
+        Box::new(FallbackRun {
+            request: chat_request(),
+            fallbacks: Json::Null,
+            context_window_fallbacks: Json::Null,
+            content_policy_fallbacks: Json::Null,
+            include_fallback_errors: false,
+            caller: None,
+        })
+    };
+    let calls = Arc::new(Down(AtomicUsize::new(0)));
+    let attempt: Arc<dyn GenericAttempt> = Arc::<Down>::clone(&calls);
+    assert!(walk.run(run(), Arc::clone(&attempt)).await.is_err());
+    assert_eq!(calls.0.swap(0, Ordering::Relaxed), 2);
+    cool(&state, "dep-two-weighted", 30.0_f64).await;
+    assert!(walk.run(run(), attempt).await.is_err());
+    assert_eq!(calls.0.load(Ordering::Relaxed), 1);
 }
