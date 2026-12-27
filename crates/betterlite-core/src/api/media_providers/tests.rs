@@ -307,7 +307,11 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::punycode_phrase("punycode", b"Request timed out-", "Request timed out")]
 #[case::punycode_encoded("punycode", b"Request timed out-9sb", "\u{e9}Request timed out")]
 #[case::punycode_trailing_newline("punycode", b"Request timed out-\n", "Request timed out")]
-#[case::punycode_encoded_newline("punycode", b"Request timed out-dtb\n", "Req\u{e9}uest timed out")]
+#[case::punycode_encoded_newline(
+    "punycode",
+    b"Request timed out-dtb\n",
+    "Req\u{e9}\u{75}\u{65}\u{73}\u{74} timed out"
+)]
 #[case::iso2022_jp_1("iso2022_jp_1", b"Request\x1b(J timed out", "Request timed out")]
 #[case::iso2022_jp_2("iso2022_jp_2", b"Request\x1b$(D\x1b(B timed out", "Request timed out")]
 #[case::iso2022_jp_2_shift("iso2022_jp_2", b"Request \x1bNtimed out", "Request timed out")]
