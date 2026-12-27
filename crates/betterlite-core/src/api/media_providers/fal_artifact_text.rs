@@ -1,5 +1,7 @@
 use betterlite_http::proxy::limits::body_text::{DecodeError, body_text};
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use idna::punycode::decode_to_string;
+use std::str;
 mod codecs;
 mod tables;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
@@ -42,7 +44,10 @@ const EXACT_CODECS: &[(&str, DecodeFn)] = &[
     ("hz", |body| Ok(codecs::hz(body))),
     ("unicode_escape", |body| Ok(codecs::esc(body, false))),
     ("raw_unicode_escape", |body| Ok(codecs::esc(body, true))),
-    ("punycode", |body| Ok(codecs::puny(body))),
+    ("punycode", |body| {
+        let text = str::from_utf8(body).unwrap_or_default();
+        Ok(decode_to_string(text).unwrap_or_default())
+    }),
     ("johab", |body| Ok(decode_ascii(body))),
 ];
 fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
@@ -52,24 +57,21 @@ fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
     if module == "iso2022_kr" || module.starts_with("iso2022_jp_") {
         return Ok(codecs::iso(body));
     }
-    EXACT_CODECS
-        .iter()
-        .find(|entry| entry.0 == module)
-        .map_or_else(|| decode_fallback(module, body), |entry| (entry.1)(body))
-}
-fn decode_ascii(body: &[u8]) -> String {
-    body.iter()
-        .map(|&byte| char::from(byte))
-        .map(|ch| if ch.is_ascii() { ch } else { '\u{fffd}' })
-        .collect()
-}
-fn decode_fallback(module: &str, body: &[u8]) -> Result<String, DecodeError> {
+    if let Some(entry) = EXACT_CODECS.iter().find(|entry| entry.0 == module) {
+        return (entry.1)(body);
+    }
     if let Some(text) = decode_single_byte(module, body) {
         return Ok(text);
     }
     let label =
         table_lookup(CODEC_LABELS, module).map_or_else(|| module.replace('_', "-"), str::to_owned);
     decode_with_label(&label, body)
+}
+fn decode_ascii(body: &[u8]) -> String {
+    body.iter()
+        .map(|&byte| char::from(byte))
+        .map(|ch| if ch.is_ascii() { ch } else { '\u{fffd}' })
+        .collect()
 }
 fn normalize_encoding(label: &str) -> String {
     let (mut normalized, mut punct) = (String::new(), false);

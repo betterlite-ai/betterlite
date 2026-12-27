@@ -1,12 +1,7 @@
 use super::decode_with_label;
-use idna::punycode::decode_to_string;
 use std::str;
 const SIMPLE_KEYS: &str = "abfnrtv\\'\"";
 const SIMPLE_VALUES: &str = "\x07\x08\x0c\n\r\t\x0b\\'\"";
-fn simple(kind: u8) -> Option<char> {
-    let slot = SIMPLE_KEYS.as_bytes().iter().position(|&key| key == kind)?;
-    SIMPLE_VALUES.as_bytes().get(slot).copied().map(char::from)
-}
 fn digits(body: &[u8], start: usize, count: usize, radix: u32, partial: bool) -> (usize, char) {
     let slice = body.get(start..).unwrap_or_default();
     let test = |byte: &&u8| char::from(**byte).is_digit(radix);
@@ -37,6 +32,8 @@ pub(super) fn esc(body: &[u8], raw: bool) -> String {
             index = start;
             continue;
         }
+        let position = SIMPLE_KEYS.find(char::from(kind));
+        let simple = position.and_then(|k| SIMPLE_VALUES.chars().nth(k));
         let (next, ch) = match kind {
             b'x' if !raw => digits(body, start, 2, 16, false),
             b'u' => digits(body, start, 4, 16, false),
@@ -45,10 +42,9 @@ pub(super) fn esc(body: &[u8], raw: bool) -> String {
             b'N' if !raw && body.get(start..).is_some_and(|t| t.starts_with(b"{SPACE}")) => {
                 (start.saturating_add(7), ' ')
             }
-            _ if !raw && simple(kind).is_some() => (start, simple(kind).unwrap_or_default()),
+            _ if !raw && simple.is_some() => (start, simple.unwrap_or_default()),
             _ => {
-                text.push('\\');
-                text.push(char::from(kind));
+                text.extend(['\\', char::from(kind)]);
                 index = start;
                 continue;
             }
@@ -59,9 +55,10 @@ pub(super) fn esc(body: &[u8], raw: bool) -> String {
     text
 }
 pub(super) fn hz(body: &[u8]) -> String {
-    let (mut text, mut gb, mut index) = (String::new(), false, 0_usize);
-    while let Some(&byte) = body.get(index) {
-        let next = body.get(index.saturating_add(1)).copied();
+    let (mut text, mut gb) = (String::new(), false);
+    let mut rest = body;
+    while let Some((&byte, tail)) = rest.split_first() {
+        let next = tail.first().copied();
         let (step, out, mode) = match (gb, byte, next) {
             (false, b'~', Some(b'\n')) | (true, b'~', Some(b'}')) => (2, None, false),
             (false, b'~', Some(b'{')) => (2, None, true),
@@ -76,38 +73,33 @@ pub(super) fn hz(body: &[u8]) -> String {
             (true, ..) => (1, Some('\u{fffd}'), true),
         };
         gb = mode;
-        index = index.saturating_add(step);
+        rest = rest.get(step..).unwrap_or_default();
         text.extend(out);
     }
     text
 }
-pub(super) fn puny(body: &[u8]) -> String {
-    decode_to_string(str::from_utf8(body).unwrap_or_default()).unwrap_or_default()
-}
 pub(super) fn iso(body: &[u8]) -> String {
-    let (mut text, mut index) = (String::new(), 0_usize);
-    while let Some(&byte) = body.get(index) {
-        if byte == 0x1b_u8 {
-            let tail = body.get(index.saturating_add(1)..).unwrap_or_default();
-            let (step, out) = match tail {
-                [b'(', b'B' | b'J' | b'I', ..]
-                | [b'$', b'@' | b'B', ..]
-                | [b'.', b'A' | b'F', ..] => (2, None),
-                [b'$', b'(' | b')', _, ..] => (3, None),
-                [b'N', ..] => (1, None),
-                [] => (0, Some('\u{fffd}')),
-                _ => (0, Some('\u{1b}')),
-            };
-            text.extend(out);
-            index = index.saturating_add(1).saturating_add(step);
-            continue;
-        }
-        match byte {
-            0x0e_u8 | 0x0f_u8 => {}
-            0..=0x7f => text.push(char::from(byte)),
-            _ => text.push('\u{fffd}'),
-        }
-        index = index.saturating_add(1);
+    let (mut output, mut offset) = (String::new(), 0_usize);
+    while offset < body.len() {
+        let step = iso_step(body.get(offset..).unwrap_or_default(), &mut output);
+        offset = offset.saturating_add(step);
     }
-    text
+    output
+}
+fn iso_step(tail: &[u8], output: &mut String) -> usize {
+    let mut emit = |ch: char| {
+        output.push(ch);
+        1_usize
+    };
+    match tail {
+        [0x1b_u8, b'(', b'B' | b'J' | b'I', ..]
+        | [0x1b_u8, b'$', b'@' | b'B', ..]
+        | [0x1b_u8, b'.', b'A' | b'F', ..] => 3,
+        [0x1b_u8, b'$', b'(' | b')', _, ..] => 4,
+        [0x1b_u8, b'N', ..] => 2,
+        [0x1b_u8] => emit(char::REPLACEMENT_CHARACTER),
+        [0x0e_u8 | 0x0f_u8, ..] => 1,
+        [symbol @ 0..=0x7f, ..] => emit(char::from(*symbol)),
+        _ => emit('\u{fffd}'),
+    }
 }
