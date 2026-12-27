@@ -24,7 +24,7 @@ config: |
 env: {}
 database: {seed: {}}
 upstream:
-  # The provider reports cost on a content frame and token totals on the final frame.
+  # Only the content frame carries the price, cached prompt count and reasoning count.
   - status: 200
     headers: {content-type: text/event-stream}
     events:
@@ -35,27 +35,27 @@ upstream:
         "choices":[{"index":0,"delta":{"content":"A fig.","provider_specific_fields":{"search_results":[
         {"object":"vector_store.search_results.page","search_query":"fruit","data":[{"score":0.93,"file_id":"file-fruit",
         "filename":"fruit.txt","content":[{"type":"text","text":"A fig grows on a tree."}]}]}]}},"finish_reason":null}],
-        "usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11,"cost":0.0025}}
+        "usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11,"cost":0.0025,
+        "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - >-
         {"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],
-        "usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,
-        "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}
+        "usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}
       - '[DONE]'
   - status: 200
     headers: &sse {content-type: text/event-stream}
     events:
       - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      # Cost-only reports on content are consolidated with the final totals.
+      # The empty finish delta corrects the first price to zero before the unpriced totals.
       - >-
         {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
         "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
         "usage":{"cost":"0.001"}}
       - >-
         {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}],"usage":{"cost":0}}
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cost":null}}'
+        "choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"cost":0}}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14}}'
       - '[DONE]'
   - status: 200
     headers: *sse
@@ -72,9 +72,34 @@ upstream:
       - >-
         {"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief",
         "choices":[{"index":0,"delta":{"content":"Hi!","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
-        "usage":{"cost":"0.001"}}
+        "usage":{"cost":" 0.00019 "}}
       - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":null}}'
+      - '[DONE]'
+  # Only the empty content delta reports usage. Blank and unusable prices leave the answer readable.
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"  "}}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"unpriced"}}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":0.00019}}'
       - '[DONE]'
 steps:
   - request:
@@ -171,6 +196,39 @@ steps:
         model: concise
         litellm_trace_id: playground-trace-quoted
         messages: [{role: user, content: Say hi.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-blank
+        messages: [{role: user, content: What fruit is in the file?}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-unknown
+        messages: [{role: user, content: Identify the fruit.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-empty
+        messages: [{role: user, content: Which fruit is it?}]
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream

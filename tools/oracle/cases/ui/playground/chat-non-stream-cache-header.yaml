@@ -68,7 +68,7 @@ upstream:
       model: playground-upstream
       service_tier: default
       choices: *search-answer
-      usage: {prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: "0.003"}
+      usage: {prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: " 0.00019 "}
   - status: 200
     headers: *json
     body:
@@ -79,6 +79,24 @@ upstream:
       service_tier: default
       choices: *search-answer
       usage: {prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: {total_cost: 0.125}}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-blank
+      object: chat.completion
+      created: 1700000003
+      model: playground-upstream
+      choices: *search-answer
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: "  "}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-unknown
+      object: chat.completion
+      created: 1700000004
+      model: playground-upstream
+      choices: *search-answer
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: "unpriced"}
 steps:
   # a cache miss reaches the provider and answers without the cache key header
   - request:
@@ -147,4 +165,28 @@ steps:
         vector_store_ids: [vs_fruit]
         stream: false
     captures: [{name: breakdown-file, source: *search-result}]
+    compare: *fresh
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-blank
+        messages: [{role: user, content: What fruit is in the file?}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures: [{name: blank-file, source: *search-result}]
+    compare: *fresh
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-unknown
+        messages: [{role: user, content: Identify the fruit.}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures: [{name: unknown-file, source: *search-result}]
     compare: *fresh
