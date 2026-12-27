@@ -287,11 +287,10 @@ impl FallbackSuccessors for Successors<'_> {
         };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         if let (Some(errors), Some(failure)) = (self.errors, original) {
-            errors
+            return errors
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .release();
-            return result.or(Err(failure));
+                .finish_chain(result, failure);
         }
         result
     }

@@ -11,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
+use betterlite_router::router_core::headers::Response;
 use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -130,8 +131,13 @@ impl WalkErrors {
         generic_from_router(error, retry_skip)
     }
 
-    pub(crate) fn release(&mut self) {
+    pub(crate) fn finish_chain(
+        &mut self,
+        result: Result<Response, FallbackError>,
+        failure: FallbackError,
+    ) -> Result<Response, FallbackError> {
         self.retaining = false;
+        result.or(Err(failure))
     }
 }
 
