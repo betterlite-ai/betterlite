@@ -1,0 +1,5 @@
+general_settings:
+  enable_jwt_auth: true
+  enable_oauth2_auth: true
+  enable_oauth2_proxy_auth: true
+  custom_auth_run_common_checks: true

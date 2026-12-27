@@ -24,7 +24,7 @@ use rust_decimal::Decimal;
 use super::cache::redis_tier;
 use super::reservation::SpendCounterEngine;
 
-mod tests;
+pub(crate) mod validation;
 
 // the reservation's counter operations over the one engine; each request opens its own batch scope and Redis read
 pub trait ReservationBackend: ReservationLeases {
@@ -42,8 +42,8 @@ where
     Memory: MemoryCacheOps + 'static,
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
-    writes: Arc<SpendCounterWrites<DualCache<Memory>, Rows>>,
-    scope: SpendCounterScope,
+    writes: SpendCounterWrites<DualCache<Memory>, Rows>,
+    scope: Arc<SpendCounterScope>,
     redis: Option<Arc<RedisCache>>,
 }
 
@@ -55,8 +55,8 @@ where
     // admit and release read through the scope enter_scope opened, so the batch serves their reads
     fn backend(&self) -> SpendCounterBackend<'_, DualCache<Memory>, Rows> {
         SpendCounterBackend {
-            writes: self.writes.as_ref(),
-            scope: &self.scope,
+            writes: &self.writes,
+            scope: self.scope.as_ref(),
             redis: self.redis.as_ref(),
         }
     }
@@ -83,7 +83,7 @@ where
     Memory: MemoryCacheOps + 'static,
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
-    // SpendCounterBackend::enter_counters_batch_scope's own call; its guard borrows the scope this object owns
+    // The guard must borrow the request's scope directly because the backend view is temporary.
     fn enter_scope(&self, counter_keys: &BTreeSet<String>) -> Box<dyn ScopeHold + Send + '_> {
         Box::new(self.scope.enter(self.redis.as_ref(), counter_keys))
     }
@@ -114,9 +114,17 @@ where
 {
     // LiteLLM reads spend_counter_cache.redis_cache when the reservation is made, and B8377 attaches Redis after startup
     fn open(&self) -> Box<dyn RequestCounters> {
+        let scope = Arc::new(SpendCounterScope::default());
+        // A resize rereads the open batch, so the engine's pipeline must record its increments in that same batch.
+        let writes = SpendCounterWrites {
+            layers: Arc::clone(&self.writes.layers),
+            batch: Arc::<SpendCounterScope>::clone(&scope),
+            reseed: Arc::clone(&self.writes.reseed),
+            sources: Arc::clone(&self.writes.sources),
+        };
         Box::new(ScopedCounters {
-            writes: Arc::clone(&self.writes),
-            scope: SpendCounterScope::default(),
+            writes,
+            scope,
             redis: redis_tier(self.writes.layers.as_ref()),
         })
     }
@@ -133,3 +141,5 @@ where
         let _existed = refresh_spend_counter_ttl(self.writes.as_ref(), counter_key).await;
     }
 }
+
+mod tests;
