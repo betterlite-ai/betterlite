@@ -148,7 +148,9 @@ async fn denied_target_skipped() {
     let services = Services {
         access: Some(&access),
         budget: None,
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     let response = one_hop(&harness, &mut source, &mut request, &services)
@@ -180,7 +182,9 @@ async fn over_budget_target_skipped() {
     let services = Services {
         access: None,
         budget: Some(&budget),
+        caller: None,
         observers: &[],
+        cooldown: None,
     };
     let mut request = request(GROUP);
     one_hop(&harness, &mut source, &mut request, &services)

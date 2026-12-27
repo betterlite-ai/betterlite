@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: the native client contract names the proxy base for every endpoint and carries the no-cache headers
+name: mcp-oauth-browser-cli-auth-contract
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /.well-known/litellm-cli-auth
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, cache-control, pragma]
+  headers_present: [cache-control, pragma]
+  upstream_headers: []
+  ignore: []

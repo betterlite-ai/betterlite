@@ -71,8 +71,8 @@ async fn seed_key(
 }
 
 async fn find_due(database: &TestDatabase, at: DateTime<Utc>) -> Vec<String> {
-    let store = database.store();
-    PostgresRotationStore { store: &store }
+    let stores = database.stores();
+    PostgresRotationStore { stores: &stores }
         .find_due(at)
         .await
         .expect("the due select runs")
@@ -87,8 +87,8 @@ async fn find_due(database: &TestDatabase, at: DateTime<Utc>) -> Vec<String> {
 }
 
 async fn first_due(database: &TestDatabase) -> LiteLLMVerificationToken {
-    let store = database.store();
-    PostgresRotationStore { store: &store }
+    let stores = database.stores();
+    PostgresRotationStore { stores: &stores }
         .find_due(now())
         .await
         .expect("the due select runs")
@@ -179,8 +179,8 @@ async fn revoke_equality_retained(
         .execute(INSERT_DEPRECATED_ROW_SQL, &parameters)
         .await
         .expect("the deprecated row inserts");
-    let store = database.store();
-    let removed = PostgresRotationStore { store: &store }
+    let stores = database.stores();
+    let removed = PostgresRotationStore { stores: &stores }
         .delete_before(now())
         .await
         .expect("the cleanup runs");
@@ -207,8 +207,8 @@ pub(super) async fn postgres_pinned_rows() {
     seed_key(&database, "hash-future", 0, Some(next_day()), true).await;
     let due = find_due(&database, now()).await;
     assert_eq!(due, ["hash-due"]);
-    let store = database.store();
-    PostgresRotationStore { store: &store }
+    let stores = database.stores();
+    PostgresRotationStore { stores: &stores }
         .record(
             "hash-due",
             5,
@@ -243,12 +243,12 @@ pub(super) async fn postgres_failure_effects() {
         token_id: Some(String::from("hash-that-was-never-stored")),
         ..default_fake()
     };
-    let store = database.store();
+    let stores = database.stores();
     let settled = rotation_settings(None);
     let reset = BudgetResetSettings::default();
     let database_tz = TimeZoneDatabase::from_env();
     let mut rotation = manager(&fake, &settled, &reset, &database_tz);
-    let schedule = PostgresRotationStore { store: &store };
+    let schedule = PostgresRotationStore { stores: &stores };
     rotation.schedule = &schedule;
     rotation.process_rotations().await;
     assert_eq!(fake.recorded().requests.len(), 1);
@@ -370,7 +370,8 @@ async fn scheduled_due_key() {
         store: store.clone(),
         now: now(),
     };
-    let adapter = PostgresRotationStore { store: &store };
+    let stores = database.stores();
+    let adapter = PostgresRotationStore { stores: &stores };
     let rotation = KeyRotationManager {
         due_keys: &adapter,
         deprecated: &adapter,

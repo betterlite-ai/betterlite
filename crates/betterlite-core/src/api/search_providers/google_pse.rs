@@ -17,8 +17,8 @@ use self::wire::{SearchParam, WireError};
 const DEFAULT_API_BASE: &str = "https://www.googleapis.com/customsearch/v1";
 const API_KEY_VAR: &str = "GOOGLE_PSE_API_KEY";
 const API_BASE_VAR: &str = "GOOGLE_PSE_API_BASE";
-const ENGINE_ID_VAR: &str = "GOOGLE_PSE_ENGINE_ID";
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const ENGINE_ID_VAR: &str = "GOOGLE_PSE_ENGINE_ID";
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[API_KEY_VAR],
     base_var: Some(API_BASE_VAR),
     default_base: Some(DEFAULT_API_BASE),

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -225,8 +228,9 @@ async fn delete_via_postgres(
     changed_by: Option<&str>,
 ) -> Result<DeleteOutcome, KeyDeleteError> {
     let clock = SystemArchiveClock;
+    let stores = RoutedStores::writer_only(Arc::new(store.clone()));
     let tables = PostgresKeyDelete {
-        store,
+        stores: &stores,
         clock: &clock,
     };
     let jwt = Fake::default();

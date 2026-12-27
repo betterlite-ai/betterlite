@@ -116,7 +116,7 @@ dod:
     proof: [core-regression, server-regression, python-regression, oracle-regressions]
 checks:
   optional: [mutants]
-  mutants_tests: 'test(/^sections::/) | test(/^api::/) | test(/^proxy_logging::v3_limiter::batch::/) | test(/^tuning_calls::/) | test(/^file_calls::/) | test(/^file_content::/)'
+  mutants_tests: 'test(/^sections::/) | test(/^api::/) | test(/^proxy_logging::v3_limiter::batch::/) | test(/^tuning_calls::/) | test(/^file_calls::/) | test(/^file_content::/) | (test(/batch_cancel_sends_only_the_call_azure_ad_token$/)) | (test(/resource_sdk_settings_reads_no_azure_environment$/))'
   commands:
     - id: cancel-tests
       why: the batch cancel still sends the environment's AD token

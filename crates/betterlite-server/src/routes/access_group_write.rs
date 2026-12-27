@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_auth::agent_registry::AgentRegistry;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_management::access_group_read::names::{
     DisplayNames, PostgresDisplayNameStore,
 };
@@ -14,6 +13,7 @@ use betterlite_server_management::access_group_write::http::{
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod effects;
 
@@ -29,8 +29,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         }),
         names: DisplayNames {
             store: PostgresDisplayNameStore {
-                store: database,
-                availability: Availability::default(),
+                stores: routed_stores(state),
             },
             // No shared agent registry exists yet, so no config agent's name resolves; B8610/B8612 add it and docs/deviations/B822.yaml records the gap
             registry: Arc::new(AgentRegistry::default()),

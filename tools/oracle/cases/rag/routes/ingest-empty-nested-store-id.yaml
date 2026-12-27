@@ -1,0 +1,20 @@
+kind: http_scenario
+name: rag-ingest-empty-nested-store-id
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: ingest-empty-nested-store-id
+    request:
+      method: POST
+      path: /rag/ingest
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {file_id: file-oracle-1, ingest_options: {vector_store: {custom_llm_provider: openai, vector_store_id: ""}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole

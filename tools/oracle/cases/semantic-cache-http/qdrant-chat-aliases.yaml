@@ -1,0 +1,151 @@
+name: semantic-cache-http-qdrant-chat-aliases
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: qdrant-semantic
+      qdrant_api_base: "{{upstream}}/qdrant"
+      qdrant_api_key: oracle-qdrant-key
+      qdrant_collection_name: oracle-semantic-chat-aliases
+      qdrant_semantic_cache_vector_size: 3
+      qdrant_semantic_cache_embedding_model: embed-route
+      similarity_threshold: 0.75
+  model_list:
+    - model_name: semantic-qdrant-aliases
+      litellm_params: {model: openai/semantic-chat-up, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: embed-route
+      litellm_params: {model: openai/text-embedding-ada-002, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+# one constructor startup, then an embedding and a hit search per step in step order; no step reaches the chat provider
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {exists: true}, status: ok, time: 0.00001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {status: green, optimizer_status: ok, points_count: 4, segments_count: 1, config: {params: {vectors: {size: 3, distance: Cosine}}}, payload_schema: {}}, status: ok, time: 0.0001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {operation_id: 1, status: completed}, status: ok, time: 0.0002}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [1, 0, 0], index: 0}], model: text-embedding-ada-002, usage: {prompt_tokens: 7, total_tokens: 7}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      result:
+        - id: 0d2b5e81-4a6c-4f93-9e17-2b8c6d0a3f51
+          version: 2
+          score: 0.92
+          payload:
+            litellm_cache_key: oracle-semantic-scope
+            text: What is the capital of France?
+            response: '{"timestamp": 1700000000, "response": {"id": "chatcmpl-semantic-alias-v1", "object": "chat.completion", "created": 1700000000, "model": "semantic-chat-up", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Paris, cached for /v1/chat/completions."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 8, "total_tokens": 15}}}'
+      status: ok
+      time: 0.0003
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [1, 0, 0], index: 0}], model: text-embedding-ada-002, usage: {prompt_tokens: 7, total_tokens: 7}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      result:
+        - id: 5f7a1c93-8e2d-4b60-a3f4-6c9e0b2d7a18
+          version: 2
+          score: 0.91
+          payload:
+            litellm_cache_key: oracle-semantic-scope
+            text: What is the capital of France?
+            response: '{"timestamp": 1700000000, "response": {"id": "chatcmpl-semantic-alias-bare", "object": "chat.completion", "created": 1700000000, "model": "semantic-chat-up", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Paris, cached for /chat/completions."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 8, "total_tokens": 15}}}'
+      status: ok
+      time: 0.0003
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [1, 0, 0], index: 0}], model: text-embedding-ada-002, usage: {prompt_tokens: 7, total_tokens: 7}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      result:
+        - id: 8c3e6a07-1d9f-4e24-b5a8-3f0d7c1e9b62
+          version: 2
+          score: 0.93
+          payload:
+            litellm_cache_key: oracle-semantic-scope
+            text: What is the capital of France?
+            response: '{"timestamp": 1700000000, "response": {"id": "chatcmpl-semantic-alias-engines", "object": "chat.completion", "created": 1700000000, "model": "semantic-chat-up", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Paris, cached for the engines route."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 8, "total_tokens": 15}}}'
+      status: ok
+      time: 0.0003
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [1, 0, 0], index: 0}], model: text-embedding-ada-002, usage: {prompt_tokens: 7, total_tokens: 7}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      result:
+        - id: 2a9d4f16-7c3b-4a85-8e01-9b5c2e6f0d37
+          version: 2
+          score: 0.94
+          payload:
+            litellm_cache_key: oracle-semantic-scope
+            text: What is the capital of France?
+            response: '{"timestamp": 1700000000, "response": {"id": "chatcmpl-semantic-alias-deployments", "object": "chat.completion", "created": 1700000000, "model": "semantic-chat-up", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Paris, cached for the deployments route."}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, "completion_tokens": 8, "total_tokens": 15}}}'
+      status: ok
+      time: 0.0003
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b128-alias-v1}
+      body:
+        model: semantic-qdrant-aliases
+        messages: [{role: user, content: "What is the capital of France?"}]
+        cache: {no-store: true}
+        cache_key: oracle-semantic-scope
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-cache-key, x-litellm-model-group, x-litellm-model-name]
+      headers_present: [x-litellm-version, x-litellm-response-duration-ms]
+      upstream_headers: [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b128-alias-bare}
+      body:
+        model: semantic-qdrant-aliases
+        messages: [{role: user, content: "What is the capital of France?"}]
+        cache: {no-store: true}
+        cache_key: oracle-semantic-scope
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-cache-key, x-litellm-model-group, x-litellm-model-name]
+      headers_present: [x-litellm-version, x-litellm-response-duration-ms]
+      upstream_headers: [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /engines/semantic-qdrant-aliases/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b128-alias-engines}
+      body:
+        model: semantic-qdrant-aliases
+        messages: [{role: user, content: "What is the capital of France?"}]
+        cache: {no-store: true}
+        cache_key: oracle-semantic-scope
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-cache-key, x-litellm-model-group, x-litellm-model-name]
+      headers_present: [x-litellm-version, x-litellm-response-duration-ms]
+      upstream_headers: [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /openai/deployments/semantic-qdrant-aliases/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b128-alias-deployments}
+      body:
+        model: semantic-qdrant-aliases
+        messages: [{role: user, content: "What is the capital of France?"}]
+        cache: {no-store: true}
+        cache_key: oracle-semantic-scope
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-cache-key, x-litellm-model-group, x-litellm-model-name]
+      headers_present: [x-litellm-version, x-litellm-response-duration-ms]
+      upstream_headers: [authorization, api-key, content-type]
+      ignore: []

@@ -99,7 +99,9 @@ pub(super) async fn permissions_list(
     let Some(team_id) = team_id_query(&uri) else {
         return missing_query();
     };
-    let service = team_permissions(&state);
+    // team_member_permissions reads default_internal_user_params.available_teams per call, which a stored row sets
+    let defaults = state.defaults.users();
+    let service = team_permissions(&state, &defaults.available_teams);
     let source = caller.source.as_ref();
     let work = service.read(&team_id, &caller.auth);
     managed(PERMISSIONS_LIST_FUNCTION, source, &caller.auth, work).await
@@ -115,7 +117,8 @@ pub(super) async fn permissions_update(
         Ok(request) => request,
         Err(response) => return *response,
     };
-    let team = match team_permissions(&state)
+    let defaults = state.defaults.users();
+    let team = match team_permissions(&state, &defaults.available_teams)
         .update(&request, &caller.auth)
         .await
     {

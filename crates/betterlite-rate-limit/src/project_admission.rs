@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::PoisonError;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_rate_limit_error::{
     ProxyRateLimitProjectionError, RateLimitResetWindow,
 };
@@ -51,6 +52,7 @@ pub struct ProjectIoRequest<'request> {
     pub call_type: Option<&'request str>,
     pub endpoint: CapEndpoint,
     pub tpm_reservation: TpmReservation<'request>,
+    pub auth: &'request UserAPIKeyAuth,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +120,7 @@ impl ProjectAdmission<'_> {
         let services = &self.estimation;
         let output_request = TokenEstimateRequest {
             data,
+            auth: request.auth,
             call_type: request.call_type,
             model: None,
             min_configured_tpm_limit: smallest_otpm_limit,
@@ -127,6 +130,7 @@ impl ProjectAdmission<'_> {
             input_and_output_tokens(services.translation, &output_request).output_tokens;
         let input_request = TokenEstimateRequest {
             data,
+            auth: request.auth,
             call_type: request.call_type,
             model: request.requested_model,
             min_configured_tpm_limit: None,

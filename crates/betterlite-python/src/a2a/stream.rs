@@ -6,6 +6,7 @@ use std::task::Poll;
 use std::time::Instant;
 
 use betterlite_a2a::client::A2AClient;
+use betterlite_a2a::completion_bridge::SystemSource;
 use betterlite_a2a::send::asend_message_streaming;
 use betterlite_a2a::send::call::StreamCall;
 use betterlite_a2a::send::deps::{BridgeDeps, StreamingDeps};
@@ -24,7 +25,7 @@ use tokio::sync::{Mutex, Notify, mpsc};
 use super::convert::Call;
 use super::error::A2aCallError;
 use super::payload::{entry_error, send_payload};
-use super::ports::{NoCompletion, NoDispatch, NoProviders, SystemSource, Unavailable};
+use super::ports::{NoCompletion, NoDispatch, NoProviders, Unavailable};
 use super::setup::{Runtime, trace_ids};
 
 const CHUNK_QUEUE: usize = 16;

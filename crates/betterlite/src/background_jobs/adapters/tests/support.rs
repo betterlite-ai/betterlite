@@ -9,6 +9,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
@@ -68,6 +69,7 @@ pub(crate) fn cipher() -> DbCipher {
 pub(crate) fn database_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
@@ -95,7 +97,7 @@ pub(crate) fn overlay_with_general(general: &JsonValue) -> OverlayState {
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
     OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),

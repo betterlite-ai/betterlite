@@ -1,8 +1,5 @@
 task: B3731
 deviations:
-  - what: The API key falls back to the global litellm.api_key and litellm.openai_key values the caller passes in, but never to get_secret_str("OPENAI_API_KEY").
-    why: Secret managers are resolved by the config loader (B129), so a key held only in one would already have been read into the guardrail's api_key setting.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L95-L101
   - what: apply_guardrail does not call add_guardrail_scan_id. The moderation response id stays in the stashed response and in the guardrail log record.
     why: The scan id registry belongs to the guardrail logging framework (B104) and does not exist yet.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L223-L229

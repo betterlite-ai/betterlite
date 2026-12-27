@@ -139,9 +139,9 @@ fn list_views_skip_absent_hooks() {
 #[test]
 fn slot_replace_moves_to_end() {
     let slot = Slot {
-        current: RwLock::new(Arc::new(SdkCallbackList {
+        current: Arc::new(RwLock::new(Arc::new(SdkCallbackList {
             entries: vec![entry("web"), entry("one"), entry("web"), entry("two")],
-        })),
+        }))),
     };
     let before = slot.snapshot().unwrap();
     let replacement = entry("web");
@@ -162,9 +162,9 @@ fn slot_replace_moves_to_end() {
 #[test]
 fn slot_disable_removes_all() {
     let slot = Slot {
-        current: RwLock::new(Arc::new(SdkCallbackList {
+        current: Arc::new(RwLock::new(Arc::new(SdkCallbackList {
             entries: vec![entry("web"), entry("other"), entry("web")],
-        })),
+        }))),
     };
     slot.replace("web", None).unwrap();
     assert_eq!(slot.snapshot().unwrap().names(), ["other"]);
@@ -228,11 +228,27 @@ async fn install_skips_other_callbacks() {
 }
 
 #[rstest]
-#[case::compression("compression_interception", "code_interpreter_interception")]
-#[case::websearch("websearch_interception", "compression_interception")]
-#[case::interpreter("code_interpreter_interception", "websearch_interception")]
+#[case::compression(
+    "compression_interception",
+    "code_interpreter_interception",
+    "compression_interception"
+)]
+#[case::websearch(
+    "websearch_interception",
+    "compression_interception",
+    "websearch_interception"
+)]
+#[case::interpreter(
+    "code_interpreter_interception",
+    "websearch_interception",
+    "websearch_interception"
+)]
 #[tokio::test]
-async fn install_fails_atomically(#[case] first: &str, #[case] second: &str) {
+async fn install_fails_atomically(
+    #[case] first: &str,
+    #[case] second: &str,
+    #[case] failing: &str,
+) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -247,7 +263,7 @@ async fn install_fails_atomically(#[case] first: &str, #[case] second: &str) {
     let error = slot.install(&config, &state.shared).unwrap_err();
     assert!(matches!(
         error,
-        ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) if name == first
+        ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) if name == failing
     ));
     assert!(Arc::ptr_eq(&before, &slot.snapshot().unwrap()));
 }

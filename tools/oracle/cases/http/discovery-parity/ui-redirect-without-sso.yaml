@@ -1,0 +1,17 @@
+name: ui-redirect-without-sso
+config: |
+  general_settings:
+    master_key: discovery-public
+env:
+  AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"
+upstream: []
+request:
+  method: GET
+  path: /.well-known/litellm-ui-config
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

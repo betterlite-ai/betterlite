@@ -1,9 +1,11 @@
 use std::error::Error as StdError;
 use std::future::{Future, ready};
+use std::io::Error as IoError;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
+use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
@@ -22,6 +24,31 @@ pub struct RequestFile {
 }
 
 pub type RequestFiles = Vec<RequestFile>;
+
+// the multipart entry B525 built, with the caller's own file name when the payload knew one
+pub fn request_file(part: MultipartPart<'_>, name: Option<String>) -> Result<RequestFile, IoError> {
+    let MultipartPart {
+        field,
+        filename,
+        content_type,
+        body,
+    } = part;
+    let content = match body {
+        MediaBody::Bytes(bytes) => bytes.to_vec(),
+        MediaBody::Text(text) => text.as_bytes().to_vec(),
+        MediaBody::Stream { reader, .. } => {
+            let mut read = Vec::new();
+            reader.read_to_end(&mut read)?;
+            read
+        }
+    };
+    Ok(RequestFile {
+        field,
+        filename: Some(name.unwrap_or(filename)),
+        content,
+        content_type: Some(content_type.to_owned()),
+    })
+}
 
 // The part of LiteLLM's logging object a provider transform reads
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -1,0 +1,26 @@
+# The plugin proxy is for proxy_admin callers only. The key lists the route in allowed_routes so the auth route check
+# passes, and the handler answers its plain-text 403 before the plugin is looked up, so nothing reaches the backend.
+name: plugin-routes-proxy-not-admin-403
+config: |
+  general_settings:
+    master_key: oracle-master
+    plugins:
+      - name: docs
+        url: "http://plugin.test"
+env: {}
+database:
+  seed:
+    users: [{user_id: plugin-member}]
+    keys: [{token: sk-plugin-member, user_id: plugin-member, role: internal_user, allowed_routes: [/plugin-proxy/docs/health]}]
+request:
+  method: GET
+  path: /plugin-proxy/docs/health
+  headers:
+    authorization: Bearer sk-plugin-member
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

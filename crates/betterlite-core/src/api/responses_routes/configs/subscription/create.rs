@@ -1,4 +1,3 @@
-use crate::xai_mistral::oauth::Account;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -34,7 +33,8 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
             Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
-                Account::from_env(self.environment, self.subscription)?
+                self.subscription
+                    .xai_account
                     .responses_headers(&self.subscription.client, model, headers, params)
                     .await
             }
@@ -51,8 +51,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
         if self.provider() == ProviderId::Xai {
-            let account = Account::from_env(self.environment, self.subscription)?;
-            return Ok(account.responses_url(params));
+            return Ok(self.subscription.xai_account.responses_url(params));
         }
         match self.kind {
             Kind::OpenAi => Ok(self.openai_base(params)),

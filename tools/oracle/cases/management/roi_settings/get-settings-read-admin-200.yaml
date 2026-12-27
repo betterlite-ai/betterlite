@@ -1,0 +1,35 @@
+# The view-only admin reads the defaults a fresh database holds; the master key reads the same body.
+kind: http_scenario
+name: roi-settings-get-read-admin-200
+config: |-
+  general_settings:
+    master_key: oracle-master
+env: {}
+setup:
+  users:
+    - user_id: roi-viewer
+  keys:
+    - token: sk-roi-viewer
+      user_id: roi-viewer
+      role: proxy_admin_viewer
+steps:
+  - name: view-only admin read
+    request:
+      method: GET
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer sk-roi-viewer
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole
+  - name: master key read
+    request:
+      method: GET
+      path: /roi-calculator/settings
+      headers:
+        authorization: Bearer oracle-master
+    compare:
+      headers: [content-type]
+      ignore: []
+      body: whole

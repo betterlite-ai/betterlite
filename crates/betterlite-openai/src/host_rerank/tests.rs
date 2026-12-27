@@ -155,8 +155,10 @@ fn infinity_url_needs_a_base() {
 
 #[rstest]
 #[case::explicit(Some("x"), Some("e"), Some("g"), "Bearer x")]
+#[case::explicit_empty_stays(Some(""), Some("e"), Some("g"), "Bearer ")]
 #[case::environment(None, Some("e"), Some("g"), "Bearer e")]
 #[case::global(None, None, Some("g"), "Bearer g")]
+#[case::empty_global_is_kept(None, None, Some(""), "Bearer ")]
 #[case::none(None, None, None, "Bearer None")]
 fn infinity_key_resolves_in_order(
     #[case] explicit: Option<&str>,
@@ -165,11 +167,15 @@ fn infinity_key_resolves_in_order(
     #[case] expected: &str,
 ) {
     let settings = Settings {
-        infinity_api_key: environment.map(secret),
         infinity_key: global.map(secret),
     };
-    let headers =
-        infinity_request_headers(&Headers::new(), explicit.map(secret).as_ref(), &settings);
+    let environment_key = environment.map(secret);
+    let headers = infinity_request_headers(
+        &Headers::new(),
+        explicit.map(secret).as_ref(),
+        environment_key.as_ref(),
+        &settings,
+    );
     assert_eq!(headers["Authorization"], expected);
     assert_eq!(headers["accept"], "application/json");
     assert_eq!(headers["content-type"], "application/json");
@@ -183,7 +189,7 @@ fn infinity_caller_headers_overwrite_every_default() {
         ("authorization".to_owned(), "low".to_owned()),
         ("x".to_owned(), "1".to_owned()),
     ]);
-    let headers = infinity_request_headers(&caller, None, &Settings::default());
+    let headers = infinity_request_headers(&caller, None, None, &Settings::default());
     assert_eq!(headers.len(), 5);
     assert_eq!(headers["Authorization"], "mine");
     assert_eq!(headers["accept"], "text/plain");

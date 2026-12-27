@@ -1,0 +1,99 @@
+# A global default attachment previews and posts scope "*" with default true and no priority; the table's ImpactPopover then sends only the persisted row's scope fields, nulls and empty lists included, for the global row and for a team row.
+name: ui-policy-workflows-global-default-and-row-impact
+config: |
+  general_settings:
+    master_key: oracle-b9752-global
+  guardrails:
+    - guardrail_name: blocked-words
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: POST
+      path: /policies
+      headers: &admin_json {authorization: Bearer sk-pw-admin, content-type: application/json}
+      body: {policy_name: house-rules, description: Fallback for every request, guardrails_add: [blocked-words], guardrails_remove: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: each gateway mints its own policy id}
+        - {pointer: /created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies/attachments/estimate-impact
+      headers: *admin_json
+      body: &global {policy_name: house-rules, scope: "*", default: true}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policies/attachments
+      headers: *admin_json
+      body: *global
+    compare: &attachment
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /attachment_id, why: &uuid each gateway mints its own attachment id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies/attachments
+      headers: *admin_json
+      body: {policy_name: house-rules, teams: [billing-team], priority: 3}
+    compare: *attachment
+  - request:
+      method: GET
+      path: /policies/attachments/list
+      headers: {authorization: Bearer sk-pw-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /attachments/0/attachment_id, why: *uuid}
+        - {pointer: /attachments/0/created_at, why: *clock}
+        - {pointer: /attachments/0/updated_at, why: *clock}
+        - {pointer: /attachments/1/attachment_id, why: *uuid}
+        - {pointer: /attachments/1/created_at, why: *clock}
+        - {pointer: /attachments/1/updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies/attachments/estimate-impact
+      headers: *admin_json
+      body: {policy_name: house-rules, scope: "*", teams: [], keys: [], models: [], tags: []}
+    compare: *plain
+  - request:
+      method: POST
+      path: /policies/attachments/estimate-impact
+      headers: *admin_json
+      body: {policy_name: house-rules, scope: null, teams: [billing-team], keys: [], models: [], tags: []}
+    compare: *plain

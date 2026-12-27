@@ -1,0 +1,29 @@
+kind: helper
+name: response-metadata-detailed-timing
+call:
+  b10435:
+    window:
+      start: "2026-01-01T00:00:00.500000+00:00"
+      end: "2026-01-01T00:00:02.250000+00:00"
+      received_at: "2026-01-01T00:00:00+00:00"
+      windows: null
+      llm_api_duration_ms: 2100.0
+      cache: null
+    stamp:
+      detailed: true
+      callback_duration_ms: 3.14159265
+      message_copy_duration_ms: 0.0123456
+      api_call_start: "2026-01-01T00:00:00.300000+00:00"
+      call_id: call-detailed
+      model: gpt-4o
+      hidden:
+        model_id: m-1
+        api_base: https://old.test
+        response_cost: 0.25
+        additional_headers:
+          x-request-id: req-1
+      api_base: https://api.openai.com/v1
+      model_id: m-1
+env:
+  LITELLM_DETAILED_TIMING: "true"
+compare: {ignore: []}

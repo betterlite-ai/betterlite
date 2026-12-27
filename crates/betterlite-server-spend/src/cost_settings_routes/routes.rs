@@ -9,7 +9,6 @@ use self::handlers::cost_adjustment;
 use self::handlers::get_cost_adjustment;
 use self::handlers::get_unpriced_switch;
 use self::handlers::update_unpriced_switch;
-use super::decode::ValidationIssue;
 use super::port::ConfigOverlayPort;
 
 mod errors;
@@ -60,16 +59,6 @@ struct ErrorDetail<'message> {
 }
 
 #[derive(Serialize)]
-struct ObjectDetail<'message> {
-    detail: ErrorDetail<'message>,
-}
-
-#[derive(Serialize)]
-struct TextDetail {
-    detail: String,
-}
-
-#[derive(Serialize)]
 struct ValuesReply {
     values: JsonValue,
 }
@@ -84,9 +73,4 @@ struct SuccessReply<'values> {
 #[derive(Serialize)]
 struct SwitchReply {
     enabled: bool,
-}
-
-#[derive(Serialize)]
-struct ValidationReply<'issues> {
-    detail: &'issues [ValidationIssue],
 }

@@ -32,7 +32,8 @@ async fn stream_cost_is_not_invented(#[case] model: &str, #[case] neighbor: &str
     let data = object(&format!(
         r#"{{"model":"anthropic/{model}","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"stream":true,"api_base":"{api_base}","api_key":"oracle-key","litellm_metadata":{{"model_info":{{"id":"selected"}}}}}}"#
     ));
-    let MessagesOutcome::Stream { mut source, hidden } = dispatch.dispatch(data).await.unwrap()
+    let MessagesOutcome::Stream { mut source, hidden } =
+        dispatch.dispatch(data, None).await.unwrap()
     else {
         panic!("the call did not stream");
     };

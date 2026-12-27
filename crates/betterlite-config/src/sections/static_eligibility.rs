@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
@@ -10,6 +11,8 @@ mod tests;
 pub struct Raw {
     #[serde(default)]
     router_settings: RawRouter,
+    #[serde(default)]
+    model_list: Vec<RawDeployment>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -25,10 +28,30 @@ enum RawFlag {
     Text(String),
 }
 
-// enable_pre_call_checks is the switch over the context-window and supported-parameter filters; it defaults off.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Deserialize)]
+struct RawDeployment {
+    #[serde(default)]
+    litellm_params: RawParams,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawParams {
+    region_name: Option<RawText>,
+}
+
+// region_name is declared str | None, so another type is a load error that names the path.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawText {
+    Text(String),
+    Other(IgnoredAny),
+}
+
+// enable_pre_call_checks is the switch over the pre-call filters; it defaults off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub enable_pre_call_checks: bool,
+    pub deployment_regions: Vec<Option<String>>,
 }
 
 impl Section for Raw {
@@ -38,12 +61,25 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
+        let mut deployment_regions = Vec::with_capacity(self.model_list.len());
+        for (index, deployment) in self.model_list.into_iter().enumerate() {
+            let path = format!("model_list.{index}.litellm_params.region_name");
+            let region = match deployment.litellm_params.region_name {
+                None => None,
+                Some(RawText::Text(text)) => Some(resolve_string(text, &path, lookup)?),
+                Some(RawText::Other(_)) => {
+                    return Err(ConfigError::InvalidScalar { path, value: false });
+                }
+            };
+            deployment_regions.push(region);
+        }
         Ok(Settings {
             enable_pre_call_checks: configured_flag(
                 self.router_settings.enable_pre_call_checks,
                 "router_settings.enable_pre_call_checks",
                 lookup,
             )?,
+            deployment_regions,
         })
     }
 }

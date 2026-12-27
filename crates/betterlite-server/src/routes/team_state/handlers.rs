@@ -33,8 +33,9 @@ pub(crate) async fn team_state_get(
 ) -> Result<Response, TeamStateError> {
     let Some(Path(team_id)) = path else {
         let user_id = caller_identity(caller.as_ref())?.user_id;
+        let defaults = routes.defaults.users();
         let request = AvailableTeamsRequest {
-            available_teams: &routes.available_teams,
+            available_teams: &defaults.available_teams,
             caller_user_id: user_id.as_deref(),
         };
         let teams = list_available_teams(routes.live.as_ref(), request).await?;

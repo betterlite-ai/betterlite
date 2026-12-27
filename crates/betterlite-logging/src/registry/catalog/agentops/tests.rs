@@ -21,6 +21,7 @@ use crate::otel::logger_runtime::tests::support::{Fixture, fixture};
 use crate::otel::plumbing::exporters::{ExporterFactories, HttpClients};
 use crate::otel::presets::agentops::{AGENTOPS_EXPORTER_KIND, agentops_exporter_factory};
 use crate::registry::catalog::LoggerCatalog;
+use crate::registry::catalog::connected::ConnectedArms as _;
 use crate::registry::catalog::otel::shared::SharedOtel;
 use crate::registry::catalog::otel::tests::support::{catalog, catalog_inputs};
 use crate::registry::error::RegistryError;

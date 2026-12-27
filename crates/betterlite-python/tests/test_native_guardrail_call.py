@@ -329,17 +329,18 @@ def test_native_records_sync() -> None:
 
 
 def test_native_records_messages() -> None:
+    tool_calls = _native.NativeToolCalls()
     chat: dict[str, JsonValue] = {"messages": [{"role": "user", "content": "hi"}]}
-    messages = _native.messages_for_call_type("completion", json.dumps(chat))
+    messages = _native.messages_for_call_type("completion", json.dumps(chat), tool_calls)
     assert messages is not None
     assert TypeAdapter(list[JsonValue]).validate_json(messages) == chat["messages"]
-    responses = _native.messages_for_call_type("responses", '{"input": "hello"}')
+    responses = _native.messages_for_call_type("responses", '{"input": "hello"}', tool_calls)
     assert responses is not None
     assert TypeAdapter(list[JsonValue]).validate_json(responses) == [
         {"role": "user", "content": "hello"}
     ]
-    assert _native.messages_for_call_type("embedding", json.dumps(chat)) is None
-    assert _native.messages_for_call_type("completion", None) is None
+    assert _native.messages_for_call_type("embedding", json.dumps(chat), tool_calls) is None
+    assert _native.messages_for_call_type("completion", None, tool_calls) is None
 
 
 def test_native_records_invoke() -> None:

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
 use betterlite_db::database_replica::availability::Availability;
@@ -185,15 +185,17 @@ fn catalog_spec(id: &str, model_name: &str, keywords: &str, db_model: bool) -> D
     .expect("a router deployment spec")
 }
 
-fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
+pub(super) fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
     let router = ProxyRouter::build(RouterParts {
         entries: Vec::new(),
+        generated_ids: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        environment: BTreeMap::new(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })
     .expect("an empty router builds");
@@ -247,6 +249,7 @@ fn gate_with_sync(
     }
     let handle = DatabaseHandle {
         store: Arc::clone(&database.store),
+        reader: Arc::clone(&database.store),
         availability: Arc::new(Availability::default()),
         reconnect: None,
     };
@@ -766,6 +769,7 @@ async fn a_closed_worker_pool_surfaces_a_typed_tuning_error() {
     let tuning = TuningBaseline::new(TuningBaselineParts {
         database: DatabaseHandle {
             store: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         },

@@ -1,6 +1,7 @@
 use std::str::from_utf8;
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::schema_policy_resources::ADD_CLAUDE_CODE_PLUGIN_TABLE;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -131,7 +132,8 @@ async fn database() -> (PostgresFixture, Pool, PostgresPluginAccessStore) {
     let writer = Arc::new(PostgresStore {
         pool: Some(pool.clone()),
     });
-    (fixture, pool, PostgresPluginAccessStore::new(writer))
+    let stores = RoutedStores::writer_only(writer);
+    (fixture, pool, PostgresPluginAccessStore { stores })
 }
 
 fn sorted_names(rows: &[StoredMarketplacePlugin]) -> Vec<String> {

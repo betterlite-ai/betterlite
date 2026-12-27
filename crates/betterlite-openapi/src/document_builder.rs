@@ -234,7 +234,8 @@ fn error_schema_ref() -> JsonTree {
 }
 
 // Python's title() uppercases a cased character only after an uncased one
-fn title_case(text: &str) -> String {
+#[must_use]
+pub fn title_case(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut previous_is_cased = false;
     for character in text.chars() {

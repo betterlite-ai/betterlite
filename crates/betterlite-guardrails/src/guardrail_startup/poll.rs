@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::reconcile::GuardrailReconcile as _;
+use super::reconcile::{GuardrailReconcile as _, sync_guardrail_from_db};
 use super::runtime::GuardrailRuntime;
 use crate::guardrail_registry::rows::GuardrailRows;
 
@@ -25,11 +25,7 @@ where
             db_guardrail_ids.insert(id.clone());
         }
         let guardrail_name = guardrail.guardrail_name.clone();
-        let synced = runtime
-            .handler
-            .write()
-            .await
-            .sync_guardrail_from_db(guardrail);
+        let synced = sync_guardrail_from_db(&runtime.handler, guardrail).await;
         if let Err(error) = synced {
             tracing::error!(
                 "skipping guardrail '{guardrail_name}' (ID: {}): {error}",

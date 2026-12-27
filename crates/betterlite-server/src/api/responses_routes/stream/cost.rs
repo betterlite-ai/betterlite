@@ -1,6 +1,7 @@
 use crate::cost_service::Call;
 use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::response_synthetic_events::billing::{UsageSource, usage_as_model};
 use betterlite_core::api::response_synthetic_events::stamping::{
@@ -51,6 +52,7 @@ impl StreamCost {
         server: &Arc<ServerState>,
         setup: &StreamSetup,
         counter: Option<Arc<Counter>>,
+        tool_calls: Arc<DualLocalCache>,
     ) -> Self {
         let tokenization =
             setup
@@ -61,7 +63,7 @@ impl StreamCost {
                     counter: TokenizerCounter {
                         counter: token_counter,
                     },
-                    cache: Arc::clone(&server.shared.tool_calls),
+                    cache: tool_calls,
                 });
         Self {
             server: Arc::clone(server),
@@ -71,19 +73,15 @@ impl StreamCost {
         }
     }
 
-    // A failed stamp leaves the terminal event as the provider sent it, like the source's except block.
+    // A failed stamp leaves the terminal event as the provider sent it, like the source's except block; a completed or incomplete terminal comes back billed for the success log.
     pub(super) async fn stamp(
         &self,
         body: &mut IndexMap<String, Json>,
         state: &mut ResponsesStreamBaseState,
-    ) {
-        let Ok(mut event) = transcode::<_, ResponsesAPIStreamingResponse>(&*body) else {
-            return;
-        };
+    ) -> Option<ResponsesAPIStreamingResponse> {
+        let mut event = transcode::<_, ResponsesAPIStreamingResponse>(&*body).ok()?;
         deltas::accumulate(&event, state);
-        let Some(kind) = Terminal::of(&event) else {
-            return;
-        };
+        let kind = Terminal::of(&event)?;
         let carried = carried_usage(body);
         bill_terminal(
             &mut event,
@@ -93,10 +91,10 @@ impl StreamCost {
             Some(self),
         )
         .await;
-        let Ok(stamped) = transcode::<_, IndexMap<String, Json>>(&event) else {
-            return;
-        };
-        write_back(body, &stamped, carried);
+        if let Ok(stamped) = transcode::<_, IndexMap<String, Json>>(&event) {
+            write_back(body, &stamped, carried);
+        }
+        matches!(kind, Terminal::Billed).then_some(event)
     }
 
     async fn price(&self, target: &CostTarget<'_>) -> Option<Decimal> {

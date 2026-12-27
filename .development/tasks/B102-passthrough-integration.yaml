@@ -136,7 +136,7 @@ dod:
     proof: [integration-tests, oracle]
 checks:
   optional: [mutants]
-  mutants_tests: 'test(/^sections::passthrough_runtime::/)'
+  mutants_tests: 'test(/^sections::passthrough_runtime::/) | (test(/::passthrough_app_behavior(::|$)/))'
   commands:
     - id: config-tests
       why: The managed-ID flag is still rejected as unsupported or its default and typed values are wrong.

@@ -29,6 +29,12 @@ fn provider(status: u16, body: &str) -> EmbeddingError {
     "invalid_request_error",
     "no model_list entry is named m"
 )]
+#[case::unknown_provider(
+    EmbeddingError::UnknownProvider { provider: String::from("my-llm") },
+    400,
+    "invalid_request_error",
+    "the my-llm provider does not serve embeddings"
+)]
 #[case::unsupported_parameter(
     EmbeddingError::Unsupported { name: String::from("dimensions") },
     400,

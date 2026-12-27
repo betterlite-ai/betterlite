@@ -7,6 +7,7 @@ pub mod max_tokens;
 pub mod metadata;
 pub mod ports;
 pub mod post_call;
+pub mod response_headers;
 pub mod retry;
 pub mod state;
 pub mod stream;
@@ -17,7 +18,7 @@ mod order_sync;
 mod raw_request;
 mod steps;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::{Arc, Mutex};
 

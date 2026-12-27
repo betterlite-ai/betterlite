@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
@@ -85,6 +85,7 @@ impl Harness {
         .unwrap();
         let handle = DatabaseHandle {
             store: Arc::clone(&database.store),
+            reader: Arc::clone(&database.store),
             availability: Arc::new(Availability::default()),
             reconnect: None,
         };
@@ -142,13 +143,13 @@ fn logging_wiring(sink: Arc<RecordingSink>) -> LoggingWiring {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
         normalizer: Arc::new(Normalizer::new().unwrap()),
         truncator: Base64Truncator::new(4_096).unwrap(),
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
     };
     LoggingWiring::start(LoggingInputs {
         settings: &settings,
         clock: Arc::new(SystemClock),
         sink,
-        registry: CallbackRegistry::new(8),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success: SuccessInputs {
             payload,

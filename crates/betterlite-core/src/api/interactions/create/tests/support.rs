@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::ready;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::stream_state::state::IdSource;
@@ -11,6 +11,9 @@ use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::call_context::CallState;
+use betterlite_http::interactions::base::access::{
+    AccessFuture, InteractionAccess, ProviderAccess,
+};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{
     ErrorClasses, Logging, Params, RequestHeaders, ResponseHeaders, UpstreamResponse,
@@ -47,10 +50,10 @@ use betterlite_logging::logging_success::ports::{
 use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::call_helpers::metadata::MetadataMap;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{CatalogTables, ResolutionContext};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -247,6 +250,23 @@ impl ErrorClasses for Config {
     }
 }
 
+impl InteractionAccess for Config {
+    fn access<'call>(
+        &'call self,
+        _litellm_params: &'call Params,
+    ) -> AccessFuture<'call, FixtureError> {
+        let answer: Result<Option<ProviderAccess>, FixtureError> = Ok(None);
+        Box::pin(ready(answer))
+    }
+
+    fn access_blocking(
+        &self,
+        _litellm_params: &Params,
+    ) -> Result<Option<ProviderAccess>, FixtureError> {
+        Ok(None)
+    }
+}
+
 impl CreateInteractionConfig for Config {
     type Output = InteractionsApiResponse;
 
@@ -420,19 +440,20 @@ impl InteractionConfigLookup for Lookup {
 
 pub(super) struct ResolutionFixture {
     tables: CatalogTables,
+    snapshot: Arc<CatalogSnapshot>,
 }
 
 impl ResolutionFixture {
     #[must_use]
     pub(super) fn new() -> Self {
-        Self {
-            tables: CatalogTables::new(Arc::new(ModelCatalog::default())),
-        }
+        let tables = CatalogTables::new(Arc::default());
+        let snapshot = tables.model_cost.load();
+        Self { tables, snapshot }
     }
 
     #[must_use]
     pub(super) fn context(&self) -> ResolutionContext<'_> {
-        self.tables.context()
+        self.tables.context(&self.snapshot)
     }
 }
 
@@ -558,13 +579,13 @@ impl SuccessClock for FixedClock {
 
 fn success_handler() -> Arc<OwnedSuccessHandler> {
     Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(1)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(1))),
         payload_builder: Arc::new(NoPayload),
         stream_assembler: Arc::new(NoStreams),
         clock: Arc::new(FixedClock(moment())),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: Settings::default(),
+        privacy: Arc::new(Settings::default()),
         cost: None,
     })
 }

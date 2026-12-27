@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -27,11 +28,6 @@ pub struct Issue {
 pub enum LocPart {
     Name(&'static str),
     Index(usize),
-}
-
-#[derive(Debug, Serialize)]
-struct DetailBody {
-    detail: Vec<Issue>,
 }
 
 impl IntoResponse for ComplianceError {

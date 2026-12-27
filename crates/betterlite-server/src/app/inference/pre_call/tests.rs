@@ -6,16 +6,18 @@ use std::borrow::Borrow as _;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
+use http::request::Parts;
 use rstest::rstest;
 
 use self::support::{
-    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, data, install_guardrail, key, parts, server_state,
+    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, cli_server_state, config_router, data,
+    install_guardrail, key, parts, server_state,
 };
 use super::adapters::{ManagedStores, StreamOptions};
 use super::key::StepKey;
@@ -25,16 +27,19 @@ use crate::api::vector_search_routes::registry::{RegistryError, Stores};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
+use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
-use crate::proxy_router::handle::RouterHandle;
-use crate::proxy_router::router::ProxyRouter;
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 const ALIAS_KEY: &str =
     r#"{"api_key":"key-1","router_settings":{"model_group_alias":{"alias":"second"}}}"#;
 const ALIAS_BODY: &str = r#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#;
 const GROUPED_SECOND: &str = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {id: dep-2, access_groups: [beta]}}\n";
+const CLIENT_BODY: &str =
+    r#"{"model":"client-model","messages":[{"role":"user","content":"hello"}]}"#;
+const PLAIN_KEY: &str = r#"{"api_key":"key-1"}"#;
 const FIRST_BODY: &str = r#"{"model":"first","messages":[{"role":"user","content":"hello"}]}"#;
 
 async fn run(
@@ -56,6 +61,23 @@ async fn run(
         .await
 }
 
+async fn alias_call(
+    step: &Arc<dyn PreCall<UserAPIKeyAuth>>,
+    request: &Parts,
+    caller: &UserAPIKeyAuth,
+) -> Result<PreCallOutput, PreCallError> {
+    step.pre_call(PreCallInput {
+        data: data(ALIAS_BODY),
+        request,
+        key: caller,
+        route_type: RouteType::Completion,
+        version: None,
+        model: None,
+        skip_guardrails: false,
+    })
+    .await
+}
+
 // PreCallOutput has no Debug, so a refusal is read with a pattern instead of expect_err
 async fn refused(state: &Arc<ServerState>, caller: &UserAPIKeyAuth, body: &str) -> PreCallError {
     let Err(error) = run(state, caller, body).await else {
@@ -66,6 +88,53 @@ async fn refused(state: &Arc<ServerState>, caller: &UserAPIKeyAuth, body: &str) 
 
 fn model(data: &JsonMap) -> Option<&str> {
     data.get("model").and_then(JsonValue::as_str)
+}
+
+fn cli_model(overrides: CliOverrides) -> SharedCli {
+    SharedCli {
+        user_model: Some("gpt-cli".to_owned()),
+        cli_overrides: overrides,
+    }
+}
+
+#[tokio::test]
+async fn cli_model_replaces_the_body_model() {
+    let state = cli_server_state("model_list: []\n", cli_model(CliOverrides::default()));
+    let output = run(&state, &key(PLAIN_KEY), CLIENT_BODY)
+        .await
+        .expect("a key with every model may call the CLI model");
+    assert_eq!(model(&output.data), Some("gpt-cli"));
+}
+
+#[tokio::test]
+async fn cli_model_overrides_are_written_into_the_body() {
+    let overrides = CliOverrides {
+        temperature: Some(0.5_f64),
+        request_timeout: Some(30.0_f64),
+        max_tokens: Some(64),
+        api_base: Some("http://cli.example/v1".to_owned()),
+        headers: None,
+    };
+    let state = cli_server_state("model_list: []\n", cli_model(overrides));
+    let output = run(&state, &key(PLAIN_KEY), CLIENT_BODY)
+        .await
+        .expect("the overrides pass the step");
+    let number = |name: &str| output.data.get(name).and_then(JsonValue::as_f64);
+    assert_eq!(number("temperature"), Some(0.5_f64));
+    assert_eq!(number("request_timeout"), Some(30.0_f64));
+    assert_eq!(number("max_tokens"), Some(64.0_f64));
+    let base = output.data.get("api_base").and_then(JsonValue::as_str);
+    assert_eq!(base, Some("http://cli.example/v1"));
+}
+
+#[tokio::test]
+async fn cli_model_loses_to_the_general_completion_model() {
+    let config = "general_settings:\n  completion_model: gpt-general\nmodel_list: []\n";
+    let state = cli_server_state(config, cli_model(CliOverrides::default()));
+    let output = run(&state, &key(PLAIN_KEY), CLIENT_BODY)
+        .await
+        .expect("the completion model passes the step");
+    assert_eq!(model(&output.data), Some("gpt-general"));
 }
 
 #[tokio::test]
@@ -111,7 +180,11 @@ async fn access_group_alias_allowed(#[case] live: bool) {
         let installed = state
             .shared
             .router
-            .install_from_config(&server_state(GROUPED_SECOND).config, false)
+            .install_from_config(
+                &server_state(GROUPED_SECOND).config,
+                false,
+                RouterConstruction::default(),
+            )
             .expect("the live router installs");
         assert!(installed, "the grouped router replaces the empty handle");
     }
@@ -122,6 +195,38 @@ async fn access_group_alias_allowed(#[case] live: bool) {
         .await
         .expect("the key's access group holds the alias target");
     assert_eq!(model(&output.data), Some("second"));
+}
+
+#[tokio::test]
+async fn step_reads_a_router_installed_after_it_was_built() {
+    let state = server_state(TWO_MODELS);
+    let step = pre_call_step(&state);
+    let caller = key(
+        r#"{"api_key":"key-1","models":["beta"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
+    );
+    let request = parts();
+    let Err(denied) = alias_call(&step, &request, &caller).await else {
+        panic!("the alias target is outside the key's models");
+    };
+    let PreCallFailure::Proxy(exception) = &denied.failure else {
+        panic!("the denial is a proxy exception: {denied:?}");
+    };
+    assert_eq!(exception.code, "403");
+    assert_eq!(model(&denied.data), Some("alias"));
+    let installed = state
+        .shared
+        .router
+        .install_from_config(
+            &server_state(GROUPED_SECOND).config,
+            false,
+            RouterConstruction::default(),
+        )
+        .expect("the live router installs");
+    assert!(installed, "the grouped router replaces the empty handle");
+    let second = alias_call(&step, &request, &caller)
+        .await
+        .expect("the key's access group holds the alias target");
+    assert_eq!(model(&second.data), Some("second"));
 }
 
 #[rstest]
@@ -212,18 +317,24 @@ async fn stream_usage_follows_config(#[case] setting: &str, #[case] expected: Op
 #[test]
 fn stream_check_needs_router() {
     let state = server_state(TWO_MODELS);
-    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .expect("the config router builds");
-    let standby = StreamOptions {
-        handle: Arc::new(RouterHandle::new(None)),
-        standby: Some(Arc::new(built)),
+    let configured = StreamOptions {
+        router: Some(config_router(&state)),
     };
-    assert!(standby.supports("openai/up-first"));
-    let empty = StreamOptions {
-        handle: Arc::new(RouterHandle::new(None)),
-        standby: None,
-    };
+    assert!(configured.supports("openai/up-first"));
+    assert!(configured.supports("github_copilot/gpt-4o"));
+    assert!(configured.supports("chatgpt/gpt-5"));
+    let empty = StreamOptions { router: None };
     assert!(!empty.supports("openai/up-first"));
+}
+
+#[test]
+fn stream_options_check_reads_chat_params() {
+    let state = server_state(TWO_MODELS);
+    let check = StreamOptions {
+        router: Some(config_router(&state)),
+    };
+    assert!(check.supports("azure/gpt-4o"));
+    assert!(!check.supports("anthropic/claude-sonnet-4-5"));
 }
 
 #[test]
@@ -315,10 +426,8 @@ async fn unknown_vector_store_passes() {
 #[test]
 fn router_rows_read_the_router() {
     let state = server_state(GROUPED_SECOND);
-    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .expect("the grouped router builds");
     let rows = RouterRows {
-        router: Some(Arc::new(built)),
+        router: Some(config_router(&state)),
     };
     let second = vec![String::from("second")];
     assert_eq!(rows.model_names(None).expect("the names list"), second);

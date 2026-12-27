@@ -1,0 +1,40 @@
+# A form without SAMLResponse and one whose SAMLResponse is blank answer the 400 for a missing response, and a SAMLResponse that is not base64 fails processing with a 401. The 5 MiB form cap needs a body larger than a case fixture, so the saml_assertion native tests cover it.
+name: sso-saml-callback-missing-and-oversize-form
+config: |
+  general_settings:
+    master_key: sk-b1626-malformed-form
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /sso/saml/callback
+      headers: {}
+      body_kind: bytes
+      body: {fixture: saml-callback/relay-state-only.form, content_type: application/x-www-form-urlencoded}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # A blank form value is dropped while the form is read, so this is the same missing response.
+  - request:
+      method: POST
+      path: /sso/saml/callback
+      headers: {}
+      body_kind: bytes
+      body: {fixture: saml-callback/blank-response.form, content_type: application/x-www-form-urlencoded}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /sso/saml/callback
+      headers: {}
+      body_kind: bytes
+      body: {fixture: saml-callback/malformed-base64.form, content_type: application/x-www-form-urlencoded}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail
+          why: "betterlite keeps LiteLLM's 'Could not process SAML response: ' prefix and names its own base64 error after it, where LiteLLM shows binascii's padding message (docs/deviations/B1626.yaml); the saml_callback handler tests pin the prefix"

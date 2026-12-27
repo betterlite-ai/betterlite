@@ -53,8 +53,8 @@ impl QualityRouter {
         deployments: &[section::Deployment],
     ) -> Result<Self, QualityRouterError> {
         let mut config = Config::resolve(configured);
-        // __init__: the caller's default_model, resolved from quality_router_default_model, wins
-        if let Some(explicit_model) = default_model {
+        // __init__: a non-empty default_model from the caller, resolved from quality_router_default_model, wins
+        if let Some(explicit_model) = default_model.filter(|model| !model.is_empty()) {
             config.default_model = Some(explicit_model.to_owned());
         }
         let scorer = Scorer::new(ScoringConfig::resolve(&ScoringInput::default())?)?;

@@ -1,32 +1,13 @@
 #![cfg(test)]
 
-use std::sync::Arc;
-use std::time::SystemTime;
+use crate::dispatch::video_edit::tests::exercise;
+use rstest::rstest;
 
-use betterlite_context::call_context::{CallContext, CallInputs};
-use uuid::Uuid;
-
-use crate::dispatch::error::DispatchError;
-use crate::dispatch::log::TracingCallLog;
-use crate::dispatch::{Dispatch, NoRules};
-use crate::operation::{Operation, video_extension::VideoExtensionRequest};
-
+#[rstest]
+#[case::empty_model(Some(""))]
+#[case::model(Some("named"))]
+#[case::absent(None)]
 #[tokio::test]
-async fn call_dispatch_tests_behavior() {
-    let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
-    let context = CallContext::start(CallInputs {
-        now: || SystemTime::UNIX_EPOCH,
-        id: Uuid::nil,
-        deadline: None,
-        privacy: false,
-    });
-    let result = dispatch
-        .execute(Operation::VideoExtension(VideoExtensionRequest), &context)
-        .await;
-    assert!(matches!(
-        result,
-        Err(DispatchError::NotBuilt {
-            entry: "video_extension"
-        })
-    ));
+async fn video_entry_behavior(#[case] model: Option<&str>) {
+    exercise("extension", model).await;
 }

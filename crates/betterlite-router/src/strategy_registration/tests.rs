@@ -24,6 +24,7 @@ use crate::strategy_registration::error::RegistrationError;
 use crate::strategy_registration::registry::{Registries, Registry, StrategyKey};
 use crate::strategy_registration::{Ports, StrategyRegistration};
 
+mod adaptive_snapshots;
 mod strategy_registration_behaviors;
 mod strategy_registration_boundaries;
 

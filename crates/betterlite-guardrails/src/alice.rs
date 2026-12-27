@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::config_models::GuardrailConfigModelIdentity;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -67,7 +68,7 @@ pub struct AliceGuardrail {
 impl AliceGuardrail {
     pub fn new(
         params: AliceGuardrailParams,
-        get_secret_str: fn(&str) -> String,
+        environment: &dyn EnvironmentLookup,
         client: reqwest::Client,
         timeout: Duration,
     ) -> Result<Self, AliceError> {
@@ -75,16 +76,19 @@ impl AliceGuardrail {
             .api_key
             .filter(|key| !key.expose_secret().is_empty())
             .or_else(|| {
-                let from_env = get_secret_str("ALICE_API_KEY");
-                (!from_env.is_empty()).then_some(SecretString::from(from_env))
+                environment
+                    .lookup("ALICE_API_KEY")
+                    .filter(|key| !key.is_empty())
+                    .map(SecretString::from)
             })
             .ok_or(AliceError::MissingSecrets)?;
         let base = params
             .api_base
             .filter(|base| !base.is_empty())
             .or_else(|| {
-                let from_env = get_secret_str("ALICE_API_BASE");
-                (!from_env.is_empty()).then_some(from_env)
+                environment
+                    .lookup("ALICE_API_BASE")
+                    .filter(|base| !base.is_empty())
             })
             .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
         Ok(Self {

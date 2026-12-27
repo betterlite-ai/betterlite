@@ -1,0 +1,22 @@
+# GET /config/field/info answers db_not_connected_error before anything else, so this case connects a database to
+# reach the field check: a name ConfigGeneralSettings does not declare is a 400 "Invalid field=... passed in."
+name: config-admin-field-info-unknown-field
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+database:
+  seed:
+    users: []
+request:
+  method: GET
+  path: /config/field/info?field_name=not_a_field
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

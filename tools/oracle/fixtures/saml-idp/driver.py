@@ -44,7 +44,7 @@ class SigningInput(BaseModel):
     attributes: dict[str, list[str]]
     audience: str
     destination: str
-    in_response_to: str
+    in_response_to: str | None
     assertion_id: str
     issue_instant: str
     not_before: str
@@ -85,7 +85,11 @@ def signed_response(document: SigningInput) -> str:
     destination = (
         WRONG_DESTINATION if document.mutation == "wrong_destination" else document.destination
     )
-    in_response_to = f" InResponseTo={quoteattr(document.in_response_to)}"
+    in_response_to = (
+        ""
+        if document.in_response_to is None
+        else f" InResponseTo={quoteattr(document.in_response_to)}"
+    )
     response_in_response_to = "" if scd_only else in_response_to
     attributes = "".join(
         f"<saml:Attribute Name={quoteattr(name)}>"

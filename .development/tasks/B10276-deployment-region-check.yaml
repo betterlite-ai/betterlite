@@ -48,6 +48,8 @@ description: >-
   config_yaml corpus seeds named static-eligibility-region-*.yaml.
 scope:
   paths:
+    - "tools/oracle/src/router_probes/passthrough_selection/probe.rs"
+    - "crates/betterlite-router-ports/src/proxy_router/pre_call_inputs/tests.rs"
     - crates/betterlite-config/src/sections/static_eligibility.rs
     - crates/betterlite-config/src/sections/static_eligibility/**
     - "crates/betterlite-config/fuzz/corpus/config_yaml/static-eligibility-region-*"
@@ -98,7 +100,7 @@ dod:
     proof: [config-corpus]
 checks:
   optional: [mutants]
-  mutants_tests: 'test(/^sections::static_eligibility::/) | test(/^static_eligibility::/) | test(/^completion_ports::/)'
+  mutants_tests: 'test(/^sections::static_eligibility::/) | test(/^static_eligibility::/) | test(/^completion_ports::/) | (test(/::router_core_behaviors(::|$)/) - test(/replays_the_.*_corpus/))'
   commands:
     - id: config-tests
       why: the region_name claim or its type check is missing

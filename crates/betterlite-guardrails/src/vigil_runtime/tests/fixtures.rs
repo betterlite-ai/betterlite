@@ -2,10 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
-use betterlite_config::sections::vigil_runtime::Settings as EnvironmentDefaults;
 use reqwest::StatusCode;
 use secrecy::SecretString;
 
@@ -15,6 +13,7 @@ use crate::generic_guardrail_contracts::{
 use crate::guardrail_base::inputs::GuardrailApiInputs;
 use crate::third_party_init_b::vigil_guard::VigilGuardArgs;
 use crate::vigil_guard::handler_protocol::HttpResponse;
+use crate::vigil_runtime::VigilDefaults;
 
 use super::cases::{Expected, Scenario};
 use super::support::json_body;
@@ -41,23 +40,11 @@ pub(crate) fn args(
     }
 }
 
-pub(crate) fn env_defaults(api_base: &str, api_key: &str) -> EnvironmentDefaults {
-    EnvironmentDefaults {
+pub(crate) fn env_defaults(api_base: &str, api_key: &str) -> VigilDefaults {
+    VigilDefaults {
         api_base: Some(api_base.to_owned()),
         api_key: Some(SecretString::from(api_key)),
     }
-}
-
-pub(crate) fn loaded_defaults(source: &str, variables: &[(&str, &str)]) -> EnvironmentDefaults {
-    let lookup: BTreeMap<String, String> = variables
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    ConfigLoader { lookup }
-        .load(source)
-        .expect("the fixture config loads")
-        .sections
-        .vigil_runtime
 }
 
 pub(crate) fn header_args(api_key: &str, fallback: &str) -> VigilGuardArgs {

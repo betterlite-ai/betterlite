@@ -6,11 +6,9 @@
 mod rows;
 mod tests;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_config::sections::guardrail_params::Settings as GuardrailSettings;
-use betterlite_config::sections::legacy_guardrails::Settings as LegacySettings;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -23,9 +21,6 @@ use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailR
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
-use betterlite_guardrails::guardrail_startup::legacy::{
-    LegacyCallbackStarter, start_legacy_guardrails,
-};
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
@@ -41,12 +36,12 @@ use thiserror::Error;
 
 pub struct GuardrailBootInputs<'inputs> {
     pub config: &'inputs Config,
-    pub environment: &'inputs BTreeMap<String, String>,
     pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub class_ports: ClassPortInputs,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub router_present: bool,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    pub reader_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
 }
@@ -71,13 +66,14 @@ pub fn boot_guardrails(
 ) -> Result<GuardrailBoot, GuardrailBootError> {
     let stream_parts = super::guardrail_classes::stream_parts()?;
     let hooks = HookPorts {
-        secrets: Arc::clone(&inputs.class_ports.secrets),
+        secrets: inputs.class_ports.secrets.clone(),
         environment: Arc::clone(&inputs.class_ports.environment),
         client: inputs.class_ports.client.client.clone(),
         slot: inputs.jwt_signer,
         registered: Arc::default(),
         router_present: inputs.router_present,
     };
+    let secrets = inputs.class_ports.secrets.clone();
     let store = Arc::new(ClassStore::new(
         inputs.class_ports.with_stream_parts(stream_parts),
     ));
@@ -96,21 +92,17 @@ pub fn boot_guardrails(
             .guardrail_message_skip
             .skip_tool_message,
     };
-    let handler =
-        InMemoryGuardrailHandler::new(factories, Box::new(inputs.environment.clone()), settings);
+    let handler = InMemoryGuardrailHandler::new(factories, secrets, settings);
     let publish = rows::publish_change(inputs.usage);
-    let rows = DatabaseGuardrailRows::new(inputs.store_slot, inputs.availability, publish);
+    let rows = DatabaseGuardrailRows::new(
+        inputs.store_slot,
+        inputs.reader_slot,
+        inputs.availability,
+        publish,
+    );
     let registry = GuardrailRegistry::new(rows);
     let runtime = Arc::new(GuardrailRuntime::new(handler, registry));
     Ok(GuardrailBoot { store, runtime })
-}
-
-pub fn start_legacy(
-    settings: &LegacySettings,
-    starter: &mut dyn LegacyCallbackStarter,
-) -> Result<(), GuardrailBootError> {
-    start_legacy_guardrails(settings, starter)?;
-    Ok(())
 }
 
 pub async fn start_configured(

@@ -42,9 +42,11 @@ impl ReasoningLookup for Reasoning<'_> {
     type Error = ReasoningUnavailable;
 
     fn supports_reasoning(&self, model: &str) -> Result<bool, Self::Error> {
-        Ok(self
-            .runtime
-            .is_some_and(|runtime| runtime.supports_reasoning(model, self.provider)))
+        Ok(self.runtime.is_some_and(|runtime| {
+            runtime
+                .reasoning_flags(model, self.provider)
+                .supports_reasoning
+        }))
     }
 }
 

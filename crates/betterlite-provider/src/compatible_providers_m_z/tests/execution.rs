@@ -23,7 +23,7 @@ fn mock_client() -> ProxiedClient {
 
 #[tokio::test]
 async fn a_listed_host_executes_its_own_chat_binding() {
-    let selected = deployment(
+    let mut selected = deployment(
         "litellm_settings:\n  maritalk_key: fixture-maritalk\n",
         &[],
         r#"{"model":"sabia","api_base":"https://mock.test/v1"}"#,
@@ -33,6 +33,11 @@ async fn a_listed_host_executes_its_own_chat_binding() {
         &selected,
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
     )));
+    // the maritalk_key the arm sends is read by the credential step, as the route runs it
+    adapter
+        .credentials(&operation, &mut selected)
+        .await
+        .unwrap();
     let prepared = adapter.prepare(&operation, &selected, &catalog()).unwrap();
     assert!(matches!(&prepared, PreparedRequest::Chat(_)));
     let upstream = adapter

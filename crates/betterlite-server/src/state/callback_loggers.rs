@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
-use crate::app::callbacks::hooks::HOOK_NAMES;
+use crate::app::callbacks::hooks::names::HookName;
+use crate::app::callbacks::hooks::rate_limit::LimiterHandlers;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
+use crate::state::sdk_callbacks::names::InterceptionName;
 use crate::state::shared::Shared;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
@@ -16,26 +18,18 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::generic_api_logger::compat_callbacks::{
     CompatibleCallbacks, is_callback_compatible,
 };
+use betterlite_logging::registry::catalog::connected::ConnectedArms as _;
 use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_server_ops::prometheus_hooks::hooks::PrometheusHooks;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 const AGENT_NAME: &str = "litellm_agent";
 
-// These server and legacy hook names have no fallback in the logger catalog.
-const SERVER_ONLY: [&str; 9] = [
-    "prometheus",
-    "datadog",
-    AGENT_NAME,
-    "generic_api",
-    "websearch_interception",
-    "code_interpreter_interception",
-    "azure_content_safety",
-    "lakera_prompt_injection",
-    "aporia_prompt_injection",
-];
+// These server names have no fallback in the logger catalog.
+const SERVER_ONLY: [&str; 4] = ["prometheus", "datadog", AGENT_NAME, "generic_api"];
 
 // LiteLLMAgentModelResolver overrides no logging event, so every CustomLogger default stays
 struct HookLogger {
@@ -60,6 +54,8 @@ pub struct Slot {
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
     pub(crate) catalog: Arc<LoggerCatalog>,
+    // the two dynamic limiter builds, which hooks::hook_for and this resolver share
+    pub(crate) limiters: Arc<LimiterHandlers>,
     server: Arc<ServerLoggers>,
 }
 
@@ -79,9 +75,16 @@ impl LoggerResolver for Slot {
             };
             return Ok(Some(logger));
         }
+        // LiteLLM keeps one v3 handler in litellm.callbacks, so its token accounting logs through the hook's build
+        if HookName::try_from(name) == Ok(HookName::DynamicRateLimiterV3) {
+            let logger: Arc<dyn CallbackLogger> = self.limiters.v3();
+            return Ok(Some(logger));
+        }
         // Only New Relic also has a global trace logger in the catalog.
         if SERVER_ONLY.contains(&name)
-            || HOOK_NAMES.contains(&name)
+            // hooks::configured and the SDK callback list build these names as hooks
+            || HookName::try_from(name).is_ok()
+            || InterceptionName::from_name(name).is_some()
             || self.server.generic_only.contains(name)
             || is_callback_compatible(&self.server.compatible, name)
         {
@@ -106,19 +109,23 @@ impl Slot {
             None
         });
         let shutdown = CancellationToken::new();
-        let catalog = Arc::new(LoggerCatalog::new(CatalogInputs {
-            config: Arc::new(config.clone()),
-            http: shared.http.clone(),
-            env: Arc::new(shared.environment.clone()),
-            callback_settings: config.sections.callback_settings.callback_settings.clone(),
-            tracker: shared.http.tracker.clone(),
-            shutdown: shutdown.clone(),
-            aws: Arc::new(shared.aws_credentials.clone()),
-        }));
+        let catalog = Arc::new(
+            LoggerCatalog::new(CatalogInputs {
+                config: Arc::new(config.clone()),
+                http: shared.http.clone(),
+                env: Arc::new(shared.environment.clone()),
+                callback_settings: config.sections.callback_settings.callback_settings.clone(),
+                tracker: shared.http.tracker.clone(),
+                shutdown: shutdown.clone(),
+                aws: Arc::new(shared.aws_credentials.clone()),
+            })
+            .with_zerobus(shared.live_secrets.clone()),
+        );
         Self {
             management,
             otel_v2_enabled,
             catalog,
+            limiters: Arc::new(LimiterHandlers::new(config, shared)),
             server: Arc::new(ServerLoggers {
                 callbacks: CallbackLoggers::new(config, shared),
                 agent: Arc::new(HookLogger { name: AGENT_NAME }),
@@ -136,6 +143,7 @@ impl Slot {
             management: self.management.as_ref().map(Arc::clone),
             otel_v2_enabled: self.otel_v2_enabled,
             catalog: Arc::clone(&self.catalog),
+            limiters: Arc::clone(&self.limiters),
             server: Arc::clone(&self.server),
         })
     }
@@ -147,6 +155,22 @@ impl Slot {
             return None;
         }
         self.catalog.existing(name)
+    }
+
+    // B8655's one PrometheusHooks, so the guardrail metrics and B111 record through the collectors every caller shares
+    #[must_use]
+    pub fn prometheus(&self) -> Option<Arc<PrometheusHooks>> {
+        match self
+            .server
+            .callbacks
+            .resolve("prometheus", &BTreeMap::new())?
+        {
+            ResolvedLogger::Prometheus(hooks) => Some(hooks),
+            ResolvedLogger::Datadog(_)
+            | ResolvedLogger::NewRelicMetrics(_)
+            | ResolvedLogger::LitellmAgent(_)
+            | ResolvedLogger::GenericApi(_) => None,
+        }
     }
 }
 

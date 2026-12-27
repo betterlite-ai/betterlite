@@ -1,32 +1,9 @@
 use std::sync::Arc;
 
 use betterlite_models::catalog::ModelCatalog;
-use serde::Deserialize;
+use betterlite_models::code_interpreter_config::InterceptionConfig;
 
 use super::initialization::InterceptionLogger;
-
-// CodeInterpreterInterceptionConfig from LiteLLM's types: every key optional, enabled defaulting to true
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct InterceptionConfig {
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
-    pub enabled_providers: Option<Vec<String>>,
-    pub sandbox_tool_name: Option<String>,
-}
-
-const fn default_enabled() -> bool {
-    true
-}
-
-impl Default for InterceptionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: default_enabled(),
-            enabled_providers: None,
-            sandbox_tool_name: None,
-        }
-    }
-}
 
 // The two places LiteLLM reads the interceptor's settings from: the litellm_settings entry wins over the callback-specific one
 #[derive(Debug, Clone, Default)]

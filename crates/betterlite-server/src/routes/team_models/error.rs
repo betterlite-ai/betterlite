@@ -2,21 +2,11 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_base::team_access::error::TeamAccessError;
-use betterlite_server_management::team_models::decode::Issue;
 use betterlite_server_management::team_models::error::TeamModelsError;
 use serde::Serialize;
-
-#[derive(Serialize)]
-pub(super) struct IssuesBody {
-    pub(super) detail: Vec<Issue>,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailError,
-}
 
 #[derive(Serialize)]
 struct DetailError {

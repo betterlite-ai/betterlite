@@ -2,6 +2,8 @@
 
 mod behaviors;
 mod boundaries;
+mod health_states;
+mod health_store;
 mod store;
 mod support;
 
@@ -37,24 +39,11 @@ fn runtime() -> Runtime {
 #[case::local_expiries_report_the_memory_tier_deadlines(
     "local_expiries_report_the_memory_tier_deadlines"
 )]
-#[case::set_states_keeps_an_unexpired_local_ttl("set_states_keeps_an_unexpired_local_ttl")]
 #[case::the_minimum_cooldown_is_the_smallest_configured_time(
     "the_minimum_cooldown_is_the_smallest_configured_time"
 )]
 #[case::the_minimum_cooldown_falls_back_to_the_router_default(
     "the_minimum_cooldown_falls_back_to_the_router_default"
-)]
-#[case::set_states_merges_and_prunes_the_expired("set_states_merges_and_prunes_the_expired")]
-#[case::set_states_prefers_the_shared_snapshot("set_states_prefers_the_shared_snapshot")]
-#[case::set_states_falls_back_to_the_local_copy("set_states_falls_back_to_the_local_copy")]
-#[case::a_missing_health_snapshot_marks_nothing_unhealthy(
-    "a_missing_health_snapshot_marks_nothing_unhealthy"
-)]
-#[case::an_explicitly_healthy_state_is_not_unhealthy(
-    "an_explicitly_healthy_state_is_not_unhealthy"
-)]
-#[case::the_sync_facade_answers_from_the_shared_snapshot(
-    "the_sync_facade_answers_from_the_shared_snapshot"
 )]
 #[case::cooling_deployments_leave_the_pool("cooling_deployments_leave_the_pool")]
 #[case::the_health_filter_is_a_no_op_until_it_is_enabled(
@@ -82,6 +71,22 @@ fn runtime() -> Runtime {
 #[case::an_allowed_fails_policy_hides_no_model("an_allowed_fails_policy_hides_no_model")]
 fn cooldown_state_behaviors(#[case] name: &str) {
     runtime().block_on(behaviors::run(name));
+}
+
+#[rstest]
+#[case::set_states_keeps_an_unexpired_local_ttl("set_states_keeps_an_unexpired_local_ttl")]
+#[case::set_states_merges_and_prunes_the_expired("set_states_merges_and_prunes_the_expired")]
+#[case::set_states_prefers_the_shared_snapshot("set_states_prefers_the_shared_snapshot")]
+#[case::set_states_falls_back_to_the_local_copy("set_states_falls_back_to_the_local_copy")]
+#[case::a_missing_health_snapshot_marks_nothing_unhealthy(
+    "a_missing_health_snapshot_marks_nothing_unhealthy"
+)]
+#[case::an_explicitly_healthy_state_is_not_unhealthy(
+    "an_explicitly_healthy_state_is_not_unhealthy"
+)]
+#[case::unhealthy_reads_the_shared_snapshot_once("unhealthy_reads_the_shared_snapshot_once")]
+fn cooldown_state_health_states(#[case] name: &str) {
+    runtime().block_on(health_states::run(name));
 }
 
 #[rstest]

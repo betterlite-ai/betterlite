@@ -1,0 +1,57 @@
+kind: http_scenario
+name: decisions-composed-safety-drop
+config: |-
+  model_list:
+    - model_name: jev
+      litellm_params:
+        model: typesafe/jev-latest
+        api_key: ts-oracle-key
+        api_base: "{{upstream}}"
+        drop_params: true
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: systemone-drops-the-safety-identifier-before-the-provider
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-safety-drop-systemone}
+      body:
+        model: jev
+        state: {text: "Please close my account."}
+        questions:
+          wants_closure: {type: noul, instructions: "Does the customer want the account closed?"}
+        safety_identifier: end-user-5c21
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: &reply
+          model: jev-latest
+          answers:
+            wants_closure: {type: noul, noul: 0.86}
+          usage: {input_tokens: 41, output_tokens: 2}
+    compare: &success
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: decisions-drops-the-safety-identifier-before-the-provider
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-safety-drop-openai}
+      body:
+        model: jev
+        input: "Please close my account."
+        questions:
+          - {type: predicate, name: wants_closure, instructions: "Does the customer want the account closed?"}
+        safety_identifier: end-user-5c21
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: *reply
+    compare: *success

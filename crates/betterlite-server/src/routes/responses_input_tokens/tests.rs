@@ -1,12 +1,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use serde_json::from_str;
 use tower::ServiceExt as _;
@@ -20,7 +22,8 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall as _, PreCallInput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::routes::tests::state_for;
 
 const ROUTE_CONFIG: &str = "model_list:\n  - model_name: compact-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: https://upstream.mock\n      api_key: sk-upstream\ngeneral_settings:\n  master_key: sk-route-test\n";
@@ -67,7 +70,8 @@ async fn the_unbuilt_processor_rejects_the_compact_call() {
     let (parts, _body) = request.into_parts();
     let auth = default_management_auth(None).unwrap();
     let key = MessagesKey::new(&auth).unwrap();
-    let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default());
+    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+    let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default(), redactor);
     let input = PreCallInput {
         data,
         request: &parts,

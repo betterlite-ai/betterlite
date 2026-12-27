@@ -30,6 +30,7 @@ use self::support::{
     retrieve_input_with_metadata, seed_counter, stored_counter, stored_record, terminal_input,
 };
 
+mod batch_redis_cache;
 mod support;
 
 const CACHE_FAILURE_PREFIX: &str = concat!(

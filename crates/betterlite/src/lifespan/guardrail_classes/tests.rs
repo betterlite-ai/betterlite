@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::fs;
+use std::ptr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -8,8 +9,13 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_config::tls::{TlsPolicyError, Verification};
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::Ttl;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallCaller;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server::proxy_logging::state::callbacks::callbacks;
 use betterlite_server_guardrails::guardrail_dispatch::ports::ClassPortInputs;
 use rstest::rstest;
@@ -17,6 +23,7 @@ use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::error::ClassPortsError;
+use super::mcp_ports::McpSlot;
 use super::{ClassInputs, build_classes};
 use crate::config_boot::test_support::managed_state;
 use crate::lifespan::ports::Env;
@@ -45,6 +52,9 @@ fn ports_for(
         secrets: &started.secrets,
         live_environment: &started.environment,
         worker_prompt: false,
+        tool_calls: &started.tool_calls,
+        python_hooks: &started.python_hooks,
+        mcp: &McpSlot::default(),
     })
 }
 
@@ -54,7 +64,6 @@ fn aws_for(started: &Started, chat: &ChatExecutor, env: &Env) -> AwsCredentialCh
 }
 
 fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Started) {
-    assert_eq!(ports.tool_cache.default_in_memory_ttl, Some(42.0_f64));
     assert!(!ports.routes.routes.is_empty());
     assert!(ports.embedder.get().is_none());
     assert_eq!(ports.token.0.len(), 32);
@@ -70,10 +79,14 @@ fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Starte
         &ports.client.deployments,
         &chat.client.deployments
     ));
-    assert!(Arc::ptr_eq(&ports.catalog, &chat.bundled_catalog));
+    assert!(Arc::ptr_eq(&ports.model_cost, &chat.model_cost));
     assert!(Arc::ptr_eq(
         &ports.usage_cache,
         &started.proxy_logging.internal_usage_cache()
+    ));
+    assert!(ptr::addr_eq(
+        Arc::as_ptr(&ports.custom_code.module),
+        Arc::as_ptr(&ports.custom_code.sandbox)
     ));
 }
 
@@ -124,18 +137,87 @@ async fn handoff_live_secret_lookup() {
     assert!(ports.strict_modes);
     assert!(Arc::ptr_eq(&started.secrets, &ports.aws.secrets));
     let lookup = &ports.secrets;
-    assert!(lookup.get_secret_str("GUARD_VALUE").is_none());
+    assert!(lookup.secret_str("GUARD_VALUE").await.unwrap().is_none());
     let mut live = started.environment.lock().await;
     live.insert("GUARD_VALUE".to_owned(), "late".to_owned());
-    assert!(lookup.get_secret_str("GUARD_VALUE").is_none());
     drop(live);
-    let value = lookup.get_secret_str("os.environ/GUARD_VALUE").unwrap();
+    let plain = lookup.secret_str("GUARD_VALUE").await.unwrap().unwrap();
+    assert_eq!(plain.expose_secret(), "late");
+    let value = lookup
+        .secret_str("os.environ/GUARD_VALUE")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(value.expose_secret(), "late");
-    assert!(lookup.get_secret_str("oidc/missing-audience").is_none());
+    assert!(matches!(
+        lookup.secret_str("oidc/missing-audience").await,
+        Err(SecretLookupError::MissingOidcAudience)
+    ));
     *started.secrets.manager.write().unwrap() = Some(Arc::new(managed_state(Some("managed"))));
-    let managed = lookup.get_secret_str("GUARD_VALUE").unwrap();
+    let managed = lookup.secret_str("GUARD_VALUE").await.unwrap().unwrap();
     assert_eq!(managed.expose_secret(), "managed");
     *started.secrets.manager.write().unwrap() = None;
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn class_ports_share_the_started_secrets() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let env = environment(&[]);
+    let config = config_from("{}");
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
+    assert!(Arc::ptr_eq(&ports.secrets.lookup, &started.secrets));
+    assert!(Arc::ptr_eq(
+        &ports.secrets.environment,
+        &started.environment
+    ));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_tool_calls_class_ports_read_the_started_store() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let env = environment(&[]);
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let ports = ports_for(&handoff, &config_from("{}"), &env, chat, &aws).unwrap();
+    let probe = CacheValue::Integer(1_i64);
+    ports
+        .tool_calls
+        .for_key(None)
+        .set("probe", probe.clone(), Ttl::Absent);
+    let open = started
+        .tool_calls
+        .for_caller(&ToolCallCaller::Unauthenticated);
+    assert_eq!(open.get("probe"), Some(probe));
+    assert!(Arc::ptr_eq(
+        &started.outputs().tool_calls,
+        &started.tool_calls
+    ));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_tool_calls_port_follows_the_master_key_setting() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let env = environment(&[]);
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let config = config_from("general_settings: {master_key: sk-test}");
+    let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
+    ports
+        .tool_calls
+        .for_key(None)
+        .set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let open = started
+        .tool_calls
+        .for_caller(&ToolCallCaller::Unauthenticated);
+    assert_eq!(open.get("probe"), None);
     handoff.stop().await;
 }
 
@@ -150,10 +232,8 @@ async fn handoff_live_callbacks() {
     let handler = started.guardrail_runtime.handler();
     let config = config_from(TOOL);
     let entry = config.sections.guardrail_params.guardrails[0].clone();
-    let added = handler
-        .write()
+    let added = initialize_guardrail(handler, entry, GuardrailDefinitionLocation::Db)
         .await
-        .initialize_guardrail(entry, GuardrailDefinitionLocation::Db)
         .unwrap();
     let direct = source.callbacks().await;
     assert_eq!(direct.len(), 1);
@@ -221,24 +301,24 @@ async fn handoff_configured_policy() {
 fn check_outputs(started: &Started) {
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(
-        &outputs.guardrail_runtime,
+        &outputs.guardrails.runtime,
         &started.guardrail_runtime
     ));
     assert!(Arc::ptr_eq(
-        &outputs.guardrail_classes,
+        &outputs.guardrails.classes,
         &started.guardrail_classes
     ));
     assert!(Arc::ptr_eq(
-        &outputs.router_guardrails,
+        &outputs.guardrails.router_list,
         &started.router_guardrails
     ));
     assert!(Arc::ptr_eq(&outputs.policies, &started.policies));
     assert!(Arc::ptr_eq(
-        &outputs.policy_registry,
+        &outputs.policies.policies,
         &started.policy_registry
     ));
     assert!(Arc::ptr_eq(
-        &outputs.attachment_registry,
+        &outputs.policies.attachments,
         &started.attachment_registry
     ));
 }
@@ -259,7 +339,7 @@ async fn handoff_tls_failure() {
 }
 
 #[tokio::test]
-async fn handoff_custom_code_fails() {
+async fn handoff_custom_code_without_code_is_skipped() {
     let config = format!(
         "{}guardrails:\n  - guardrail_name: inspect-code\n    litellm_params: {{guardrail: custom_code, mode: pre_call}}\n",
         PLAIN.config
@@ -269,10 +349,9 @@ async fn handoff_custom_code_fails() {
         ..PLAIN
     })
     .await;
-    let error = handoff.startup.as_ref().err().unwrap().to_string();
-    assert!(error.contains("inspect-code"), "{error}");
-    assert!(error.contains("custom_code has no runtime"), "{error}");
-    handoff.close().await;
+    // LiteLLM's initializer raises a ValueError for the missing custom_code, and startup logs it and goes on
+    handoff.started();
+    handoff.stop().await;
 }
 
 #[rstest]

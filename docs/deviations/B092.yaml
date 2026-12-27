@@ -1,0 +1,15 @@
+task: B092
+deviations:
+  - what: The proxy takes the OCR endpoint and deployment credentials from server configuration. Body fields cannot redirect a configured credential or select a credential file or token service.
+    why: A request that reroutes a server credential could expose it to another host or access a local file. The SDK still accepts explicit connection inputs from trusted callers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L16-L34
+  - what: A negative or out-of-range OCR timeout returns 400.
+    why: The proxy validates the duration before dispatch to avoid a transport failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L21
+  - what: A JSON OCR request missing document returns 400 invalid_request_error.
+    why: The caller can supply the missing document. LiteLLM raises a TypeError when binding the required argument and returns a 500 error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/ocr/dispatch.py#L15-L34
+kept_bugs:
+  - what: OCR parser ValueErrors including a rejected reducto:// ID produce a 500 error envelope. An invalid req_format produces 400.
+    why: The OCR endpoint catches these exceptions and converts them through its shared exception handler. B092 requires the same status, type, param and code as that handled rejection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ocr_endpoints/endpoints.py#L341-L348

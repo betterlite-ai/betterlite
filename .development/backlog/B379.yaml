@@ -1,7 +1,7 @@
 id: B379
 milestone: M2 routing
 title: Automatic router validation and availability endpoints
-status: todo
+status: done
 depends_on: [B329, B343, B051, B301, B361, B10021, B8610, B10298, B10375]
 file: tasks/B379-router-preview-validation.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/types/management_endpoints/auto_router_endpoints.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4429

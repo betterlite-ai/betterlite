@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use axum::http::{HeaderValue, StatusCode};
+use axum::body::Body;
+use axum::http::{HeaderValue, Request, StatusCode};
 use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
 
@@ -44,7 +45,7 @@ async fn a_model_name_may_carry_slashes() {
 
 #[rstest]
 #[case::v1beta("/v1beta/models/gemini-2.0-flash:embedContent")]
-#[case::unversioned("/models/gemini-2.0-flash:embedContent")]
+#[case::unversioned_nested("/models/publishers/google/gemini-2.0-flash:embedContent")]
 #[tokio::test]
 async fn an_unknown_operation_is_a_404(#[case] path: &str) {
     let generation = FakeGeneration::silent();
@@ -58,7 +59,7 @@ async fn an_unknown_operation_is_a_404(#[case] path: &str) {
 
 #[rstest]
 #[case::v1beta("/v1beta/models/gemini-2.0-flash")]
-#[case::unversioned("/models/gemini-2.0-flash")]
+#[case::unversioned_nested("/models/publishers/google/gemini-2.0-flash")]
 #[tokio::test]
 async fn a_path_without_an_operation_is_a_404(#[case] path: &str) {
     let generation = FakeGeneration::silent();
@@ -69,11 +70,11 @@ async fn a_path_without_an_operation_is_a_404(#[case] path: &str) {
 
 #[rstest]
 #[case::v1beta_generate("/v1beta/models/gemini-2.0-flash:generateContent")]
-#[case::unversioned_generate("/models/gemini-2.0-flash:generateContent")]
+#[case::unversioned_generate("/models/publishers/google/gemini-2.0-flash:generateContent")]
 #[case::v1beta_stream("/v1beta/models/gemini-2.0-flash:streamGenerateContent")]
-#[case::unversioned_stream("/models/gemini-2.0-flash:streamGenerateContent")]
+#[case::unversioned_stream("/models/publishers/google/gemini-2.0-flash:streamGenerateContent")]
 #[case::v1beta_count("/v1beta/models/gemini-2.0-flash:countTokens")]
-#[case::unversioned_count("/models/gemini-2.0-flash:countTokens")]
+#[case::unversioned_count("/models/publishers/google/gemini-2.0-flash:countTokens")]
 #[tokio::test]
 async fn another_method_on_a_known_operation_is_a_405(#[case] path: &str) {
     let (status, headers, body) = call(gen_router(FakeGeneration::silent()), get(path)).await;
@@ -83,6 +84,21 @@ async fn another_method_on_a_known_operation_is_a_405(#[case] path: &str) {
         Some(&HeaderValue::from_static("POST"))
     );
     assert_eq!(json_body(&body), not_allowed());
+}
+
+// the model info route owns a lone segment, so POST without a known suffix and every other method there answer its 405
+#[rstest]
+#[case::no_operation(post("/models/gemini-2.0-flash", "{}"))]
+#[case::unknown_operation(post("/models/gemini-2.0-flash:embedContent", "{}"))]
+#[case::another_method(get("/models/gemini-2.0-flash:generateContent"))]
+#[tokio::test]
+async fn a_lone_unversioned_segment_answers_the_model_info_405(#[case] request: Request<Body>) {
+    let generation = FakeGeneration::silent();
+    let (status, headers, body) = call(gen_router(Arc::clone(&generation)), request).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(headers.get("allow"), Some(&HeaderValue::from_static("GET")));
+    assert_eq!(json_body(&body), not_allowed());
+    assert!(generation.calls().is_empty());
 }
 
 #[tokio::test]

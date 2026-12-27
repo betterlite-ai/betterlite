@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -12,6 +12,7 @@ use betterlite_config::sections::{Section as _, default_user_teams, user_fields}
 use betterlite_config::sso_user_sync;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, Utc};
@@ -59,7 +60,7 @@ struct Environment {
 
 struct Harness {
     fixture: PostgresFixture,
-    store: PostgresStore,
+    stores: RoutedStores,
     scim: scim_role_settings::Settings,
     sso: sso_user_sync::Settings,
     fields: user_fields::Settings,
@@ -87,7 +88,7 @@ impl Harness {
         let (raw, _) = sso_user_sync::Raw::parse(yaml).unwrap();
         Self {
             fixture,
-            store: PostgresStore { pool: Some(pool) },
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) })),
             scim: load_scim_role_settings(yaml, &env).unwrap(),
             sso: raw.convert(&env).unwrap(),
             fields: user_fields::Settings::default(),
@@ -103,7 +104,7 @@ impl Harness {
     fn service(&self) -> Provisioner<'_, Self> {
         let now: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
         Provisioner {
-            store: &self.store,
+            stores: &self.stores,
             scim: &self.scim,
             effects: self,
             team_adder: self,
@@ -124,7 +125,7 @@ impl Harness {
     }
 
     async fn close(self) {
-        self.store.pool.unwrap().close();
+        self.stores.writer.pool.as_ref().unwrap().close();
         self.fixture.close_async().await.unwrap();
     }
 }
@@ -147,7 +148,7 @@ impl CreateEffects for Harness {
         if id == "race" {
             self.race.wait().await;
         }
-        let client = self.store.session().await.unwrap();
+        let client = self.stores.writer.session().await.unwrap();
         if id == "fail" {
             // A new email match cannot satisfy the exact-id reread.
             client.execute(INSERT, &[&"different", id]).await?;
@@ -412,8 +413,8 @@ async fn absent_members_need_a_database() {
     assert!(result.all_member_ids.is_empty());
     assert!(result.created_users.is_empty());
     assert!(result.existing_member_ids.is_empty());
-    let disconnected = PostgresStore { pool: None };
-    service.store = &disconnected;
+    let disconnected = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    service.stores = &disconnected;
     let error = service.extract_group_member_ids(&input).await.unwrap_err();
     assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error.to_string(), "No database connected");

@@ -1,0 +1,27 @@
+# The master key creates a managed agent with the env fallback key, so the Gemini create body carries only its own fields.
+name: agents-collection-routes-create-basic
+config: |
+  general_settings:
+    master_key: oracle-master
+  # route_request answers ProxyModelNotFoundError on an agent route when no model_list builds a router
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_key: oracle-key
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: env-gemini-key
+request:
+  method: POST
+  path: /v1beta/agents
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-agents-create-basic}
+  body:
+    name: oracle-agent
+    base_agent: waverunner
+    instructions: You are a helpful assistant.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: oracle-agent, base_agent: waverunner, system_instruction: You are a helpful assistant.}
+compare: {headers: [content-type, x-litellm-call-id], headers_present: [], upstream_headers: [x-goog-api-key, content-type], ignore: []}

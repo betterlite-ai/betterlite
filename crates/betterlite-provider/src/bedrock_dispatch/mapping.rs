@@ -1,3 +1,4 @@
+use super::config_params::{ConfigParams, config_params};
 use super::{
     Completion,
     gateway::{classified, rejected},
@@ -12,7 +13,6 @@ use betterlite_anthropic::anthropic_capability_catalog::{CatalogSources, DropPar
 use betterlite_anthropic::params::{self as anthropic, ParamsRequest};
 use betterlite_bedrock::{
     claude_invoke::params as claude,
-    converse_options::supported::supported_openai_params,
     converse_params::compose::{ConverseParamsRequest, map_openai_params},
     invoke_primitives::config::{self, Params},
     legacy_models::{family::Family, mapping as classic},
@@ -155,18 +155,22 @@ pub(super) fn map_compatible(replace_max_completion_tokens: bool, requested: Par
     existing
 }
 
-#[rustfmt::skip]
-async fn supported(input: &Inputs<'_>, parent: &ChatParams<'_>, env: &mut Environment<'_>, catalogs: &CatalogSources<'_>) -> Vec<&'static str> {
+async fn supported(
+    input: &Inputs<'_>,
+    parent: &ChatParams<'_>,
+    env: &mut Environment<'_>,
+    catalogs: &CatalogSources<'_>,
+) -> Vec<&'static str> {
     let model = &input.call.model;
-    #[rustfmt::skip]
-    let dynamic = match input.call.mapping_tag {
-        Tag::Converse|Tag::Nova=>supported_openai_params(model,env,catalogs).await,
-        Tag::Mantle if input.call.target.is_none()=>MantleChatConfig::new(None).supported_params(model,parent.catalog,env).await,
-        Tag::AnthropicClaude|Tag::ClaudePlatform|Tag::Mantle=>return claude::get_supported_openai_params(model,env,catalogs).await,
-        Tag::Moonshot=>return moonshot::Config::default().supported_params(model,parent.catalog),
-        Tag::OpenAi=>return parent.config.supported_params(model,parent.catalog),
-        Tag::RuntimeChatCompletions=>return params::supported_params(parent.config,parent.catalog,model,env).await,
-        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::AgentCore)=>return family_names(tag).to_vec(),
+    let dynamic = if input.call.mapping_tag == Tag::Mantle && input.call.target.is_none() {
+        MantleChatConfig::new(None)
+            .supported_params(model, parent.catalog, env)
+            .await
+    } else {
+        match config_params(input.call.mapping_tag, model, parent, env, catalogs).await {
+            ConfigParams::Dynamic(names) => names,
+            ConfigParams::Fixed(names) => return names,
+        }
     };
     CHAT_STANDARD_PARAMETER_NAMES
         .iter()

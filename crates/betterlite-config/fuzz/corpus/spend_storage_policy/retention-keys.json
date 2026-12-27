@@ -1,0 +1,1 @@
+{"general_settings":{"maximum_spend_logs_retention_period":"30d","maximum_spend_logs_cleanup_batch_size":250,"maximum_spend_logs_cleanup_cron":"0 3 * * *"},"environment":{}}

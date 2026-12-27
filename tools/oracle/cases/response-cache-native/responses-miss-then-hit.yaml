@@ -1,0 +1,31 @@
+kind: http_scenario
+name: response-cache-native-responses-miss-then-hit
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cache-responses-hit
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}/v1", api_key: oracle-key}
+env: {}
+steps:
+  - name: first-call-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-responses-hit, input: Say hello.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: resp_oracle_cache, object: response, created_at: 1700000000, status: completed, model: gpt-4o-mini, output: [{type: message, id: msg_oracle_cache, status: completed, role: assistant, content: [{type: output_text, text: Cached hello., annotations: []}]}], parallel_tool_calls: true, tools: [], tool_choice: auto, usage: {input_tokens: 3, output_tokens: 2, total_tokens: 5}}
+    compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [authorization, content-type], ignore: [{pointer: /id, why: Response ID encryption uses a fresh random nonce.}]}
+  - name: same-call-is-answered-from-the-cache
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-responses-hit, input: Say hello.}
+    upstream: []
+    compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [], ignore: [{pointer: /id, why: Response ID encryption uses a fresh random nonce.}]}

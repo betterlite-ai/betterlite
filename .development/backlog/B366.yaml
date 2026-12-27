@@ -1,7 +1,7 @@
 id: B366
 milestone: M2 routing
 title: Complexity classification and placement composition
-status: todo
+status: done
 depends_on: [B331, B332, B333, B353, B358, B334, B335, B336, B337, B352, B354, B363, B301, B10488]
 file: tasks/B366-complexity-pipeline.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/router_utils/add_retry_fallback_headers.py"
 parent: B021
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4380

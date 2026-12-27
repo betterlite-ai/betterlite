@@ -18,8 +18,7 @@ use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{live, routes};
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 const PATH: &str = "/v1/a2a/discover";

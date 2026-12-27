@@ -244,7 +244,7 @@ fn prompt_messages(request: &CompletionRequest) -> Result<Vec<ChatMessage>, Comp
         .collect())
 }
 
-// text_completion() hands these five to the chat call, whose OpenAI config supports and forwards all of them
+// text_completion() hands these five to the chat call, whose OpenAI config supports and forwards all of them, plus the extra_body the guided params ride in
 fn passthrough_params(
     request: &CompletionRequest,
 ) -> Result<IndexMap<String, Value>, CompletionFailure> {
@@ -262,6 +262,7 @@ fn passthrough_params(
         "logit_bias",
         "logprobs",
         "top_logprobs",
+        "extra_body",
     ] {
         if let Some(value) = params.get(name).filter(|value| !value.is_null()) {
             passthrough.insert(String::from(name), value.clone());

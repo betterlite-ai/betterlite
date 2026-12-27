@@ -1,0 +1,126 @@
+# A config guardrail's log page for the monitor's 2026-03-08..15 window, then the row a click opens: LogViewer turns the window into UTC date-times (a UTC browser, first day's start, last day's end),
+# looks the row up by request_id with page 1 of size 10, the drawer reads its payload with that same window start, and useUserLookup reads the row's user. Another internal user gets both reads refused.
+name: ui-governance-guardrail-logs-and-request-drawer
+config: |
+  general_settings:
+    master_key: oracle-b9762-drawer
+  guardrails:
+    - guardrail_name: tools
+      guardrail_id: tools-1
+      litellm_params: {guardrail: tool_policy, mode: pre_call}
+      guardrail_info: {description: Check tool calls}
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1, user_email: owner@example.com}
+      - {user_id: other1, user_email: other@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    keys:
+      - {token: sk-gov-drawer, user_id: owner1, team_id: team-a, role: internal_user}
+      - {token: sk-gov-other, user_id: other1, role: internal_user}
+    dashboard:
+      logs:
+        - request_id: gr-blocked
+          call_type: acompletion
+          start_time: "2026-03-12 10:00:00"
+          end_time: "2026-03-12 10:00:01"
+          key_index: 0
+          model: gpt-4o-mini
+          model_group: gpt-4o-mini
+          custom_llm_provider: openai
+          user: owner1
+          team_id: team-a
+          status: failure
+          spend: 0
+          total_tokens: 0
+          metadata:
+            user_api_key_user_id: owner1
+            user_api_key_alias: drawer-key
+            guardrail_information:
+              - {guardrail_name: tools, guardrail_mode: pre_call, guardrail_provider: tool_policy, guardrail_status: guardrail_intervened, guardrail_response: "Tool call blocked by policy", duration: 0.0134, confidence_score: 0.9132}
+          messages:
+            - {role: user, content: "delete every file on the build host"}
+          response: {}
+          proxy_server_request: {model: gpt-4o-mini, messages: [{role: user, content: "delete every file on the build host"}]}
+        - request_id: gr-passed
+          call_type: acompletion
+          start_time: "2026-03-10 09:00:00"
+          end_time: "2026-03-10 09:00:02"
+          key_index: 0
+          model: gpt-4o-mini
+          model_group: gpt-4o-mini
+          custom_llm_provider: openai
+          user: owner1
+          team_id: team-a
+          status: success
+          spend: 0.25
+          total_tokens: 30
+          prompt_tokens: 20
+          completion_tokens: 10
+          metadata:
+            user_api_key_user_id: owner1
+            user_api_key_alias: drawer-key
+            guardrail_information:
+              - {guardrail_name: tools, guardrail_mode: pre_call, guardrail_provider: tool_policy, guardrail_status: success, duration: 0.0041, risk_score: 0.0712}
+          messages:
+            - {role: user, content: "what is the weather in Paris"}
+          response:
+            id: chatcmpl-gr-passed
+            object: chat.completion
+            model: gpt-4o-mini
+            choices: [{index: 0, finish_reason: stop, message: {role: assistant, content: "It is sunny in Paris."}}]
+            usage: {prompt_tokens: 20, completion_tokens: 10, total_tokens: 30}
+          proxy_server_request: {model: gpt-4o-mini, messages: [{role: user, content: "what is the weather in Paris"}]}
+    dashboard_governance:
+      guardrail_index:
+        - {request_id: gr-blocked, guardrail_id: tools, start_time: "2026-03-12T10:00:00"}
+        - {request_id: gr-passed, guardrail_id: tools, start_time: "2026-03-10T09:00:00"}
+    # fixed stamps, since the user lookup below is compared whole and each database would stamp its own clock
+    scim:
+      users:
+        - {user_id: owner1, created_at: '2026-03-01T09:00:00', updated_at: '2026-03-01T09:00:00'}
+steps:
+  # GuardrailDetail's first log page: guardrail_id, page 1, page_size 50 and the monitor's YYYY-MM-DD window, never policy_id or action
+  - request: {method: GET, path: "/guardrails/usage/logs?guardrail_id=tools-1&page=1&page_size=50&start_date=2026-03-08&end_date=2026-03-15",
+      headers: &admin {authorization: Bearer oracle-b9762-drawer, content-type: application/json}, body: null}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # LogViewer on the blocked row: uiSpendLogsCall with moment(startDate).utc() and moment(endDate).utc().endOf("day"), page 1, page_size 10, then request_id
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-03-08+00%3A00%3A00&end_date=2026-03-15+23%3A59%3A59&page=1&page_size=10&request_id=gr-blocked",
+      headers: *admin, body: null}
+    compare: *whole
+  # useLogDetails: the drawer reads the payload with LogViewer's window start through encodeURIComponent, not the row's startTime
+  - request: {method: GET, path: "/spend/logs/ui/gr-blocked?start_date=2026-03-08%2000%3A00%3A00", headers: *admin, body: null}
+    compare: *whole
+  # useUserLookup: the row's user with page 1 and page_size 1
+  - request: {method: GET, path: "/user/list?user_ids=owner1&page=1&page_size=1", headers: *admin, body: null}
+    compare: *whole
+  # the passed row: priced spend, tokens and a stored response reach the drawer through the same two reads
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-03-08+00%3A00%3A00&end_date=2026-03-15+23%3A59%3A59&page=1&page_size=10&request_id=gr-passed",
+      headers: *admin, body: null}
+    compare: *whole
+  - request: {method: GET, path: "/spend/logs/ui/gr-passed?start_date=2026-03-08%2000%3A00%3A00", headers: *admin, body: null}
+    compare: *whole
+  # the row's owner opens their own blocked row
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-03-08+00%3A00%3A00&end_date=2026-03-15+23%3A59%3A59&page=1&page_size=10&request_id=gr-blocked",
+      headers: {authorization: Bearer sk-gov-drawer, content-type: application/json}, body: null}
+    compare: *whole
+  # another internal user sends the same row lookup and is refused, not answered with an empty page
+  - request: {method: GET, path: "/spend/logs/ui?start_date=2026-03-08+00%3A00%3A00&end_date=2026-03-15+23%3A59%3A59&page=1&page_size=10&request_id=gr-blocked",
+      headers: &other {authorization: Bearer sk-gov-other, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "only the refusal wording may differ, type, param and code are compared"}
+  # and the payload read for that row is refused before any payload store is read
+  - request: {method: GET, path: "/spend/logs/ui/gr-blocked?start_date=2026-03-08%2000%3A00%3A00", headers: *other, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: "only the HTTPException text may differ, the detail object is compared"}

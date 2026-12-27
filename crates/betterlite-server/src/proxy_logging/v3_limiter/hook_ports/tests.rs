@@ -21,6 +21,7 @@ use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_rate_limit::limiter_records::TagRateLimitResolver as _;
@@ -33,6 +34,7 @@ use tokio::time::{Instant, pause, resume, timeout};
 use super::estimation_ports::OwnedTranslation;
 use super::tags::{HookTagResolver, RecordingCache, StoreTagRows};
 use super::{HookPortInputs, hook_ports};
+use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::empty_config;
@@ -40,9 +42,9 @@ use crate::routes::tests::empty_config;
 use self::fixtures::{
     DELETE_SQL, FailingTagCache, RecordingTagCache, SEED_SQL, base_inputs, count_messages,
     database, expected_lock_limits, expected_tag_limits, failure_counters, group_a, holding_rows,
-    installed_ports, json, lock_tag_names, model_name, responses_cache, router_config, run_sql,
-    seed_lock_tags, tag_a, tag_c, tag_ports, token_request, tokenizer, translation_request,
-    wait_for_rows,
+    installed_ports, json, key_auth, lock_tag_names, model_name, ports_with_cache, responses_cache,
+    router_config, run_sql, seed_lock_tags, tag_a, tag_c, tag_ports, token_request, tokenizer,
+    translation_request, wait_for_rows,
 };
 
 #[path = "tests/fixtures/support.rs"]
@@ -207,7 +209,7 @@ async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
 #[tokio::test]
 async fn hook_ports_translation_reads_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
-    let translation = OwnedTranslation::new(Arc::clone(&handle));
+    let translation = OwnedTranslation::new(Arc::clone(&handle), BundledCatalog::default().get());
     let before = translation.select_resolution(|resolution| resolution.known_model_names.clone());
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
@@ -566,8 +568,10 @@ fn hook_ports_agents_answer_registered_policy() {
         tag_cache: Arc::new(RecordingTagCache::new()),
         agents: Arc::clone(&agents),
         tokenizer: tokenizer(),
+        catalog: BundledCatalog::default().get(),
         failure_counters: failure_counters(&empty_config()),
         responses_cache: responses_cache(),
+        master_key: false,
         deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
     });
     assert!(ports.agents.agent_by_id("agent-1").is_none());
@@ -613,12 +617,14 @@ fn hook_ports_translation_wraps_generate_content() {
 #[test]
 fn hook_ports_responses_wrap_cached_input() {
     let ports = installed_ports(Arc::new(RouterHandle::default()));
+    let auth = key_auth("sk-test");
     let input = json(r#""hi""#);
     let messages = ports
         .responses
         .transform_responses_api_input(&ResponsesInputRequest {
             input: &input,
             instructions: Some("follow"),
+            auth: &auth,
         });
     assert_eq!(
         messages,
@@ -633,6 +639,7 @@ fn hook_ports_responses_wrap_cached_input() {
         .transform_responses_api_input(&ResponsesInputRequest {
             input: &invalid,
             instructions: None,
+            auth: &auth,
         });
     assert!(skipped.is_empty());
 }
@@ -640,25 +647,20 @@ fn hook_ports_responses_wrap_cached_input() {
 #[tokio::test(flavor = "multi_thread")]
 async fn hook_ports_responses_replay_cached_tool_calls_to_the_counter() {
     let cache = responses_cache();
+    let auth = key_auth("sk-test");
     let definition = serde_json::from_str::<CacheValue>(
         r#"{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"}}"#,
     )
     .expect("the cached tool call fixture parses");
-    cache.set("call-1", definition, Ttl::Absent);
-    let mut inputs = base_inputs(
-        Arc::new(RouterHandle::default()),
-        None,
-        Arc::new(RecordingTagCache::new()),
-        failure_counters(&empty_config()),
-    );
-    inputs.responses_cache = cache;
-    let ports = hook_ports(inputs);
+    caller_tool_calls(&cache, false, Some(&auth)).set("call-1", definition, Ttl::Absent);
+    let ports = ports_with_cache(cache);
     let input = json(r#"[{"type":"function_call_output","call_id":"call-1","output":"result"}]"#);
     let messages = ports
         .responses
         .transform_responses_api_input(&ResponsesInputRequest {
             input: &input,
             instructions: None,
+            auth: &auth,
         });
     assert_eq!(
         messages,
@@ -675,6 +677,50 @@ async fn hook_ports_responses_replay_cached_tool_calls_to_the_counter() {
     )];
     let result_tokens = count_messages(&ports, &tool_messages).await;
     assert!(replayed_tokens > result_tokens);
+}
+
+#[test]
+fn responses_input_reads_only_the_callers_calls() {
+    let cache = responses_cache();
+    let first = key_auth("sk-first");
+    let second = key_auth("sk-second");
+    let definition = serde_json::from_str::<CacheValue>(
+        r#"{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}"#,
+    )
+    .expect("the cached tool call fixture parses");
+    caller_tool_calls(&cache, false, Some(&first)).set("call-1", definition, Ttl::Absent);
+    let first_ports = ports_with_cache(Arc::clone(&cache));
+    let second_ports = ports_with_cache(cache);
+    let input = json(r#"[{"type":"function_call_output","call_id":"call-1","output":"result"}]"#);
+    let own = first_ports
+        .responses
+        .transform_responses_api_input(&ResponsesInputRequest {
+            input: &input,
+            instructions: None,
+            auth: &first,
+        });
+    assert_eq!(
+        own,
+        vec![
+            json(
+                r#"{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"},"index":0}]}"#
+            ),
+            json(r#"{"role":"tool","content":"result","tool_call_id":"call-1"}"#),
+        ]
+    );
+    let other = second_ports
+        .responses
+        .transform_responses_api_input(&ResponsesInputRequest {
+            input: &input,
+            instructions: None,
+            auth: &second,
+        });
+    assert_eq!(
+        other,
+        vec![json(
+            r#"{"role":"tool","content":"result","tool_call_id":"call-1"}"#
+        )]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

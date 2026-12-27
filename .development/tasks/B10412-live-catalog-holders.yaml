@@ -142,7 +142,7 @@ dod:
   - text: The completion executor's text and chat model sets and the auth provider model sets grow with each swap and never drop a model a swap removes.
     proof: [completion-sets-grow, holders-follow-swaps]
 checks:
-  mutants_tests: 'test(/^io_token_reservations::/) | test(/^text_completion_execution::/) | test(/^resolution::/) | test(/^pass_through_credentials::/) | test(/^routes::/) | test(/^api::file_content_route::/) | test(/^api::rerank_routes::/) | test(/^auth::/) | test(/^state::/) | test(/^routing::/) | test(/^budget_services::/) | test(/^alerting::/) | test(/^lifespan::startup::/)'
+  mutants_tests: 'test(/^io_token_reservations::/) | test(/^text_completion_execution::/) | test(/^resolution::/) | test(/^pass_through_credentials::/) | test(/^routes::/) | test(/^api::file_content_route::/) | test(/^api::rerank_routes::/) | test(/^auth::/) | test(/^state::/) | test(/^routing::/) | test(/^budget_services::/) | test(/^alerting::/) | test(/^lifespan::startup::/) | (test(/^(routes::(model_management|team_update|realtime|shadow_eval_lifecycle|completions)|api::(file_content_route|rerank_routes)|auth::(auth_admission|auth_model_lists)|state::(entity_model_access|central_auth_checks|auth_model_lists)|routing::(io_token_limits|routing_budgets|routing_state)|budget_services|alerting::runtime)::.*follows_a_swapped_cost_map$/))'
   optional:
     - mutants
   commands:

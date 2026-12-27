@@ -72,7 +72,10 @@ impl Runner<'_> {
         )
         .await;
         self.stop_worker_tasks().await;
-        started?;
+        if let Err(error) = started {
+            self.join_config_workers().await?;
+            return Err(error);
+        }
         audit?;
         if database {
             self.database_early_steps().await?;
@@ -86,9 +89,9 @@ impl Runner<'_> {
     async fn start_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         if let Some(job) = self.started.stop.model_info.as_mut() {
-            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_mut()));
+            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_deref()));
         }
-        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_mut()));
+        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_deref()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown));
         Ok(())
@@ -100,7 +103,7 @@ impl Runner<'_> {
         self.started.tasks.wait().await;
     }
 
-    async fn finish_steps(&mut self, database: bool) -> Result<(), LifespanError> {
+    async fn finish_steps(&self, database: bool) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.get()));
         if database {
@@ -108,6 +111,14 @@ impl Runner<'_> {
         }
         step!(StopConfigSync => steps.stop_config_sync(self.started.stop.deployment_sync.as_ref()));
         step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.stop.deployment_sync.as_ref()));
+        self.join_config_workers().await?;
+        Ok(())
+    }
+
+    async fn join_config_workers(&self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        let workers = self.started.stop.config_workers.as_ref();
+        step!(JoinConfigWorkers => steps.join_config_workers(workers));
         Ok(())
     }
 
@@ -123,9 +134,9 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
+    async fn database_spend_steps(&self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        let scheduler = self.started.stop.scheduler.as_mut();
+        let scheduler = self.started.stop.scheduler.as_deref();
         let environment = &self.started.stop.environment;
         step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, environment));
         let runtime = self.started.spend_runtime.get();

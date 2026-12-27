@@ -19,7 +19,6 @@ use betterlite_server_management::ui_sessions::revoke::Revocation;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
-use crate::state::audit_sink;
 
 // scrypt holds 16 MiB per hash, so the pool bounds both CPU and memory.
 const PASSWORD_HASH_WORKERS: usize = 4;
@@ -38,7 +37,7 @@ pub(crate) struct UiSessionState {
 impl UiSessionState {
     pub(crate) fn from_server(state: &Arc<ServerState>) -> Self {
         let store = cli_writer_store(state);
-        let audit_parts = audit_sink::Slot::parts(state);
+        let audit_parts = &state.audit_sink.parts;
         let sink = Arc::clone(&audit_parts.sink);
         let audit: Arc<dyn UiSessionAudit> = sink;
         let passwords = store.as_ref().map(|writer| -> Arc<dyn UserPasswords> {

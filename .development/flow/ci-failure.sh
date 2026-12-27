@@ -43,6 +43,7 @@ fi
 # until betterlite-server is split (.development/decisions/2026-11-29-server-split.md) its lib test build can run the 16 GB runner out of memory; the job log cuts rustc's line before its exit status, so the kill shows whole only in the part's gate logs (mutants.log in run 46270222249, server-tests.log in run 46317281388)
 killed=""
 unkilled=""
+lost=""
 failed_jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and .conclusion == "failure") | .name' 2> /dev/null)
 while IFS= read -r name; do
   [[ -n "${name}" ]] || continue
@@ -52,6 +53,11 @@ while IFS= read -r name; do
   crates=$(awk '{print $2}' <<< "${crates}")
   crates=$(sort -u <<< "${crates}")
   crates=$(paste -s -d ' ' <<< "${crates}")
+  # a part whose runner shut down beside memory kills prints no FAIL line of its own, so it reruns with them (B10548 mutants-4, run 51133081086, 12-22)
+  if [[ -z "${crates}" ]] && grep -q 'The runner has received a shutdown signal' <<< "${job_text}"; then
+    lost+="${name}, "
+    continue
+  fi
   if [[ -z "${crates}" ]]; then
     unkilled=1
     continue
@@ -59,7 +65,8 @@ while IFS= read -r name; do
   killed+="${name} (${crates}), "
 done <<< "${failed_jobs}"
 if [[ -n "${killed}" ]] && [[ -z "${unkilled}" ]]; then
-  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
+  [[ -n "${lost}" ]] && lost=" The runner of ${lost%, } received a shutdown signal in the same run."
+  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change.${lost} No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
 ${lines}"
 # a part killed beside a real failure gets a fix round, and dispatch-flow reruns on the line above, so this one starts differently (B10232 round 7, 11-30)
 elif [[ -n "${killed}" ]]; then

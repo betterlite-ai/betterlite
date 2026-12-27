@@ -38,7 +38,7 @@ fn slack_alerting_events(state: &ServerState) -> SlackAlertingEvents {
     SlackAlertingEvents {
         logging: Arc::clone(&state.shared.proxy_logging),
         routers: Arc::clone(&state.shared.router_views),
-        catalog: Arc::clone(&state.shared.bundled_catalog),
+        catalog: Arc::clone(&state.shared.model_cost.load().catalog),
     }
 }
 

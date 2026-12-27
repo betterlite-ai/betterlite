@@ -1,0 +1,18 @@
+name: ui-redirect-from-settings
+config: |
+  general_settings:
+    master_key: discovery-public
+    auto_redirect_ui_login_to_sso: true
+env:
+  GOOGLE_CLIENT_ID: discovery-client
+upstream: []
+request:
+  method: GET
+  path: /litellm/.well-known/litellm-ui-config
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

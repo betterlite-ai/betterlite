@@ -47,7 +47,7 @@ async fn a_missing_config_is_internal_before_the_body_is_read() {
     });
     let response = send(&fakes, milvus_post()).await;
     assert_eq!(
-        error_message(response).await,
+        detail_message(response).await,
         (StatusCode::INTERNAL_SERVER_ERROR, MISSING_CONFIG.to_owned())
     );
     assert_eq!(fakes.body.reads(), 0);
@@ -112,7 +112,7 @@ async fn missing_registries_are_internal(#[case] kind: &str) {
     fakes.registry = Arc::new(registry);
     let response = send(&fakes, milvus_post()).await;
     assert_eq!(
-        error_message(response).await,
+        detail_message(response).await,
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             MISSING_REGISTRIES.to_owned()

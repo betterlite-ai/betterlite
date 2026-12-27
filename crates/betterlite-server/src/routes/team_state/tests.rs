@@ -13,7 +13,7 @@ use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::membership_load::cache::MembershipCache;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::team_state::{AvailableTeams, AvailableTeamsDefect};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, TeamBase};
@@ -172,10 +172,7 @@ async fn handler_error_response_keeps_status_and_body() {
 #[tokio::test]
 async fn available_teams_answers_bad_request_without_a_database() {
     let state = state_for(&empty_config());
-    let state_routes = team_state_routes(
-        &state,
-        AvailableTeams::Configured(vec!["team-a".to_owned()]),
-    );
+    let state_routes = team_state_routes(&state, Some(r#"{"available_teams": ["team-a"]}"#));
     let error = handlers::team_state_get(State(state_routes), None, None)
         .await
         .unwrap_err();
@@ -188,10 +185,7 @@ async fn available_teams_with_a_malformed_setting_answers_internal_error() {
     let state = state_for(&config_with_database(
         "postgresql://user:pass@127.0.0.1:1/betterlite",
     ));
-    let state_routes = team_state_routes(
-        &state,
-        AvailableTeams::Invalid(AvailableTeamsDefect::NotAListOfStrings),
-    );
+    let state_routes = team_state_routes(&state, Some(r#"{"available_teams": "team-a"}"#));
     let response = handlers::team_state_get(State(state_routes), None, None)
         .await
         .unwrap_err()
@@ -313,7 +307,7 @@ async fn block_and_unblock_write_the_path_flag() {
     execute(&pool, TEAM_SEED).await;
     let config = config_with_database(fixture.options.url.expose_secret());
     let state = state_for(&config);
-    let state_routes = team_state_routes(&state, AvailableTeams::Absent);
+    let state_routes = team_state_routes(&state, None);
     let caller = Some(Extension(caller_context(
         r#"{"user_id":"admin","user_role":"proxy_admin"}"#,
     )));
@@ -361,11 +355,20 @@ fn team_base() -> TeamBase<String> {
         .base
 }
 
-fn team_state_routes(state: &Arc<ServerState>, available_teams: AvailableTeams) -> TeamStateRoutes {
+// the routes read default_internal_user_params per call, so a test stores the row the way /config/update does
+fn team_state_routes(state: &Arc<ServerState>, stored: Option<&str>) -> TeamStateRoutes {
+    if let Some(raw) = stored {
+        let value: JsonValue = serde_json::from_str(raw).expect("the stored row");
+        state
+            .shared
+            .config_sync
+            .runtime_overrides
+            .set("default_internal_user_params", value);
+    }
     TeamStateRoutes {
         live: Arc::new(LiveDeps::resolve(state)),
         metadata: Arc::new(TeamMetadataSchemaRegistry::default()),
-        available_teams,
+        defaults: Arc::clone(&state.creation_defaults),
     }
 }
 

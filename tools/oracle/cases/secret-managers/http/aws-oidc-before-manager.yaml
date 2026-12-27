@@ -1,0 +1,52 @@
+name: aws-oidc-before-manager
+config: |
+  general_settings:
+    master_key: oracle-master
+    key_management_system: aws_secret_manager
+    key_management_settings:
+      hosted_keys: [oidc/env/ORACLE_OIDC_TOKEN]
+      access_mode: read_only
+  model_list:
+    - model_name: secret-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: os.environ/oidc/env/ORACLE_OIDC_TOKEN
+  router_settings:
+    num_retries: 0
+env:
+  AWS_REGION_NAME: us-east-1
+  AWS_ACCESS_KEY_ID: oracle-aws-access-key
+  AWS_SECRET_ACCESS_KEY: oracle-aws-secret-key
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_BEDROCK_RUNTIME_ENDPOINT: http://127.0.0.1:1
+  ORACLE_OIDC_TOKEN: oracle-oidc-before-aws
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: secret-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-aws-oidc-before-manager
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

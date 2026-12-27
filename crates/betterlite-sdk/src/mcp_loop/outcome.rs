@@ -85,6 +85,7 @@ async fn collect_chunks(
         model_response: Json::List(chunks),
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: IndexMap::new(),
     }))
 }
 

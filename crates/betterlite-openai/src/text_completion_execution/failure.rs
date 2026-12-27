@@ -61,8 +61,8 @@ pub(super) fn transport_failure(
     }
 }
 
-// getattr(e, "type", "None") in proxy_server.py's completion except: a null field stays null, a missing one is the literal "None"
-fn exception_text(field: WireField) -> Option<String> {
+// getattr(e, "type", "None") in proxy_server.py's completion except and stream generator: a null field stays null, a missing one is the literal "None"
+pub(super) fn exception_text(field: WireField) -> Option<String> {
     match field {
         WireField::Text(text) => Some(text),
         WireField::Null => None,

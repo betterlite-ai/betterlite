@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 use thiserror::Error;
@@ -35,11 +36,6 @@ struct ValidationIssue {
     msg: String,
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
-}
-
 impl IntoResponse for GlobalReportError {
     fn into_response(self) -> Response {
         match self {
@@ -49,7 +45,7 @@ impl IntoResponse for GlobalReportError {
                     loc: ["query", "group_by"],
                     msg: error.to_string(),
                 };
-                let body = ValidationBody { detail: [issue] };
+                let body = DetailBody { detail: [issue] };
                 (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
             }
             Self::MissingDates | Self::StartDateFormat | Self::EndDateFormat => {

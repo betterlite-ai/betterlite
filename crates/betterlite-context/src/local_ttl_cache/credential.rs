@@ -30,7 +30,7 @@ impl CredentialHandle {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CredentialIdentity {
     pub authority: String,
     pub principal: String,

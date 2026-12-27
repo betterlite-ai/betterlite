@@ -1,0 +1,36 @@
+name: guardrails-third-party-a-l-http-no-auth
+# a request without a key gets 401 with master_key set, before a default_on guardrail or the model is called
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: generic-guard
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        api_key: oracle-generic-key
+        api_base: "{{upstream}}"
+        default_on: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+  body:
+    model: gpt-4o
+    messages:
+      - {role: user, content: Recommend a good book.}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: the gateway writes its own wording for a missing key}

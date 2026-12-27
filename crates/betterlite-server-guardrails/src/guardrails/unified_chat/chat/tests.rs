@@ -20,8 +20,8 @@ use crate::guardrails::chat_guardrail_translation::rewrites::error::{
     EndedStreamError, InputError,
 };
 use crate::guardrails::unified_chat::tests::support::{
-    FakeGuardrail, FixedStamp, ScriptedAssembler, chat_response, context, items, nested, object,
-    other_stamp, stamp, text_at, texts_reply, value,
+    FakeGuardrail, FixedStamp, ScriptedAssembler, cache, chat_response, context, items, nested,
+    object, other_stamp, stamp, text_at, texts_reply, value,
 };
 
 type Chat = ChatTranslation<FixedStamp, ScriptedAssembler>;
@@ -219,7 +219,7 @@ fn adapter_chat_write_back_rewrites_text_parts_and_tool_calls() {
 #[test]
 fn adapter_chat_structured_messages_are_the_request_messages() {
     let messages = translation()
-        .get_structured_messages(&object(REQUEST))
+        .get_structured_messages(&object(REQUEST), &cache())
         .unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].role, "user");
@@ -227,7 +227,8 @@ fn adapter_chat_structured_messages_are_the_request_messages() {
 
 #[test]
 fn adapter_chat_structured_messages_absent_is_none() {
-    let messages = translation().get_structured_messages(&object(r#"{"model":"gpt-4o"}"#));
+    let messages =
+        translation().get_structured_messages(&object(r#"{"model":"gpt-4o"}"#), &cache());
     assert!(messages.is_none());
 }
 

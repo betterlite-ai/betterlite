@@ -34,8 +34,10 @@ use super::postgres_sql::{
     mcp_servers_of, read_back, string_field,
 };
 
+// the raw existence and insert statements run on the writer; the Prisma client reads prisma_client.db
 pub struct PostgresTeamCreate<'connect> {
     pub store: &'connect PostgresStore,
+    pub reader: &'connect PostgresStore,
     pub cache: Option<&'connect AuthInvalidation>,
     pub member_settings: &'connect Settings,
     pub member_params: Option<&'connect DefaultUserParams>,
@@ -44,11 +46,21 @@ pub struct PostgresTeamCreate<'connect> {
     pub timeout: Duration,
 }
 
+// the team row lookup new_team and the SSO group sync both run before they create a team
+pub async fn team_exists(store: &PostgresStore, team_id: &str) -> Result<bool, TeamCreateError> {
+    let client = store.session().await?;
+    let row = client
+        .query_opt(TEAM_EXISTS_SQL, &[&team_id])
+        .await
+        .map_err(backend::<Infallible>)?;
+    Ok(row.is_some())
+}
+
 impl PostgresTeamCreate<'_> {
     const fn client(&self) -> PrismaClient<'_> {
         PrismaClient {
             writer: self.store,
-            reader: self.store,
+            reader: self.reader,
             availability: self.availability,
         }
     }
@@ -61,12 +73,7 @@ impl TeamCreateBackend for PostgresTeamCreate<'_> {
     }
 
     async fn team_exists(&self, team_id: &str) -> Result<bool, TeamCreateError> {
-        let client = self.store.session().await?;
-        let row = client
-            .query_opt(TEAM_EXISTS_SQL, &[&team_id])
-            .await
-            .map_err(backend::<Infallible>)?;
-        Ok(row.is_some())
+        team_exists(self.store, team_id).await
     }
 
     async fn organization(

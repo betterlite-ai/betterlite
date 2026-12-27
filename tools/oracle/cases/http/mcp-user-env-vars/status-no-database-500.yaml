@@ -1,0 +1,28 @@
+# B4724 through B8700's mount: the per-user env var status checks the database before the user id and the server, so a proxy without one answers 500 with the detail object
+name: mcp-user-env-vars-status-no-database-500
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env:
+      server_id: oracle-env
+      url: https://mcp.example.test/env/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        x-user-token: "${USER_TOKEN}"
+      env_vars:
+        - {name: USER_TOKEN, scope: user, description: Your personal upstream token}
+env: {}
+request:
+  method: GET
+  path: /v1/mcp/server/oracle-env/user-env-vars
+  headers: {authorization: Bearer sk-user-env-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

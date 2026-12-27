@@ -77,12 +77,10 @@ pub struct Config {
     pub cooldown_seconds: f64,
 }
 
-// index-aligned with model_list, plus the process-wide TypeSafe environment values read once here
+// index-aligned with model_list
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub deployments: Vec<Option<Config>>,
-    pub typesafe_api_key: Option<SecretString>,
-    pub typesafe_api_base: Option<String>,
 }
 
 impl Section for Raw {
@@ -92,14 +90,6 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        // an empty environment value counts as unset, as every os.environ reference does
-        let typesafe_api_key = lookup
-            .lookup("TYPESAFE_API_KEY")
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from);
-        let typesafe_api_base = lookup
-            .lookup("TYPESAFE_API_BASE")
-            .filter(|value| !value.is_empty());
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             deployments.push(
@@ -111,10 +101,6 @@ impl Section for Raw {
                     .flatten(),
             );
         }
-        Ok(Settings {
-            deployments,
-            typesafe_api_key,
-            typesafe_api_base,
-        })
+        Ok(Settings { deployments })
     }
 }

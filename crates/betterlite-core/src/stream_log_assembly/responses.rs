@@ -1,9 +1,10 @@
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_logging::fields::usage::project::usage_json;
+use betterlite_logging::fields::usage::{Usage, UsageError};
 use betterlite_models::decisions::{Extra, Json};
 use rust_decimal::Decimal;
 
-use crate::api::responses_usage::{UsageInput, normalize_and_project};
+use crate::api::responses_usage::{ResponsesUsageError, UsageInput, normalize_and_project};
 // ast-grep-ignore: no-long-names
 use crate::helpers::set_response_cost_in_hidden_params as record_cost;
 
@@ -56,15 +57,27 @@ fn provider_cost(usage: &Extra) -> Option<Decimal> {
         .ok()
 }
 
+// get_usage_as_dict turns a Responses usage into chat Usage for the payload, so the server's payload builder takes this as its converter
+pub fn logging_usage(usage: &Extra) -> Result<Usage, UsageError> {
+    let projected = chat_projection(usage).map_err(|error| UsageError::ProviderConversion {
+        reason: error.to_string(),
+    })?;
+    usage_from_mapping(&projected)
+}
+
+fn chat_projection(usage: &Extra) -> Result<Extra, ResponsesUsageError> {
+    let input = serde_json::to_value(usage)?;
+    let projected = normalize_and_project(UsageInput::Mapping(&input))?;
+    serde_json::from_value(projected).map_err(ResponsesUsageError::from)
+}
+
 // The logging dump includes null token details even where the API projection omits them.
 pub(super) fn chat_usage(usage: &Extra) -> Option<Json> {
-    let input = serde_json::to_value(usage).ok()?;
-    let projected = normalize_and_project(UsageInput::Mapping(&input))
+    let mapping = chat_projection(usage)
         .inspect_err(
             |error| tracing::warn!(%error, "Could not convert Responses usage for logging"),
         )
         .ok()?;
-    let mapping = serde_json::from_value(projected).ok()?;
     match usage_from_mapping(&mapping) {
         Ok(parsed) => Some(usage_json(&parsed)),
         Err(error) => {

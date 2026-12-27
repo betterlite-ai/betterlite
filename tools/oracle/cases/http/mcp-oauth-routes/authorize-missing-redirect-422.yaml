@@ -1,0 +1,18 @@
+# B4719 through B8702's mount: redirect_uri is the one required query field, so FastAPI's 422 names it once the key passes
+name: mcp-oauth-routes-authorize-missing-redirect-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-routes-master
+env: {}
+request:
+  method: GET
+  path: /v1/mcp/server/oauth/oracle_missing/authorize?state=oracle-state
+  headers: {host: proxy.example.test, authorization: Bearer sk-oauth-routes-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

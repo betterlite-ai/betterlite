@@ -26,6 +26,7 @@ description: >-
   lists and the like are the detail. The other crates' copies are B10614's and B10615's.
 scope:
   paths:
+    - "crates/betterlite-server-management/src/customer_read/tests.rs"
     - crates/betterlite-server-management/src/access_group_read/error.rs
     - crates/betterlite-server-management/src/access_group_write/error.rs
     - crates/betterlite-server-management/src/access_group_write/http.rs

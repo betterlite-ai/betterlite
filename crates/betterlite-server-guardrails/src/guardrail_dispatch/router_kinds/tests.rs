@@ -20,6 +20,7 @@ use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::router_kind_error::RouterKindError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked;
 use betterlite_guardrails::judge::apply::LLMAsAJudgeGuardrail;
 use betterlite_guardrails::judge::call::{
     JudgeCompletionRequest, JudgeCompletionResponse, JudgeReply,
@@ -591,12 +592,13 @@ async fn router_judge_builds_on_an_empty_slot_and_reads_it_per_call() {
 async fn router_judge_config_errors_skip_the_guardrail(#[case] params: &str) {
     let router = fake(true, Ok(verdict(100)));
     let (registry, _store) = runtime(filled(&router));
-    let error = registry
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row("router", params), GuardrailDefinitionLocation::Config)
-        .unwrap_err();
+    let error = locked::initialize_guardrail(
+        registry.handler(),
+        row("router", params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     let RegistryError::Class(cause) = error else {
         panic!("expected a class build error");
     };
@@ -622,12 +624,13 @@ async fn router_content_filter_build_errors_follow_litellm_startup(
 ) {
     let (registry, _store) = runtime(ports());
     let params = format!(r#"{{"guardrail":"litellm_content_filter","mode":"pre_call",{fault}}}"#);
-    let error = registry
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row("router", &params), GuardrailDefinitionLocation::Config)
-        .unwrap_err();
+    let error = locked::initialize_guardrail(
+        registry.handler(),
+        row("router", &params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap_err();
     let RegistryError::Class(cause) = error else {
         panic!("expected a class build error");
     };
@@ -643,32 +646,19 @@ async fn router_content_filter_build_errors_follow_litellm_startup(
 }
 
 #[rstest]
-#[case::content_filter(FILTER, true)]
-#[case::judge(r#"{"guardrail":"llm_as_a_judge","mode":"post_call","judge_model":"judge-model","criteria":[{"name":"A","description":"a","weight":100}]}"#, true)]
-#[case::custom_code(r#"{"guardrail":"custom_code","mode":"pre_call"}"#, false)]
+#[case::content_filter(FILTER)]
+#[case::judge(r#"{"guardrail":"llm_as_a_judge","mode":"post_call","judge_model":"judge-model","criteria":[{"name":"A","description":"a","weight":100}]}"#)]
 #[tokio::test]
-async fn router_kinds_leave_the_not_built_list(#[case] params: &str, #[case] built: bool) {
+async fn router_kinds_leave_the_not_built_list(#[case] params: &str) {
     let router = fake(true, Ok(verdict(100)));
     let (registry, _store) = runtime(filled(&router));
-    let outcome = registry
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(row("router", params), GuardrailDefinitionLocation::Config);
-    let Err(error) = outcome else {
-        assert!(built, "custom_code must still have no runtime");
-        return;
-    };
-    assert!(!built, "the guardrail failed to build: {error}");
-    let RegistryError::Class(cause) = error else {
-        panic!("expected a class build error");
-    };
-    assert!(matches!(
-        *cause,
-        ClassBuildError::NotBuilt {
-            kind: "custom_code"
-        }
-    ));
+    locked::initialize_guardrail(
+        registry.handler(),
+        row("router", params),
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

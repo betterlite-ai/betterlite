@@ -234,13 +234,32 @@ fn decode_rejects_a_missing_template_id_or_parameters(#[case] raw: &[u8]) {
     );
 }
 
-#[test]
-fn decode_rejects_a_competitors_value_that_is_not_a_list_of_strings() {
-    let raw = br#"{"template_id":"x","parameters":{},"competitors":"Acme"}"#;
-    let error = decode_enrich_request(raw, 100).unwrap_err();
+#[rstest]
+#[case::string_competitors(
+    &br#"{"template_id":"x","parameters":{},"competitors":"Acme"}"#[..],
+    "competitors",
+    "list_type",
+    "Input should be a valid list"
+)]
+#[case::number_template_id(
+    &br#"{"template_id":7,"parameters":{}}"#[..],
+    "template_id",
+    "string_type",
+    "Input should be a valid string"
+)]
+#[tokio::test]
+async fn decode_rejects_a_mistyped_field_with_the_pydantic_issue(
+    #[case] raw: &[u8],
+    #[case] field: &str,
+    #[case] kind: &str,
+    #[case] msg: &str,
+) {
+    let response = decode_enrich_request(raw, 100).unwrap_err().into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(
-        error.into_response().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        parsed(str::from_utf8(&bytes).unwrap()),
+        json!({"detail": [{"type": kind, "loc": ["body", field], "msg": msg}]})
     );
 }
 

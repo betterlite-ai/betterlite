@@ -1,5 +1,6 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -44,8 +45,9 @@ impl RouterHandle {
         &self,
         config: &Config,
         cache_enabled: bool,
+        construction: RouterConstruction,
     ) -> Result<bool, ProxyRouterError> {
-        let mut parts = RouterParts::from_config(config, cache_enabled);
+        let mut parts = RouterParts::from_config(config, cache_enabled, construction);
         let limits = &config.sections.auth_limit_inputs.deployments;
         for (entry, declared) in parts.entries.iter_mut().zip(limits) {
             if let Some(value) = &declared.default_api_key_rpm_limit {

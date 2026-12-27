@@ -152,7 +152,7 @@ impl<'state> ModelGrant<RouteCatalog<'state>> for RouteModelGrant {
     }
 }
 
-pub(super) struct NoProviders;
+pub(crate) struct NoProviders;
 
 impl ProviderModels for NoProviders {
     fn valid_models(

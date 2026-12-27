@@ -1,0 +1,45 @@
+kind: http_scenario
+name: rag-wiring-query-registry-rerank
+config: |-
+  model_list:
+    - model_name: rag-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-chat-key
+  general_settings:
+    master_key: oracle-master
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  vector_store_registry:
+    - vector_store_name: oracle-docs
+      litellm_params:
+        vector_store_id: vs_oracle_docs
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-store-key
+env:
+  COHERE_API_KEY: oracle-cohere-key
+steps:
+  - name: search-rerank-answer
+    request:
+      method: POST
+      path: /v1/rag/query
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: rag-chat, messages: [{role: user, content: what is betterlite?}], retrieval_config: {vector_store_id: vs_oracle_docs, top_k: 2}, rerank: {enabled: true, model: cohere/rerank-english-v3.0, top_n: 1}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: what is betterlite?, data: [{file_id: file-1, filename: notes.txt, score: 0.9, attributes: {}, content: [{type: text, text: betterlite is a gateway}]}], has_more: false, next_page: null}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: rerank-oracle, results: [{index: 0, relevance_score: 0.9}], meta: {billed_units: {search_units: 1}}}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: chatcmpl-oracle, object: chat.completion, created: 1700000000, model: gpt-4o-mini, choices: [{index: 0, message: {role: assistant, content: a gateway}, finish_reason: stop}], usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole

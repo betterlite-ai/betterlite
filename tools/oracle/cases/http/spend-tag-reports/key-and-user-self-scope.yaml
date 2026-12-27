@@ -1,0 +1,123 @@
+name: b8662-tags-key-and-user-self-scope
+config: |
+  general_settings:
+    master_key: oracle-b8662-tags-scope
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1, user_email: u1@example.com}
+      - {user_id: u2}
+      - {user_id: u3}
+    teams: [{team_id: team-a}]
+    keys:
+      - {token: sk-b8662-tags-scope-u1, user_id: u1, team_id: team-a, role: internal_user, models: [gpt-a]}
+      - {token: sk-b8662-tags-scope-u2, user_id: u2, team_id: team-a, role: internal_user}
+      - {token: sk-b8662-tags-scope-u3, user_id: u3, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: GET
+      path: /spend/keys
+      headers: {authorization: Bearer sk-b8662-tags-scope-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: "the row's creation time is the moment each server's database was seeded"}
+        - {pointer: /0/updated_at, why: "the row's update time is the moment each server's database was seeded"}
+        - {pointer: /0/last_active, why: "each server stamps the key's last use when it authenticates the request"}
+  - request:
+      method: GET
+      path: /spend/keys
+      headers: {authorization: Bearer sk-b8662-tags-scope-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: "the row's creation time is the moment each server's database was seeded"}
+        - {pointer: /0/updated_at, why: "the row's update time is the moment each server's database was seeded"}
+        - {pointer: /0/last_active, why: "each server stamps the key's last use when it authenticates the request"}
+  - request:
+      method: GET
+      path: /spend/users?user_id=u1
+      headers: {authorization: Bearer sk-b8662-tags-scope-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: "the row's creation time is the moment each server's database was seeded"}
+        - {pointer: /0/updated_at, why: "the row's update time is the moment each server's database was seeded"}
+        - {pointer: /0/last_active, why: "each server stamps the key's last use when it authenticates the request"}
+  - request:
+      method: GET
+      path: /spend/users?user_id=
+      headers: {authorization: Bearer sk-b8662-tags-scope-u1}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /spend/users?user_id=u1
+      headers: {authorization: Bearer sk-b8662-tags-scope-u2}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /spend/users?user_id=u1
+      headers: {authorization: Bearer sk-b8662-tags-scope-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: "the row's creation time is the moment each server's database was seeded"}
+        - {pointer: /0/updated_at, why: "the row's update time is the moment each server's database was seeded"}
+        - {pointer: /0/last_active, why: "each server stamps the key's last use when it authenticates the request"}
+  - request:
+      method: GET
+      path: /spend/users?user_id=u2
+      headers: {authorization: Bearer oracle-b8662-tags-scope}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /0/created_at, why: "the row's creation time is the moment each server's database was seeded"}
+        - {pointer: /0/updated_at, why: "the row's update time is the moment each server's database was seeded"}
+        - {pointer: /0/last_active, why: "each server stamps the key's last use when it authenticates the request"}
+  - request:
+      method: GET
+      path: /spend/users?user_id=u-missing
+      headers: {authorization: Bearer oracle-b8662-tags-scope}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /spend/users?user_id=u-missing
+      headers: {authorization: Bearer sk-b8662-tags-scope-u3}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

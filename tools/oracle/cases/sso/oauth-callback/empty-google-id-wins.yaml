@@ -1,0 +1,18 @@
+# An empty GOOGLE_CLIENT_ID still counts as present, so the callback takes the Google branch over a full generic setup and stops at the missing Google secret.
+name: sso-oauth-callback-empty-google-id-wins
+config: |
+  general_settings:
+    master_key: sk-b8770-empty-google
+env:
+  GOOGLE_CLIENT_ID: ""
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: "/sso/callback?code=browser-code&state=browser-state", headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

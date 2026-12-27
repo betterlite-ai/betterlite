@@ -1,0 +1,98 @@
+kind: http_scenario
+name: ui-playground-responses-two-turns
+# With API session management on, the second turn sends only the new message and the first answer's id as previous_response_id.
+config: |-
+  model_list:
+    - model_name: playground-responses
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: first-turn-starts-the-session
+    request:
+      method: POST
+      path: /responses
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-tags: playground
+      body:
+        model: playground-responses
+        input:
+          - {role: user, content: Name a prime number., type: message}
+        litellm_trace_id: playground-trace-responses
+        stream: false
+    capture:
+      - name: first_response
+        pointer: /body/id
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_turn_one
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: gpt-4o
+          output:
+            - type: message
+              id: msg_turn_one
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Seven., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 6, output_tokens: 2, total_tokens: 8}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: Response ID encryption uses a fresh random nonce.}
+      body: whole
+  - name: second-turn-names-the-previous-response
+    request:
+      method: POST
+      path: /responses
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-tags: playground
+      body:
+        model: playground-responses
+        input:
+          - {role: user, content: "And the next one?", type: message}
+        litellm_trace_id: playground-trace-responses
+        previous_response_id: ${capture.first_response}
+        stream: false
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_turn_two
+          object: response
+          created_at: 1741476550
+          status: completed
+          model: gpt-4o
+          output:
+            - type: message
+              id: msg_turn_two
+              status: completed
+              role: assistant
+              content: [{type: output_text, text: Eleven., annotations: []}]
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: {input_tokens: 12, output_tokens: 2, total_tokens: 14}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /id, why: Response ID encryption uses a fresh random nonce.}
+      body: whole

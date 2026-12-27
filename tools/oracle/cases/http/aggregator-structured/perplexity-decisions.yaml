@@ -1,0 +1,93 @@
+# Perplexity decisions post the System One body to {api_base minus /v1}/v1/decisions and return the answers at the root of the reply
+kind: http_scenario
+name: http-aggregator-structured-perplexity-decisions
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: pplx-decider
+      litellm_params:
+        model: perplexity/pplx-decider-v1-27b
+        api_key: oracle-perplexity-key
+        api_base: "{{upstream}}/v1"
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: systemone-format-v1-systemone
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: pplx-decider
+        state: "Review: The headphones sound great, but the left ear cup cracked after a week"
+        questions:
+          defect: {type: noul, criteria: {"true": the product broke in normal use, "false": the product works as sold}}
+          sentiment: {type: choice, instructions: What is the overall tone?, criteria: {negative: unhappy, mixed: both, positive: happy}}
+          rating: {type: score, instructions: How many stars would this be?, criteria: [one, two, three]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: pplx-decider-v1-27b
+          answers:
+            defect: {type: noul, noul: 0.88}
+            sentiment: {type: choice, choice: mixed, confidence: 0.71, probabilities: {negative: 0.21, mixed: 0.71, positive: 0.08}}
+            rating: {type: score, score: 1.25, confidence: 0.62, legend: {"0": one, "1": two, "2": three}, probabilities: {"0": 0.14, "1": 0.62, "2": 0.24}}
+          usage: {input_tokens: 214, output_tokens: 41}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: openai-format-decisions
+    request:
+      method: POST
+      path: /decisions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: pplx-decider
+        input: "Review: Battery life is shorter than advertised"
+        questions:
+          - {type: predicate, name: complaint, instructions: Is the customer complaining?}
+          - type: choice
+            name: topic
+            instructions: Which part is this about?
+            choices: [{value: battery}, {value: screen, description: display or touch}]
+          - type: score
+            name: anger
+            instructions: How angry is the customer?
+            levels: [{label: calm}, {label: annoyed, description: mild}, {label: furious}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: pplx-decider-v1-27b
+          answers:
+            complaint: {type: noul, noul: 0.97}
+            topic: {type: choice, choice: battery, confidence: 0.95, probabilities: {battery: 0.95, screen: 0.05}}
+            anger: {type: score, score: 0.9, confidence: 0.55, legend: {"0": calm, "1": "annoyed: mild", "2": furious}, probabilities: {"0": 0.3, "1": 0.55, "2": 0.15}}
+          usage: {input_tokens: 166, output_tokens: 37}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: no-authorization
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {content-type: application/json}
+      body:
+        model: pplx-decider
+        state: "Review: Battery life is shorter than advertised"
+        questions:
+          complaint: {type: noul, instructions: Is the customer complaining?}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

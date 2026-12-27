@@ -1,17 +1,21 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 
 use super::super::error::RunError;
 use super::Launch;
 use crate::collector::lifespan::LifespanCollector;
 use crate::collector::{CollectorBootstrap, database_env, run_collector, stop_signal};
-use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
+use crate::lifespan::{LifespanInputs, SemanticFilterBoot};
 use crate::startup_hooks_py::adapter::PyStartupHooks;
 
 const CONFIG_FILE_PATH_VARIABLE: &str = "CONFIG_FILE_PATH";
@@ -47,7 +51,14 @@ pub(crate) fn inputs(
         startup_hooks: Some(Arc::new(PyStartupHooks {
             hooks: python_hooks,
         })),
-        semantic_filter: None,
+        semantic_filter: Some(Arc::new(SemanticFilterBoot {
+            slot: Arc::new(SemanticFilterSlot::default()),
+            sources: RwLock::new(BlockSources {
+                secrets: Arc::new(SecretLookup::environment_only()),
+                environment: BTreeMap::new(),
+            }),
+        })),
+        // no SemanticFilterRuntime is built yet, so an enabled block logs both of LiteLLM's no-router warnings
         semantic_filter_router: None,
         stored_secret_counter: None,
         startup,

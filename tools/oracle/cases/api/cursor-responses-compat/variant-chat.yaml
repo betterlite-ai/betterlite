@@ -1,0 +1,65 @@
+kind: http_scenario
+name: cursor-variant-chat
+config: |
+  model_list:
+    - model_name: claude-opus-5
+      litellm_params:
+        model: openai/o3-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: chat-suffix
+    request:
+      method: POST
+      path: /cursor/chat/completions
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        model: claude-opus-5-thinking-high-fast
+        messages: [{role: user, content: hello}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id":"chatcmpl-fixed","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: chat-explicit
+    request:
+      method: POST
+      path: /cursor/chat/completions
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        model: claude-opus-5-thinking-high
+        messages: [{role: user, content: hello}]
+        reasoning_effort: low
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id":"chatcmpl-fixed","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: chat-fast
+    request:
+      method: POST
+      path: /cursor/chat/completions
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        model: claude-opus-5-fast
+        messages: [{role: user, content: hello}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id":"chatcmpl-fixed","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []

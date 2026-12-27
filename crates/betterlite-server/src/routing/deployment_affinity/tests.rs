@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
@@ -12,13 +12,15 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_router::affinity_claims::AffinityClaims;
 use betterlite_router::affinity_claims::identity::AffinityFlag;
 use betterlite_router::affinity_claims::local::LocalPins;
-use betterlite_router::deployment_affinity::{FilterRequest, PriorityGroups};
+use betterlite_router::deployment_affinity::{DeploymentAffinity, FilterRequest, PriorityGroups};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::routing_value_store::{Clock, StoreSettings};
+use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPreCallCheck};
 use indexmap::IndexMap;
 
 use super::{
-    DeploymentAffinityInputs, build, from_config, priority_groups, record_selection, stamped_kwargs,
+    DeploymentAffinityInputs, build, configured, enabled_flags, priority_groups, record_selection,
+    router_inputs, stamped_kwargs,
 };
 
 fn section(checks: Option<&[&str]>, groups: Option<&[(&str, &[&str])]>) -> SectionSettings {
@@ -97,17 +99,41 @@ fn config(source: &str) -> Config {
     .unwrap()
 }
 
-// without a named check or a per-group entry the router registers no affinity callback
+fn flags_of(names: &[&str]) -> BTreeSet<AffinityFlag> {
+    let owned: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let mut enabled = EnabledChecks::default();
+    enabled.add(&OptionalPreCallCheck::listed(&owned));
+    enabled_flags(&enabled)
+}
+
+// the check a router registers when the named checks are its global flags
+fn affinity_for(names: &[&str]) -> DeploymentAffinity {
+    build(&section(Some(names), None), flags_of(names), inputs(&[]))
+}
+
+// without a named check, a per-group entry or the marker the router registers no affinity callback
 #[test]
-fn no_flag_and_no_config_builds_nothing() {
-    assert!(build(&section(None, None), inputs(&[])).is_none());
-    assert!(build(&section(Some(&["prompt_caching"]), Some(&[])), inputs(&[])).is_none());
+fn no_flag_and_no_config_registers_nothing() {
+    assert!(!configured(&section(None, None), &flags_of(&[]), false));
+    let named: &[&str] = &["prompt_caching", "enforce_model_rate_limits"];
+    assert!(!configured(
+        &section(Some(named), Some(&[])),
+        &flags_of(named),
+        false
+    ));
 }
 
 // a named check enables its flag for every group
 #[test]
 fn a_named_check_becomes_a_global_flag() {
-    let affinity = build(&section(Some(&["session_affinity"]), None), inputs(&[])).unwrap();
+    let named = flags_of(&["session_affinity", "prompt_caching", "no_such_check"]);
+    assert_eq!(named, BTreeSet::from([AffinityFlag::Session]));
+    assert!(configured(&section(None, None), &named, false));
+    let affinity = build(
+        &section(Some(&["session_affinity"]), None),
+        named,
+        inputs(&[]),
+    );
     let flags = affinity.flags_for("gpt-4o");
     assert!(flags.contains(&AffinityFlag::Session));
     assert!(!flags.contains(&AffinityFlag::Deployment));
@@ -116,15 +142,16 @@ fn a_named_check_becomes_a_global_flag() {
 // a complexity router that stamps the session marker registers the callback with every global flag off
 #[test]
 fn the_session_marker_alone_builds_the_check() {
+    assert!(configured(&section(None, None), &flags_of(&[]), true));
     let affinity = build(
         &section(None, None),
+        flags_of(&[]),
         DeploymentAffinityInputs {
             claims: claims(),
             is_priority_group: None,
             session_marker_in_use: true,
         },
-    )
-    .unwrap();
+    );
     assert!(affinity.flags_for("gpt-4o").is_empty());
 }
 
@@ -132,7 +159,9 @@ fn the_session_marker_alone_builds_the_check() {
 #[test]
 fn the_per_group_config_alone_builds_the_check() {
     let groups: &[(&str, &[&str])] = &[("gpt-4o", &["deployment_affinity"])];
-    let affinity = build(&section(Some(&[]), Some(groups)), inputs(&[])).unwrap();
+    let grouped = section(Some(&[]), Some(groups));
+    assert!(configured(&grouped, &flags_of(&[]), false));
+    let affinity = build(&grouped, flags_of(&[]), inputs(&[]));
     assert!(
         affinity
             .flags_for("gpt-4o")
@@ -144,7 +173,7 @@ fn the_per_group_config_alone_builds_the_check() {
 // the pre-call hook reads the auth metadata and the deployment stamps the route attached
 #[tokio::test]
 async fn the_authenticated_context_pins_the_selected_deployment() {
-    let affinity = build(&section(Some(&["deployment_affinity"]), None), inputs(&[])).unwrap();
+    let affinity = affinity_for(&["deployment_affinity"]);
     let chosen = deployment("gpt-4o", "dep-a");
     let kwargs = caller();
     record_selection(&affinity, &chosen, Some(&kwargs)).await;
@@ -165,7 +194,7 @@ async fn the_authenticated_context_pins_the_selected_deployment() {
 // a request with unusable metadata fails neither the hook nor the response
 #[tokio::test]
 async fn an_unusable_request_keeps_the_response() {
-    let affinity = build(&section(Some(&["deployment_affinity"]), None), inputs(&[])).unwrap();
+    let affinity = affinity_for(&["deployment_affinity"]);
     let kwargs: Object =
         serde_json::from_str(r#"{"metadata": {"user_api_key_hash": true}}"#).unwrap();
     record_selection(&affinity, &deployment("gpt-4o", "dep-a"), Some(&kwargs)).await;
@@ -183,27 +212,34 @@ async fn an_unusable_request_keeps_the_response() {
     assert_eq!(ids, [Some("dep-a"), Some("dep-b")]);
 }
 
-// add_optional_pre_call_checks: the router config names the check, and a config naming nothing registers none
+// the caches a router config hands the check build whether or not its list names one
 #[test]
-fn the_router_config_registers_the_named_check() {
+fn the_router_config_builds_the_check_inputs() {
     let named = "model_list: []\nrouter_settings:\n  optional_pre_call_checks:\n    - deployment_affinity\n";
-    assert!(from_config(&config(named)).is_some());
-    assert!(from_config(&config("model_list: []\n")).is_none());
+    assert!(router_inputs(&config(named)).is_some());
+    let unnamed = router_inputs(&config("model_list: []\n")).expect("the caches build");
+    assert!(!unnamed.session_marker_in_use);
 }
 
 // _ensure_deployment_affinity_callback: a complexity router whose config omits deployment_affinity still registers the check
 #[test]
 fn a_marker_stamping_router_registers_the_check() {
     let source = "model_list:\n  - model_name: router\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config: {}\n";
-    let affinity = from_config(&config(source)).expect("the marker registers the check");
-    assert!(affinity.flags_for("gpt-4o").is_empty());
+    let inputs = router_inputs(&config(source)).expect("the caches build");
+    assert!(inputs.session_marker_in_use);
+    assert!(configured(
+        &config(source).sections.deployment_affinity,
+        &flags_of(&[]),
+        inputs.session_marker_in_use
+    ));
 }
 
 // plugins replace the pin machinery, so a plugin-carrying router registers nothing
 #[test]
 fn a_plugin_carrying_router_registers_nothing() {
     let source = "model_list:\n  - model_name: router\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        deployment_affinity: true\n        plugins: [policy.plugins.budget]\n";
-    assert!(from_config(&config(source)).is_none());
+    let inputs = router_inputs(&config(source)).expect("the caches build");
+    assert!(!inputs.session_marker_in_use);
 }
 
 // Router._is_priority_routing_group reads the config's routing groups
@@ -225,7 +261,7 @@ fn unreadable_routing_groups_leave_no_priority_bypass() {
 // the selection stamps the deployment name and model_info the hook reads, beside the caller's metadata
 #[tokio::test]
 async fn the_selection_stamps_the_deployment_for_the_hook() {
-    let affinity = build(&section(Some(&["deployment_affinity"]), None), inputs(&[])).unwrap();
+    let affinity = affinity_for(&["deployment_affinity"]);
     let chosen = deployment("gpt-4o", "dep-a");
     let kwargs = caller();
     let stamped = stamped_kwargs(Some(&kwargs), &chosen);
@@ -261,7 +297,7 @@ async fn the_selection_stamps_the_deployment_for_the_hook() {
 // the hook reads the caller from either channel, and the stamp lands in the metadata channel
 #[tokio::test]
 async fn the_selection_reads_the_litellm_metadata_channel() {
-    let affinity = build(&section(Some(&["deployment_affinity"]), None), inputs(&[])).unwrap();
+    let affinity = affinity_for(&["deployment_affinity"]);
     let kwargs: Object =
         serde_json::from_str(r#"{"litellm_metadata": {"user_api_key_hash": "key"}}"#).unwrap();
     let chosen = deployment("gpt-4o", "dep-a");
@@ -282,7 +318,7 @@ async fn the_selection_reads_the_litellm_metadata_channel() {
 // a request with no arguments carries no identity, so the stamped metadata claims nothing
 #[tokio::test]
 async fn a_selection_without_arguments_claims_nothing() {
-    let affinity = build(&section(Some(&["deployment_affinity"]), None), inputs(&[])).unwrap();
+    let affinity = affinity_for(&["deployment_affinity"]);
     let chosen = deployment("gpt-4o", "dep-a");
     record_selection(&affinity, &chosen, None).await;
     let pool = vec![chosen, deployment("gpt-4o", "dep-b")];

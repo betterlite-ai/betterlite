@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+pub(crate) mod listener;
+
 use std::sync::Arc;
 
 use betterlite_router::cooldown_policy::event::CooldownObserver;

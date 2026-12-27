@@ -1,0 +1,25 @@
+task: B1626
+deviations:
+  - what: A valid SAML login is not refused because the database contains more users than LiteLLM's free-tier allowance.
+    why: >-
+      The README removes license checks and user and team caps, so the callback never reads a user count;
+      saml_callback_signs_in_a_bound_assertion_without_a_user_count signs in through the whole session path with no count port.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2201-L2201
+  - what: >-
+      A litellm_saml_authn cookie or an InResponseTo holding non-ASCII text is compared as bytes and answers the 401
+      "not bound to this browser's login request", where secrets.compare_digest raises TypeError and LiteLLM answers an unhandled 500.
+    why: Both values come from the caller or the IdP, so a mismatch is an authentication failure and not a server fault.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L372-L376
+  - what: >-
+      The 401 details keep LiteLLM's "Could not process SAML response:" and "SAML authentication failed:" prefixes and
+      its "contained an invalid subject or email:" text, but the reason after them is betterlite's own validator or
+      email check message instead of python3-saml's or pydantic's wording.
+    why: The status and the prefix are what a client can branch on; the reason names a check in a different validator.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L309-L328
+kept_bugs:
+  - what: An assertion is accepted when the consumed-assertion counter answers no count, so a failed cache increment skips the replay guard.
+    why: LiteLLM tests the count with "is not None and > 1", and refusing here would block every SAML sign-in of a setup whose cache increment fails today.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L405-L413
+  - what: ALLOWED_EMAIL_DOMAINS set to an empty string still refuses an assertion without an email, though betterlite reads the empty value as unset elsewhere.
+    why: LiteLLM tests the variable with "is not None", so a setup with the empty value gets this 401 from LiteLLM today and the same one from betterlite.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L424-L431

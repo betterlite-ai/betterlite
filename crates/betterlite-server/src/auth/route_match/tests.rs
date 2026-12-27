@@ -7,12 +7,20 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_error::openai::body::OpenaiErrorBody;
+use betterlite_http::proxy::ProxiedClient;
 use rstest::rstest;
 use secrecy::SecretString;
-use std::fs;
-use std::path::PathBuf;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::{RouteMatchAdmitted, admit};
@@ -32,7 +40,7 @@ fn production_router(calls: Arc<AtomicUsize>) -> Router {
         .route("/v1/a2a/{agent_id}/message/send", get(downstream))
         .with_state(calls);
     let config = empty_config();
-    routes::router(state_for(&config), chat, Router::new())
+    routes::tests::router(state_for(&config), chat, Router::new())
 }
 
 fn request_to(path: &str) -> Request<Body> {
@@ -60,6 +68,7 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -78,7 +87,7 @@ async fn access_groups_require_auth_and_reach_the_database_guard(
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
-    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let router = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder().method(method).uri(path);
     let anonymous = request.body(Body::empty()).unwrap();
     let denied = router.clone().oneshot(anonymous).await.unwrap();
@@ -109,7 +118,7 @@ async fn access_groups_require_auth_and_reach_the_database_guard(
 async fn unmatched_dashboard_paths_answer_before_auth(#[case] method: &str, #[case] path: &str) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
-    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let router = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -129,7 +138,7 @@ async fn mounted_project_path_still_requires_auth() {
     let mounted = Router::new()
         .route("/project/list", get(downstream))
         .with_state(Arc::clone(&calls));
-    let router = routes::router(state_for(&config), mounted, Router::new());
+    let router = routes::tests::router(state_for(&config), mounted, Router::new());
     let response = router.oneshot(request_to("/project/list")).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -143,6 +152,97 @@ async fn report_route_passes_the_stage_to_its_handler() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[derive(Deserialize)]
+struct EvalFailure {
+    error: OpenaiErrorBody,
+}
+
+#[tokio::test]
+async fn eval_run_provider_after_auth() {
+    let mut servers = JoinSet::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (client, url) = Box::pin(eval_gateway(&mut servers, Arc::clone(&calls))).await;
+    let list = |provider: &str| {
+        client
+            .client
+            .get(format!("{url}?custom_llm_provider={provider}"))
+            .header("x-litellm-model", "judge")
+            .timeout(Duration::from_secs(10))
+    };
+    let denied = list("azure").send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    // B10113 returns 400 for an unsupported provider, while LiteLLM returns 500.
+    let rejected = list("azure").bearer_auth("sk-master").send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let bytes = rejected.bytes().await.unwrap();
+    let failure = serde_json::from_slice::<EvalFailure>(&bytes).unwrap();
+    assert_eq!(failure.error.kind.as_deref(), Some("invalid_request_error"));
+    assert_eq!(failure.error.code.as_deref(), Some("400"));
+    assert_eq!(failure.error.param, None);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let accepted = list("openai")
+        .bearer_auth("sk-master")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    servers.shutdown().await;
+}
+
+async fn eval_gateway(
+    servers: &mut JoinSet<()>,
+    calls: Arc<AtomicUsize>,
+) -> (ProxiedClient, String) {
+    let path = "/v1/evals/eval_42/runs";
+    let upstream = Router::new()
+        .route(
+            path,
+            get(|State(count): State<Arc<AtomicUsize>>| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"data":[]}"#,
+                )
+            }),
+        )
+        .with_state(calls);
+    let provider = listen(servers, upstream).await;
+    let source = format!(
+        "general_settings: {{master_key: sk-master}}
+model_list:
+  - model_name: judge
+    litellm_params: {{model: openai/gpt-4o-mini, api_key: sk-judge, api_base: 'http://{provider}'}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    let installed =
+        state
+            .shared
+            .router
+            .install_from_config(&config, false, RouterConstruction::default());
+    assert!(installed.unwrap());
+    let client = state.shared.client.clone();
+    let app = routes::tests::router(state, Router::new(), Router::new());
+    let address = listen(servers, app).await;
+    (client, format!("http://{address}{path}"))
+}
+
+async fn listen(servers: &mut JoinSet<()>, router: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    servers.spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    address
 }
 
 #[test]
@@ -188,7 +288,7 @@ fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: 
 async fn credential_list_requires_auth() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
-    let app = routes::router(state_for(&config), Router::new(), Router::new());
+    let app = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let denied = app
         .clone()
         .oneshot(request_to("/credentials"))
@@ -382,7 +482,7 @@ fn team_filter_ui_route_admission(#[case] path: &str, #[case] expected: bool) {
 async fn team_filter_ui_passes_the_route_match_stage() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-b813-route-admission"));
-    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let router = routes::tests::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder()
         .uri("/team/filter/ui")
         .header(header::AUTHORIZATION, "Bearer sk-b813-route-admission")
@@ -496,32 +596,6 @@ fn scim_route_admission(#[case] path: &str, #[case] expected: bool) {
 }
 
 #[rstest]
-#[case::slash("/a%2Fb", Some("/a/b"))]
-#[case::newline("/a%0Ab", Some("/a\nb"))]
-#[case::unicode("/%C3%A9", Some("/\u{e9}"))]
-#[case::invalid_utf8("/%FF", None)]
-#[case::malformed_escape("/%GG%", Some("/%GG%"))]
-#[case::single_decode("/%252F", Some("/%2F"))]
-fn path_decoder(#[case] encoded: &str, #[case] expected: Option<&str>) {
-    assert_eq!(super::decoded_route_path(encoded).as_deref(), expected);
-}
-
-#[test]
-fn path_decoder_size_limit() {
-    assert!(super::decoded_route_path(&"/".repeat(8_192)).is_some());
-    assert!(super::decoded_route_path(&"/".repeat(8_193)).is_none());
-}
-
-#[rstest]
-fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: PathBuf) {
-    let encoded = fs::read_to_string(path).unwrap();
-    if let Some(decoded) = super::decoded_route_path(&encoded) {
-        assert!(encoded.len() <= 8_192);
-        assert!(decoded.len() <= encoded.len());
-    }
-}
-
-#[rstest]
 #[case::list("/scim/v2/placeholders", "GET", true)]
 #[case::merge("/scim/v2/placeholders/person@example.org/merge", "POST", true)]
 #[case::empty("/scim/v2/placeholders//merge", "POST", false)]
@@ -571,6 +645,8 @@ impl Area {
 #[case::credential_methods(Area::Management, "GET", "/credentials")]
 #[case::scim_routes(Area::Management, "GET", "/scim/v2/Users")]
 #[case::scim_placeholder_routes(Area::Management, "GET", "/scim/v2/placeholders")]
+#[case::memory_list(Area::Management, "GET", "/v1/memory")]
+#[case::memory_nested_key(Area::Management, "PUT", "/v1/memory/team/notes/today")]
 #[case::model_block_routes(Area::Models, "POST", "/model/block")]
 #[case::model_deprecation_routes(Area::Models, "GET", "/model/deprecations")]
 #[case::make_public_path(Area::Models, "POST", "/model_group/make_public")]

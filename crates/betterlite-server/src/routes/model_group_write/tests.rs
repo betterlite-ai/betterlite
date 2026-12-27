@@ -7,7 +7,7 @@ use axum::body::to_bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::model_group_data::errors::GroupDataError;
 use betterlite_server_management::model_group_write::failure::WriteFailure;
@@ -20,8 +20,7 @@ use super::{GroupWriteState, create_route, delete_route, update_route};
 
 fn write_state(store: Option<PostgresStore>) -> Arc<GroupWriteState> {
     Arc::new(GroupWriteState {
-        store: store.map(Arc::new),
-        availability: Availability::default(),
+        stores: store.map(|writer| RoutedStores::writer_only(Arc::new(writer))),
         gate: Mutex::new(()),
         read_through: None,
     })

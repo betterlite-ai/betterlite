@@ -1,6 +1,7 @@
 use axum::Json as AxumJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json;
 use form_urlencoded::parse;
 use indexmap::IndexMap;
@@ -87,11 +88,6 @@ pub enum RequestValidationError {
 }
 
 #[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationIssue>,
-}
-
-#[derive(Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
     kind: &'static str,
@@ -132,7 +128,7 @@ fn invalid_json(message: String) -> ValidationIssue {
 }
 
 fn unprocessable(problem: ValidationIssue) -> Response {
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![problem],
     };
     (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()

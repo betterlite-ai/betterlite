@@ -11,7 +11,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::{ParsedJson, RequestBodyError, parse_json_bytes};
 use betterlite_openai::openai_base_config::Object;
-use betterlite_redact::error::RedactionError;
 
 use self::reply::Failure;
 use crate::api::agents::collection_routes::merge::query_values;
@@ -21,13 +20,14 @@ use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::api::vector_management_read::query::QueryError;
 use crate::api::vector_store_routes::validate_destination;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::error_body::unauthenticated;
 use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::key::PreCallKey as _;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::state::ServerState;
 
 mod reply;
@@ -56,7 +56,7 @@ struct Routes {
     server: Arc<ServerState>,
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     calls: Arc<EvalCallRoute>,
-    service: Result<sdk::Service, RedactionError>,
+    service: sdk::Service,
 }
 
 pub fn routes(
@@ -198,6 +198,12 @@ struct Call<'request> {
 }
 
 async fn process(call: &Call<'_>, kind: Operation, data: Object, model: Option<&str>) -> Response {
+    let client_model = call
+        .parts
+        .extensions
+        .get::<Markers>()
+        .and_then(|markers| markers.client_model.as_deref())
+        .or(model);
     let input = PreCallInput {
         data,
         request: call.parts,
@@ -214,7 +220,7 @@ async fn process(call: &Call<'_>, kind: Operation, data: Object, model: Option<&
         }
     };
     match invoke(call, kind, &mut prepared).await {
-        Ok(response) => call.success(&prepared, response),
+        Ok(answer) => call.success(&prepared, answer, client_model),
         Err(error) => call.failure(error, prepared.data).await,
     }
 }
@@ -223,12 +229,7 @@ async fn invoke(
     call: &Call<'_>,
     kind: Operation,
     prepared: &mut PreCallOutput,
-) -> Result<Response, Failure> {
-    let service = call
-        .state
-        .service
-        .as_ref()
-        .map_err(|error| Failure::Redaction(error.clone()))?;
+) -> Result<sdk::Answer, Failure> {
     // Keep the pre-call data for proxy hooks, apart from the deployment's credentials.
     let fields = call.state.calls.prepare(
         EvalCallKind::from(kind),
@@ -236,7 +237,7 @@ async fn invoke(
         call.view.team_id(),
     )?;
     Box::pin(sdk::execute(
-        service,
+        &call.state.service,
         kind,
         fields,
         &mut prepared.logging,

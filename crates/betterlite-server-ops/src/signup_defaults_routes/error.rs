@@ -10,6 +10,7 @@ use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::user_repository::RowDecodeError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -37,10 +38,7 @@ pub enum SignupError {
     #[error(transparent)]
     Team(#[from] TeamRecordError),
 }
-#[derive(Serialize)]
-struct Detail<T> {
-    detail: T,
-}
+
 #[derive(Serialize)]
 struct ReferenceError {
     error: String,
@@ -58,14 +56,14 @@ impl IntoResponse for SignupError {
         match self {
             Self::Reference(message) => (
                 StatusCode::BAD_REQUEST,
-                Json(Detail {
+                Json(DetailBody {
                     detail: ReferenceError { error: message },
                 }),
             )
                 .into_response(),
             Self::NoDatabase => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(Detail {
+                Json(DetailBody {
                     detail: ReferenceError {
                         error: Self::NoDatabase.to_string(),
                     },
@@ -103,7 +101,7 @@ fn validation_response(error: &DecodeError) -> Response {
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(Detail {
+        Json(DetailBody {
             detail: vec![Issue {
                 kind: "value_error",
                 loc: vec!["body".to_owned(), field],

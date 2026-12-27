@@ -2,8 +2,13 @@
 
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
-use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::hook_initializers::agent_365::initialize_agent_365;
 use crate::hook_initializers::azure::initialize_azure;
@@ -11,15 +16,13 @@ use crate::hook_initializers::ibm::initialize_ibm;
 use crate::hook_initializers::model_armor::initialize_model_armor;
 use crate::hook_initializers::openai::initialize_openai;
 use crate::hook_initializers::purview::initialize_purview;
-use crate::hook_initializers::secret_lookup::SecretLookup;
 
 const SECRET: &str = "sk-guardrail-secret-value";
 
-struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
+fn no_secrets() -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
     }
 }
 
@@ -27,8 +30,9 @@ fn params(json: &str) -> LitellmParams {
     decode_litellm_params(json.as_bytes()).unwrap()
 }
 
-fn agent_error(json: &str, name: Option<&str>) -> String {
-    initialize_agent_365(&params(json), name, &NoSecrets)
+async fn agent_error(json: &str, name: Option<&str>) -> String {
+    initialize_agent_365(&params(json), name, &no_secrets())
+        .await
         .unwrap_err()
         .to_string()
 }
@@ -64,9 +68,9 @@ enum Vendor {
     OpenAi,
 }
 
-fn error_for(vendor: Vendor, json: &str, name: Option<&str>) -> String {
+async fn error_for(vendor: Vendor, json: &str, name: Option<&str>) -> String {
     match vendor {
-        Vendor::Agent => agent_error(json, name),
+        Vendor::Agent => agent_error(json, name).await,
         Vendor::Azure => azure_error(json, name),
         Vendor::Ibm => ibm_error(json, name),
         Vendor::Purview => purview_error(json, name),
@@ -111,23 +115,25 @@ const OPENAI_NO_NAME: &str = r#"{"guardrail": "openai_moderation", "mode": "duri
     None,
     "OpenAI Moderation: guardrail_name is required"
 )]
-fn required_errors_carry_no_parameter_value(
+#[tokio::test]
+async fn required_errors_carry_no_parameter_value(
     #[case] vendor: Vendor,
     #[case] json: &str,
     #[case] name: Option<&str>,
     #[case] expected: &str,
 ) {
-    let message = error_for(vendor, json, name);
+    let message = error_for(vendor, json, name).await;
     assert_eq!(message, expected);
     assert!(!message.contains(SECRET));
 }
 
-#[test]
-fn the_special_secret_messages_match_litellm() {
+#[tokio::test]
+async fn the_special_secret_messages_match_litellm() {
     let agent = agent_error(
         r#"{"guardrail": "agent_365", "mode": "pre_call", "tenant_id": "tenant", "client_id": "client"}"#,
         Some("name"),
-    );
+    )
+    .await;
     assert_eq!(
         agent,
         "Microsoft Agent 365: client secret is required. Set client_secret, api_key, or AGENT365_CLIENT_SECRET"
@@ -149,8 +155,10 @@ const PURVIEW_DEBUG: &str = r#"{"guardrail": "microsoft_purview", "mode": "pre_c
 const ARMOR_DEBUG: &str = r#"{"guardrail": "model_armor", "mode": "pre_call", "credentials": "sk-guardrail-secret-value"}"#;
 const OPENAI_DEBUG: &str = r#"{"guardrail": "openai_moderation", "mode": "during_call", "api_key": "sk-guardrail-secret-value"}"#;
 
-fn agent_debug() -> String {
-    let (args, _) = initialize_agent_365(&params(AGENT_DEBUG), Some("name"), &NoSecrets).unwrap();
+async fn agent_debug() -> String {
+    let (args, _) = initialize_agent_365(&params(AGENT_DEBUG), Some("name"), &no_secrets())
+        .await
+        .unwrap();
     format!("{args:?}")
 }
 
@@ -189,9 +197,9 @@ enum Dump {
     OpenAi,
 }
 
-fn dump_for(kind: Dump) -> String {
+async fn dump_for(kind: Dump) -> String {
     match kind {
-        Dump::Agent => agent_debug(),
+        Dump::Agent => agent_debug().await,
         Dump::Azure => azure_debug(),
         Dump::Ibm => ibm_debug(),
         Dump::Purview => purview_debug(),
@@ -207,6 +215,7 @@ fn dump_for(kind: Dump) -> String {
 #[case::purview(Dump::Purview)]
 #[case::armor(Dump::Armor)]
 #[case::openai(Dump::OpenAi)]
-fn debug_output_of_every_args_struct_redacts_the_secret(#[case] kind: Dump) {
-    assert!(!dump_for(kind).contains(SECRET));
+#[tokio::test]
+async fn debug_output_of_every_args_struct_redacts_the_secret(#[case] kind: Dump) {
+    assert!(!dump_for(kind).await.contains(SECRET));
 }

@@ -115,14 +115,15 @@ fn refusal_result(
         .enable_all()
         .build()
         .or_value_error()?;
-    Ok(runtime
+    let refusal = runtime
         .block_on(openai_ws_refusal(&settings, &key, &port))
-        .map_or(Value::Null, |refusal| {
-            json!({
-                "close_reason": refusal.close_reason,
-                "message": refusal.message,
-            })
-        }))
+        .or_value_error()?;
+    Ok(refusal.map_or(Value::Null, |answer| {
+        json!({
+            "close_reason": answer.close_reason,
+            "message": answer.message,
+        })
+    }))
 }
 
 fn ws_target_result(base: &str, endpoint: &str, query: &str) -> Result<Value, Box<HelperError>> {

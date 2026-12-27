@@ -1,0 +1,11 @@
+name: policies-template-test-missing-litellm-params
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: POST
+  path: /policy/templates/test
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {guardrail_definitions: [{guardrail_name: bare}], text: Hello there.}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

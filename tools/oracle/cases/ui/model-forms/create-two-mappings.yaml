@@ -1,0 +1,42 @@
+# Two models picked for one provider become two POST /model/new calls, one per mapping, each with the provider mapped through provider_map, the mode and base model moved into model_info and the Model Info JSON spread into it.
+name: ui-model-forms-create-two-mappings
+config: |
+  general_settings:
+    master_key: oracle-master
+# The Model Info JSON keeps both deployments inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /model/new
+      headers: &admin {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model_name: gpt-4o
+        litellm_params: {model: gpt-4o, custom_llm_provider: openai, api_key: sk-forms-provider}
+        model_info: {base_model: gpt-4o, mode: chat, supported_environments: [staging]}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  # the second mapping is its own create with the same shared fields
+  - request:
+      method: POST
+      path: /model/new
+      headers: *admin
+      body:
+        model_name: gpt-4o-mini
+        litellm_params: {model: gpt-4o-mini, custom_llm_provider: openai, api_key: sk-forms-provider}
+        model_info: {base_model: gpt-4o, mode: chat, supported_environments: [staging]}
+    compare: *created

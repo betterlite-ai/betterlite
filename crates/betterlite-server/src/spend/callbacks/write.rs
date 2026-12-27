@@ -27,7 +27,6 @@ pub struct RuntimeCallbackSpendWrite {
     pub cache: Option<Arc<dyn SpendCache + Send + Sync>>,
     pub clock: Arc<dyn PayloadClock>,
     pub session_uuid: String,
-    pub tracebacks: watch::Receiver<TracebackPolicy>,
 }
 
 #[async_trait]
@@ -40,7 +39,8 @@ impl CallbackSpendWrite for RuntimeCallbackSpendWrite {
             cache: self.cache.as_deref(),
             clock: self.clock.as_ref(),
             session_uuid: &self.session_uuid,
-            tracebacks: &self.tracebacks,
+            // the runtime's receiver, so the success payload follows the policy every environment write sends
+            tracebacks: &self.runtime.tracebacks,
         };
         let view = PricingView(self.runtime.pricing.as_ref());
         let pricing = DailyPricing {

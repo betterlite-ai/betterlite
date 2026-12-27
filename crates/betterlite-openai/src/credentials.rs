@@ -85,6 +85,8 @@ pub fn is_openai_backed_api_base(api_base: &str) -> Result<bool, CredentialsErro
     }))
 }
 
+pub mod stream_options;
+
 // Mirrors urlsplit(api_base).hostname: a textual split, no percent-decoding or IDNA mapping.
 fn extract_host(api_base: &str) -> Result<Option<String>, CredentialsError> {
     let sanitized = sanitize_api_base(api_base);

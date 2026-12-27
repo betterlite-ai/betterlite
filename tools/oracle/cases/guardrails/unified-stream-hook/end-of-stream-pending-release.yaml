@@ -59,3 +59,5 @@ compare:
     - {pointer: /2/created, why: LiteLLM timestamps stream chunks.}
     - {pointer: /3/id, why: LiteLLM repeats its generated stream id.}
     - {pointer: /3/created, why: LiteLLM timestamps stream chunks.}
+    - {pointer: /upstream/1/body/litellm_call_id, why: Each gateway writes its own generated call id into the guardrail request.}
+    - {pointer: /upstream/1/body/litellm_trace_id, why: Each gateway writes its own generated trace id into the guardrail request.}

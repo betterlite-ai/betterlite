@@ -1,0 +1,52 @@
+name: regional-chat-ai21-options
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: jamba
+      litellm_params:
+        model: ai21_chat/jamba-1.5-large
+        api_base: os.environ/AI21_API_BASE
+        api_key: ai21-test-key
+      model_info: {id: jamba-deployment}
+env:
+  AI21_API_BASE: "{{upstream}}/studio/v1"
+request:
+  method: POST
+  path: /openai/deployments/jamba/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-ai21-options
+  body:
+    model: jamba
+    messages: [{role: user, content: Look up flight 42.}]
+    tools:
+      - type: function
+        function:
+          name: flight_status
+          parameters:
+            type: object
+            properties: {flight: {type: integer}}
+            required: [flight]
+    max_completion_tokens: 64
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-ai21-options
+      object: chat.completion
+      created: 1700000000
+      model: jamba-1.5-large
+      choices:
+        - index: 0
+          message: {role: assistant, content: Flight 42 is on time.}
+          finish_reason: stop
+      usage: {prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type, accept]
+  ignore: []

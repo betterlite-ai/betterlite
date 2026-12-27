@@ -4,6 +4,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_analytics::canonical_date::{PublicError, ScopeDenied};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
@@ -170,7 +171,7 @@ impl FailureLine {
 // The dependency failures FastAPI answers before the handler runs, and the route's own internal failures, share the {"detail": {"error": ...}} envelope
 pub(super) fn http_response(status: u16, error: String) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = RouteErrorBody {
+    let body = DetailBody {
         detail: RouteErrorText { error },
     };
     (code, Json(body)).into_response()
@@ -183,11 +184,6 @@ pub(crate) enum RouteCallerError {
     Identity(#[from] serde_json::Error),
     #[error(transparent)]
     Construct(#[from] AuthError),
-}
-
-#[derive(Serialize)]
-pub(super) struct RouteErrorBody {
-    pub(super) detail: RouteErrorText,
 }
 
 #[derive(Serialize)]

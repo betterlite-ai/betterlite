@@ -1,0 +1,79 @@
+name: b8662-totals-null-sum-and-global-budget
+config: |
+  general_settings:
+    master_key: oracle-b8662-totals-null
+  litellm_settings:
+    max_budget: 125.5
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    teams: [{team_id: team-old, team_alias: old-team}]
+    keys:
+      - {token: sk-b8662-totals-null-u1, user_id: u1, team_id: team-old, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: old-1, call_type: acompletion, start_time: "2024-01-05 10:00:00", end_time: "2024-01-05 10:00:01", key_index: 0, user: u1, team_id: team-old, model: gpt-old, spend: 2.5, total_tokens: 40}
+        - {request_id: old-2, call_type: acompletion, start_time: "2024-01-06 10:00:00", end_time: "2024-01-06 10:00:01", key_index: 0, user: u1, team_id: team-old, model: gpt-old, spend: 0.25, total_tokens: 8}
+steps:
+  - request:
+      method: GET
+      path: /global/spend
+      headers: {authorization: Bearer oracle-b8662-totals-null}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/logs
+      headers: {authorization: Bearer oracle-b8662-totals-null}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=0
+      headers: {authorization: Bearer oracle-b8662-totals-null}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/keys?limit=2
+      headers: {authorization: Bearer oracle-b8662-totals-null}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/teams
+      headers: {authorization: Bearer oracle-b8662-totals-null}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/models?limit=3
+      headers: {authorization: Bearer oracle-b8662-totals-null}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

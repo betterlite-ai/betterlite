@@ -1,4 +1,5 @@
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::credentials::{ExplicitCredentials, LiteLlmGlobals, get_openai_credentials};
 use betterlite_openai::embedding::EncodingFormat;
 use betterlite_openai::openai_base_config::{Headers, Object, OpenAiSettings};
@@ -18,6 +19,7 @@ use super::call::{ChatCall, Composition, Credentials, EmbeddingCall, Resolved};
 use super::error::OpenAiProviderError;
 use super::headers::{chat_headers, embedding_headers, present_text, resolved_headers};
 use super::metadata::requester_metadata;
+use super::system_first::instructions_first;
 
 const NONE_FORMAT: &str = "none";
 
@@ -99,7 +101,9 @@ fn chat_deployment(
     } else {
         credentials.organization.clone()
     };
-    build_deployment(&call.model, call.timeout, credentials, organization)
+    let mut deployment = build_deployment(&call.model, call.timeout, credentials, organization)?;
+    deployment.openai_system_messages_first = call.openai_system_messages_first;
+    Ok(deployment)
 }
 
 // extra_headers travel as HTTP headers; the normal branch hands them to the SDK through optional_params
@@ -109,7 +113,11 @@ fn chat_body(
     deployment: &Deployment,
 ) -> Result<Vec<u8>, OpenAiProviderError> {
     let mut body = chat_fields(&call.request, &call.model, &composition.catalog, deployment)?;
+    instructions_first(&mut body, deployment)?;
     body.shift_remove("extra_headers");
+    if call.request.stream && !composition.provider.experimental_handler {
+        apply_stream_options(&mut body, &deployment.api_base);
+    }
     if composition.provider.enable_preview_features
         && let Some(metadata) = call.metadata.as_ref().and_then(requester_metadata)
     {

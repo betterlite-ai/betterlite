@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::types::Config;
 use betterlite_logging::registry::CallbackRegistry;
@@ -11,7 +11,7 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks:
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_prompts::startup_init::init::init_prompts;
 use indexmap::IndexMap;
-use tokio::sync::{Mutex, RwLock, RwLockWriteGuard};
+use tokio::sync::{Mutex, RwLock as AsyncRwLock};
 
 use super::error::ConfigLoadError;
 use crate::db_object_sync::prompts::Prompts;
@@ -20,23 +20,6 @@ const PROMPT_CALLBACK_CLASS: &str = "CustomPromptManagement";
 
 pub struct RegistryPromptCallbacks {
     pub registry: Arc<RwLock<CallbackRegistry>>,
-}
-
-fn lock_registry<'registry>(
-    registry: &'registry Arc<RwLock<CallbackRegistry>>,
-    operation: &str,
-) -> Option<RwLockWriteGuard<'registry, CallbackRegistry>> {
-    match registry.try_write() {
-        Ok(guard) => Some(guard),
-        Err(error) => {
-            tracing::error!(
-                error = ?error,
-                operation = %operation,
-                "the prompt callback registry operation was skipped because its lock is busy"
-            );
-            None
-        }
-    }
 }
 
 fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
@@ -58,18 +41,20 @@ fn callback_identity(callback: &PromptManagementClient) -> CallbackIdentity {
 
 impl PromptCallbackManager for RegistryPromptCallbacks {
     fn add_litellm_callback(&mut self, callback: &PromptManagementClient) {
-        let Some(mut registry) = lock_registry(&self.registry, "adding a prompt callback") else {
-            return;
-        };
         let identity = callback_identity(callback);
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let _outcome = registry.register(identity, CallbackSink::Tracing, CallbackList::Callbacks);
     }
 
     fn remove_callback_from_all_lists(&mut self, callback: &PromptManagementClient) {
-        let Some(mut registry) = lock_registry(&self.registry, "removing a prompt callback") else {
-            return;
-        };
         let identity = callback_identity(callback);
+        let mut registry = self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         for list in [
             CallbackList::Callbacks,
             CallbackList::Success,
@@ -85,7 +70,7 @@ pub async fn load_prompts(
     config_file_path: Option<&Path>,
     callbacks: Arc<RwLock<CallbackRegistry>>,
 ) -> Result<Prompts, ConfigLoadError> {
-    let registry = Arc::new(RwLock::new(InMemoryPromptRegistry::default()));
+    let registry = Arc::new(AsyncRwLock::new(InMemoryPromptRegistry::default()));
     let manager = RegistryPromptCallbacks {
         registry: callbacks,
     };

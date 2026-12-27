@@ -50,6 +50,7 @@ fn cancel_interaction_posts_the_transformed_body_as_json() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|1".to_owned(),
             "environment||0|1".to_owned(),
             "cancel_request|int_1|1|1".to_owned(),
             "cancel_response|200|int_1|r2".to_owned(),

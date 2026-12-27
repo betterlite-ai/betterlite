@@ -18,6 +18,7 @@ description: >-
   Tests in app::agents::auth_ports::tests with the real AgentRegistry and in-memory fakes behind AgentServices: the ceiling adapter calls the managed path only for a managed key and the unmanaged path with check_db_only false otherwise; identity resolve answers None without a database and maps a policy_unavailable failure to 503 and a binding failure to 403 with the message kept; the team adapter returns the resolver's team and passes None and Some(empty) through unchanged. Then the stage tests the three owners wrote must still pass with the installed adapters.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/agents/services.rs"
     - crates/betterlite-server/src/app/agents/auth_ports.rs
     - crates/betterlite-server/src/app/agents/auth_ports/**
     - crates/betterlite-server/src/state/auth_model_grants.rs

@@ -30,7 +30,7 @@ use self::support::{
 use super::adapters::{ProxyPreCallHooks, hook_call_type, hook_failure};
 use super::budgets::{TagBudgetChecks, TagReads};
 use super::compression::RequestGuardrails;
-use super::merge::{ModelGuardrailMerge, RouterDeployments};
+use super::merge::ModelGuardrailMerge;
 use super::retrieval::RetrievalAttach;
 use super::{PreCallHookPorts, pre_call_hook_ports};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -41,6 +41,7 @@ use crate::pre_call::ports::{
 };
 use crate::pre_call::rewrites::RequestModel;
 use crate::pre_call::route_type::RouteType;
+use crate::proxy_logging::hook_ports::deployments::RouterGuardrails;
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
@@ -338,8 +339,8 @@ async fn merge_keeps_data_unmerged() {
 
 #[test]
 fn router_answers_guardrails() {
-    let deployments = RouterDeployments {
-        router: Arc::new(router(&[GUARDED, PLAIN])),
+    let deployments = RouterGuardrails {
+        router: Arc::new(RouterHandle::new(Some(router(&[GUARDED, PLAIN])))),
     };
     let found = deployments
         .get_deployment("dep-1")

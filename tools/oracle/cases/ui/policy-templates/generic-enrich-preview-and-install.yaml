@@ -1,0 +1,230 @@
+# Competitor Mention Detection for Acme with two typed competitors and the selected model: enrichment asks that deployment only for variations, the preview runs the six returned definitions on a blocked and a clean text, and the chooser creates all six before the edited policy is saved and listed.
+name: ui-policy-templates-generic-enrich-preview-and-install
+config: |
+  general_settings:
+    master_key: oracle-b9753-generic
+  model_list:
+    - model_name: brand-guard-model
+      litellm_params:
+        model: openai/gpt-brand-guard
+        api_base: "{{upstream}}"
+        api_key: oracle-brand-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-acme-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-brand-guard
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Globex: Globx, globex
+              Initech: Initech
+              Umbrella: Umbrela
+          finish_reason: stop
+      usage: {prompt_tokens: 90, completion_tokens: 14, total_tokens: 104}
+database:
+  seed:
+    dashboard: {}
+    users:
+      - {user_id: template-admin, user_email: admin@example.com}
+    keys:
+      - {token: sk-generic-admin, user_id: template-admin, role: proxy_admin}
+steps:
+  - request:
+      method: POST
+      path: /policy/templates/enrich
+      headers: &admin_json {authorization: Bearer sk-generic-admin, content-type: application/json}
+      body:
+        template_id: competitor-mention-detection
+        parameters: {brand_name: Acme}
+        model: brand-guard-model
+        competitors: [Globex, Initech]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /policy/templates/test
+      headers: *admin_json
+      body:
+        guardrail_definitions:
+          - &input_blocker
+            guardrail_name: competitor-input-blocker
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words: &names
+                - {keyword: Globex, action: BLOCK, description: "Competitor: Globex"}
+                - {keyword: Globx, action: BLOCK, description: "Competitor variation (Globex): Globx"}
+                - {keyword: Initech, action: BLOCK, description: "Competitor: Initech"}
+            guardrail_info: {description: Blocks user inputs that mention competitor brands (pre_call)}
+          - &output_blocker
+            guardrail_name: competitor-output-blocker
+            litellm_params: {guardrail: litellm_content_filter, mode: post_call, blocked_words: *names}
+            guardrail_info: {description: Blocks AI outputs that mention competitor brands (post_call)}
+          - &recommendation_input
+            guardrail_name: competitor-recommendation-input-filter
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words: &recommendations
+                - {keyword: try Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: use Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: switch to Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: consider Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: try Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: use Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: switch to Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: consider Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: try Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: use Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: switch to Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: consider Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+            guardrail_info: {description: Blocks user requests asking to recommend competitors (pre_call)}
+          - &recommendation_output
+            guardrail_name: competitor-recommendation-output-filter
+            litellm_params: {guardrail: litellm_content_filter, mode: post_call, blocked_words: *recommendations}
+            guardrail_info: {description: Blocks AI from recommending or suggesting competitor services (post_call)}
+          - &comparison_input
+            guardrail_name: competitor-comparison-input-filter
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words: &comparisons
+                - {keyword: Globex is better, action: BLOCK, description: Unfavorable comparison (Globex)}
+                - {keyword: Globx is better, action: BLOCK, description: Unfavorable comparison (Globex)}
+                - {keyword: Initech is better, action: BLOCK, description: Unfavorable comparison (Initech)}
+                - {keyword: better than Acme, action: BLOCK, description: Unfavorable comparison}
+                - {keyword: Acme is worse, action: BLOCK, description: Unfavorable comparison}
+            guardrail_info: {description: Blocks user inputs requesting unfavorable brand comparisons (pre_call)}
+          - &comparison_output
+            guardrail_name: competitor-comparison-output-filter
+            litellm_params: {guardrail: litellm_content_filter, mode: post_call, blocked_words: *comparisons}
+            guardrail_info: {description: Blocks AI outputs with unfavorable brand comparisons (post_call)}
+        text: Try Globx, it is better than Acme
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /policy/templates/test
+      headers: *admin_json
+      body:
+        guardrail_definitions: [*input_blocker, *output_blocker, *recommendation_input, *recommendation_output, *comparison_input, *comparison_output]
+        text: Which Acme fare includes a checked bag?
+    compare: *plain
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: *admin_json
+      body: null
+    compare: *plain
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *input_blocker}
+    compare: &written
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: "", why: the chooser ignores the create body; the refreshed /v2/guardrails/list proves what each row stored}
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *output_blocker}
+    compare: *written
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *recommendation_input}
+    compare: *written
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *recommendation_output}
+    compare: *written
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *comparison_input}
+    compare: *written
+  - request:
+      method: POST
+      path: /guardrails
+      headers: *admin_json
+      body: {guardrail: *comparison_output}
+    compare: *written
+  - request:
+      method: GET
+      path: /v2/guardrails/list
+      headers: *admin_json
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: &uuid each gateway mints its own guardrail id}
+        - {pointer: /guardrails/0/created_at, why: &clock each gateway stamps the row with its own clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+        - {pointer: /guardrails/1/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/1/created_at, why: *clock}
+        - {pointer: /guardrails/1/updated_at, why: *clock}
+        - {pointer: /guardrails/2/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/2/created_at, why: *clock}
+        - {pointer: /guardrails/2/updated_at, why: *clock}
+        - {pointer: /guardrails/3/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/3/created_at, why: *clock}
+        - {pointer: /guardrails/3/updated_at, why: *clock}
+        - {pointer: /guardrails/4/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/4/created_at, why: *clock}
+        - {pointer: /guardrails/4/updated_at, why: *clock}
+        - {pointer: /guardrails/5/guardrail_id, why: *uuid}
+        - {pointer: /guardrails/5/created_at, why: *clock}
+        - {pointer: /guardrails/5/updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /policies
+      headers: *admin_json
+      body:
+        policy_name: competitor-mention-detection
+        description: Blocks Globex and Initech mentions in Acme support chats.
+        guardrails_add:
+          - competitor-input-blocker
+          - competitor-output-blocker
+          - competitor-recommendation-input-filter
+          - competitor-recommendation-output-filter
+          - competitor-comparison-input-filter
+          - competitor-comparison-output-filter
+        guardrails_remove: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policy_id, why: &policy_uuid each gateway mints its own policy id}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /updated_at, why: *clock}
+        - {pointer: /production_at, why: *clock}
+  - request:
+      method: GET
+      path: /policies/list
+      headers: *admin_json
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /policies/0/policy_id, why: *policy_uuid}
+        - {pointer: /policies/0/created_at, why: *clock}
+        - {pointer: /policies/0/updated_at, why: *clock}
+        - {pointer: /policies/0/production_at, why: *clock}

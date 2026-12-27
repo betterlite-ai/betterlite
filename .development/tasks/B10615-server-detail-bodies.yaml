@@ -32,6 +32,11 @@ description: >-
   pub(crate) for route/replies.rs and daily_activity_routes/error.rs RouteErrorBody is pub(super).
 scope:
   paths:
+    - "crates/betterlite-server/src/scim_user_lifecycle/error.rs"
+    - "crates/betterlite-server/src/*.rs"
+    - "crates/betterlite-server-spend/src/daily_activity_routes/*.rs"
+    - "crates/betterlite-server-spend/src/daily_activity_export/*.rs"
+    - "crates/betterlite-server-spend/src/aggregate_activity_routes/*.rs"
     - crates/betterlite-server-base/src/json_body.rs
     - crates/betterlite-server-spend/src/aggregate_activity_routes/error.rs
     - crates/betterlite-server-spend/src/aggregate_activity_routes/query.rs

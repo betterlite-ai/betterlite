@@ -9,6 +9,7 @@ use betterlite_config::sections::guardrail_params::records::{
 };
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use chrono::Utc;
 
@@ -155,11 +156,11 @@ where
         updated_at: None,
         team_id: row.team_id.clone(),
     };
-    database
-        .runtime
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(guardrail, GuardrailDefinitionLocation::Db)
-        .map(|_initialized| ())
+    initialize_guardrail(
+        database.runtime.handler(),
+        guardrail,
+        GuardrailDefinitionLocation::Db,
+    )
+    .await
+    .map(|_initialized| ())
 }

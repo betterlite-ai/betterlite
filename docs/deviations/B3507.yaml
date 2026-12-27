@@ -1,0 +1,9 @@
+task: B3507
+deviations:
+  - what: Interaction creation rejects client overrides of api_base, ssl_verify, vertex_credentials, vertex_ai_credentials, and extra_headers.Host with HTTP 400.
+    why: Only trusted configuration may redirect provider credentials, select local credential sources, or weaken TLS verification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L271-L279
+  - what: Providers requiring the Responses bridge receive HTTP 400 until B098 connects the bridge.
+    why: The current SDK requires a Responses operation even for native Google requests. The route has no Responses executor yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L274-L296
+kept_bugs: []

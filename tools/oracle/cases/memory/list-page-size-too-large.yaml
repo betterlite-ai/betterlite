@@ -1,0 +1,17 @@
+# page_size is Query(50, ge=1, le=500), so 501 is 422 before the database check.
+name: memory-list-page-size-too-large
+config: |
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
+env: {}
+request:
+  method: GET
+  path: "/v1/memory?page_size=501"
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

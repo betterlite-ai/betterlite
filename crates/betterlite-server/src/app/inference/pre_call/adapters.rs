@@ -10,19 +10,18 @@ use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
+use betterlite_provider::api::chat_params::ChatParams;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
 use super::key::StepKey;
 use crate::api::vector_search_routes::registry::{RegistryError, Stores};
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{RouterSettingsSource, StreamOptionsCheck, VectorStoreAccess};
-use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 // the refusal bodies the store check writes are a detail string or a small error envelope
 const REFUSAL_BODY_LIMIT: usize = 0x0001_0000;
@@ -84,7 +83,7 @@ impl RouterSettingsSource<StepKey> for HierarchicalSettings {
         let state = &self.state;
         let ports = state.virtual_key_auth.central_ports.install(
             state,
-            || cli_writer_store(state),
+            || routed_stores(state),
             &self.tasks,
         );
         let resolved = match ports {
@@ -113,19 +112,25 @@ impl RouterSettingsSource<StepKey> for HierarchicalSettings {
 
 // B175's get_supported_openai_params over the serving router's resolver and cost map
 pub(super) struct StreamOptions {
-    pub(super) handle: Arc<RouterHandle>,
-    pub(super) standby: Option<Arc<ProxyRouter>>,
+    pub(super) router: Option<Arc<ProxyRouter>>,
 }
 
 impl StreamOptionsCheck for StreamOptions {
     fn supports(&self, litellm_model: &str) -> bool {
-        let Some(router) = self.handle.get().or_else(|| self.standby.clone()) else {
+        let Some(router) = self.router.as_ref() else {
             return false;
         };
+        // ChatGPTConfig and GithubCopilotConfig list the whole OpenAI chat parameter set, stream_options included
+        let subscription = litellm_model
+            .split_once('/')
+            .is_some_and(|(provider, _)| matches!(provider, "chatgpt" | "github_copilot"));
+        if subscription {
+            return true;
+        }
         let resolution = router.lookup.resolution();
-        let parameters = OpenAiParameters {
+        let parameters = ChatParams {
             resolution: &resolution,
-            cost_map: &router.cost_map,
+            cost_map: &router.cost_map_snapshot(),
         };
         match parameters.supported_openai_params(litellm_model, None) {
             Ok(listed) => {

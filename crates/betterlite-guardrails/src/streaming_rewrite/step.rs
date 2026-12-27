@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 
@@ -19,6 +20,7 @@ pub struct StreamingStep<'step> {
     pub hook_input: &'step mut RequestData,
     pub user_api_key_dict: &'step UserApiKey,
     pub principal: &'step Principal,
+    pub tool_calls: &'step Arc<DualLocalCache>,
     pub logging_obj: Option<&'step mut GuardrailLogTarget>,
 }
 
@@ -62,6 +64,7 @@ where
             endpoint_translation,
             user_api_key_dict: step.user_api_key_dict,
             principal: step.principal,
+            tool_calls: step.tool_calls,
         };
         observe_step(&adapter, endpoint_translation, &mut step).await?
     };
@@ -134,6 +137,7 @@ where
         }),
         guardrail_name: Some(step.guardrail.to_owned()),
         principal: step.principal.clone(),
+        tool_calls: Arc::clone(step.tool_calls),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     };

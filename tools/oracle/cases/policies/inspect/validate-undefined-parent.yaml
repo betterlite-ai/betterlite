@@ -1,0 +1,24 @@
+name: policies-inspect-validate-undefined-parent
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policy/validate
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    policies:
+      child:
+        inherit: middle
+        guardrails:
+          add: [pii-mask]
+      middle:
+        inherit: ghost-parent
+        guardrails:
+          add: [toxicity-check]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

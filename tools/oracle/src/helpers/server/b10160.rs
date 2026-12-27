@@ -200,6 +200,7 @@ fn raised_document(error: &ProxyHookError) -> Result<Value, Box<HelperError>> {
         ProxyHookError::Proxy(_)
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_) => {
             let unmapped: Result<Value, String> = Err(format!(
                 "the pipeline result handler raised no LiteLLM exception: {error}"

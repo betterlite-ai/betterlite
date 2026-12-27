@@ -14,13 +14,14 @@ use crate::api::interactions::lifecycle::delete;
 use crate::api::interactions::lifecycle::error::{InteractionLifecycleError, failure};
 
 use super::support::{
-    Call, FixtureError, assert_typed_key_handed_over, base, deps, fixture, redactor, state, text,
+    Call, FixtureError, assert_neither_config_used, assert_only_config_used,
+    assert_typed_key_handed_over, base, deps, pair_of_fixtures, redactor, state, text,
 };
 
 #[test]
 fn delete_reaches_the_provider_config_and_answers_with_its_result() {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, config, _) = pair_of_fixtures();
     let call = Call::new("int-7")
         .header("x-extra", "yes")
         .kwarg("litellm_call_id", text("call-9"))
@@ -29,7 +30,7 @@ fn delete_reaches_the_provider_config_and_answers_with_its_result() {
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     let result = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -56,7 +57,7 @@ fn delete_reaches_the_provider_config_and_answers_with_its_result() {
 #[test]
 fn delete_keeps_the_callers_logging_details_and_records_its_pre_call() {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let call = Call::new("int-4").at(serving.address);
     let details = JsonValue::Object(IndexMap::from([(
         "model".to_owned(),
@@ -68,7 +69,7 @@ fn delete_keeps_the_callers_logging_details_and_records_its_pre_call() {
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -92,7 +93,7 @@ fn delete_keeps_the_callers_logging_details_and_records_its_pre_call() {
 #[test]
 fn delete_carries_every_json_shape_into_the_handler_parameters() {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, config, _) = pair_of_fixtures();
     let object = IndexMap::from([("flag".to_owned(), Json::Bool(true))]);
     let call = Call::new("int-1")
         .at(serving.address)
@@ -104,7 +105,7 @@ fn delete_carries_every_json_shape_into_the_handler_parameters() {
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -132,7 +133,7 @@ fn delete_carries_every_json_shape_into_the_handler_parameters() {
 #[test]
 fn delete_logs_the_metadata_the_caller_sent() {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let metadata = IndexMap::from([("user_api_key".to_owned(), text("k"))]);
     let call = Call::new("int-1")
         .at(serving.address)
@@ -141,7 +142,7 @@ fn delete_logs_the_metadata_the_caller_sent() {
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -159,7 +160,7 @@ fn delete_logs_the_metadata_the_caller_sent() {
 #[case::named(Some("vertex_ai"), "vertex_ai")]
 fn delete_resolves_the_provider(#[case] provider: Option<&str>, #[case] expected: &str) {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let mut call = Call::new("int-1").at(serving.address);
     if let Some(named) = provider {
         call = call.provider(named);
@@ -168,7 +169,7 @@ fn delete_resolves_the_provider(#[case] provider: Option<&str>, #[case] expected
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -183,13 +184,13 @@ fn delete_resolves_the_provider(#[case] provider: Option<&str>, #[case] expected
 
 #[test]
 fn delete_rejects_a_provider_without_an_interactions_api_as_a_bad_request() {
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let call = Call::new("int-1").provider("openai");
     let mut http = Logging::default();
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     let failed = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -234,7 +235,7 @@ fn delete_maps_a_client_unknown_provider_to_a_bad_request() {
 #[test]
 fn delete_withdraws_the_async_flag_before_the_parameters_are_built() {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, config, _) = pair_of_fixtures();
     let call = Call::new("int-1")
         .at(serving.address)
         .kwarg("adelete_interaction", Json::Bool(true))
@@ -243,7 +244,7 @@ fn delete_withdraws_the_async_flag_before_the_parameters_are_built() {
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -264,13 +265,13 @@ fn delete_wraps_a_provider_error_with_its_status() {
         Duration::ZERO,
     )
     .unwrap();
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let call = Call::new("int-1").at(serving.address);
     let mut http = Logging::default();
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     let failed = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -286,13 +287,13 @@ fn delete_wraps_a_provider_error_with_its_status() {
 
 #[test]
 fn delete_rejects_a_fallback_timeout_it_cannot_turn_into_a_duration() {
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let call = Call::new("int-1").seconds(f64::NAN);
     let mut http = Logging::default();
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     let failed = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -312,7 +313,7 @@ fn delete_rejects_a_fallback_timeout_it_cannot_turn_into_a_duration() {
         .seconds(f64::NAN)
         .timeout(Duration::from_secs(5));
     delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &bounded.request(),
     )
@@ -322,13 +323,13 @@ fn delete_rejects_a_fallback_timeout_it_cannot_turn_into_a_duration() {
 
 #[test]
 fn delete_rejects_a_litellm_parameter_outside_its_type() {
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let call = Call::new("int-1").kwarg("ssl_verify", text("yes"));
     let mut http = Logging::default();
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     let failed = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -345,13 +346,13 @@ fn delete_rejects_a_litellm_parameter_outside_its_type() {
 #[test]
 fn delete_reports_a_transport_failure_through_the_value_error_class() {
     let refused = RefusedPort::bind().expect("a refused port");
-    let config = fixture();
+    let (configs, _, _) = pair_of_fixtures();
     let call = Call::new("int-1").at(refused.address);
     let mut http = Logging::default();
     let mut logging = state("gemini-2.5-flash", "call-1");
     let redactor = redactor();
     let failed = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -366,7 +367,7 @@ fn delete_reports_a_transport_failure_through_the_value_error_class() {
 #[test]
 fn typed_key_delete_hands_the_kwargs_key_over_in_the_typed_field() {
     let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
-    let config = fixture();
+    let (configs, config, _) = pair_of_fixtures();
     let call = Call::new("int-1")
         .at(serving.address)
         .kwarg("api_key", text("kwarg-secret"));
@@ -375,7 +376,7 @@ fn typed_key_delete_hands_the_kwargs_key_over_in_the_typed_field() {
     let redactor = redactor();
 
     let result = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -393,7 +394,7 @@ fn typed_key_delete_hands_the_kwargs_key_over_in_the_typed_field() {
 #[test]
 fn typed_key_delete_refuses_a_non_string_kwargs_api_key() {
     let refused = RefusedPort::bind().expect("a refused port");
-    let config = fixture();
+    let (configs, config, _) = pair_of_fixtures();
     let call = Call::new("int-1")
         .at(refused.address)
         .kwarg("api_key", Json::Number(Number::from(7_i32)));
@@ -402,7 +403,7 @@ fn typed_key_delete_refuses_a_non_string_kwargs_api_key() {
     let redactor = redactor();
 
     let failed = delete(
-        &config,
+        &configs,
         deps(&mut http, &mut logging, &redactor),
         &call.request(),
     )
@@ -420,4 +421,58 @@ fn typed_key_delete_refuses_a_non_string_kwargs_api_key() {
     assert!(config.requests().is_empty());
     assert!(http.pre_call.is_none());
     assert!(logging.optional_params.is_empty());
+}
+
+#[rstest::rstest]
+#[case::gemini(Some("gemini"), false)]
+#[case::vertex_ai(Some("vertex_ai"), true)]
+#[case::vertex_ai_beta(Some("vertex_ai_beta"), true)]
+#[case::default(None, false)]
+fn config_pair_delete_picks_the_config_of_the_resolved_provider(
+    #[case] provider: Option<&str>,
+    #[case] vertex: bool,
+) {
+    let serving = serve(reply("200 fixture", &[], "{}"), Duration::ZERO).unwrap();
+    let (configs, studio, vertex_config) = pair_of_fixtures();
+    let mut call = Call::new("int-1").at(serving.address);
+    if let Some(named) = provider {
+        call = call.provider(named);
+    }
+    let mut http = Logging::default();
+    let mut logging = state("gemini-2.5-flash", "call-1");
+    let redactor = redactor();
+    delete(
+        &configs,
+        deps(&mut http, &mut logging, &redactor),
+        &call.request(),
+    )
+    .expect("the fixture answers");
+    drop(serving.finish().unwrap());
+    let (used, unused) = if vertex {
+        (&vertex_config, &studio)
+    } else {
+        (&studio, &vertex_config)
+    };
+    assert_only_config_used(used, unused);
+}
+
+#[test]
+fn config_pair_delete_answers_unsupported_without_touching_either_config() {
+    let (configs, studio, vertex) = pair_of_fixtures();
+    let call = Call::new("int-1").provider("openai");
+    let mut http = Logging::default();
+    let mut logging = state("gemini-2.5-flash", "call-1");
+    let redactor = redactor();
+    let failed = delete(
+        &configs,
+        deps(&mut http, &mut logging, &redactor),
+        &call.request(),
+    )
+    .expect_err("openai has no interactions API");
+    assert_eq!(
+        failed.error.to_string(),
+        "Interactions API not supported for: openai"
+    );
+    assert!(matches!(failed.class, ErrorClass::BadRequest(_)));
+    assert_neither_config_used(&studio, &vertex);
 }

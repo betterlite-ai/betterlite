@@ -39,7 +39,7 @@ const WINDOW_SPEND: &str = r#"SELECT spend::text FROM "LiteLLM_BudgetWindowSpend
 const DISCOVERED_TOOL: &str =
     r#"SELECT origin FROM "LiteLLM_ToolTable" WHERE tool_name = 'b10381-search'"#;
 
-async fn queue_spend(runtime: &SpendRuntime, entity_type: EntityType, entity_id: &str) {
+pub(crate) async fn queue_spend(runtime: &SpendRuntime, entity_type: EntityType, entity_id: &str) {
     runtime
         .entity
         .add_update(SpendUpdateQueueItem {

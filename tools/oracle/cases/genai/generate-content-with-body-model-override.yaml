@@ -1,0 +1,38 @@
+kind: http_scenario
+name: genai-generate-content-with-body-model-override
+config: |-
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: studio-pro
+      litellm_params:
+        model: gemini/gemini-2.5-pro
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: path-model-wins-over-the-body-model
+    request:
+      method: POST
+      path: /models/studio-flash:generateContent
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-genai-override}
+      body:
+        model: studio-pro
+        contents: [{role: user, parts: [{text: Which model answers?}]}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: the flash deployment answers}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 5, candidatesTokenCount: 4, totalTokenCount: 9}
+          modelVersion: gemini-2.0-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, content-type]

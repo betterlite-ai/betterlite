@@ -46,9 +46,9 @@ use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub(super) struct Database {
+pub(crate) struct Database {
     pub(super) hook: Option<CustomSso>,
-    pub(super) events: Mutex<Vec<String>>,
+    pub(crate) events: Mutex<Vec<String>>,
     pub(super) policy: Policy,
     pub(super) sync: Settings,
     pub(super) zones: TimeZoneDatabase,

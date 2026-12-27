@@ -1,0 +1,22 @@
+kind: http_scenario
+name: claude-gateway-oauth-gateway-disabled-404
+config: |
+  general_settings:
+    master_key: sk-gateway-oracle
+    enable_claude_code_gateway: false
+env:
+  PROXY_BASE_URL: https://proxy.example/edge
+steps:
+  - name: authorization-server
+    request: {method: GET, path: /claude_code_gateway/.well-known/oauth-authorization-server}
+    compare: {body: whole, headers: [content-type]}
+  - name: device-authorization
+    request: {method: POST, path: /claude_code_gateway/oauth/device_authorization}
+    compare: {body: whole, headers: [content-type]}
+  - name: token
+    request:
+      method: POST
+      path: /claude_code_gateway/oauth/token
+      headers: {content-type: application/x-www-form-urlencoded}
+      body: "&grant_type=refresh_token&"
+    compare: {body: whole, headers: [content-type]}

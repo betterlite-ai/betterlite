@@ -23,6 +23,7 @@ use crate::vertex_partner_dispatch::error::{
 };
 
 use super::call;
+use super::execution::unread_secrets;
 
 fn rejection(failure: VertexChatFailure) -> (u16, VertexRejection, String) {
     match failure {
@@ -48,14 +49,14 @@ fn rejection(failure: VertexChatFailure) -> (u16, VertexRejection, String) {
 }
 
 // a request option or credential the shared dispatcher cannot read is rejected with its own kind
-#[test]
-fn runtime_resolve_failures_keep_their_kind() {
-    let project = resolve_with(br#"{"messages":[],"vertex_project":true}"#);
+#[tokio::test]
+async fn runtime_resolve_failures_keep_their_kind() {
+    let project = resolve_with(br#"{"messages":[],"vertex_project":true}"#).await;
     let (status, kind, message) = rejection(project);
     assert_eq!((status, kind), (400, VertexRejection::Body));
     assert!(message.contains("vertex_project"));
 
-    let typed = resolve_with(br#"{"messages":[],"vertex_credentials":5}"#);
+    let typed = resolve_with(br#"{"messages":[],"vertex_credentials":5}"#).await;
     let (typed_status, typed_kind, typed_message) = rejection(typed);
     assert_eq!(
         (typed_status, typed_kind),
@@ -64,7 +65,8 @@ fn runtime_resolve_failures_keep_their_kind() {
     assert!(typed_message.contains("vertex_credentials"));
 
     let undecoded =
-        resolve_with(br#"{"messages":[],"vertex_credentials":"{\"type\":\"authorized_user\"}"}"#);
+        resolve_with(br#"{"messages":[],"vertex_credentials":"{\"type\":\"authorized_user\"}"}"#)
+            .await;
     let (undecoded_status, undecoded_kind, undecoded_message) = rejection(undecoded);
     assert_eq!(
         (undecoded_status, undecoded_kind),
@@ -73,10 +75,16 @@ fn runtime_resolve_failures_keep_their_kind() {
     assert!(undecoded_message.contains("vertex_credentials"));
 }
 
-fn resolve_with(source: &[u8]) -> VertexChatFailure {
+async fn resolve_with(source: &[u8]) -> VertexChatFailure {
     let mut request = call();
     request.request = ChatRequest::parse(source).expect("the request parses");
-    resolve(&request, &VertexDispatchSettings::default()).expect_err("the setting is rejected")
+    resolve(
+        &unread_secrets(),
+        &request,
+        &VertexDispatchSettings::default(),
+    )
+    .await
+    .expect_err("the setting is rejected")
 }
 
 // the cache, body and inline media stages each answer their own status under their own kind

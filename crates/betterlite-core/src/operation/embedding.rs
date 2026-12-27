@@ -110,6 +110,7 @@ pub fn route_error(error: &EmbeddingError, redactor: &Redactor) -> EmbeddingRout
             upstream_headers: Some(response.headers.clone()),
         },
         EmbeddingError::UnknownModel { .. }
+        | EmbeddingError::UnknownProvider { .. }
         | EmbeddingError::Body { .. }
         | EmbeddingError::Unsupported { .. } => plain_route(400, "invalid_request_error", error),
         EmbeddingError::MissingApiKey => plain_route(401, "authentication_error", error),

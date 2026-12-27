@@ -116,7 +116,7 @@ fn the_metadata_source_answers_the_router_model_info() {
 }
 
 #[test]
-fn other_provider_has_no_parameters() {
+fn other_provider_lists_its_config_s_parameters() {
     let config = load_config();
     let router = router_from_config(&config, false);
     let info = router
@@ -126,7 +126,9 @@ fn other_provider_has_no_parameters() {
         info.get("litellm_provider"),
         Some(&Json::Text("anthropic".to_owned()))
     );
-    assert_eq!(info.get("supported_openai_params"), Some(&Json::Null));
+    let names = parameter_names(&info);
+    assert!(names.contains(&"cache_control"));
+    assert!(!names.contains(&"logit_bias"));
 }
 
 #[test]

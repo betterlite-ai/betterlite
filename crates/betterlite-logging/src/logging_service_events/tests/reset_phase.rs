@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_db::budget_reset_policy::phase_failure::{
     PhaseFailureEvent, PhaseFailureSink, RESET_BUDGET_JOB_SERVICE,
@@ -54,7 +54,7 @@ fn start_pipeline(sink: Arc<RecordingSink>) -> Arc<ServicePipeline> {
             settings: WorkerSettings::default(),
             clock: Arc::new(FixedClock(moment())),
             sink,
-            registry: Arc::new(CallbackRegistry::new(8)),
+            registry: Arc::new(RwLock::new(CallbackRegistry::new(8))),
         })
         .unwrap(),
     )

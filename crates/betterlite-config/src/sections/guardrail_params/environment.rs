@@ -76,7 +76,7 @@ where
     lookup.lookup(name).filter(|variable| !variable.is_empty())
 }
 
-pub(super) fn resolve_map<L>(
+pub(crate) fn resolve_map<L>(
     map: BTreeMap<String, GuardrailValue>,
     depth: usize,
     lookup: &L,

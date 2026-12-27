@@ -82,6 +82,7 @@ fn chat_response(input: ReplyInput<'_>, generated_text: &str, usage: ChatUsage) 
                 annotations: None,
                 audio: None,
                 refusal: None,
+                reasoning_content: None,
                 provider_specific_fields: MessageProviderFields::default(),
             },
             finish_reason: Some("stop".to_owned()),

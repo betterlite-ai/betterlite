@@ -43,6 +43,7 @@ betterlite-rate-limit = { path = "../../crates/betterlite-rate-limit" }
 betterlite-redact = { path = "../../crates/betterlite-redact" }
 betterlite-redis = { path = "../../crates/betterlite-redis" }
 betterlite-router = { path = "../../crates/betterlite-router", features = ["testing"] }
+betterlite-router-ports = { path = "../../crates/betterlite-router-ports" }
 betterlite-sdk = { path = "../../crates/betterlite-sdk" }
 betterlite-secret-managers = { path = "../../crates/betterlite-secret-managers" }
 betterlite-server = { path = "../../crates/betterlite-server", features = ["testing"] }
@@ -71,9 +72,11 @@ jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-
 percent-encoding.workspace = true
 quick-xml.workspace = true
 rand = { version = "0.10.3", default-features = false, features = ["std", "std_rng", "sys_rng"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 redis.workspace = true
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking"] }
 rust_decimal.workspace = true
+rustls = { workspace = true, features = ["std", "tls12"] }
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde-saphyr = "2.0.0"
@@ -84,6 +87,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.17"
 tl = "0.7.8"
 tokio = { version = "=1.53.3", features = ["rt", "net", "sync", "test-util", "time", "io-util", "macros", "process", "fs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["util"] }
@@ -93,6 +97,10 @@ url = "2.5.8"
 uuid = { version = "1.28.0", default-features = false }
 
 [dev-dependencies]
+betterlite-redis-fixture = { path = "../redis-fixture" }
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 rstest = "=0.27.0"
 tokio-postgres.workspace = true
 [[test]]
@@ -104,6 +112,9 @@ path = "src/dashboard_governance_fixture/decoder.rs"
 [[test]]
 name = "foundry_image_generation_seeds"
 path = "src/helpers/foundry/image_generation/target.rs"
+[[test]]
+name = "interaction_seeds"
+path = "src/helpers/server/b3507/tests.rs"
 [lints]
 workspace = true
 [package.metadata.cargo-shear]

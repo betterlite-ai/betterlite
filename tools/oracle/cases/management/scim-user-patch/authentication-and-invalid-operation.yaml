@@ -1,0 +1,23 @@
+name: scim-user-patch-authentication-and-invalid-operation
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: PATCH
+      path: /scim/v2/Users/subject
+      headers: {content-type: application/scim+json}
+      body: {Operations: []}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request:
+      method: PATCH
+      path: /scim/v2/Users/subject
+      headers: {authorization: Bearer oracle-master, content-type: application/scim+json}
+      body: {Operations: [{op: move, path: displayName}]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

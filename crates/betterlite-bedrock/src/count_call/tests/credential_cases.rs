@@ -152,7 +152,8 @@ async fn missing_credentials_become_record() {
         handler: BedrockCountTokensHandler {
             transport: Script::replying(Reply::ok("{}")),
             credentials: FailingCredentials::new(),
-            environment: environment(&[]),
+            session_region: None,
+            secrets: environment(&[]),
         },
     };
     let outcome = counter

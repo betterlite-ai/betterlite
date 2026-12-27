@@ -16,7 +16,6 @@ use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_router::deployment_catalog::types::Authority;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use tokio_util::task::TaskTracker;
 
 use self::adapters::{HierarchicalSettings, ManagedStores, StreamOptions};
@@ -26,24 +25,22 @@ use self::router_view::ProxyRouterView;
 use crate::api::vector_search_routes::registry::Stores;
 use crate::app::inference::pre_call_hooks::compression::RequestGuardrails;
 use crate::app::inference::pre_call_hooks::pre_call_hook_ports;
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::failure::PreCallError;
-use crate::pre_call::ports::{
-    PreCallPorts, RequestPreparer, StreamOptionsCheck, VectorStoreAccess,
-};
-use crate::pre_call::rewrites::CliOverrides;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::ports::{PreCallPorts, RequestPreparer, VectorStoreAccess};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_router::router::ProxyRouter;
+use crate::proxy_router::standby::ServingRouter;
 use crate::state::ServerState;
+use crate::state::shared::{SharedCli, routed_stores};
 
 // the request-independent ports and settings; the hook ports share one request's arming state, so each call binds its own
 struct ProductionStep {
     state: Arc<ServerState>,
-    standby: Option<Arc<ProxyRouter>>,
+    router: ServingRouter,
     tables: Arc<CatalogTables>,
     preparer: Arc<dyn RequestPreparer<StepKey>>,
     vector_stores: Arc<dyn VectorStoreAccess<StepKey>>,
-    stream_options: Arc<dyn StreamOptionsCheck>,
     settings: PreCallSettings,
     loggers: Arc<dyn LoggerResolver>,
 }
@@ -51,49 +48,52 @@ struct ProductionStep {
 // B8801's step over the production ports; callers build it once with their routes and keep the Arc
 #[must_use]
 pub fn pre_call_step(state: &Arc<ServerState>) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
-    let standby = ProxyRouter::build(RouterParts::from_config(&state.config, false))
-        .inspect_err(|error| tracing::warn!(%error, "the config router did not build"))
-        .ok()
-        .map(Arc::new);
+    step_over(
+        state,
+        step_settings(
+            &state.config,
+            ModelDefaults::from(&state.config.sections.moderation_model),
+            state.shared.cli.clone(),
+        ),
+    )
+}
+
+// the same production ports under a route's own settings: image generation's empty defaults, vector search's CLI flags
+#[must_use]
+pub fn step_over(
+    state: &Arc<ServerState>,
+    settings: PreCallSettings,
+) -> Arc<dyn PreCall<UserAPIKeyAuth>> {
     Arc::new(ProductionStep {
-        tables: Arc::new(CatalogTables::new(Arc::clone(
-            &state.shared.bundled_catalog,
-        ))),
+        tables: Arc::new(CatalogTables::new(Arc::clone(&state.shared.model_cost))),
         preparer: Arc::new(Preparation {
             state: Arc::clone(state),
         }),
         vector_stores: Arc::new(ManagedStores {
-            stores: Stores::new(state, cli_writer_store(state)),
+            stores: Stores::new(state, routed_stores(state)),
         }),
-        stream_options: Arc::new(StreamOptions {
-            handle: Arc::clone(&state.shared.router),
-            standby: standby.clone(),
+        router: ServingRouter::configured(state, |error| {
+            tracing::warn!(%error, "the config router did not build");
         }),
-        standby,
-        settings: step_settings(&state.config),
+        settings,
         loggers: state.callback_loggers.resolver(),
         state: Arc::clone(state),
     })
 }
 
-// the binary has no CLI model or parameter flags, so every override stays unset
-fn step_settings(config: &Config) -> PreCallSettings {
-    let moderation = &config.sections.moderation_model;
+// base_process_llm_request reads the CLI model and the user_* overrides initialize stored; image generation passes none
+#[must_use]
+pub fn step_settings(
+    config: &Config,
+    model_defaults: ModelDefaults,
+    cli: SharedCli,
+) -> PreCallSettings {
     PreCallSettings {
         fallback_errors: config.sections.fallback_errors.clone(),
         pre_call: config.sections.pre_call.clone(),
-        overrides: CliOverrides {
-            temperature: None,
-            request_timeout: None,
-            max_tokens: None,
-            api_base: None,
-        },
-        user_model: None,
-        model_defaults: ModelDefaults {
-            completion_model: moderation.completion_model.clone(),
-            image_generation_model: moderation.image_generation_model.clone(),
-            moderation_model: moderation.moderation_model.clone(),
-        },
+        overrides: cli.cli_overrides,
+        user_model: cli.user_model,
+        model_defaults,
     }
 }
 
@@ -110,11 +110,13 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
             .get::<TaskTracker>()
             .cloned()
             .unwrap_or_default();
-        let step = PreCallStep::new(
-            self.ports(&key, &tasks),
-            self.settings.clone(),
-            Arc::clone(&self.loggers),
-        );
+        let router = self.router.current().await;
+        let step = PreCallStep {
+            ports: self.ports(&key, &tasks, router),
+            settings: self.settings.clone(),
+            loggers: Arc::clone(&self.loggers),
+            redactor: Arc::clone(&self.state.redactor),
+        };
         step.pre_call(PreCallInput {
             data: input.data,
             request: input.request,
@@ -130,7 +132,12 @@ impl PreCall<UserAPIKeyAuth> for ProductionStep {
 
 impl ProductionStep {
     // the runtime guardrail handler is not on the server state, so no compression guardrail is active for arming
-    fn ports(&self, key: &StepKey, tasks: &TaskTracker) -> PreCallPorts<StepKey> {
+    fn ports(
+        &self,
+        key: &StepKey,
+        tasks: &TaskTracker,
+        router: Option<Arc<ProxyRouter>>,
+    ) -> PreCallPorts<StepKey> {
         let request = RequestGuardrails {
             active: Vec::new(),
             authority: Authority {
@@ -148,11 +155,11 @@ impl ProductionStep {
             }),
             router: Some(Arc::new(ProxyRouterView {
                 state: Arc::clone(&self.state),
-                standby: self.standby.clone(),
+                router: router.clone(),
                 tables: Arc::clone(&self.tables),
                 tasks: tasks.clone(),
             })),
-            stream_options: Arc::clone(&self.stream_options),
+            stream_options: Arc::new(StreamOptions { router }),
             guardrail_merge: hooks.guardrail_merge,
             compression: hooks.compression,
             hooks: hooks.hooks,

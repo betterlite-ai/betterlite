@@ -5,6 +5,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::SettingsMap;
+use super::routing_group::RoutingGroupEntry;
 use betterlite_server_base::json_body::BodyError;
 use betterlite_server_base::json_body::decode_body;
 
@@ -47,9 +48,9 @@ pub struct RouterSettingsBody {
     pub routing_strategy_args: Option<SettingsMap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_strategy: Option<String>,
-    // RoutingGroup validation belongs to parse_routing_groups, which answers with its own 400
+    // FastAPI runs RoutingGroup on every entry first, so only parse_routing_groups' own checks are the route's 400
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub routing_groups: Option<Vec<JsonValue>>,
+    pub routing_groups: Option<Vec<RoutingGroupEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_policy: Option<RetryPolicyBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

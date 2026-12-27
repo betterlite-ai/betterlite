@@ -121,7 +121,7 @@ fn entry(name: &str) -> TierModelEntry {
 fn tiers(fallback: Option<&str>) -> TierSet {
     TierSet {
         definitions: None,
-        pools: BTreeMap::from([
+        pools: IndexMap::from([
             ("SIMPLE".to_owned(), TierPool::Single(entry("m-s"))),
             ("MEDIUM".to_owned(), TierPool::Single(entry("m-m"))),
             (

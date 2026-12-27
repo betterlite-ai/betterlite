@@ -1,0 +1,29 @@
+kind: helper
+name: file-upload-policy-first-record-routing
+call:
+  file_upload_policy:
+    function: first_record
+    content: Cg0KIAkLDAp7ImJvZHkiOnsibW9kZWwiOiJtIn0sImN1c3RvbV9pZCI6ImEifQp7IngiOjF9Cg==
+    stream: false
+calls:
+  - file_upload_policy: {function: first_record, content: Cg0KIAkLDAp7ImJvZHkiOnsibW9kZWwiOiJtIn0sImN1c3RvbV9pZCI6ImEifQp7IngiOjF9Cg==, stream: true}
+  - file_upload_policy: {function: first_record, content: 77u/eyJib2R5Ijp7Im1vZGVsIjoiYm9tIn19Cg==, stream: false}
+  - file_upload_policy: {function: first_record, content: 77u/eyJib2R5Ijp7Im1vZGVsIjoiYm9tIn19Cg==, stream: true}
+  - file_upload_policy: {function: first_record, content: //57ACIAYgAiADoAMQB9AA==, stream: false}
+  - file_upload_policy: {function: first_record, content: NDIKeyJib2R5Ijp7Im1vZGVsIjoibSJ9fQo=, stream: false}
+  - file_upload_policy: {function: first_record, content: WzEsInR3byIsbnVsbF0K, stream: true}
+  - file_upload_policy: {function: first_record, content: eyJib2R5IjoiZ3B0In0K, stream: false}
+  - file_upload_policy: {function: first_record, content: eyJib2R5Ijp7Im1vZGVsIjo3fX0K, stream: false}
+  - file_upload_policy: {function: first_record, content: eyJib2R5Ijp7Im1vZGVsIjo3fX0K, stream: true}
+  - file_upload_policy: {function: first_record, content: eyJhIjoKeyJib2R5Ijp7Im1vZGVsIjoibSJ9fQo=, stream: false}
+  - file_upload_policy: {function: first_record, content: eyJhIjoi/yJ9Cg==, stream: false}
+  - file_upload_policy: {function: first_record, content: eyJhIjoi/yJ9Cg==, stream: true}
+  - file_upload_policy: {function: first_record, content: eyJib2R5Ijp7Im1vZGVsIjoiYSJ9fQ17IngiOjF9, stream: false}
+  - file_upload_policy: {function: first_record, content: eyJib2R5Ijp7Im1vZGVsIjoiYSJ9fQ17IngiOjF9, stream: true}
+  - file_upload_policy: {function: first_record, content: eyJib2R5Ijp7Im1vZGVsIjpudWxsfX0K, stream: false}
+  - file_upload_policy: {function: first_record, content: eyJjdXN0b21faWQiOiJ4In0K, stream: true}
+  - file_upload_policy: {function: first_record, content: ICAKCg==, stream: false}
+  - file_upload_policy: {function: first_record, content: "", stream: true}
+env: {}
+compare:
+  ignore: []

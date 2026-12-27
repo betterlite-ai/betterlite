@@ -4,8 +4,11 @@ use axum::http::StatusCode;
 use betterlite_config::sections::passthrough_websocket::Settings;
 use serde::Deserialize;
 
-use super::testing::{RecordingRelay, credentials, user_key};
-use crate::passthrough_openai_routes::helpers::{INVALID_BASE_URL, MISSING_OPENAI_KEY};
+use super::testing::{RecordingRelay, UnreadableAllowlists, credentials, user_key};
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
+use crate::passthrough_openai_routes::helpers::{
+    ALLOWLISTS_UNREAD, INVALID_BASE_URL, MISSING_OPENAI_KEY,
+};
 use crate::passthrough_openai_routes::testing::{ScriptedSocket, SocketEvent, StaticAllowlists};
 use crate::passthrough_openai_routes::websocket::{OpenAiWebSocketDeps, openai_websocket_route};
 use crate::passthrough_openai_routes::{
@@ -68,7 +71,8 @@ async fn ws_route_refusal_frame_and_1008_close_when_disabled() {
     ));
     let relay = RecordingRelay::new();
     let allowlists = StaticAllowlists::new(vec![vec!["gpt-4o".to_owned()]]);
-    let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
+    let endpoint_credentials =
+        SharedEndpointRouter::from(credentials(&[("OPENAI_API_KEY", "sk-test")]));
     let disable = settings(false);
     let socket_handle = Arc::clone(&socket);
     let response = Box::pin(openai_websocket_route(
@@ -99,7 +103,8 @@ async fn ws_route_restricted_key_is_refused() {
     let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "", None));
     let relay = RecordingRelay::new();
     let allowlists = StaticAllowlists::new(vec![vec!["gpt-4o".to_owned()]]);
-    let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
+    let endpoint_credentials =
+        SharedEndpointRouter::from(credentials(&[("OPENAI_API_KEY", "sk-test")]));
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
     Box::pin(openai_websocket_route(
@@ -129,7 +134,7 @@ async fn ws_route_missing_key_closes_1011_without_accept() {
     let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "", None));
     let relay = RecordingRelay::new();
     let allowlists = StaticAllowlists::new(Vec::new());
-    let endpoint_credentials = credentials(&[]);
+    let endpoint_credentials = SharedEndpointRouter::from(credentials(&[]));
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
     Box::pin(openai_websocket_route(
@@ -155,11 +160,42 @@ async fn ws_route_missing_key_closes_1011_without_accept() {
 }
 
 #[tokio::test]
+async fn ws_route_failed_allowlist_read_closes_1011_without_accept() {
+    let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "", None));
+    let relay = RecordingRelay::new();
+    let endpoint_credentials =
+        SharedEndpointRouter::from(credentials(&[("OPENAI_API_KEY", "sk-test")]));
+    let enabled = settings(true);
+    let socket_handle = Arc::clone(&socket);
+    Box::pin(openai_websocket_route(
+        socket_handle,
+        Some(user_key().expect("the test key builds")),
+        "v1/realtime",
+        OpenAiWebSocketDeps {
+            relay: &relay,
+            credentials: &endpoint_credentials,
+            settings: &enabled,
+            allowlists: &UnreadableAllowlists,
+        },
+    ))
+    .await;
+    assert_eq!(
+        socket.events(),
+        vec![SocketEvent::Closed {
+            code: 1011,
+            reason: ALLOWLISTS_UNREAD.to_owned(),
+        }]
+    );
+    assert!(relay.calls().is_empty());
+}
+
+#[tokio::test]
 async fn ws_route_relays_with_bearer_and_wss_target() {
     let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "model=x", None));
     let relay = RecordingRelay::new();
     let allowlists = StaticAllowlists::new(Vec::new());
-    let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
+    let endpoint_credentials =
+        SharedEndpointRouter::from(credentials(&[("OPENAI_API_KEY", "sk-test")]));
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
     Box::pin(openai_websocket_route(
@@ -196,10 +232,10 @@ async fn ws_route_invalid_base_closes_1011() {
     let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "", None));
     let relay = RecordingRelay::new();
     let allowlists = StaticAllowlists::new(Vec::new());
-    let endpoint_credentials = credentials(&[
+    let endpoint_credentials = SharedEndpointRouter::from(credentials(&[
         ("OPENAI_API_KEY", "sk-test"),
         ("OPENAI_API_BASE", "not a url"),
-    ]);
+    ]));
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
     Box::pin(openai_websocket_route(
@@ -229,7 +265,8 @@ async fn ws_route_without_a_key_closes_1011() {
     let socket = Arc::new(ScriptedSocket::new("/openai/v1/realtime", "", None));
     let relay = RecordingRelay::new();
     let allowlists = StaticAllowlists::new(Vec::new());
-    let endpoint_credentials = credentials(&[("OPENAI_API_KEY", "sk-test")]);
+    let endpoint_credentials =
+        SharedEndpointRouter::from(credentials(&[("OPENAI_API_KEY", "sk-test")]));
     let enabled = settings(true);
     let socket_handle = Arc::clone(&socket);
     Box::pin(openai_websocket_route(

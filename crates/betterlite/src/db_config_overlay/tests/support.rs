@@ -22,6 +22,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
 use betterlite_server_management::bucket_config::object::BucketObjectReader;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -37,7 +38,9 @@ use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers, restore_oidc_tokens};
 use crate::db_config_overlay::error::{EndpointInstallError, OverlayError};
-use crate::db_config_overlay::general::{CleanupInputs, EffectPorts, apply_general_settings_row};
+use crate::db_config_overlay::general::{
+    CleanupInputs, CleanupTarget, EffectPorts, apply_general_settings_row,
+};
 use crate::db_config_overlay::pass_through::PassThroughInstaller;
 use crate::db_config_overlay::reload::{
     apply_stored_rows, finish_reload, prepare_reload, reload_stores, resolve_reload,
@@ -332,7 +335,7 @@ pub(super) fn state(store_model_in_db: bool, runtime: &Arc<RecordingRuntime>) ->
             PathBuf::from("/etc/betterlite/config.yaml"),
             store_model_in_db,
         ))),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime: runtime_sink,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),
@@ -641,7 +644,7 @@ impl Fixture {
     ) -> Result<(), OverlayError> {
         let context = self.schedule.context();
         let cleanup = CleanupInputs {
-            scheduler: Some(&mut self.scheduler),
+            scheduler: CleanupTarget::Live(&mut self.scheduler),
             context: &context,
             job: noop_job(),
         };

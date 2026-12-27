@@ -1,0 +1,17 @@
+# Without a database the schedule route wraps the 500 in its own "Failed to schedule" message.
+name: reload-routes-cost-map-schedule-no-database
+config: |
+  model_list: []
+env: {}
+request:
+  method: POST
+  path: /schedule/model_cost_map_reload?hours=6
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

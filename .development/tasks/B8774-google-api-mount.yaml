@@ -6,7 +6,7 @@ description: >-
   serves the generateContent, streamGenerateContent and countTokens routes under /v1beta/models/{model_name} and
   /models/{model_name}. B3508 (api/agents/collection_routes) serves POST and GET /v1beta/agents. This task mounts the
   two routers inside the auth layers and takes their HTTP cases. B3507's interaction routes are mounted into the same
-  google::mount by B10527, after their processing exists.
+  google::mount by B098, after their processing exists.
 
 
   Where. Module `app::inference::google` (crates/betterlite-server/src/app/inference/google.rs and google/tests.rs). In
@@ -14,7 +14,7 @@ description: >-
   preserving any existing mounts. B10082 already declares `mod google` and the mount function on main; fill this task's declared module and add no duplicate declaration. This mount uses no search, decisions or container service from B8634/B8635. google::mount merges, each once and in this
   order, `api::genai_routes::routes(..)` and `api::agents::collection_routes::routes(..)`. B3508's route state keeps
   B8801's `Arc<dyn PreCall<UserAPIKeyAuth>>`: build `app::inference::pre_call_step(state)` (B8802) once in google::mount,
-  where B10527 later hands the same Arc to the interaction routes. B3506's routes take UserAPIKeyAuth as their key, B10178's generation value and B10197's countTokens values. Build
+  where B098 later hands the same Arc to the interaction routes. B3506's routes take UserAPIKeyAuth as their key, B10178's generation value and B10197's countTokens values. Build
   `sdk_call = Arc::new(app::inference::google_sdk_call::GoogleSdkCall::new(state, &process_environment()))` (B10196) and
   `app::inference::google_generation::GoogleGeneration::new(state, Arc::clone(&pre_call), Arc::clone(&sdk_call), &calls)`, where calls is
   the RouterCalls application() hands to the mount (below), once in
@@ -107,10 +107,10 @@ oracle_cases:
   - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
 deviations: []
 out_of_scope:
-  - "The handlers: B3506 and B3508. The interaction routes' mount, their processing value, the release port and every interaction HTTP case: B10527."
+  - "The handlers: B3506 and B3508. The interaction routes' mount, their processing value, the release port and every interaction HTTP case: B098."
   - "The get, delete and list versions agent handlers: B3508 registers them in the routes() this part mounts. The three item cases here prove them with a non-admin key and a litellm_params_template api_key."
 pitfalls:
-  - "Keep both merges in google::mount and build the pre-call Arc there once: B10527 later adds the interaction router to the same function and hands it the same Arc."
+  - "Keep both merges in google::mount and build the pre-call Arc there once: B098 later adds the interaction router to the same function and hands it the same Arc."
 review_level: security
 budget:
   max_changed_lines: 1500

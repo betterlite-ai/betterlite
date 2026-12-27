@@ -13,9 +13,9 @@ use betterlite_server_management::customer_create::cache::NoopEndUserCache;
 use betterlite_server_management::customer_create::store::{CustomerStore, PostgresCustomerStore};
 use jiff::tz::TimeZoneDatabase;
 
-use crate::app::spend::cli_writer_store;
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 use self::state::CustomerRouteState;
 
@@ -45,8 +45,8 @@ fn router_model_names(config: &Config) -> Vec<String> {
 // the write routes over the booted server's database, router names and budget reset settings
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let store: Option<Arc<dyn CustomerStore>> = cli_writer_store(state)
-        .map(|store| -> Arc<dyn CustomerStore> { Arc::new(PostgresCustomerStore::new(store)) });
+    let store: Option<Arc<dyn CustomerStore>> = routed_stores(state)
+        .map(|stores| -> Arc<dyn CustomerStore> { Arc::new(PostgresCustomerStore { stores }) });
     let model_names = router_model_names(&state.config);
     http::mount(Arc::new(CustomerRouteState {
         store,

@@ -42,6 +42,7 @@ use uuid::Uuid;
 use self::error::GroupError;
 use crate::routes::{team_create, team_member_delete, team_member_writes, user_management};
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 const GROUPS: &str = "/scim/v2/Groups";
 
@@ -57,7 +58,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let (teams, audit) = team_member_writes::enrollment(state);
     let users = user_management::Engine {
         server: Arc::clone(state),
-        store: state.shared.db.clone(),
+        stores: shared_stores(&state.shared),
         teams: Arc::clone(&teams),
         audit,
     };
@@ -78,12 +79,12 @@ async fn create(
     State(engine): State<Arc<Engine>>,
     Json(group): Json<Group>,
 ) -> Result<Response, GroupError> {
-    let store = engine
-        .server
-        .shared
-        .db
-        .as_deref()
+    let stores = engine
+        .users
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
+    let store = stores.writer.as_ref();
     let id = group
         .id
         .as_ref()
@@ -99,7 +100,7 @@ async fn create(
     {
         return Err(GroupError::Duplicate(id));
     }
-    let members = engine.admit(store, &group).await?;
+    let members = engine.admit(stores, &group).await?;
     let config = &engine.server.config.sections.scim_role_settings;
     let defaults = TeamDefaults::Dictionary(&config.default_team_params);
     let request = defaults::team_request(defaults, &id, &group.display_name, &members)?;
@@ -112,7 +113,7 @@ async fn create(
         None,
     ))
     .await?;
-    recompute_scim_member_roles(store, &members, &config.roles).await?;
+    recompute_scim_member_roles(stores, &members, &config.roles).await?;
     response(StatusCode::CREATED, team)
 }
 
@@ -146,14 +147,14 @@ async fn replace(
     Path(id): Path<String>,
     Json(group): Json<Group>,
 ) -> Result<Response, GroupError> {
-    let store = engine
-        .server
-        .shared
-        .db
-        .as_deref()
+    let stores = engine
+        .users
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
-    let mut existing = ScimLookups { store }.check_team_exists(&id).await?;
-    let members = engine.admit(store, &group).await?;
+    let store = stores.writer.as_ref();
+    let mut existing = ScimLookups { stores }.check_team_exists(&id).await?;
+    let members = engine.admit(stores, &group).await?;
     let current: BTreeSet<_> = team_member_user_ids(&existing).into_iter().collect();
     let updated: BTreeSet<_> = members.into_iter().collect();
     let mut metadata = existing.fields.base.metadata.take().unwrap_or_default();
@@ -173,7 +174,7 @@ async fn replace(
     };
     let ids: Vec<_> = affected.into_iter().collect();
     let config = &engine.server.config.sections.scim_role_settings;
-    recompute_scim_member_roles(store, &ids, &config.roles).await?;
+    recompute_scim_member_roles(stores, &ids, &config.roles).await?;
     response(StatusCode::OK, snapshot)
 }
 
@@ -202,13 +203,13 @@ async fn remove(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, GroupError> {
-    let store = engine
-        .server
-        .shared
-        .db
-        .as_deref()
+    let stores = engine
+        .users
+        .stores
+        .as_ref()
         .ok_or(ProjectionError::NoDatabase)?;
-    let team = ScimLookups { store }.check_team_exists(&id).await?;
+    let store = stores.writer.as_ref();
+    let team = ScimLookups { stores }.check_team_exists(&id).await?;
     let members = team_member_user_ids(&team);
     {
         let session = store.session().await?;
@@ -223,7 +224,7 @@ async fn remove(
         }
     }
     let config = &engine.server.config.sections.scim_role_settings;
-    recompute_scim_member_roles(store, &members, &config.roles).await?;
+    recompute_scim_member_roles(stores, &members, &config.roles).await?;
     store
         .session()
         .await?

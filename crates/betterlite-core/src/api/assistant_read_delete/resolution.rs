@@ -2,10 +2,15 @@ use betterlite_azure::azure_urls::AuthParams;
 use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_openai::assistants::client::ClientOptions;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::time::Duration;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+use crate::api::resource_sdk_settings::live_chains::assistant_reads::{
+    AdTokenRead, AssistantReads, AzureOrder,
+};
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, request_timeout,
     resolve_fine_tuning_timeout,
@@ -66,15 +71,14 @@ pub(super) fn openai(
     }
 }
 
-// extra_body's azure_ad_token wins whenever extra_body exists; only a null extra_body reads the env
+// extra_body's azure_ad_token wins whenever extra_body exists; only a null extra_body reads AZURE_AD_TOKEN
 fn azure_ad_token(
     extra_body: Option<&Option<IndexMap<String, Json>>>,
-    settings: &ResourceSdkSettings,
-) -> (Option<SecretString>, IndexMap<String, Json>) {
+) -> (AdTokenRead, Option<SecretString>, IndexMap<String, Json>) {
     let body = match extra_body {
         Some(Some(body)) => body,
-        Some(None) => return (settings.azure_ad_token.clone(), IndexMap::new()),
-        None => return (None, IndexMap::new()),
+        Some(None) => return (AdTokenRead::FromEnvironment, None, IndexMap::new()),
+        None => return (AdTokenRead::Skip, None, IndexMap::new()),
     };
     let mut remaining = body.clone();
     let token = remaining
@@ -83,44 +87,57 @@ fn azure_ad_token(
             Json::Text(text) => Some(SecretString::from(text)),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         });
-    (token, remaining)
+    (AdTokenRead::Skip, token, remaining)
 }
 
-pub(super) fn azure(
+// get_assistants' and delete_assistant's azure arm: base, version and key through get_secret, then the token
+pub(super) async fn azure(
     input: &AssistantReadDeleteInput,
     settings: &ResourceSdkSettings,
     options: &ResourceSdkRequestOptions,
+    secrets: &LiveSecrets,
     timeout: FineTuningTimeout,
-) -> AzureAssistantCall {
-    let (azure_ad_token, extra_body) = azure_ad_token(input.extra_body.as_ref(), settings);
-    AzureAssistantCall {
-        api_base: settings.azure_base(options).map(str::to_owned),
-        api_version: settings.azure_version(options).map(str::to_owned),
-        api_key: settings.azure_api_key(options).cloned(),
-        azure_ad_token,
+) -> Result<AzureAssistantCall, LiveChainError> {
+    let (ad_token, body_token, extra_body) = azure_ad_token(input.extra_body.as_ref());
+    let reads = AssistantReads {
+        order: AzureOrder::VersionThenKey,
+        ad_token,
+    };
+    let credentials = settings
+        .azure_assistant_credentials(options, secrets, reads)
+        .await?;
+    Ok(AzureAssistantCall {
+        api_base: credentials.api_base,
+        api_version: credentials.api_version,
+        api_key: credentials.api_key,
+        azure_ad_token: body_token.or(credentials.env_ad_token),
         // initialize_azure_sdk_client accepts the facade timeout and never forwards it
         timeout: timeout_seconds(timeout),
         max_retries: input.params.max_retries,
-        params: LiteLlmParams {
-            // litellm_params carries the top-level azure_ad_token kwarg, not extra_body's or the env's
-            azure_ad_token: input.params.azure_ad_token.clone(),
-            auth: AuthParams {
-                tenant_id: input.params.tenant_id.clone(),
-                client_id: input.params.client_id.clone(),
-                client_secret: input.params.client_secret.clone(),
-                azure_username: input.params.azure_username.clone(),
-                azure_password: input.params.azure_password.clone(),
-                azure_scope: input.params.azure_scope.clone(),
-            },
-            max_retries: input.params.max_retries,
-            // litellm_params keeps the raw kwargs timeout, and B686 reads only a number from it
-            timeout: input.params.timeout.as_ref().and_then(|raw| match raw {
-                AssistantTimeout::Number(value) => Some(*value),
-                AssistantTimeout::Text(text) => text.trim().parse().ok(),
-                AssistantTimeout::Structured(_) => None,
-            }),
-        },
+        params: litellm_params(input),
         extra_body,
+    })
+}
+
+fn litellm_params(input: &AssistantReadDeleteInput) -> LiteLlmParams {
+    LiteLlmParams {
+        // litellm_params carries the top-level azure_ad_token kwarg, not extra_body's or the env's
+        azure_ad_token: input.params.azure_ad_token.clone(),
+        auth: AuthParams {
+            tenant_id: input.params.tenant_id.clone(),
+            client_id: input.params.client_id.clone(),
+            client_secret: input.params.client_secret.clone(),
+            azure_username: input.params.azure_username.clone(),
+            azure_password: input.params.azure_password.clone(),
+            azure_scope: input.params.azure_scope.clone(),
+        },
+        max_retries: input.params.max_retries,
+        // litellm_params keeps the raw kwargs timeout, and B686 reads only a number from it
+        timeout: input.params.timeout.as_ref().and_then(|raw| match raw {
+            AssistantTimeout::Number(value) => Some(*value),
+            AssistantTimeout::Text(text) => text.trim().parse().ok(),
+            AssistantTimeout::Structured(_) => None,
+        }),
     }
 }
 

@@ -18,6 +18,7 @@ use betterlite_db::daily_activity_contracts::{
     SpendLogsWindow,
 };
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::auth_context::AuthContext;
@@ -225,9 +226,9 @@ pub(super) fn lookup() -> UserLookup {
 }
 
 pub(super) fn state(repository: Arc<FakeRepository>) -> DailyActivityRouteState {
-    let database = Some(Arc::new(PostgresStore { pool: None }));
+    let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let users = Arc::new(lookup());
-    let mut state = DailyActivityRouteState::new(database, Some(users));
+    let mut state = DailyActivityRouteState::new(Some(database), Some(users));
     state.repository = Some(repository);
     state
 }
@@ -241,10 +242,9 @@ pub(super) fn state_without_database(repository: Arc<FakeRepository>) -> DailyAc
 
 // the production source with a pool-less store, so every read reaches the database handle and fails there
 pub(super) fn built_source() -> RepositorySource {
-    let store = PostgresStore { pool: None };
-    let database = Arc::new(store.clone());
+    let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let history = Arc::new(SpendLogHistory::default());
-    let dependencies = daily_activity_dependencies(Some(&database), store, history)
+    let dependencies = daily_activity_dependencies(Some(&database), history)
         .expect("the pool-less dependencies build");
     RepositorySource::Built(dependencies)
 }

@@ -9,8 +9,7 @@ use betterlite_auth::membership_load::rows::DatabaseTeamMembership;
 use betterlite_auth::team_budget_admission::sources::MembershipSource;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::task::TaskTracker;
 
 type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
@@ -18,7 +17,7 @@ type GatewayCache = AuthCache<DualCache<LocalMemoryOps>>;
 // B2318's shared membership load over the same auth cache, so the negative entry stays and a known member skips the database
 pub(super) fn lookup(
     cache: &Arc<GatewayCache>,
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     deadline_seconds: f64,
     tasks: &TaskTracker,
 ) -> Arc<dyn MembershipSource> {
@@ -26,9 +25,9 @@ pub(super) fn lookup(
     Arc::new(MembershipLookup {
         cache: Arc::<GatewayCache>::clone(cache),
         rows: Some(Arc::new(DatabaseTeamMembership {
-            writer: Arc::clone(store),
-            reader: Arc::clone(store),
-            availability: Arc::new(Availability::default()),
+            writer: Arc::clone(&stores.writer),
+            reader: Arc::clone(&stores.reader),
+            availability: Arc::clone(&stores.availability),
             default_deadline_seconds: deadline_seconds,
             tracker: Arc::new(super::tracker()),
             tasks: tasks.clone(),

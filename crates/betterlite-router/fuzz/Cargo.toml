@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 betterlite-router = { path = ".." }
+indexmap = { version = "2.14.2", features = ["serde"] }
 libfuzzer-sys = "0.4.9"
 
 [[bin]]

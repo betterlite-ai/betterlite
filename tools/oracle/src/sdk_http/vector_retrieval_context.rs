@@ -29,7 +29,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server::vector_retrieval_guardrails::{ScanError, Scanner};
+use betterlite_server_ops::vector_retrieval_guardrails::{ScanError, Scanner};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 

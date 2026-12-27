@@ -90,12 +90,15 @@ fn deployment(
         drop_params: None,
         additional_drop_params: Vec::new(),
         global_drop_params: false,
+        openai_system_messages_first: false,
         provider_affinity_header: None,
+        legacy: None,
         anthropic: None,
         regional: None,
         self_hosted: runtime.map(Arc::clone),
         subscription: None,
         model_id: Some(String::from("dep-1")),
+        aws_environment: None,
     }
 }
 
@@ -315,6 +318,7 @@ struct ChatCase<'case> {
     api_key: Option<&'case str>,
     url: &'case str,
     authorization: Option<&'case str>,
+    accept: Option<&'case str>,
 }
 
 // Each member's URL, Authorization header and body, over the base and key the startup resolution stores.
@@ -326,6 +330,7 @@ struct ChatCase<'case> {
     api_key: Some("sk-own"),
     url: "http://host:8000/v1/chat/completions",
     authorization: Some("Bearer sk-own"),
+    accept: None,
 })]
 #[case::hosted_vllm_stream(ChatCase {
     member: SelfHosted::HostedVllm,
@@ -334,6 +339,7 @@ struct ChatCase<'case> {
     api_key: Some("sk-own"),
     url: "http://host:8000/v1/chat/completions",
     authorization: Some("Bearer sk-own"),
+    accept: None,
 })]
 #[case::lemonade(ChatCase {
     member: SelfHosted::Lemonade,
@@ -342,6 +348,7 @@ struct ChatCase<'case> {
     api_key: Some("lemonade"),
     url: "http://host:8000/chat/completions",
     authorization: Some("Bearer lemonade"),
+    accept: None,
 })]
 #[case::lm_studio(ChatCase {
     member: SelfHosted::LmStudio,
@@ -350,6 +357,16 @@ struct ChatCase<'case> {
     api_key: Some("sk-lm"),
     url: "http://host:1234/v1/chat/completions",
     authorization: Some("Bearer sk-lm"),
+    accept: Some("application/json"),
+})]
+#[case::lm_studio_stream(ChatCase {
+    member: SelfHosted::LmStudio,
+    streamed: true,
+    api_base: "http://host:1234/v1",
+    api_key: Some("sk-lm"),
+    url: "http://host:1234/v1/chat/completions",
+    authorization: Some("Bearer sk-lm"),
+    accept: Some("application/json"),
 })]
 #[case::llamafile(ChatCase {
     member: SelfHosted::Llamafile,
@@ -358,6 +375,7 @@ struct ChatCase<'case> {
     api_key: Some("sk-file"),
     url: "http://host:8080/v1/chat/completions",
     authorization: Some("Bearer sk-file"),
+    accept: Some("application/json"),
 })]
 #[case::docker_model_runner(ChatCase {
     member: SelfHosted::DockerModelRunner,
@@ -366,6 +384,7 @@ struct ChatCase<'case> {
     api_key: Some("dummy-key"),
     url: "http://host:22088/engines/llama.cpp/v1/chat/completions",
     authorization: Some("Bearer dummy-key"),
+    accept: Some("application/json"),
 })]
 #[case::xinference(ChatCase {
     member: SelfHosted::Xinference,
@@ -374,6 +393,7 @@ struct ChatCase<'case> {
     api_key: Some("sk-x"),
     url: "http://host:9997/v1/chat/completions",
     authorization: Some("Bearer sk-x"),
+    accept: Some("application/json"),
 })]
 #[case::oobabooga(ChatCase {
     member: SelfHosted::Oobabooga,
@@ -382,6 +402,7 @@ struct ChatCase<'case> {
     api_key: Some("sk-dropped"),
     url: "http://host:5000/v1/chat/completions",
     authorization: None,
+    accept: Some("application/json"),
 })]
 fn chat_requests(#[case] case: ChatCase<'_>) {
     let runtime = server_runtime(NO_SETTINGS, &[]);
@@ -400,12 +421,7 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
         header(&http.headers, "authorization").as_deref(),
         case.authorization
     );
-    if case.streamed {
-        assert_eq!(
-            header(&http.headers, "accept").as_deref(),
-            Some("text/event-stream")
-        );
-    }
+    assert_eq!(header(&http.headers, "accept").as_deref(), case.accept);
     let body = body_of(&prepared);
     assert_eq!(
         body.get("model"),
@@ -418,15 +434,8 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
         Some(&Json::Bool(case.streamed)),
         "{body:?}"
     );
-    if case.streamed {
-        let Some(Json::Object(options)) = body.get("stream_options") else {
-            panic!("the chat stream asks the member for usage: {body:?}");
-        };
-        assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
-        assert_eq!(options.len(), 1);
-    } else {
-        assert!(body.get("stream_options").is_none(), "{body:?}");
-    }
+    // no member here posts to an OpenAI base, so no stream gets get_stream_options' usage default
+    assert!(body.get("stream_options").is_none(), "{body:?}");
 }
 
 #[rstest]
@@ -482,7 +491,7 @@ async fn streamed_reply(member: SelfHosted, runtime: &Arc<SelfHostedRuntime>) {
         .expect("the served request");
     assert!(request.starts_with("POST /chat/completions "), "{request}");
     let accept = request.to_lowercase();
-    assert!(accept.contains("accept: text/event-stream"), "{request}");
+    assert!(accept.contains("accept: */*"), "{request}");
 }
 
 // A buffered member answers the proxy's own completion, with the model LiteLLM leaves on it.
