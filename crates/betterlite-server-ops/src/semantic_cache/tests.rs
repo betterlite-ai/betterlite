@@ -82,13 +82,24 @@ impl EmbeddingRouter for Models {
     }
 }
 
-fn deps() -> SemanticDeps {
+const REDIS_ENV: &[(&str, &str)] = &[
+    ("REDIS_HOST", "red"),
+    ("REDIS_PORT", "111"),
+    ("REDIS_PASSWORD", "one"),
+    ("SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS", "2.5"),
+];
+const ZERO_TIMEOUT: &[(&str, &str)] = &[("SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS", "0")];
+
+fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     SemanticDeps {
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),
         client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
-        env: BTreeMap::new(),
+        env: vars
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect(),
     }
 }
 
@@ -104,7 +115,11 @@ fn build(text: &str, deps: &SemanticDeps) -> SemanticBackend {
 #[case::unknown(r#"{"type":"other"}"#)]
 fn build_skips_other_types(#[case] text: &str) {
     let params = serde_json::from_str(text).unwrap();
-    assert!(build_semantic_backend(&params, &deps()).unwrap().is_none());
+    assert!(
+        build_semantic_backend(&params, &deps(&[]))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[rstest]
@@ -112,7 +127,7 @@ fn build_skips_other_types(#[case] text: &str) {
 #[case::valkey(VALKEY)]
 #[case::qdrant(QDRANT)]
 fn build_defaults(#[case] text: &str) {
-    let backend = build(text, &deps());
+    let backend = build(text, &deps(&[]));
     let (model, limit, timeout) = match &backend {
         SemanticBackend::Redis(cache, _) => {
             assert_eq!(cache.index_name, "litellm_semantic_cache_index");
@@ -145,27 +160,13 @@ fn build_defaults(#[case] text: &str) {
     assert_eq!(timeout.to_bits(), 5.0_f64.to_bits());
 }
 
-fn environment() -> SemanticDeps {
-    let mut inputs = deps();
-    inputs.env = BTreeMap::from([
-        ("REDIS_HOST".to_owned(), "red".to_owned()),
-        ("REDIS_PORT".to_owned(), "111".to_owned()),
-        ("REDIS_PASSWORD".to_owned(), "one".to_owned()),
-        (
-            "SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS".to_owned(),
-            "2.5".to_owned(),
-        ),
-    ]);
-    inputs
-}
-
 #[test]
 fn build_redis_options() {
     let backend = build(
         r#"{"type":"redis-semantic","similarity_threshold":0.75,
         "redis_semantic_cache_embedding_model":"embed","valkey_semantic_cache_embedding_model":"other",
         "redis_semantic_cache_index_name":"idx","semantic_cache_embedding_max_input_tokens":9}"#,
-        &environment(),
+        &deps(REDIS_ENV),
     );
     let SemanticBackend::Redis(cache, _) = backend else {
         panic!("unexpected semantic cache result");
@@ -180,7 +181,7 @@ fn build_redis_options() {
 
 #[test]
 fn build_valkey_options() {
-    let mut inputs = environment();
+    let mut inputs = deps(REDIS_ENV);
     let params = r#"{"type":"valkey-semantic","similarity_threshold":0,"ssl":true,
         "valkey_semantic_cache_embedding_model":"v","valkey_semantic_cache_index_name":"vidx",
         "semantic_cache_embedding_timeout":0,"semantic_cache_embedding_max_input_tokens":0}"#;
@@ -211,6 +212,19 @@ fn build_valkey_options() {
 }
 
 #[test]
+fn build_valkey_accepts_empty_startup_nodes_without_tls() {
+    let params = r#"{"type":"valkey-semantic","redis_startup_nodes":[],"similarity_threshold":1}"#;
+    let SemanticBackend::Valkey(cache, _) = build(params, &deps(REDIS_ENV)) else {
+        panic!("expected Valkey");
+    };
+    assert_eq!(cache.index_name, "litellm_semantic_cache_index");
+    assert_eq!(
+        cache.url.as_ref().unwrap().expose_secret(),
+        "redis://:one@red:111"
+    );
+}
+
+#[test]
 fn build_qdrant_options() {
     let backend = build(
         r#"{"type":"qdrant-semantic","qdrant_api_base":"http://host","qdrant_api_key":"token",
@@ -218,7 +232,7 @@ fn build_qdrant_options() {
         "qdrant_semantic_cache_embedding_model":"q","qdrant_semantic_cache_vector_size":3,
         "semantic_cache_embedding_timeout":7,"semantic_cache_embedding_max_input_tokens":13,
         "similarity_threshold":0.5,"scalar_quantile":0.1,"redis_startup_nodes":true,"ssl":1}"#,
-        &environment(),
+        &deps(REDIS_ENV),
     );
     let SemanticBackend::Qdrant(cache, _) = backend else {
         panic!("unexpected semantic cache result");
@@ -255,7 +269,7 @@ fn build_qdrant_options() {
 )]
 fn build_errors(#[case] text: &str, #[case] message: &str) {
     let params = serde_json::from_str(text).unwrap();
-    let Err(error) = build_semantic_backend(&params, &deps()) else {
+    let Err(error) = build_semantic_backend(&params, &deps(&[])) else {
         panic!("unexpected semantic cache result");
     };
     assert!(error.to_string().starts_with(message));
@@ -287,11 +301,7 @@ async fn provider() -> (String, JoinSet<()>) {
 #[tokio::test]
 async fn embedder_live_router() {
     let (base, _server) = provider().await;
-    let mut inputs = deps();
-    inputs.env.extend([
-        ("OPENAI_API_BASE".to_owned(), base.clone()),
-        ("OPENAI_API_KEY".to_owned(), "key".to_owned()),
-    ]);
+    let mut inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
     let models = Arc::new(Models::default());
     inputs.router = Arc::<Models>::clone(&models);
     let SemanticBackend::Redis(cache, _) = build(REDIS, &inputs) else {
@@ -314,11 +324,7 @@ async fn embedder_live_router() {
 
 #[tokio::test]
 async fn embedder_errors() {
-    let mut inputs = deps();
-    inputs.env.insert(
-        "SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS".to_owned(),
-        "0".to_owned(),
-    );
+    let inputs = deps(ZERO_TIMEOUT);
     let SemanticBackend::Valkey(cache, _) = build(VALKEY, &inputs) else {
         panic!("unexpected semantic cache result");
     };
@@ -359,7 +365,7 @@ impl SemanticEmbedder for Probe {
 #[case::valkey(VALKEY, "valkey-semantic")]
 #[case::qdrant(QDRANT, "qdrant-semantic")]
 fn backend_sync_errors(#[case] text: &str, #[case] kind: &str) {
-    let backend = build(text, &deps());
+    let backend = build(text, &deps(&[]));
     let bridge: &dyn envelope::EnvelopeBackend = &backend;
     let mut lookup = CacheLookup::default();
     let read = backend.get_cache("k").unwrap_err().to_string();
@@ -448,7 +454,7 @@ async fn read_envelope(bridge: &dyn envelope::EnvelopeBackend) -> Option<CacheVa
 #[case::valkey(VALKEY)]
 #[tokio::test]
 async fn backend_redis_and_valkey(#[case] text: &str) {
-    let mut backend = build(text, &deps());
+    let mut backend = build(text, &deps(&[]));
     let probe = Arc::new(Probe::default());
     match &mut backend {
         SemanticBackend::Redis(cache, _) => {
@@ -484,38 +490,45 @@ impl QdrantTransport for Probe {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Operation {
+    Read,
+    Write,
+    Pipeline,
+}
+
+#[rstest]
+#[case::read(Operation::Read)]
+#[case::write(Operation::Write)]
+#[case::pipeline(Operation::Pipeline)]
 #[tokio::test]
-async fn backend_qdrant_failure_keeps_embedding_cause() {
-    let mut inputs = deps();
-    inputs.env.insert(
-        "SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS".to_owned(),
-        "0".to_owned(),
-    );
+async fn backend_qdrant_failure_keeps_embedding_cause(#[case] operation: Operation) {
+    let inputs = deps(ZERO_TIMEOUT);
     let kwargs =
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"read me"}]}"#).unwrap();
     let backend = build(QDRANT, &inputs).bind(&kwargs).unwrap();
-    let read = backend.async_get_cache("key").await.unwrap_err();
-    let write = backend
-        .async_set_cache("key", CacheValue::Null, None)
-        .await
-        .unwrap_err();
-    for failure in [read, write] {
-        assert_eq!(failure.to_string(), "failed to access semantic cache");
-        assert_eq!(
-            failure.source().unwrap().to_string(),
-            "the embedding call did not finish within 0 seconds"
-        );
-    }
+    let failure = match operation {
+        Operation::Read => backend.async_get_cache("key").await.unwrap_err(),
+        Operation::Write => backend
+            .async_set_cache("key", CacheValue::Null, None)
+            .await
+            .unwrap_err(),
+        Operation::Pipeline => backend
+            .async_set_cache_pipeline(vec![("key".to_owned(), CacheValue::Null)], None)
+            .await
+            .unwrap_err(),
+    };
+    assert_eq!(failure.to_string(), "failed to access semantic cache");
+    assert_eq!(
+        failure.source().unwrap().to_string(),
+        "the embedding call did not finish within 0 seconds"
+    );
 }
 
 #[tokio::test]
 async fn backend_qdrant() {
     let (base, _server) = provider().await;
-    let mut inputs = deps();
-    inputs.env.insert("OPENAI_API_BASE".to_owned(), base);
-    inputs
-        .env
-        .insert("OPENAI_API_KEY".to_owned(), "key".to_owned());
+    let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
     let mut backend = build(QDRANT, &inputs);
     let probe = Arc::new(Probe::default());
     let SemanticBackend::Qdrant(cache, _) = &mut backend else {
@@ -548,7 +561,7 @@ impl ServiceHooks for Probe {
 #[case::local("{}", LiteLlmCacheType::Local)]
 #[tokio::test]
 async fn response_cache_injection(#[case] text: &str, #[case] kind: LiteLlmCacheType) {
-    let inputs = deps();
+    let inputs = deps(&[]);
     let ports = dependencies(&inputs);
     let defaults = CacheSettings::default();
     let settings = CacheSettings {
@@ -616,7 +629,7 @@ fn build_redis_direct_and_null_options() {
         r#"{"type":"redis-semantic","host":"node","port":"444","password":"pass",
         "redis_url":null,"redis_semantic_cache_embedding_model":null,"similarity_threshold":0,
         "semantic_cache_embedding_timeout":null}"#,
-        &environment(),
+        &deps(REDIS_ENV),
     );
     let SemanticBackend::Redis(cache, _) = backend else {
         panic!("expected Redis");
@@ -631,7 +644,7 @@ async fn embedder_explicit_input_limit_overrides_deployment() {
     let (base, _server) = provider().await;
     let models = Arc::new(Models::default());
     install(&models, &base);
-    let mut inputs = deps();
+    let mut inputs = deps(&[]);
     inputs.router = models;
     let backend = build(
         r#"{"type":"valkey-semantic","redis_url":"redis://test","similarity_threshold":0,
@@ -651,7 +664,7 @@ async fn embedder_explicit_input_limit_overrides_deployment() {
 
 #[tokio::test]
 async fn backend_input_without_messages_and_ttl() {
-    let mut backend = build(REDIS, &deps());
+    let mut backend = build(REDIS, &deps(&[]));
     let probe = Arc::new(Probe::default());
     let SemanticBackend::Redis(cache, _) = &mut backend else {
         panic!("expected Redis");
@@ -689,14 +702,8 @@ fn dependencies(inputs: &SemanticDeps) -> CacheDependencies {
 
 async fn qdrant_server() -> (SemanticDeps, JoinSet<()>, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut inputs = deps();
-    inputs.env.insert(
-        "QDRANT_URL".to_owned(),
-        format!("http://{}", listener.local_addr().unwrap()),
-    );
-    inputs
-        .env
-        .insert("QDRANT_API_KEY".to_owned(), "token".to_owned());
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let inputs = deps(&[("QDRANT_URL", &base), ("QDRANT_API_KEY", "token")]);
     let checked = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&checked);
     let exists = get(move |headers: HeaderMap| async move {
@@ -833,7 +840,7 @@ async fn read_live_info(backend: &SemanticBackend) {
 #[case::valkey_url("valkey-semantic", false)]
 #[tokio::test]
 async fn build_shared_factory(#[case] kind: &str, #[case] cloud: bool) {
-    let mut inputs = deps();
+    let mut inputs = deps(&[]);
     if cloud {
         inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
     }
