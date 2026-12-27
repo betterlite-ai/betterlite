@@ -1,13 +1,13 @@
 id: B10642
 milestone: R2 bug fixes
 title: "Three more server tests red on main since 12-26: chat xai failure logging, video unsupported transforms, live strategy registration"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10642-server-routes-red-tests-2.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4741
