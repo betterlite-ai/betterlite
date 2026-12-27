@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::files::GatewayFiles;
 use crate::OracleError;
 use crate::case::Case;
+use crate::http::capture_billing::{PYTHON_PATH_VARIABLE, STARTUP_HOOK, STARTUP_HOOKS_VARIABLE};
 use crate::http::saml_idp::driver::{METADATA_MARKER, idp_metadata};
 
 #[derive(Serialize)]
@@ -21,9 +22,35 @@ const FIXTURE_DIRECTORY: &str = concat!(
     "/fixtures/native-feature-oracle"
 );
 
-pub(super) fn child_environment(
+pub(crate) fn child_environment(
     case: &Case,
     litellm_child: bool,
+    upstream: &str,
+    files_directory: &Path,
+) -> Result<BTreeMap<String, String>, OracleError> {
+    let mut environment = expand_environment(case, upstream, files_directory)?;
+    if litellm_child && case.native_feature_eligibility {
+        environment.insert(
+            STARTUP_HOOKS_VARIABLE.to_owned(),
+            "startup:set_premium_user".to_owned(),
+        );
+        environment.insert(
+            PYTHON_PATH_VARIABLE.to_owned(),
+            FIXTURE_DIRECTORY.to_owned(),
+        );
+    }
+    // Rust uses the mode and credential directly in its recording transport.
+    if !litellm_child
+        && environment.get(STARTUP_HOOKS_VARIABLE).map(String::as_str) == Some(STARTUP_HOOK)
+    {
+        environment.remove(STARTUP_HOOKS_VARIABLE);
+        environment.remove(PYTHON_PATH_VARIABLE);
+    }
+    Ok(environment)
+}
+
+fn expand_environment(
+    case: &Case,
     upstream: &str,
     files_directory: &Path,
 ) -> Result<BTreeMap<String, String>, OracleError> {
@@ -42,7 +69,7 @@ pub(super) fn child_environment(
     } else {
         String::new()
     };
-    let mut environment = case
+    let environment = case
         .env
         .iter()
         .map(|(name, value)| {
@@ -54,13 +81,6 @@ pub(super) fn child_environment(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    if case.native_feature_eligibility && litellm_child {
-        environment.insert(
-            "LITELLM_WORKER_STARTUP_HOOKS".to_owned(),
-            "startup:set_premium_user".to_owned(),
-        );
-        environment.insert("PYTHONPATH".to_owned(), FIXTURE_DIRECTORY.to_owned());
-    }
     Ok(environment)
 }
 
