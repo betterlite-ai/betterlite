@@ -1,4 +1,5 @@
 use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -7,16 +8,17 @@ use betterlite_bedrock::{
 use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::{
-    stream::chunk_parser,
+    stream::{chunk_parser, rename_reasoning},
     wire::{StreamDelta, StreamReply},
 };
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::without_nulls;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     records::{ChunkResponseObject, GenericChunk, JsonValue, StreamChunk, Usage},
-    tokens::{check_send_stream_usage, finish_reason_handler},
+    tokens::finish_reason_handler,
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
@@ -24,13 +26,12 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRe
 use futures_util::{Stream, StreamExt as _};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
-use std::{collections::BTreeMap, io};
+use std::{io, sync::Arc};
 
-use crate::openai_dispatch::Options;
-use crate::stream_frames::{ReportedUsage, StreamUsageState, Totals, UsageEvent};
-use crate::stream_frames::{assemble_usage, delta_fields};
+use crate::openai_dispatch::{Options, ReportedUsage};
+use crate::stream_frames::{StreamUsageState, Totals, UsageEvent, reader};
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
     id: Option<String>,
     model: Option<String>,
@@ -38,33 +39,17 @@ pub(super) struct Frame<Delta, Tokens> {
     usage: Option<Tokens>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct Choice<Delta> {
     delta: Delta,
     index: i64,
     finish_reason: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct TextDelta {
     content: String,
     tool_calls: Option<[JsonValue; 1]>,
-}
-
-impl<Delta, Tokens> Frame<Delta, Tokens> {
-    const fn new(
-        id: Option<String>,
-        model: Option<String>,
-        choice: Choice<Delta>,
-        usage: Option<Tokens>,
-    ) -> Self {
-        Self {
-            id,
-            model,
-            choices: [choice],
-            usage,
-        }
-    }
 }
 
 impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
@@ -74,38 +59,33 @@ impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
             index: chunk.index,
             finish_reason: chunk.finish_reason,
         };
-        Self::new(Some(chunk.id), Some(chunk.model), choice, chunk.usage)
+        Self {
+            id: Some(chunk.id),
+            model: Some(chunk.model),
+            choices: [choice],
+            usage: chunk.usage,
+        }
     }
 }
 
 impl From<GenericChunk> for Frame<TextDelta, Usage> {
     fn from(chunk: GenericChunk) -> Self {
-        let delta = TextDelta {
-            content: chunk.text,
-            tool_calls: chunk.tool_use.map(|tool| [tool]),
-        };
-        let index = chunk.index.unwrap_or_default();
-        let finish_reason = chunk.is_finished.then_some(chunk.finish_reason);
-        Self::new(
-            None,
-            None,
-            Choice {
-                delta,
-                index,
-                finish_reason,
-            },
-            chunk.usage,
-        )
+        let mut frame = Self::default();
+        let [choice] = &mut frame.choices;
+        choice.delta.content = chunk.text;
+        choice.delta.tool_calls = chunk.tool_use.map(|tool| [tool]);
+        choice.index = chunk.index.unwrap_or_default();
+        choice.finish_reason = chunk.is_finished.then_some(chunk.finish_reason);
+        frame.usage = chunk.usage;
+        frame
     }
 }
 
 pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Failure> {
-    let choice = Choice {
-        delta: StreamDelta::default(),
-        index: 0,
-        finish_reason: Some(String::from("stop")),
-    };
-    let frame = Frame::<_, Usage>::new(None, Some(model), choice, None);
+    let mut frame = Frame::<StreamDelta, Usage>::default();
+    let [choice] = &mut frame.choices;
+    choice.finish_reason = Some(String::from("stop"));
+    frame.model = Some(model);
     let raw = serde_json::to_value(frame).map_err(Failure::Encode)?;
     chunk_parser(&raw, clock.next_id, clock.now).map_err(Failure::Chunk)
 }
@@ -223,12 +203,13 @@ pub fn typed_frame(
 pub fn consolidate(
     body: BodyStream,
     request: &[u8],
+    runtime: Option<Arc<AnthropicRuntime>>,
 ) -> impl Stream<Item = io::Result<Vec<u8>>> + Send + use<> {
     let mut input = events(body);
     let options = serde_json::from_slice::<Options>(request).unwrap_or_default();
     async_stream::try_stream! {
-        let include = check_send_stream_usage(options.stream_options.as_ref());
-        let mut shaper = ChunkShaper::new(String::new(), None, false, BTreeMap::new());
+        let mut stream = reader("openai", options.model.clone(), options.stream_options.clone());
+        let include = stream.decode.options.send_stream_usage;
         let mut chunks = Vec::new();
         let (mut cost, mut summary) = (None, None);
         let mut remaining = TransportLimits::DEFAULT.body_bytes;
@@ -239,29 +220,48 @@ pub fn consolidate(
                 yield encode(&row).map_err(io::Error::other)?;
                 return;
             }
+            for choice in &mut row.choices {
+                rename_reasoning(&mut choice.delta);
+            }
             if include {
                 remaining = remaining.checked_sub(bytes.len().max(size_of::<StreamRecord>()))
                     .ok_or_else(|| io::Error::other("chat stream exceeds the response limit"))?;
                 cost = row.usage.as_mut().and_then(|usage| usage.cost.take()).or(cost);
                 chunks.push(serde_json::from_slice::<StreamRecord>(&serde_json::to_vec(&row)?)?);
             }
+            let event = ProviderChunk::Json(serde_json::from_value(serde_json::to_value(&row)?)?);
+            let visible = stream.push(&event).map_err(io::Error::other)?;
+            stream.shaper.chunks.clear();
             row.usage = None;
-            if row.shape(&mut shaper) {
+            if let Some(chunk) = visible {
+                row.choices = serde_json::from_slice(&serde_json::to_vec(&chunk.choices)?)?;
                 yield encode(&row).map_err(io::Error::other)?;
             }
             summary = Some(row);
         }
         if let Some(mut last) = summary {
-            last.choices = finish_reason_handler(&mut shaper).choices;
-            yield encode(&last).map_err(io::Error::other)?;
+            if !stream.shaper.progress.sent_last_chunk {
+                let finish = finish_reason_handler(&mut stream.shaper);
+                last.choices = serde_json::from_slice(&serde_json::to_vec(&finish.choices)?)?;
+                yield encode(&last).map_err(io::Error::other)?;
+            }
             if include {
                 last.choices.clear();
-                last.usage = Some(assemble_usage(&options, &chunks, cost)?);
+                last.summarize(options, &chunks, cost, runtime.as_deref()).await?;
                 yield encode(&last).map_err(io::Error::other)?;
             }
         }
         yield DONE.to_vec();
     }
+}
+
+fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
+    if let Json::Object(fields) = choice
+        && let Some(Json::Object(delta)) = fields.get_mut("delta")
+    {
+        return Some(delta);
+    }
+    None
 }
 
 fn project<Tokens: DeserializeOwned + Serialize, Fill: FnOnce(&mut Tokens)>(

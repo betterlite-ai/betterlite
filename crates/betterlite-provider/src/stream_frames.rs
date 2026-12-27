@@ -1,49 +1,39 @@
-use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::io;
-use std::sync::{Mutex, PoisonError};
-
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::bedrock_dispatch::frames::projection::typed_frame;
+use crate::openai_dispatch::{Options, QuotedCost, ReportedCost, ReportedUsage};
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
-use betterlite_models::{
-    cost_breakdown::CostBreakdown, decisions::Json, model_registration::JsonObject,
-};
+use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::chat_choices::wire::StreamChoice;
 use betterlite_openai::{
     chat::ChatRequest, stream::chunk::ChunkError, text_completion_stream::chat_chunk,
 };
-use betterlite_streaming::collected_assembly::{
-    assemble_collected,
-    counter::{CollectedCounter, count_messages},
-};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::{
     chunk::{ProviderChunk, ProviderKind},
     error::ProviderChunkError,
     wrapper::{StreamSetup, StreamWrapper, WrapperError},
 };
-use betterlite_streaming::stream_chunk_shaping::{
-    ChunkShaper,
-    creation::system_instant,
-    decision::{is_chunk_non_empty, strip_role_from_delta},
-    extras::has_special_delta_content,
-    records::{ChunkResponseObject, StreamChoice, StreamChunk, StreamOptions, Usage},
-};
-use betterlite_streaming::stream_usage_assembly::wire;
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_chunk_shaping::records::{StreamChunk, StreamOptions, Usage};
+use betterlite_streaming::stream_usage_assembly::{UsageTokenCounter, wire};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use betterlite_streaming::streamed_response_assembly::response::Response;
+use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_with::{As, FromInto, skip_serializing_none};
+use serde_with::skip_serializing_none;
+use std::sync::{Mutex, PoisonError};
+use std::{collections::BTreeMap, fmt::Display, io};
 use uuid::Uuid;
-
-use crate::bedrock_dispatch::frames::projection::typed_frame;
-use crate::openai_dispatch::{Options, QuotedCost};
 
 mod reasoning;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
-// What one CustomStreamWrapper loop reads beside its chunks; a custom_provider_map handler's chunks take the custom kind.
 pub struct WrapperSource<'call> {
     pub provider: &'call str,
     pub kind: ProviderKind,
@@ -51,7 +41,6 @@ pub struct WrapperSource<'call> {
     pub model: &'call str,
 }
 
-// The CustomStreamWrapper loop every provider whose chunks are not OpenAI frames needs; provider names it in the logs.
 pub(crate) fn frames<S, E>(
     chunks: S,
     provider: &'static str,
@@ -78,43 +67,48 @@ impl WrapperSource<'_> {
         S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
         E: Display + 'static,
     {
-        let options = self.request.stream_options.as_ref();
-        let setup = StreamSetup {
-            model: self.model.to_owned(),
-            stream_options: options.map(|given| StreamOptions {
-                include_usage: given.include_usage == Some(true),
-            }),
-            merge_reasoning_in_choices: false,
-            is_function_call: false,
-            base_hidden_params: BTreeMap::new(),
-            repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
-            now: system_instant,
-            next_id: Uuid::new_v4,
-        };
-        let mut wrapper = StreamWrapper::new(self.provider, setup);
-        wrapper.decode.kind = self.kind;
+        let given = self.request.stream_options.as_ref();
+        let options = given.map(|input| StreamOptions {
+            include_usage: input.include_usage == Some(true),
+        });
+        let mut stream = reader(self.provider, self.model.to_owned(), options);
+        stream.decode.kind = self.kind;
         let provider = self.provider.to_owned();
         async_stream::try_stream! {
             let mut source = chunks.map_err(|error| failed(&provider, &error, "source"));
             while let Some(input) = source.next().await {
-                let item = match wrapper.push(&input?) {
+                let item = match stream.push(&input?) {
                     Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
                     result => result.map_err(|error| failed(&provider, &error, "shaped"))?,
                 };
                 if let Some(chunk) = item
-                    && let Some(bytes) = frame(&wrapper, &chunk).map_err(|error| failed(&provider, &error, "written"))?
+                    && let Some(bytes) = frame(&stream, &chunk).map_err(|error| failed(&provider, &error, "written"))?
                 {
                     yield bytes;
                 }
             }
-            while let Some(ended) = wrapper.finish() {
+            while let Some(ended) = stream.finish() {
                 let chunk = ended.map_err(|error| failed(&provider, &error, "ended"))?;
-                if let Some(bytes) = frame(&wrapper, &chunk).map_err(|error| failed(&provider, &error, "ended"))? {
+                if let Some(bytes) = frame(&stream, &chunk).map_err(|error| failed(&provider, &error, "ended"))? {
                     yield bytes;
                 }
             }
         }.boxed()
     }
+}
+
+pub(crate) fn reader(name: &str, model: String, flags: Option<StreamOptions>) -> StreamWrapper {
+    let setup = StreamSetup {
+        model,
+        stream_options: flags,
+        merge_reasoning_in_choices: false,
+        is_function_call: false,
+        base_hidden_params: BTreeMap::new(),
+        repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
+        now: system_instant,
+        next_id: Uuid::new_v4,
+    };
+    StreamWrapper::new(name, setup)
 }
 
 fn frame(wrapper: &StreamWrapper, chunk: &StreamChunk) -> serde_json::Result<Option<Vec<u8>>> {
@@ -133,22 +127,6 @@ fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError
     HttpError::Timeout
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub(crate) enum ReportedCost {
-    Text(#[serde(deserialize_with = "As::<FromInto<String>>::deserialize")] QuotedCost),
-    Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
-    Breakdown(Box<CostBreakdown>),
-}
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ReportedUsage<Tokens> {
-    #[serde(flatten)]
-    pub(crate) tokens: Tokens,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cost: Option<ReportedCost>,
-}
-
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Totals {
     prompt_tokens: i64,
@@ -158,6 +136,9 @@ pub(crate) struct Totals {
     completion_tokens_details: Option<wire::CompletionTokensDetails>,
     cache_read_input_tokens: Option<i64>,
     cache_creation_input_tokens: Option<i64>,
+    server_tool_use: Option<wire::ServerToolUse>,
+    inference_geo: Option<String>,
+    speed: Option<String>,
 }
 
 #[skip_serializing_none]
@@ -168,6 +149,7 @@ pub(crate) struct UsageEvent {
     pub(crate) object: String,
     pub(crate) created: i64,
     pub(crate) model: String,
+    pub(crate) service_tier: Option<String>,
     pub(crate) choices: Vec<StreamChoice>,
     pub(crate) usage: Option<ReportedUsage<Usage>>,
     pub(crate) error: Option<Json>,
@@ -176,54 +158,75 @@ pub(crate) struct UsageEvent {
 }
 
 impl UsageEvent {
-    pub(crate) fn shape(&mut self, shaper: &mut ChunkShaper) -> bool {
-        let mut chunk = StreamChunk::default();
-        chunk.choices.append(&mut self.choices);
-        for choice in &mut chunk.choices {
-            if let Some(reason) = choice.finish_reason.take() {
-                shaper.received_finish_reason = Some(reason);
-            }
+    pub(crate) async fn summarize(
+        &mut self,
+        mut options: Options,
+        chunks: &[StreamRecord],
+        reported: Option<ReportedCost>,
+        runtime: Option<&AnthropicRuntime>,
+    ) -> io::Result<()> {
+        let fallback;
+        let counter: &dyn UsageTokenCounter = if let Some(shared) = runtime {
+            &shared.counter
+        } else {
+            fallback = CollectedCounter::bundled()
+                .ok_or_else(|| io::Error::other("missing chat tokenizer"))?;
+            &fallback
+        };
+        let images = options.take_images();
+        let request = Request {
+            chunks: Some(chunks),
+            messages: options.messages.as_deref(),
+            count_prompt_tokens: None,
+            logging: None,
+            costs: &NoCosts,
+            counter,
+            metadata: None,
+            now: 0,
+        };
+        let hooks = silent_hooks().map_err(io::Error::other)?;
+        let built = stream_chunk_builder(&request, &hooks).await;
+        let Some(Response::Chat(mut chat)) = built.map_err(io::Error::other)? else {
+            return Err(io::Error::other("missing streamed chat reply"));
+        };
+        self.service_tier = chat.service_tier;
+        let usage = &mut chat.usage;
+        if chunks.iter().all(|chunk| chunk.usage.is_none()) {
+            usage.prompt_tokens = usage.prompt_tokens.saturating_add(images);
+            usage.total_tokens = usage.total_tokens.saturating_add(images);
         }
-        let visible = chunk.choices.first().is_some_and(|choice| {
-            let response = ChunkResponseObject::default();
-            is_chunk_non_empty(shaper, &choice.delta, &chunk, &response)
-        }) || has_special_delta_content(&chunk);
-        if visible {
-            strip_role_from_delta(shaper, &mut chunk);
-            self.choices = chunk.choices;
-        }
-        visible
+        let tokens = serde_json::from_slice(&serde_json::to_vec(usage)?)?;
+        let cost = match &reported {
+            None | Some(ReportedCost::Text(QuotedCost { amount: None, .. })) => runtime
+                .and_then(|shared| price(shared, &options.model, usage))
+                .or(reported),
+            Some(_) => reported,
+        };
+        self.usage = Some(ReportedUsage { tokens, cost });
+        Ok(())
     }
 }
 
-pub(crate) fn assemble_usage(
-    options: &Options,
-    chunks: &[StreamRecord],
-    cost: Option<ReportedCost>,
-) -> io::Result<ReportedUsage<Usage>> {
-    let counter =
-        CollectedCounter::bundled().ok_or_else(|| io::Error::other("missing chat tokenizer"))?;
-    let built = assemble_collected(chunks, &counter, 0).map_err(io::Error::other)?;
-    let Some(Response::Chat(mut chat)) = built else {
-        return Err(io::Error::other("missing streamed chat reply"));
+fn price(runtime: &AnthropicRuntime, model: &str, usage: &wire::Usage) -> Option<ReportedCost> {
+    let prices = &runtime.catalog.entries.get(model)?.prices.values;
+    let rates = (
+        prices.input.input_token?,
+        prices.output.output_token?,
+        prices.cache.cache_read_input_token,
+        prices.cache.cache_write_input_token,
+    );
+    let details = usage.prompt_tokens_details.as_ref();
+    let read = details.and_then(|row| row.cached_tokens);
+    let write = details.and_then(|row| row.cache_creation_tokens);
+    let billed = CustomTokenUsage {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        cached_tokens: read.unwrap_or_default(),
+        cache_creation_tokens: write.unwrap_or_default(),
     };
-    if chunks.iter().all(|chunk| chunk.usage.is_none()) {
-        let prompt =
-            count_messages(&counter, &chat.model, options.messages.as_deref()).unwrap_or(0);
-        chat.usage.prompt_tokens = prompt;
-        chat.usage.total_tokens = prompt.saturating_add(chat.usage.completion_tokens);
-    }
-    let tokens = serde_json::from_slice(&serde_json::to_vec(&chat.usage)?)?;
-    Ok(ReportedUsage { tokens, cost })
-}
-
-pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
-    if let Json::Object(fields) = choice
-        && let Some(Json::Object(delta)) = fields.get_mut("delta")
-    {
-        return Some(delta);
-    }
-    None
+    let (prompt, completion) = custom_cost(billed, Some(rates), None, None).ok()??;
+    let total = prompt.checked_add(completion)?;
+    (total > Decimal::ZERO).then_some(ReportedCost::Number(total))
 }
 
 #[derive(Debug, Default)]
@@ -258,11 +261,8 @@ impl StreamUsageState {
     }
 
     fn reasoning_tokens(&self) -> Option<i64> {
-        if !self.non_text {
-            return Some(0);
-        }
         if self.reasoning.is_empty() {
-            return None;
+            return (!self.non_text).then_some(0);
         }
         let counter = CollectedCounter::bundled()?;
         let tokens = counter.engine.encode(&self.reasoning).ok()?;

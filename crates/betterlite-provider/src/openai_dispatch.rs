@@ -1,21 +1,21 @@
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
-use betterlite_models::controls::json_value::JsonValue;
-use betterlite_openai::chat::ChatRequest;
+use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
-use betterlite_tokenizer::count::request::Message;
+use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
+use betterlite_tokenizer::image::tokens::DEFAULT_BASE_TOKENS;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
-use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
+use serde_with::{As, FromInto};
 
-use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
+use crate::aiohttp_openai_dispatch::{AiohttpChatResponse, AiohttpChoice};
 use crate::bedrock_dispatch::frames::projection::consolidate;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
@@ -28,7 +28,6 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
-use crate::stream_frames::ReportedUsage;
 use crate::transform_retry::{TransformRetry, send_with_retry};
 
 pub mod call;
@@ -54,7 +53,6 @@ pub struct OpenAi;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAiRequest;
 
-// The text branch's results; a projected text reply is a chat completion and travels in that variant instead.
 pub enum OpenAiResult {
     Text(Box<JsonValue>),
     TextStream(Box<CompletionStream>),
@@ -86,7 +84,17 @@ impl Adapter for OpenAi {
         prepared: &PreparedRequest,
         deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        send_with_retry(client, prepared, deployment, self).await
+        let sent = send_with_retry(client, prepared, deployment, self).await?;
+        let Streaming(response) = sent else {
+            return Ok(sent);
+        };
+        let PreparedKind::Stream(chat) = prepared.kind() else {
+            return Err(unsupported());
+        };
+        let (mut head, lease, body) = response.into_parts();
+        head.headers_mut().remove(CONTENT_LENGTH);
+        let frames = consolidate(body, &chat.http.body, deployment.anthropic.clone());
+        Ok(Streaming(StreamResponse::from_stream(head, lease, frames)))
     }
 
     fn decode(
@@ -95,11 +103,14 @@ impl Adapter for OpenAi {
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
         match (prepared.kind(), upstream) {
-            (PreparedKind::Chat(chat), Buffered(response)) => {
+            (PreparedKind::Chat(chat) | PreparedKind::Stream(chat), Buffered(response)) => {
                 if let Some(limit) = recovery::output_limit(chat, &response)? {
                     return Ok(limit);
                 }
                 let checked = success(response)?;
+                if matches!(prepared.kind(), PreparedKind::Stream(_)) {
+                    return Err(unsupported());
+                }
                 completion(&checked.body, chat.client_model.as_deref())
                     .map(OperationResult::Chat)
                     .map_err(|source| OperationError::Decode {
@@ -107,32 +118,17 @@ impl Adapter for OpenAi {
                         source,
                     })
             }
-            (PreparedKind::Stream(chat), Streaming(response)) => {
-                let (mut head, lease, body) = response.into_parts();
-                head.headers_mut().remove(CONTENT_LENGTH);
-                let frames = consolidate(body, &chat.http.body);
-                let stream = StreamResponse::from_stream(head, lease, frames);
-                Ok(OperationResult::Stream(Box::new(stream)))
-            }
-            // a refused stream arrives as a finished body, which the caller renders as the provider's own error
-            (PreparedKind::Stream(chat), Buffered(response)) => {
-                if let Some(limit) = recovery::output_limit(chat, &response)? {
-                    return Ok(limit);
-                }
-                success(response)?;
-                Err(unsupported())
+            (PreparedKind::Stream(_), Streaming(response)) => {
+                Ok(OperationResult::Stream(Box::new(response)))
             }
             (PreparedKind::Embedding(embedding), Buffered(response)) => {
                 let mut decoded: EmbeddingResponse = parse(response, "embedding")?;
                 decoded.model = embedding.client_model.clone().unwrap_or(decoded.model);
                 Ok(OperationResult::Embedding(Box::new(decoded)))
             }
-            (PreparedKind::Chat(_) | PreparedKind::Embedding(_), Streaming(_))
-            | (PreparedKind::Other, Buffered(_) | Streaming(_) | Anthropic(_))
-            | (
-                PreparedKind::Chat(_) | PreparedKind::Stream(_) | PreparedKind::Embedding(_),
-                Anthropic(_),
-            ) => Err(unsupported()),
+            (PreparedKind::Other, Buffered(_)) | (_, Anthropic(_) | Streaming(_)) => {
+                Err(unsupported())
+            }
         }
     }
 }
@@ -153,26 +149,54 @@ impl From<String> for QuotedCost {
     }
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReportedCost {
+    Text(#[serde(deserialize_with = "As::<FromInto<String>>::deserialize")] QuotedCost),
+    Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
+    Breakdown(Box<CostBreakdown>),
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ReportedUsage<Tokens> {
+    #[serde(flatten)]
+    pub(crate) tokens: Tokens,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<ReportedCost>,
+}
+
 #[derive(Default, Deserialize)]
+#[serde(default)]
 pub(crate) struct Options {
+    pub(crate) model: String,
     pub(crate) stream_options: Option<StreamOptions>,
     pub(crate) messages: Option<Vec<Message>>,
 }
 
+impl Options {
+    pub(crate) fn take_images(&mut self) -> i64 {
+        let mut images = 0_i64;
+        let base = i64::try_from(DEFAULT_BASE_TOKENS).unwrap_or_default();
+        for message in self.messages.iter_mut().flatten() {
+            let Some(MessageContent::Parts(parts)) = &mut message.content else {
+                continue;
+            };
+            parts.retain(|part| {
+                let image = matches!(part, Part::Block(block) if block.kind == "image_url");
+                if image {
+                    images = images.saturating_add(base);
+                }
+                !image
+            });
+        }
+        images
+    }
+}
+
 #[derive(Deserialize)]
 struct ReplyExtras {
-    choices: Vec<ChoiceExtras>,
+    choices: Vec<AiohttpChoice>,
     usage: Option<ReportedUsage<ChatUsage>>,
-}
-
-#[derive(Deserialize)]
-struct ChoiceExtras {
-    message: MessageExtras,
-}
-
-#[derive(Deserialize)]
-struct MessageExtras {
-    provider_specific_fields: Option<IndexMap<String, JsonValue>>,
 }
 
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
@@ -182,21 +206,20 @@ pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCo
         let value = serde_json::to_value(cost)?;
         reply.usage.passthrough.insert(String::from("cost"), value);
     }
-    if extras
-        .choices
-        .iter()
-        .all(|row| row.message.provider_specific_fields.is_none())
-    {
+    let key = "provider_specific_fields";
+    let supplied = |row: &AiohttpChoice| row.message.extra.contains_key(key);
+    if !extras.choices.iter().any(supplied) {
         return Ok(ChatCompletion::OpenAi(Box::new(reply)));
     }
     // Only the extended chat shape can carry provider fields alongside the normalized refusal.
     let mut extended: AiohttpChatResponse = serde_json::from_value(serde_json::to_value(&reply)?)?;
     extended.usage = reply.usage;
     extended.service_tier = reply.service_tier;
-    for (choice, extra) in extended.choices.iter_mut().zip(extras.choices) {
-        let fields = choice.message.extra.get_mut("provider_specific_fields");
-        let original = extra.message.provider_specific_fields;
-        if let (Some(JsonValue::Object(normalized)), Some(mut given)) = (fields, original) {
+    for (choice, mut extra) in extended.choices.iter_mut().zip(extras.choices) {
+        let original = extra.message.extra.shift_remove(key);
+        if let Some(JsonValue::Object(mut given)) = original
+            && let Some(JsonValue::Object(normalized)) = choice.message.extra.get_mut(key)
+        {
             given.extend(normalized.drain(..));
             *normalized = given;
         }
@@ -218,20 +241,23 @@ fn chat_request(
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
     let request = &chat.request;
-    let absent = !request.stream
-        && request
-            .passthrough
-            .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
     let mut fields = chat_fields(request, &chat.model, catalog, deployment)?;
     system_first::instructions_first(&mut fields, deployment)?;
-    fields.shift_remove(TEXT_COMPLETION_STREAM_ABSENT);
-    stream_fields(&mut fields, request, deployment, absent);
-    let body = encode(fields)?;
+    let sentinel = TEXT_COMPLETION_STREAM_ABSENT;
+    fields.shift_remove(sentinel);
+    let regional = deployment.regional.as_deref();
+    if regional.is_some_and(|runtime| runtime.hosted.experimental_handler) {
+        if request.stream || !request.passthrough.contains_key(sentinel) {
+            fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
+        }
+    } else if request.stream {
+        apply_stream_options(&mut fields, &deployment.api_base);
+    }
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
         headers: openai_headers(deployment, Some(request))?,
-        body,
+        body: encode(fields)?,
         deadline: deployment.timeout,
         body_limit: None,
     };
@@ -241,35 +267,16 @@ fn chat_request(
     } else {
         TransformRetry::DISABLED
     };
-    let prepared = PreparedChat {
+    let prepared = Box::new(PreparedChat {
         http,
         retry,
         client_model: request.model.clone(),
-    };
+    });
     Ok(if stream {
-        PreparedRequest::Stream(Box::new(prepared))
+        PreparedRequest::Stream(prepared)
     } else {
-        PreparedRequest::Chat(Box::new(prepared))
+        PreparedRequest::Chat(prepared)
     })
-}
-
-// LiteLLM's experimental OpenAI handler writes the stream flag it got and adds no stream_options; the SDK pops the flag for buffered calls
-fn stream_fields(
-    fields: &mut IndexMap<String, JsonValue>,
-    request: &ChatRequest,
-    deployment: &Deployment,
-    absent: bool,
-) {
-    let experimental = deployment
-        .regional
-        .as_deref()
-        .is_some_and(|runtime| runtime.hosted.experimental_handler);
-    if experimental && !absent {
-        fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
-    }
-    if !experimental && request.stream {
-        apply_stream_options(fields, &deployment.api_base);
-    }
 }
 
 fn embedding_request(
@@ -277,28 +284,21 @@ fn embedding_request(
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
     let mut object = request_fields(&embedding.request, "embeddings")?;
-    object.insert(
-        String::from("model"),
-        JsonValue::Text(embedding.model.clone()),
-    );
+    object.insert("model".to_owned(), JsonValue::Text(embedding.model.clone()));
     object.shift_remove("mock_response");
     object.shift_remove("mock_tool_calls");
-    let bytes = encode(object)?;
-    let authorization = deployment
+    let key = deployment
         .credential()
         .ok_or(OperationError::MissingApiKey)?;
     let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(authorization.expose_secret())?,
-    );
+    headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint_for("embeddings"),
         headers,
-        body: bytes,
+        body: encode(object)?,
         deadline: deployment.timeout,
         body_limit: Some(EMBEDDING_BODY_LIMIT),
     };

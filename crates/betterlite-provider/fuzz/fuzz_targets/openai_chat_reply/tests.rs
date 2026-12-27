@@ -1,24 +1,23 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::sync::Arc;
-
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
-use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
-use std::path::Path;
-use std::str;
-use tokio::sync::Mutex;
-
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
 use betterlite_provider::openai_dispatch::{QuotedCost, completion};
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use futures_executor::block_on;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use rust_decimal::Decimal;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::str;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 #[test]
 fn replays_the_openai_chat_corpus() {
@@ -247,10 +246,9 @@ fn check_metadata(frames: &[Vec<u8>]) {
     assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
 }
 
-#[tokio::test]
-async fn replays_the_priced_stream() {
+fn pricing_runtime() -> Arc<AnthropicRuntime> {
     let config = ConfigLoader {
-        lookup: BTreeMap::new(),
+        lookup: BTreeMap::<String, String>::new(),
     }
     .load("litellm_settings: {}\n")
     .unwrap();
@@ -261,25 +259,24 @@ async fn replays_the_priced_stream() {
         environment: Arc::new(Mutex::new(BTreeMap::new())),
     };
     let beta = Arc::new(beta_config(&config, &client));
-    let runtime = AnthropicRuntime::new(
-        &config,
-        &client,
-        BundledCatalog::default().get(),
-        beta,
-        secrets,
-    )
-    .unwrap();
+    let mut catalog = BundledCatalog::default().get();
+    let entries = &mut Arc::get_mut(&mut catalog).unwrap().entries;
+    let mut free = entries.get("gpt-4o").unwrap().clone();
+    free.prices.values.input.input_token = Some(Decimal::ZERO);
+    free.prices.values.output.output_token = Some(Decimal::ZERO);
+    entries.insert(String::from("free"), free);
+    Arc::new(AnthropicRuntime::new(&config, &client, catalog, beta, secrets).unwrap())
+}
+
+#[tokio::test]
+async fn replays_the_priced_stream() {
+    let runtime = pricing_runtime();
     let source = include_bytes!("../../corpus/openai_chat_reply/stream-priced");
-    let input = stream::iter([Ok(source.to_vec())]).boxed();
-    let request=br#"{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"text","text":"Hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}],"stream_options":{"include_usage":true}}"#;
-    let frames = consolidate(input, request, Some(Arc::new(runtime)))
-        .try_collect::<Vec<_>>()
-        .await
-        .unwrap();
-    let [_, _, usage, _] = frames.as_slice() else {
-        panic!("expected content, finish, totals and end")
-    };
-    let summary = str::from_utf8(usage).unwrap();
+    let request = br#"{"model":"gpt-4o","messages":[{"role":"user","content":[
+        {"type":"text","text":"Hi"},
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}
+    ]}],"stream_options":{"include_usage":true}}"#;
+    let summary = priced_usage(&runtime, request, source).await;
     for field in [
         r#""prompt_tokens":93"#,
         r#""completion_tokens":3"#,
@@ -288,4 +285,38 @@ async fn replays_the_priced_stream() {
     ] {
         assert!(summary.contains(field), "{field} in {summary}");
     }
+
+    let no_charge = br#"{"model":"free","messages":[{"role":"user","content":"Hi"}],"stream_options":{"include_usage":true}}"#;
+    let zero = priced_usage(&runtime, no_charge, source).await;
+    assert!(!zero.contains(r#""cost""#), "{zero}");
+    let correction = include_bytes!("../../corpus/openai_chat_reply/stream-correction");
+    let explicit = priced_usage(&runtime, request, correction).await;
+    assert!(
+        explicit.contains(r#""cost":0,"#) || explicit.contains(r#""cost":0}"#),
+        "{explicit}"
+    );
+    assert!(explicit.contains(r#""prompt_tokens":5"#), "{explicit}");
+    let invalid = include_bytes!("../../corpus/openai_chat_reply/stream-content");
+    let replaced = priced_usage(&runtime, request, invalid).await;
+    assert!(replaced.contains(r#""cost":0.0000325"#), "{replaced}");
+}
+
+async fn priced_usage(runtime: &Arc<AnthropicRuntime>, request: &[u8], source: &[u8]) -> String {
+    let input = stream::iter([Ok(source.to_vec())]).boxed();
+    let frames = consolidate(input, request, Some(Arc::clone(runtime)))
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let [_, _, usage, _] = frames.as_slice() else {
+        panic!("expected content, finish, totals and end")
+    };
+    let projected = frame(
+        usage.strip_prefix(b"data: ").unwrap(),
+        "client",
+        true,
+        UsageMode::Typed,
+    )
+    .unwrap()
+    .unwrap();
+    serde_json::to_string(&projected).unwrap()
 }
