@@ -729,6 +729,16 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     b"Request ~\ntimed out",
     StatusCode::REQUEST_TIMEOUT
 )]
+#[case::iso2022_jp_parameter_g1_shift(
+    "text/plain; charset*=iso-2022-jp''h%1B%29Jz",
+    b"Request ~\ntimed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_parameter_g1_pairs(
+    "text/plain; charset*=iso-2022-jp''h%1B%24%29Bz",
+    b"Request ~\ntimed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
 #[case::iso2022_jp_parameter_katakana(
     "text/plain; charset*=iso-2022-jp''h%1B%28I%1B%28Bz",
     b"Request ~\ntimed out",
@@ -737,6 +747,21 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
 #[case::iso2022_jp_body_shifts(
     "text/plain; charset=iso2022_jp",
     b"Request\x1b(J\x1b(B timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_body_g1_shift(
+    "text/plain; charset=iso2022_jp",
+    b"Request t\x1b)Jim\x1b(Bed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_body_g1_pairs(
+    "text/plain; charset=iso2022_jp",
+    b"Request t\x1b$)Bim\x1b(Bed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_literal_escape(
+    "text/plain; charset=iso2022_jp",
+    b"\x1b$B\x1bX\x1b(BRequest timed out",
     StatusCode::REQUEST_TIMEOUT
 )]
 #[case::iso2022_jp_body_katakana(
@@ -753,6 +778,16 @@ async fn artifact_timeout_status(#[case] answer: Vec<u8>, #[case] expected: Stat
     "text/plain; charset=iso2022_jp",
     b"Request\x1b&@\x1b$B\x1b(B timed out",
     StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_revision_rejected(
+    "text/plain; charset=iso2022_jp",
+    b"\x1b&@Request timed out",
+    StatusCode::REQUEST_TIMEOUT
+)]
+#[case::iso2022_jp_revision_nested(
+    "text/plain; charset=iso2022_jp",
+    b"\x1b&@\x1b0Request timed out",
+    StatusCode::GATEWAY_TIMEOUT
 )]
 #[case::iso2022_jp_revision_pairs(
     "text/plain; charset=iso2022_jp",

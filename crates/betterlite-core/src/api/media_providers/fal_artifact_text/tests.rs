@@ -44,6 +44,22 @@ fn designation_finals(#[case] codec: &str, #[case] single: &[u8], #[case] double
     b"\x1b)J\\~\x1b$)BRequest timed out",
     "\\~Request timed out"
 )]
+#[case::g1_pairs("iso2022_jp", b"Request t\x1b$)Bim\x1b(Bed out", "Request timed out")]
+#[case::literal_escape(
+    "iso2022_jp",
+    b"\x1b$B\x1bX\x1b(BRequest timed out",
+    "\x1bXRequest timed out"
+)]
+#[case::revision_malformed(
+    "iso2022_jp",
+    b"\x1b&@Request timed out",
+    "\u{fffd}&@Request timed out"
+)]
+#[case::revision_nested(
+    "iso2022_jp",
+    b"\x1b&@\x1b0Request timed out",
+    "\u{fffd}equest timed out"
+)]
 #[case::roman_g0("iso2022_jp", b"\x1b(J\x1b)B\\\n~", "\u{a5}\n\u{203e}")]
 #[case::rejected("iso2022_jp", b"\x1b(J\x1b(I\\", "\u{fffd}\u{a5}")]
 #[case::through("iso2022_jp", b"\x1b$B!!\x1b[\xff@!!", "\u{3000}\x1b[\u{ff}@\u{3000}")]
@@ -114,6 +130,7 @@ fn artifact_and_parameter(#[case] codec: &str, #[case] body: &[u8], #[case] expe
 
 #[rstest]
 #[case::pending_overflow("iso2022_jp", b"\x1b(abcdefg")]
+#[case::revision_overflow("iso2022_jp", b"\x1b&@xxxxxx")]
 #[case::roman_ss2("iso2022_jp_2", b"\x1b.J\x1bN!")]
 fn incremental_decode_errors(#[case] codec: &str, #[case] body: &[u8]) {
     assert!(decode_artifact(codec, body).is_err());
