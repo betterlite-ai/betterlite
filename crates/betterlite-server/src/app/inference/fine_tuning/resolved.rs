@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -12,10 +13,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::ports::IdSource;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
 use serde_json::Number;
-use uuid::Uuid;
 
 use super::raised::{EXCEPTION, Raised};
 use crate::api::batch_create_route::answer::split_answer;
@@ -30,8 +32,9 @@ use crate::state::ServerState;
 
 // llm_router's four fine-tuning calls, which the routes' unified-id and target-model branches send their data through
 pub struct RouterTuning {
-    calls: Arc<RouterCalls>,
-    redactor: Arc<Redactor>,
+    pub(super) calls: Arc<RouterCalls>,
+    pub(super) redactor: Arc<Redactor>,
+    pub(super) ids: Arc<dyn IdSource>,
 }
 
 // LiteLLM's load_config builds a Router for every config, an empty model_list included, so the routes get Some; None only when the calls fail to build, which server startup refuses first
@@ -40,6 +43,9 @@ pub fn executor(state: &Arc<ServerState>) -> Option<Arc<RouterTuning>> {
         Ok(calls) => Some(Arc::new(RouterTuning {
             calls: Arc::new(calls),
             redactor: Arc::clone(&state.redactor),
+            ids: Arc::new(SdkRuntime {
+                start: Instant::now(),
+            }),
         })),
         Err(error) => {
             tracing::error!(%error, "the fine-tuning router calls could not be built");
@@ -59,7 +65,7 @@ impl RouterTuning {
         let args: RequestMap = transcode(data)?;
         // Each attempt updates the same call's deployment, including the retry after a provider failure.
         let model = text_of(&args, "model").unwrap_or_default();
-        let id = text_of(&args, "litellm_call_id").unwrap_or_else(|| Uuid::new_v4().to_string());
+        let id = text_of(&args, "litellm_call_id").unwrap_or_else(|| self.ids.next_call_id());
         let state =
             logging_state(&self.redactor, name, &model, &id, &args).map_err(|error| Raised {
                 class: EXCEPTION,

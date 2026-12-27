@@ -12,11 +12,13 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::ports::IdSource;
 use rstest::rstest;
 
 use super::resolved::{RouterTuning, executor};
 use crate::api::fine_tuning_cancel::ports::{CancelError, ResolvedModelExecutor as _};
 use crate::api::fine_tuning_routes::ports::{ResolvedModelExecutor as _, TuningError};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 use crate::state::ServerState;
 
@@ -75,6 +77,14 @@ fn bearer(request: &Request) -> &'static str {
 
 fn hidden_text<'map>(hidden: &'map JsonMap, key: &str) -> Option<&'map str> {
     hidden.get(key).and_then(JsonValue::as_str)
+}
+
+struct FixedCallId;
+
+impl IdSource for FixedCallId {
+    fn next_call_id(&self) -> String {
+        String::from("fixed-call-id")
+    }
 }
 
 fn failure(error: TuningError) -> (&'static str, String, Option<u16>) {
@@ -149,6 +159,56 @@ async fn router_create_retries_a_500_on_the_other_deployment() {
     assert_eq!(
         runtime.cooldowns.local_cooling_ids(&group).unwrap(),
         vec![failed_id.to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn router_create_stamps_the_injected_call_id() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
+    let address = upstream.address;
+    let state = installed(&group_config(address, address));
+    let tuning = RouterTuning {
+        calls: Arc::new(router_calls(&state).unwrap()),
+        redactor: Arc::clone(&state.redactor),
+        ids: Arc::new(FixedCallId),
+    };
+    let body = format!(r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}"}}"#);
+    let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
+        panic!("the routed create failed");
+    };
+    assert_eq!(
+        hidden_text(&job.hidden, "litellm_call_id"),
+        Some("fixed-call-id")
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn router_create_keeps_a_supplied_call_id() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
+    let address = upstream.address;
+    let state = installed(&group_config(address, address));
+    let tuning = RouterTuning {
+        calls: Arc::new(router_calls(&state).unwrap()),
+        redactor: Arc::clone(&state.redactor),
+        ids: Arc::new(FixedCallId),
+    };
+    let body = format!(
+        r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}","litellm_call_id":"given-id"}}"#
+    );
+    let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
+        panic!("the routed create failed");
+    };
+    assert_eq!(
+        hidden_text(&job.hidden, "litellm_call_id"),
+        Some("given-id")
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
     );
 }
 
