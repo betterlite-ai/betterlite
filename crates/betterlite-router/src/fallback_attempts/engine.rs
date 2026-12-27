@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
-use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use rand::Rng;
@@ -83,9 +83,9 @@ pub struct FailedHop<'request> {
 }
 
 // run_async_fallback's whole input: the failure and the chain common_utils resolved for it.
-pub struct ChainHop<'request, 'plan> {
+pub struct ChainHop<'request, Targets> {
     pub failed: FailedHop<'request>,
-    pub chain: &'plan [&'plan FallbackTarget],
+    pub chain: Targets,
 }
 
 // Router.async_function_with_fallbacks_common_utils, which B399 owns: this seam is where it plugs in.

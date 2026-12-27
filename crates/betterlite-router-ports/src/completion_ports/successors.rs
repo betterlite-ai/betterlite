@@ -273,16 +273,7 @@ impl FallbackSuccessors for Successors<'_> {
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
         let shared = if client { self.client_targets } else { &[] };
-        let combined;
-        let chain = if targets.is_empty() {
-            shared
-        } else {
-            combined = targets
-                .iter()
-                .chain(shared.iter().copied())
-                .collect::<Vec<_>>();
-            &combined
-        };
+        let chain = targets.iter().chain(shared.iter().copied());
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         WalkErrors::finish_chain(self.errors, result, original, was_retaining)

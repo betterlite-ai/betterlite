@@ -1,3 +1,5 @@
+use std::borrow::Borrow;
+
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
@@ -72,10 +74,10 @@ impl Level {
 }
 
 // run_async_fallback: every authorized target in the chain, in order, until one answers.
-pub async fn run_async_fallback<S, D, R>(
+pub async fn run_async_fallback<'plan, S, D, R, Targets>(
     source: &mut S,
     successors: &mut D,
-    hop: ChainHop<'_, '_>,
+    hop: ChainHop<'_, Targets>,
     walk: &mut Walk<'_, '_>,
     random: &mut R,
 ) -> Result<Response, FallbackError>
@@ -83,9 +85,9 @@ where
     S: HopSource + Send,
     D: FallbackSuccessors,
     R: Rng + Send,
+    Targets: IntoIterator<IntoIter: Send, Item: Borrow<&'plan FallbackTarget> + Send> + Send,
 {
     let ChainHop { failed, chain } = hop;
-    // ### BASE CASE ### MAX FALLBACK DEPTH REACHED
     if failed.depth >= failed.max_fallbacks {
         return Err(failed.error);
     }
@@ -106,7 +108,8 @@ where
     } = failed;
     let mut latest = error;
     let mut depth = start_depth;
-    for target in chain {
+    for entry in chain {
+        let target: &&FallbackTarget = entry.borrow();
         let Some(next) =
             prepare_target(target, request, depth.saturating_add(1), &level, walk).await?
         else {
@@ -121,7 +124,6 @@ where
     Err(latest)
 }
 
-// the three parts of the call the recursion needs, so a target attempt stays under the argument limit
 struct Runner<'run, S, D, R> {
     source: &'run mut S,
     successors: &'run mut D,
@@ -206,7 +208,6 @@ async fn eligible(
     walk.state.attempted.keys.insert(key.clone()).then_some(key)
 }
 
-// One target's hop request, or nothing when the target is skipped before any provider call.
 async fn prepare_target(
     target: &FallbackTarget,
     request: &JsonMap,
