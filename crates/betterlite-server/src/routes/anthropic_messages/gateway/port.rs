@@ -18,8 +18,8 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::copilot::
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
 };
+use betterlite_provider::api::messages_native_prepare::anthropic_send::live_target::LiveAnthropicTarget;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::request::deadline;
-use betterlite_provider::api::messages_native_prepare::anthropic_send::send::AnthropicTarget;
 use betterlite_vertex::vertex_messages::PROVIDER as VERTEX_PROVIDER;
 
 use self::prepare::Target;
@@ -115,8 +115,9 @@ impl NativeRequest {
                 Reply::Host(configured),
             ),
             GatewayMessagesConfig::Anthropic => {
-                let target = AnthropicTarget {
-                    settings: &anthropic.settings,
+                let target = LiveAnthropicTarget {
+                    secrets: &host.secrets,
+                    use_bearer_for_custom_base: host.use_bearer_for_custom_base,
                 };
                 let request =
                     prepare::request(host, call, context, Target::Provider(&target)).await?;

@@ -24,6 +24,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::send::{
 };
 
 use super::super::host::{GatewayHost, capabilities, resolution};
+use super::super::live_keys;
 use super::super::optional_params::drop_host_params;
 use super::{Call, PortError, host_failure, prompt_request};
 
@@ -117,6 +118,7 @@ async fn host_request<Capabilities>(
 where
     Capabilities: ThinkingCapabilities + Send,
 {
+    let sources = live_keys::sources(host, config, &input).await?;
     let host_call = MessagesHostCall {
         model: input.model,
         messages: input.messages,
@@ -125,9 +127,10 @@ where
         api_key: input.api_key,
         sources: MessagesHostSources {
             hosts: &host.hosts,
-            anthropic: &host.anthropic.settings,
-            eden: &host.eden,
-            lookup: &host.anthropic.environment,
+            host: &sources.host,
+            anthropic: &sources.anthropic,
+            eden: &sources.eden,
+            lookup: &sources.lookup,
         },
     };
     let prepared = config

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
+use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
@@ -44,6 +44,7 @@ use super::error::SessionError;
 // One Python messages session: the host every call of it sends with and the key the session lends.
 pub(crate) struct MessagesCore {
     pub(crate) host: AnthropicMessagesHost,
+    pub(crate) settings: AnthropicSettings,
     // the key the session settings name, lent to a call whose payload carries none
     api_key: Option<SecretString>,
 }
@@ -61,14 +62,8 @@ impl MessagesCore {
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key;
         Ok(Self {
+            settings: AnthropicSettings::from(&credentials),
             host: AnthropicMessagesHost {
-                settings: AnthropicSettings {
-                    api_key: credentials.api_key,
-                    auth_token: credentials.auth_token,
-                    api_base: credentials.api_base,
-                    use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-                    anthropic_version: ANTHROPIC_VERSION.to_owned(),
-                },
                 client,
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
                 catalog: BundledCatalog::default().get(),
