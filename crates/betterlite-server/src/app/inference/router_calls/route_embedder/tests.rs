@@ -12,7 +12,8 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
-use betterlite_sdk::router_single_calls::RouterSingleCalls;
+use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use betterlite_semantic::EmbedError;
 use indexmap::IndexMap;
 use uuid::Uuid;
@@ -25,6 +26,7 @@ use crate::routes::tests::state_for;
 use crate::routing::semantic_router::proxy_server_request;
 
 const CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
+const VOYAGE_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: voyage/voyage-multimodal-3\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const EMBEDDINGS: &str = r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
 
 #[derive(Clone, Copy)]
@@ -90,10 +92,13 @@ struct Calls {
 }
 
 fn calls(answer: Answer) -> Calls {
+    calls_from(CONFIG, answer)
+}
+fn calls_from(config: &str, answer: Answer) -> Calls {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(CONFIG)
+    .load(config)
     .unwrap();
     let state = state_for(&config);
     assert!(
@@ -267,4 +272,26 @@ async fn route_embedder_a_stream_answer_is_an_error_on_both_calls() {
     assert!(matches!(query, Err(EmbedError::Other(_))));
     assert_eq!(calls.blocking.seen.lock().unwrap().len(), 1);
     assert_eq!(calls.asynchronous.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn voyage_embedding_keeps_multimodal_content_objects() {
+    let calls = calls_from(VOYAGE_CONFIG, Answer::Vectors);
+    let input: Json =
+        serde_json::from_str(r#"[{"content":[{"type":"text","text":"hi"}]}]"#).unwrap();
+    calls
+        .single
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(input.clone()),
+            IndexMap::new(),
+            &AttemptScope::default(),
+        )
+        .await
+        .unwrap();
+    assert!(calls.blocking.seen.lock().unwrap().is_empty());
+    let seen = calls.asynchronous.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].call_type, "aembedding");
+    assert_eq!(seen[0].args.get("input"), Some(&input));
 }
