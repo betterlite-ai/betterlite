@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-version","object":"chat.completion.chunk","created":1700000027,"model":"gpt-4o-2024-05-13","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":{"total_cost":0.001}}}
+
+data: [DONE]
+
+: ignored after the end marker

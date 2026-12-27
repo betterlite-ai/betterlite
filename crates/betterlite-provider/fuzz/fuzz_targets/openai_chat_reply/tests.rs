@@ -52,7 +52,7 @@ fn replay(root: &Path) -> usize {
                 check_buffered(name, &body);
             }
             b"stream-metadata" => check_metadata(&frames.unwrap()),
-            b"stream-priced" => {
+            b"stream-priced" | b"stream-priority" | b"stream-version" => {
                 frames.unwrap();
             }
             b"stream-correction" | b"stream-empty" | b"stream-content" | b"stream-eof"
@@ -222,6 +222,11 @@ fn check_metadata(frames: &[Vec<u8>]) {
             .unwrap()
             .contains(r#""content":"Hi""#)
     );
+    let canonical = str::from_utf8(content).unwrap();
+    assert!(
+        canonical.contains(r#""reasoning_content":"canonical""#),
+        "{canonical}"
+    );
     let end = str::from_utf8(finish).unwrap();
     assert!(end.contains(r#""system_fingerprint":"fp_first""#), "{end}");
     assert!(end.contains(r#""finish_reason":"stop""#));
@@ -244,15 +249,15 @@ fn check_metadata(frames: &[Vec<u8>]) {
     );
     assert!(summary.contains(r#""inference_geo":"us""#), "{summary}");
     assert!(summary.contains(r#""speed":"fast""#), "{summary}");
-    assert!(summary.contains(r#""reasoning_tokens":1"#), "{summary}");
+    assert!(summary.contains(r#""reasoning_tokens":2"#), "{summary}");
     assert_eq!(done.as_slice(), b"data: [DONE]\n\n");
 }
 
-fn pricing_runtime() -> Arc<AnthropicRuntime> {
+fn pricing_runtime(settings: &str) -> Arc<AnthropicRuntime> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("litellm_settings: {}\n")
+    .load(settings)
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
@@ -270,14 +275,16 @@ fn pricing_runtime() -> Arc<AnthropicRuntime> {
     Arc::new(AnthropicRuntime::new(&config, &client, catalog, beta, secrets).unwrap())
 }
 
-#[tokio::test]
-async fn replays_the_priced_stream() {
-    let runtime = pricing_runtime();
-    let source = include_bytes!("../../corpus/openai_chat_reply/stream-priced");
-    let request = br#"{"model":"gpt-4o","messages":[{"role":"user","content":[
+const UPLOAD: &[u8] = br#"{"model":"gpt-4o","messages":[{"role":"user","content":[
         {"type":"text","text":"Hi"},
         {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}
     ]}],"stream_options":{"include_usage":true}}"#;
+
+#[tokio::test]
+async fn replays_the_priced_stream() {
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-priced");
+    let request = UPLOAD;
     let summary = priced_usage(&runtime, request, source).await;
     assert!(summary.contains(r#""prompt_tokens":93"#), "{summary}");
     assert!(summary.contains(r#""completion_tokens":3"#), "{summary}");
@@ -317,4 +324,47 @@ async fn priced_usage(runtime: &Arc<AnthropicRuntime>, request: &[u8], source: &
     .unwrap()
     .unwrap();
     serde_json::to_string(&projected).unwrap()
+}
+
+#[tokio::test]
+async fn replays_the_high_detail_upload() {
+    let source = include_bytes!("../../corpus/openai_chat_reply/stream-priced");
+    let request = str::from_utf8(UPLOAD)
+        .unwrap()
+        .replace(r#""url":"#, r#""detail":"high","url":"#);
+    let enabled = pricing_runtime("litellm_settings: {}");
+    let summary = priced_usage(&enabled, request.as_bytes(), source).await;
+    assert!(summary.contains(r#""prompt_tokens":263"#), "{summary}");
+    assert!(summary.contains(r#""total_tokens":266"#), "{summary}");
+    let disabled = pricing_runtime("litellm_settings: {disable_token_counter: true}");
+    let uncounted = priced_usage(&disabled, request.as_bytes(), source).await;
+    assert!(uncounted.contains(r#""total_tokens":0"#), "{uncounted}");
+    assert!(!uncounted.contains(r#""cost""#), "{uncounted}");
+}
+
+#[tokio::test]
+async fn replays_the_served_rates() {
+    let runtime = pricing_runtime("litellm_settings: {}");
+    let priority = include_bytes!("../../corpus/openai_chat_reply/stream-priority");
+    let served = priced_usage(&runtime, UPLOAD, priority).await;
+    assert!(served.contains(r#""cost":0.00005525"#), "{served}");
+    let version = include_bytes!("../../corpus/openai_chat_reply/stream-version");
+    let dated = priced_usage(&runtime, UPLOAD, version).await;
+    assert!(dated.contains(r#""cost":0.000055"#), "{dated}");
+}
+
+#[test]
+fn replays_the_repeated_stream() {
+    let event =
+        "data: {\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"foo\"}}]}\n\n";
+    let input = stream::iter([Ok(event.repeat(101).into_bytes())]).boxed();
+    let mut output =
+        consolidate(input, br#"{"stream_options":{"include_usage":true}}"#, None).boxed();
+    let first = block_on(output.by_ref().take(100).try_collect::<Vec<_>>()).unwrap();
+    assert_eq!(first.len(), 100);
+    let error = block_on(output.try_next()).unwrap_err();
+    assert!(
+        error.to_string().contains("repeating the same chunk"),
+        "{error}"
+    );
 }
