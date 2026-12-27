@@ -1,0 +1,208 @@
+use std::str::FromStr;
+use std::sync::Arc;
+
+use betterlite_config::sections::semantic_embedding_inputs::{
+    DEFAULT_TIMEOUT_SECONDS, EMBEDDING_TIMEOUT_ENV,
+};
+use betterlite_env::{EnvError, number};
+use betterlite_models::decisions::Json;
+use betterlite_prompts::qdrant_semantic_cache::live::LiveQdrantTransport;
+use betterlite_prompts::qdrant_semantic_cache::options::{QdrantEnv, QdrantSemanticOptions};
+use betterlite_prompts::qdrant_semantic_cache::ports::SystemUuid;
+use betterlite_prompts::redis_semantic_cache::live::LiveSemanticIndexConnector;
+use betterlite_prompts::redis_semantic_cache::options::{
+    DEFAULT_EMBEDDING_MODEL, RedisEnv, RedisSemanticOptions,
+};
+use betterlite_prompts::valkey_semantic_cache::live::LiveValkeyConnector;
+use betterlite_prompts::valkey_semantic_cache::options::{ValkeyEnv, ValkeySemanticOptions};
+use betterlite_router::semantic_embedding_inputs::resolve_embedding_timeout;
+use secrecy::SecretString;
+use serde::de::DeserializeOwned;
+
+use super::embedder::{QdrantEmbedder, RouterEmbedder};
+use super::tokenizer::selector;
+use super::{
+    CacheParams, Prompt, QdrantSemanticCache, RedisSemanticCache, SemanticBackend,
+    SemanticBuildError, SemanticDeps, ValkeySemanticCache,
+};
+
+pub(super) struct Options<'input> {
+    pub(super) params: &'input CacheParams,
+    pub(super) deps: &'input SemanticDeps,
+}
+
+impl Options<'_> {
+    fn option<T: DeserializeOwned>(
+        &self,
+        field: &'static str,
+    ) -> Result<Option<T>, SemanticBuildError> {
+        let Some(value) = self.params.get(field) else {
+            return Ok(None);
+        };
+        // A serde error can contain the value of a secret.
+        serde_json::to_value(value)
+            .and_then(serde_json::from_value)
+            .map_err(|_error| SemanticBuildError::Invalid { field })
+    }
+
+    fn env(&self, name: &str) -> Option<String> {
+        self.deps
+            .env
+            .get(name)
+            .filter(|text| !text.is_empty())
+            .cloned()
+    }
+
+    fn numeric<T: FromStr>(&self, name: &str) -> Result<Option<T>, EnvError> {
+        self.deps
+            .env
+            .get(name)
+            .map(|value| number(name, value))
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    fn embedding(&self, key: &'static str) -> Result<RouterEmbedder, SemanticBuildError> {
+        let model = self
+            .option(key)?
+            .unwrap_or_else(|| DEFAULT_EMBEDDING_MODEL.to_owned());
+        let timeout = self.option("semantic_cache_embedding_timeout")?;
+        let default = self
+            .numeric(EMBEDDING_TIMEOUT_ENV)?
+            .unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+        Ok(RouterEmbedder {
+            model,
+            limit: self.option("semantic_cache_embedding_max_input_tokens")?,
+            timeout: resolve_embedding_timeout(timeout, default),
+            router: Arc::clone(&self.deps.router),
+            client: self.deps.client.clone(),
+            base: self.env("OPENAI_API_BASE"),
+            key: self.env("OPENAI_API_KEY").map(SecretString::from),
+            selector: selector(&self.deps.client),
+        })
+    }
+
+    fn redis_options(
+        &self,
+        embedder: &RouterEmbedder,
+        index: &'static str,
+    ) -> Result<RedisSemanticOptions, SemanticBuildError> {
+        Ok(RedisSemanticOptions {
+            host: self.option("host")?,
+            port: self.option("port")?,
+            password: self.option("password")?,
+            redis_url: self.option("redis_url")?,
+            similarity_threshold: self.option("similarity_threshold")?,
+            embedding_model: Some(embedder.model.clone()),
+            index_name: self.option(index)?,
+            embedding_max_input_tokens: embedder.limit,
+            embedding_timeout: embedder.timeout,
+        })
+    }
+
+    pub(super) fn redis(&self) -> Result<SemanticBackend, SemanticBuildError> {
+        let embedder = self.embedding("redis_semantic_cache_embedding_model")?;
+        let options = self.redis_options(&embedder, "redis_semantic_cache_index_name")?;
+        let env = RedisEnv {
+            redis_host: self.env("REDIS_HOST"),
+            redis_port: self.env("REDIS_PORT"),
+            redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
+        };
+        let cache = RedisSemanticCache::new(
+            options,
+            env,
+            Arc::new(embedder),
+            Arc::new(LiveSemanticIndexConnector),
+        )?;
+        Ok(SemanticBackend::Redis(Arc::new(cache), Prompt::default()))
+    }
+
+    fn startup_nodes(&self) -> Result<Vec<String>, SemanticBuildError> {
+        let nodes: Vec<Json> = self.option("redis_startup_nodes")?.unwrap_or_default();
+        // Valkey refuses any nonempty cluster list, including redis-py's host/port objects.
+        Ok(nodes
+            .into_iter()
+            .map(|node| {
+                if let Json::Text(text) = node {
+                    text
+                } else {
+                    String::new()
+                }
+            })
+            .collect())
+    }
+
+    pub(super) fn valkey(&self) -> Result<SemanticBackend, SemanticBuildError> {
+        let embedder = self.embedding("valkey_semantic_cache_embedding_model")?;
+        let common = self.redis_options(&embedder, "valkey_semantic_cache_index_name")?;
+        let options = ValkeySemanticOptions {
+            host: common.host,
+            port: common.port,
+            password: common.password,
+            redis_url: common.redis_url,
+            similarity_threshold: common.similarity_threshold,
+            embedding_model: common.embedding_model,
+            index_name: common.index_name,
+            embedding_max_input_tokens: common.embedding_max_input_tokens,
+            embedding_timeout: common.embedding_timeout,
+            ssl: self.option("ssl")?.unwrap_or(false),
+            startup_nodes: self.startup_nodes()?,
+            index: None,
+        };
+        let env = ValkeyEnv {
+            valkey_host: self.env("VALKEY_HOST"),
+            valkey_port: self.env("VALKEY_PORT"),
+            valkey_password: self.env("VALKEY_PASSWORD").map(SecretString::from),
+            redis_host: self.env("REDIS_HOST"),
+            redis_port: self.env("REDIS_PORT"),
+            redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
+        };
+        let cache = ValkeySemanticCache::new(
+            options,
+            env,
+            Arc::new(embedder),
+            Arc::new(LiveValkeyConnector),
+        )?;
+        Ok(SemanticBackend::Valkey(Arc::new(cache), Prompt::default()))
+    }
+
+    pub(super) fn qdrant(&self) -> Result<SemanticBackend, SemanticBuildError> {
+        let embedder = self.embedding("qdrant_semantic_cache_embedding_model")?;
+        let options = QdrantSemanticOptions {
+            qdrant_api_base: self.option("qdrant_api_base")?,
+            qdrant_api_key: self.option("qdrant_api_key")?,
+            collection_name: self.option("qdrant_collection_name")?,
+            similarity_threshold: self.option("similarity_threshold")?,
+            quantization_config: self.option("qdrant_quantization_config")?,
+            embedding_model: Some(embedder.model.clone()),
+            vector_size: self.option("qdrant_semantic_cache_vector_size")?,
+            embedding_max_input_tokens: embedder.limit,
+            embedding_timeout: Some(embedder.timeout),
+            scalar_quantile: None,
+        };
+        let env = QdrantEnv {
+            values: self.deps.env.clone(),
+            vector_size: self.numeric("QDRANT_VECTOR_SIZE")?,
+            scalar_quantile: self.numeric("QDRANT_SCALAR_QUANTILE")?,
+        };
+        // The constructor resolves environment references before it hands the base and key to the transport.
+        let client = self.deps.client.clone();
+        let mut cache = QdrantSemanticCache::new(
+            options,
+            &env,
+            Arc::new(QdrantEmbedder(embedder)),
+            Arc::new(LiveQdrantTransport::new(
+                client.clone(),
+                String::new(),
+                None,
+            )?),
+            Arc::new(SystemUuid),
+        )?;
+        cache.http_client = Arc::new(LiveQdrantTransport::new(
+            client,
+            cache.api_base.clone(),
+            cache.api_key.clone(),
+        )?);
+        Ok(SemanticBackend::Qdrant(Arc::new(cache), Prompt::default()))
+    }
+}

@@ -5607,6 +5607,7 @@ dependencies = [
  "betterlite-server-passthrough",
  "betterlite-server-spend",
  "betterlite-test-ports",
+ "betterlite-tokenizer",
  "betterlite-tracing",
  "betterlite-vertex",
  "bytes",

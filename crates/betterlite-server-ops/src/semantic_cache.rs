@@ -1,1 +1,102 @@
+pub mod backend;
+mod build;
+mod embedder;
+mod tests;
+mod tokenizer;
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+
+use betterlite_cache::configuration::backend_construction::BackendConstructionError;
+use betterlite_cache::configuration::cache::Cache;
+use betterlite_cache::configuration::callback_registration::CacheCallbacks;
+use betterlite_cache::configuration::settings::{CacheDependencies, CacheSettings};
+use betterlite_env::EnvError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::decisions::Json;
+use betterlite_prompts::qdrant_semantic_cache::{QdrantSemanticCache, error::QdrantSemanticError};
+use betterlite_prompts::redis_semantic_cache::{RedisSemanticCache, error::RedisSemanticError};
+use betterlite_prompts::valkey_semantic_cache::{ValkeySemanticCache, error::ValkeySemanticError};
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use thiserror::Error;
+
+use self::backend::Prompt;
+use crate::cache_settings_update::manager::CacheParams;
+
+pub trait EmbeddingRouter: Send + Sync {
+    fn deployment(&self, model: &str) -> Option<DeploymentSpec>;
+}
+
+pub struct SemanticDeps {
+    pub router: Arc<dyn EmbeddingRouter>,
+    pub factory: Arc<LiveClientFactory>,
+    pub client: ProxiedClient,
+    pub env: BTreeMap<String, String>,
+}
+
+// A request owns its prompt, while the index and its initialization cell belong to the cache.
+pub enum SemanticBackend {
+    Redis(Arc<RedisSemanticCache>, Prompt),
+    Valkey(Arc<ValkeySemanticCache>, Prompt),
+    Qdrant(Arc<QdrantSemanticCache>, Prompt),
+}
+
+#[derive(Debug, Error)]
+pub enum SemanticBuildError {
+    #[error(transparent)]
+    Redis(#[from] RedisSemanticError),
+    #[error(transparent)]
+    Valkey(#[from] ValkeySemanticError),
+    #[error(transparent)]
+    Qdrant(#[from] QdrantSemanticError),
+    #[error(transparent)]
+    Cache(#[from] BackendConstructionError),
+    #[error(transparent)]
+    Environment(#[from] EnvError),
+    #[error("invalid cache option {field}")]
+    Invalid { field: &'static str },
+}
+
+pub fn build_semantic_backend(
+    params: &CacheParams,
+    deps: &SemanticDeps,
+) -> Result<Option<SemanticBackend>, SemanticBuildError> {
+    let Some(Json::Text(kind)) = params.get("type") else {
+        return Ok(None);
+    };
+    let options = build::Options { params, deps };
+    match kind.as_str() {
+        "redis-semantic" => options.redis().map(Some),
+        "valkey-semantic" => options.valkey().map(Some),
+        "qdrant-semantic" => options.qdrant().map(Some),
+        _ => Ok(None),
+    }
+}
+
+// Cache::open erases the backend type. The weak handle keeps readiness and request binding on that same instance.
+pub async fn build_response_cache(
+    params: &CacheParams,
+    deps: &SemanticDeps,
+    mut settings: CacheSettings,
+    environment: &BTreeMap<String, String>,
+    dependencies: &CacheDependencies,
+) -> Result<(Cache, Option<Weak<SemanticBackend>>), SemanticBuildError> {
+    let mut semantic = None;
+    if let Some(backend) = build_semantic_backend(params, deps)? {
+        if let SemanticBackend::Qdrant(cache, _) = &backend {
+            cache.initialize().await?;
+        }
+        let shared = Arc::new(backend);
+        semantic = Some(Arc::downgrade(&shared));
+        settings.backend = Some(shared);
+    }
+    let cache = Cache::open(
+        settings,
+        &mut CacheCallbacks::default(),
+        environment,
+        dependencies,
+    )
+    .await?;
+    Ok((cache, semantic))
+}
