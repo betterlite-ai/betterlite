@@ -37,6 +37,13 @@ use tower::ServiceExt as _;
 
 const UPDATE: &str = "/config/field/update";
 
+#[test]
+fn policy_slot_debug_omits_live_settings() {
+    let loaded = config(&format!("{MASTER}  allowed_ips: [10.0.0.1]\n"));
+    let state = routes::tests::state_for(&loaded);
+    assert_eq!(format!("{:?}", state.auth_request_policy), "Slot { .. }");
+}
+
 #[tokio::test]
 async fn oneshot_remount_keeps_the_published_ip_policy() {
     let loaded = config(&format!(

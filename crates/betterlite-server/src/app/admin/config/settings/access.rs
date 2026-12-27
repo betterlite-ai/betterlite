@@ -76,7 +76,7 @@ impl ConfigOverlayPort for LivePolicy {
 }
 
 pub(super) fn sso(state: &ServerState, environment: &RuntimeEnvironment) -> SsoSettingsState {
-    let shared = &state.shared;
+    let shared = state.shared.as_ref();
     let database = shared.routed_db.as_ref().map(|stores| SsoSettingsDatabase {
         rows: Arc::new(DatabaseSsoSettings {
             stores: stores.clone(),

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 
@@ -87,6 +88,12 @@ impl PolicySettings for LivePolicy {
 pub struct Slot {
     pub settings: Arc<dyn PolicySettings>,
     pub body_safety: BodySafetySlot,
+}
+
+impl fmt::Debug for Slot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Slot").finish_non_exhaustive()
+    }
 }
 
 impl LivePolicy {

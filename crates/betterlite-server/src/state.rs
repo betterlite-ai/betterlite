@@ -87,6 +87,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redact::secret::Redactor;
 use std::sync::{Arc, Mutex};
+
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
@@ -166,6 +167,7 @@ pub struct ServerState {
     pub self_hosted_runtime: self_hosted_runtime::Slot,
     pub(crate) settings: SettingsSlot,
     pub spend_runtime: spend_runtime::Slot,
+    // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
     pub subscription_runtime: Arc<SubscriptionRuntime>,
     pub team_budget_admission: team_budget_admission::Slot,
     pub trusted_network: trusted_network::Slot,
@@ -188,6 +190,7 @@ impl ServerState {
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),
+            // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
             routing_budgets: Arc::clone(&shared.router.budgets),
             token_limits: io_token_limits::Runtime::new(config, Arc::clone(&shared.router))
