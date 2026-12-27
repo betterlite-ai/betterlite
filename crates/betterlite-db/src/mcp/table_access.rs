@@ -5,7 +5,6 @@ use chrono::{SecondsFormat, Utc};
 use crate::budget_permission_rows::JsonData;
 use crate::managed_resource_rows::ManagedRowsDecodeError;
 use crate::managed_resource_rows::mcp::{McpServerTable, decode_server};
-use crate::mcp_server_encoding::env_vars::decrypt_global_env_var_values;
 use crate::mcp_stored_contracts::PinnedMCPTool;
 use crate::stored_cipher::DbCipher;
 
@@ -74,37 +73,45 @@ where
     table.find_servers(&request).await
 }
 
-pub fn readable_mcp_servers(
-    rows: Vec<JsonData>,
-    cipher: &DbCipher,
-) -> Result<Vec<McpServerTable>, McpTableError> {
-    stored_mcp_servers(rows, cipher)
-        .map(|decoded| {
-            let mut server = decoded?;
-            if let Some(env_vars) = server.env_vars.as_mut() {
-                decrypt_global_env_var_values(env_vars, cipher);
-            }
-            Ok(server)
-        })
-        .collect()
+pub enum McpRows {
+    Management(Vec<JsonData>),
+    Registry(Vec<JsonData>),
 }
 
-// The registry builder needs the stored global values so it can decrypt them when it builds.
-pub fn stored_mcp_servers(
-    rows: Vec<JsonData>,
+impl From<Vec<JsonData>> for McpRows {
+    fn from(rows: Vec<JsonData>) -> Self {
+        Self::Management(rows)
+    }
+}
+
+type DecodeRow = fn(&mut JsonData, &DbCipher) -> Result<McpServerTable, McpTableError>;
+
+pub fn readable_mcp_servers<Rows>(
+    input: Rows,
     cipher: &DbCipher,
-) -> impl Iterator<Item = Result<McpServerTable, McpTableError>> + '_ {
-    rows.into_iter().filter_map(move |mut row| {
-        match decode_server(&mut row, cipher) {
-            Ok(server) => Some(Ok(server)),
-            Err(ManagedRowsDecodeError::SecretMap(error)) => {
+) -> Result<Vec<McpServerTable>, McpTableError>
+where
+    McpRows: From<Rows>,
+{
+    let (rows, decode): (Vec<JsonData>, DecodeRow) = match McpRows::from(input) {
+        McpRows::Management(rows) => (rows, rows::readable_server),
+        // The registry builder decrypts global values for rows it rebuilds.
+        McpRows::Registry(rows) => (rows, |row, row_cipher| {
+            decode_server(row, row_cipher).map_err(McpTableError::Decode)
+        }),
+    };
+    let mut servers = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        match decode(&mut row, cipher) {
+            Ok(server) => servers.push(server),
+            Err(McpTableError::Decode(ManagedRowsDecodeError::SecretMap(error))) => {
                 let server_id = server_id_of(&row).unwrap_or_default();
                 tracing::warn!(%error, "Skipping MCP server {server_id}: cannot decrypt secret map");
-                None
             }
-            Err(error) => Some(Err(McpTableError::Decode(error))),
+            Err(error) => return Err(error),
         }
-    })
+    }
+    Ok(servers)
 }
 
 // line up with db_find_mcp_server_rows: approval_status None means every row where it is NULL or not draft
