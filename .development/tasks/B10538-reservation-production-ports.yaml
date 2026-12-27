@@ -123,6 +123,10 @@ scope:
     - crates/betterlite-server/src/auth/budget_admission_handoff.rs
     - crates/betterlite-server/src/auth/budget_admission_handoff/tests.rs
     - tools/oracle/cases/auth/budget-reservation/**
+    - crates/betterlite-auth/src/auth_key_budgets/spend.rs
+    - crates/betterlite-auth/src/auth_key_validation/tests/member.rs
+    - crates/betterlite-auth/src/fallback_budget/tests.rs
+    - tools/oracle/src/helpers/oracle/b3008.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3159-L3202
