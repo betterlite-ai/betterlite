@@ -120,34 +120,37 @@ fn retain_admitted_rows(document: &mut UserDocument, admitted: &[bool]) {
 
 fn restore_declared_providers(parts: &mut RouterParts, config: &Config) {
     // RouterParts::from_config drops custom_llm_provider, which its own provider section keeps by model_list position
-    for (entry, declared) in parts
-        .entries
-        .iter_mut()
-        .zip(&config.sections.provider_resolution.deployments)
-    {
-        if let Some(provider) = declared {
-            entry.litellm_params.insert(
-                String::from("custom_llm_provider"),
-                Json::Text(provider.clone()),
-            );
+    let declared = &config.sections.provider_resolution.deployments;
+    for (entry, provider) in parts.entries.iter_mut().zip(declared) {
+        if let Some(provider) = provider {
+            insert_param(entry, "custom_llm_provider", Json::Text(provider.clone()));
         }
     }
 }
 
 fn apply_limit_defaults(parts: &mut RouterParts, config: &Config) {
     let limits = &config.sections.auth_limit_inputs.deployments;
-    for (entry, declared) in parts.entries.iter_mut().zip(limits) {
-        if let Some(value) = &declared.default_api_key_rpm_limit {
-            entry
-                .litellm_params
-                .insert("default_api_key_rpm_limit".to_owned(), value.clone());
-        }
-        if let Some(value) = &declared.default_api_key_tpm_limit {
-            entry
-                .litellm_params
-                .insert("default_api_key_tpm_limit".to_owned(), value.clone());
+    for (entry, defaults) in parts.entries.iter_mut().zip(limits) {
+        let limited = [
+            (
+                "default_api_key_rpm_limit",
+                &defaults.default_api_key_rpm_limit,
+            ),
+            (
+                "default_api_key_tpm_limit",
+                &defaults.default_api_key_tpm_limit,
+            ),
+        ];
+        for (key, value) in limited {
+            if let Some(value) = value {
+                insert_param(entry, key, value.clone());
+            }
         }
     }
+}
+
+fn insert_param(entry: &mut ModelEntry, key: &str, value: Json) {
+    entry.litellm_params.insert(key.to_owned(), value);
 }
 
 fn parse_config(
