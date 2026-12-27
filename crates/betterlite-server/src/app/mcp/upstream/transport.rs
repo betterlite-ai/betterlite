@@ -33,6 +33,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use secrecy::SecretString;
 use serde_json::Number;
 
+use super::failure::report_headers;
 use crate::api::request_intake::apply_edge_overrides;
 use crate::app::inference::completion_target::Client;
 use crate::app::inference::failure_logging::FailureExit;
@@ -173,8 +174,7 @@ impl Target {
     ) -> Result<(), CallError> {
         let class = &error.class;
         let mut facts = failure_facts(class_name(class), error.to_string(), class_status(class));
-        let headers = error.response_headers.as_deref();
-        facts.response_headers = headers.map(|values| values.0.clone());
+        facts.response_headers = error.response_headers.as_deref().map(report_headers);
         let report = FailureReport {
             exception: Arc::new(facts),
             traceback: String::new(),

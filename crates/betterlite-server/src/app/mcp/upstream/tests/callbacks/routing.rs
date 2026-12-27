@@ -133,6 +133,10 @@ async fn gateway(extra: &str) -> Gateway {
             let mut fields = HeaderMap::new();
             fields.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             if status == StatusCode::TOO_MANY_REQUESTS {
+                fields.insert("set-cookie", HeaderValue::from_static("session=private"));
+                fields.insert("x-api-key", HeaderValue::from_static("private"));
+                fields.insert("www-authenticate", HeaderValue::from_static("Bearer"));
+                fields.insert("proxy-authenticate", HeaderValue::from_static("Basic"));
                 fields.insert("retry-after", HeaderValue::from_static("120"));
                 fields.insert("x-request-id", HeaderValue::from_static("req-limited"));
             }
@@ -226,6 +230,34 @@ litellm_settings:
         "/sample/v1/chat/completions"
     );
     assert!(server.attempts.try_recv().is_err());
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn failure_omits_credentials() {
+    let server = Box::pin(gateway(
+        "litellm_settings: {default_mcp_sampling_model: limited}",
+    ))
+    .await;
+    let mut failures = observe_failures(&server.state);
+    server.sample(&[]).await.unwrap();
+    drain_tasks(&server.state).await;
+    let failure = failures.try_recv().unwrap();
+    let headers = failure
+        .payload
+        .hidden_params
+        .additional_headers
+        .as_ref()
+        .unwrap();
+    assert!(!headers.contains_key("set-cookie"));
+    assert!(!headers.contains_key("x-api-key"));
+    assert!(!headers.contains_key("www-authenticate"));
+    assert!(!headers.contains_key("proxy-authenticate"));
+    assert_eq!(headers["retry-after"], Json::Text("120".to_owned()));
+    assert_eq!(
+        headers["x-request-id"],
+        Json::Text("req-limited".to_owned())
+    );
     server.stop().await;
 }
 
