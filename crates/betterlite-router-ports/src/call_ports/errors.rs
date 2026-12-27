@@ -70,7 +70,7 @@ pub(super) struct Frame {
     failure: Option<BridgeFailure>,
     depth: i64,
     max_fallbacks: i64,
-    healthy: Option<usize>,
+    pub(super) healthy: Option<usize>,
     pub(super) attempts: u32,
     pub(super) model_group: String,
     pub(super) request_num_retries: Option<i64>,

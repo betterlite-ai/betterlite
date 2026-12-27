@@ -476,7 +476,7 @@ async fn picked_id(routing: &RoutingAdapter, messages: &Json, request: &RequestM
 #[tokio::test]
 async fn prompt_messages_pin_deployment() {
     let initial = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
-    let (mut routing, messages, mut request) =
+    let (mut routing, messages, request) =
         pinned_on(two_deployments(), initial, "dep-b", PINNED).await;
     let selection = Selection("chat", &messages, None, &request, None, None);
     let pinned = routing.select(&selection).await.unwrap();
