@@ -15,6 +15,7 @@ use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::call::{TranscriptionCall, TranscriptionRequest};
 use betterlite_openai::transcription::client::TranscriptionConnection;
+use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::api::transcription_http::config::{
     Headers as HttpHeaders, TranscriptionHttpConfig,
@@ -75,15 +76,31 @@ async fn sdk_transcription(
         },
         boundary: input.boundary,
     };
-    let reply = run_transcription(&server.state.executor, &exchange, &request)
+    run_transcription(&server.state.executor, &exchange, &request)
         .await
-        .map_err(sdk_failure)?;
-    Ok(TranscriptionAnswer::Reply(Box::new(
-        TranscriptionProviderReply {
-            response: reply.response,
-            provider_headers: reply.provider_headers,
-        },
-    )))
+        .map(sdk_answer)
+        .map_err(sdk_failure)
+}
+
+fn sdk_answer(mut reply: TranscriptionReply) -> TranscriptionAnswer {
+    // LiteLLM declares usage on every reply and copies nullable metadata from the SDK dump.
+    let extra = &mut reply.response.extra;
+    extra
+        .entry(String::from("usage"))
+        .or_insert_with(Default::default);
+    if let Json::Object(dump) = &reply.original_response {
+        for field in ["language", "task", "duration", "words", "segments"] {
+            if let Some(Json::Null) = dump.get(field) {
+                extra
+                    .entry(field.to_owned())
+                    .or_insert_with(Default::default);
+            }
+        }
+    }
+    TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
+        response: reply.response,
+        provider_headers: reply.provider_headers,
+    }))
 }
 
 fn sdk_failure(error: AudioFailure) -> DispatchFailure {

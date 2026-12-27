@@ -174,12 +174,10 @@ fn groq_upload(format: &str, extra: Option<(&str, &str)>) -> Request<Body> {
         .unwrap()
 }
 
-fn groq_app(deployment: &str, settings: &str) -> (Router, Serving) {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        r#"{"text":"Hello"}"#,
-    );
+const GROQ_REPLY: &str = r#"{"text":"Hello"}"#;
+
+fn groq_app(deployment: &str, settings: &str, provider: &str) -> (Router, Serving) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], provider);
     let server = serve(answer, Duration::ZERO).unwrap();
     let source = format!(
         "general_settings: {{master_key: sk-test}}\nmodel_list:\n  - model_name: voice\n    litellm_params: {{model: groq/whisper-large-v3, api_base: 'http://{}/v1', {deployment}}}\nlitellm_settings: {{{settings}}}\n",
@@ -221,13 +219,14 @@ async fn groq_gateway_upload(
     #[case] key: &str,
 ) {
     let settings = format!("api_key: global-key, drop_params: {global_drop}");
-    let (app, server) = groq_app(options, &settings);
+    let (app, server) = groq_app(options, &settings, GROQ_REPLY);
     let response = app.oneshot(groq_upload(format, extra)).await.unwrap();
     let status = response.status();
     let body = body_json(response).await;
     let captured = captured_upload(server).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body.get("text").and_then(JsonValue::as_str), Some("Hello"));
+    assert_eq!(body.get("usage"), Some(&JsonValue::Null));
     let sent = captured.unwrap();
     assert!(sent.line.starts_with("POST /v1/audio/transcriptions "));
     let head = sent.head.to_ascii_lowercase();
@@ -245,14 +244,39 @@ async fn groq_gateway_upload(
     assert!(!sent.body.contains("drop_params"));
     if format == "srt" {
         assert!(!sent.body.contains("response_format"));
+        assert!(body.get("words").is_none());
     } else {
         assert!(sent.body.contains("\r\n\r\nverbose_json\r\n"));
+        assert_eq!(body.get("words"), Some(&JsonValue::Null));
+        assert_eq!(body.get("segments"), Some(&JsonValue::Null));
     }
 }
 
 #[tokio::test]
+async fn groq_gateway_preserves_supplied_usage_and_words() {
+    let provider = concat!(
+        r#"{"text":"Hello","language":"en","duration":1.5,"segments":[],"#,
+        r#""words":[{"word":"Hello","start":0.0,"end":1.0}],"#,
+        r#""usage":{"type":"duration","seconds":1.5},"x_groq":{"id":"internal"}}"#,
+    );
+    let (app, server) = groq_app("api_key: groq-key", "drop_params: false", provider);
+    let response = app
+        .oneshot(groq_upload("verbose_json", None))
+        .await
+        .unwrap();
+    captured_upload(server).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let expected: JsonValue = serde_json::from_str(provider).unwrap();
+    assert_eq!(body.get("usage"), expected.get("usage"));
+    assert_eq!(body.get("words"), expected.get("words"));
+    assert_eq!(body.get("segments"), expected.get("segments"));
+    assert!(body.get("x_groq").is_none());
+}
+
+#[tokio::test]
 async fn groq_gateway_refuses_srt_before_transport() {
-    let (app, server) = groq_app("api_key: groq-key", "drop_params: false");
+    let (app, server) = groq_app("api_key: groq-key", "drop_params: false", GROQ_REPLY);
     let response = app.oneshot(groq_upload("srt", None)).await.unwrap();
     assert!(matches!(
         captured_upload(server).await,
@@ -281,7 +305,11 @@ async fn groq_gateway_refuses_srt_before_transport() {
 
 #[tokio::test]
 async fn groq_gateway_cannot_use_an_openai_key() {
-    let (app, server) = groq_app("drop_params: false", "openai_key: openai-global");
+    let (app, server) = groq_app(
+        "drop_params: false",
+        "openai_key: openai-global",
+        GROQ_REPLY,
+    );
     let response = app.oneshot(groq_upload("json", None)).await.unwrap();
     assert!(matches!(
         captured_upload(server).await,
@@ -301,7 +329,7 @@ async fn groq_gateway_cannot_use_an_openai_key() {
 
 #[tokio::test]
 async fn groq_gateway_names_unknown_multipart_fields() {
-    let (app, server) = groq_app("api_key: groq-key", "drop_params: false");
+    let (app, server) = groq_app("api_key: groq-key", "drop_params: false", GROQ_REPLY);
     let request = groq_upload("json", Some(("unrecognized_option", "abc")));
     let response = app.oneshot(request).await.unwrap();
     assert!(matches!(
@@ -318,7 +346,7 @@ async fn groq_gateway_names_unknown_multipart_fields() {
 
 #[tokio::test]
 async fn groq_gateway_rejects_an_invalid_temperature() {
-    let (app, server) = groq_app("api_key: groq-key", "drop_params: false");
+    let (app, server) = groq_app("api_key: groq-key", "drop_params: false", GROQ_REPLY);
     let request = groq_upload("json", Some(("temperature", "invalid")));
     let response = app.oneshot(request).await.unwrap();
     assert!(matches!(
