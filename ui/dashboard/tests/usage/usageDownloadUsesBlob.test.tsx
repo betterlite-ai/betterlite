@@ -93,7 +93,7 @@ it.each([
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:usage-export");
   expect(created).toHaveLength(1);
   expect(created[0].type).toMatch(/^text\/csv/);
-  expect(new Uint8Array(await created[0].arrayBuffer())).toEqual(new TextEncoder().encode(csv));
+  expect(await downloadBytes(created[0])).toEqual(new TextEncoder().encode(csv));
 });
 
 it.each([
@@ -114,7 +114,7 @@ it.each([
   );
   expect(seen.map((sent) => sent.path)).toEqual([`${teamExport}&export_type=${scope}&format=json`]);
   expect(created[0].type).toBe("application/json");
-  expect(await created[0].text()).toBe(rows);
+  expect(await downloadBytes(created[0])).toEqual(new TextEncoder().encode(rows));
 });
 
 it.each(["team", "tag", "organization", "customer", "agent"] as const)(
@@ -135,3 +135,13 @@ it("usageDownloadUsesBlob: the user modal never offers the per-user export", () 
   expect(screen.getByRole("radio", { name: /Day-by-day breakdown by user and key/ })).toBeInTheDocument();
   expect(screen.queryByRole("radio", { name: /and user/ })).not.toBeInTheDocument();
 });
+
+// jsdom exposes the bytes of a downloaded Blob through FileReader.
+function downloadBytes(blob: Blob): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.readAsArrayBuffer(blob);
+  });
+}
