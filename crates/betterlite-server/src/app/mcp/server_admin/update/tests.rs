@@ -38,6 +38,7 @@ async fn key_auth_rejects_json_null_before_put_validation() {
 #[case::server_id("{}", r#""server_id""#)]
 #[case::not_a_number(r#"{"timeout":"NaN"}"#, r#""server_id""#)]
 #[case::infinity(r#"{"timeout":"-Infinity"}"#, r#""server_id""#)]
+#[case::overflow_timeout(r#"{"timeout":1e400}"#, r#""server_id""#)]
 #[case::wide_integer(
     r#"{"max_concurrent_requests":18446744073709551616}"#,
     r#""server_id""#
@@ -618,6 +619,12 @@ async fn valid_fields_reach_database_check(#[case] body: &str) {
     "int_parsing",
     "Input should be a valid integer, unable to parse string as an integer"
 )]
+#[case::trailing_integer_separator(
+    "max_concurrent_requests",
+    r#""1_""#,
+    "int_parsing",
+    "Input should be a valid integer, unable to parse string as an integer"
+)]
 #[case::non_finite(
     "max_concurrent_requests",
     "1e400",
@@ -661,9 +668,34 @@ async fn valid_fields_reach_database_check(#[case] body: &str) {
     "Unable to parse input string as an integer, exceeded maximum size"
 )]
 #[case::float_map("timeout", "{}", "float_type", "Input should be a valid number")]
+#[case::unrepresentable_timeout(
+    "timeout",
+    r#""NaN""#,
+    "finite_number",
+    "Input should be a finite number"
+)]
+#[case::infinite_timeout(
+    "timeout",
+    r#""-Infinity""#,
+    "finite_number",
+    "Input should be a finite number"
+)]
+#[case::overflow_timeout("timeout", "1e400", "finite_number", "Input should be a finite number")]
 #[case::float_separator(
     "timeout",
     r#""1__2""#,
+    "float_parsing",
+    "Input should be a valid number, unable to parse string as a number"
+)]
+#[case::leading_float_separator(
+    "timeout",
+    r#""_1""#,
+    "float_parsing",
+    "Input should be a valid number, unable to parse string as a number"
+)]
+#[case::trailing_float_separator(
+    "timeout",
+    r#""1_""#,
     "float_parsing",
     "Input should be a valid number, unable to parse string as a number"
 )]

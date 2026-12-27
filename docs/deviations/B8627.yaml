@@ -12,4 +12,7 @@ deviations:
   - what: PUT /v1/mcp/server reports invalid fields by location and omits the rejected value from validation errors.
     why: A mistyped credentials field may contain an API key. Including the decoder's error text in the response would disclose it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2941-L2952
+  - what: A PUT that otherwise passes model validation returns 422 at timeout if the value is NaN or infinite.
+    why: Pydantic accepts non-finite floats. Forwarding them as standard JSON would fail with a server error or clear the setting as null.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1758
 kept_bugs: []

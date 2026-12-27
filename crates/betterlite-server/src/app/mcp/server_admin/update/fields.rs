@@ -5,14 +5,13 @@ use betterlite_db::mcp_stored_contracts::{
 };
 use betterlite_prompts::arguments::json::Json;
 
-use super::{Issue, IssueKind, Location, scalar};
+use super::scalar::Scalar;
+use super::{Issue, IssueKind, Location};
 
 enum Rule {
     RequiredText,
     Text,
-    Flag,
-    Integer,
-    Float,
+    Scalar(Scalar),
     Transport,
     Auth,
     Flow,
@@ -27,6 +26,7 @@ enum Rule {
 }
 
 type Field = (&'static str, Rule);
+const FLAG: Rule = Rule::Scalar(Scalar::Flag);
 const TEXT: Rule = Rule::Optional(&Rule::Text);
 const STRINGS: Rule = Rule::List(&Rule::Text);
 const MAP: Rule = Rule::Optional(&Rule::StringMap);
@@ -66,18 +66,21 @@ const UPDATE: &[Field] = &[
     ("audience", TEXT),
     ("subject_token_type", TEXT),
     ("token_exchange_profile", TEXT),
-    ("allow_all_keys", Rule::Flag),
-    ("available_on_public_internet", Rule::Flag),
-    ("delegate_auth_to_upstream", Rule::Flag),
-    ("oauth_passthrough", Rule::Flag),
-    ("dcr_bridge", Rule::Optional(&Rule::Flag)),
-    ("per_server_oauth_discovery", Rule::Flag),
-    ("is_byok", Rule::Flag),
+    ("allow_all_keys", FLAG),
+    ("available_on_public_internet", FLAG),
+    ("delegate_auth_to_upstream", FLAG),
+    ("oauth_passthrough", FLAG),
+    ("dcr_bridge", Rule::Optional(&FLAG)),
+    ("per_server_oauth_discovery", FLAG),
+    ("is_byok", FLAG),
     ("byok_description", STRINGS),
     ("byok_api_key_help_url", TEXT),
     ("source_url", TEXT),
-    ("timeout", Rule::Optional(&Rule::Float)),
-    ("max_concurrent_requests", Rule::Optional(&Rule::Integer)),
+    ("timeout", Rule::Optional(&Rule::Scalar(Scalar::Float))),
+    (
+        "max_concurrent_requests",
+        Rule::Optional(&Rule::Scalar(Scalar::Integer)),
+    ),
 ];
 
 const ENV_VAR: &[Field] = &[
@@ -117,6 +120,21 @@ const CREDENTIALS: &[Field] = &[
 pub(super) fn validate(value: &mut Json, loc: &mut Vec<Location>) -> Vec<Issue> {
     let mut issues = Vec::new();
     Rule::Model(UPDATE).check(value, loc, &mut issues);
+    // Pydantic accepts NaN and infinities. Standard JSON cannot carry them to the writer.
+    if issues.is_empty()
+        && let Some(timeout) = value.as_object().and_then(|object| object.get("timeout"))
+    {
+        let non_finite = match timeout {
+            Json::Text(_) => true,
+            Json::Number(number) => number.as_f64().is_none(),
+            Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => false,
+        };
+        if non_finite {
+            loc.push(Location::Field("timeout".to_owned()));
+            report(IssueKind::FiniteNumber, loc, &mut issues);
+            loc.pop();
+        }
+    }
     issues
 }
 
@@ -143,9 +161,7 @@ impl Rule {
             Self::Metadata => metadata(value, loc, issues),
             Self::List(item) => item.list(value, loc, issues),
             Self::StringMap => string_map(value, loc, issues),
-            Self::Flag => scalar::flag(value),
-            Self::Integer => scalar::integer(value),
-            Self::Float => scalar::timeout(value),
+            Self::Scalar(kind) => kind.coerce(value),
             Self::Text | Self::RequiredText if value.as_str().is_none() => {
                 Err(IssueKind::StringType)
             }
@@ -185,7 +201,10 @@ impl Rule {
     }
 }
 
-fn literal<T: FromStr>(value: &Json, error: IssueKind) -> Result<(), IssueKind> {
+fn literal<T>(value: &Json, error: IssueKind) -> Result<(), IssueKind>
+where
+    T: FromStr,
+{
     value
         .as_str()
         .ok_or(error)?
