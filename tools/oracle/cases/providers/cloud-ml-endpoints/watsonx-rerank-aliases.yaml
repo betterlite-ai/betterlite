@@ -15,6 +15,7 @@ config: |-
     num_retries: 0
 env:
   WATSONX_TOKEN: watsonx-fixture-token
+  WATSONX_PROJECT_ID: project-fixture
 setup: {}
 steps:
   - name: v2-rerank-alias
@@ -27,7 +28,6 @@ steps:
         x-litellm-call-id: call-rerank-v2
       body: &rerank_body
         model: cloud-rerank
-        project_id: project-fixture
         query: q
         documents: [a, b]
         top_n: 1
