@@ -91,12 +91,8 @@ impl RoutingAdapter {
         let aliases = indexes.alias_targets();
         let model_alias = BTreeMap::new();
         let view = RoutingView {
-            tag_group: match inputs.shape.kind {
-                RouteKind::Blocking => None,
-                RouteKind::Selection | RouteKind::HealthProbe => {
-                    Some(Cell::new(inputs.model.to_owned()))
-                }
-            },
+            tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
+                .then(|| Cell::new(inputs.model.to_owned())),
             router,
             snapshot,
             indexes,
@@ -211,13 +207,27 @@ impl Routing for RoutingAdapter {
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
         // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
         let router = self.source.current()?;
-        let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
+        let kind = match self.config.strategy {
+            RoutingStrategy::UsageBasedRouting
+            | RoutingStrategy::Lar1
+            | RoutingStrategy::ProviderBudgetRouting => RouteKind::Blocking,
+            RoutingStrategy::SimpleShuffle
+            | RoutingStrategy::UsageBasedRoutingV2
+            | RoutingStrategy::CostBasedRouting
+            | RoutingStrategy::LatencyBasedRouting
+            | RoutingStrategy::LeastBusy => RouteKind::Selection,
+        };
+        let parts = if matches!(kind, RouteKind::Blocking) {
+            None
+        } else {
+            AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1)
+        };
         let deployment = self
             .pick(
                 &router,
                 selection,
                 parts.as_ref().map(|held| &held.lent),
-                RouteKind::Selection,
+                kind,
             )
             .await?;
         Ok(Picked {

@@ -17,6 +17,7 @@ use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteSe
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::rpm::RateLimited;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as DispatchStrategy;
 use betterlite_router::tag_routing::service::TagPolicy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -487,13 +488,20 @@ async fn applied_flags_tag_policy_uses_the_resolved_name(#[case] model: &str) {
     assert!(error.to_string().contains("model=chat and tags=['west']"));
 }
 
+#[rstest]
+#[case::shuffle(DispatchStrategy::SimpleShuffle, true)]
+#[case::legacy_usage(DispatchStrategy::UsageBasedRouting, false)]
 #[tokio::test]
-async fn applied_flags_blocking_selection_skips_live_tag_filter() {
+async fn applied_flags_blocking_selection_skips_live_tag_filter(
+    #[case] strategy: DispatchStrategy,
+    #[case] async_filter: bool,
+) {
     let mut east = entry("chat", "dep-east", "openai/gpt-4o");
     east.litellm_params
         .insert(String::from("tags"), Json::List(vec![text("east")]));
     let router = Arc::new(ProxyRouter::build(parts(vec![east])).unwrap());
-    let routing = super::adapter(Arc::clone(&router));
+    let mut routing = super::adapter(Arc::clone(&router));
+    Arc::get_mut(&mut routing.config).unwrap().strategy = strategy;
     let mut request = chat_request("chat");
     request.insert(
         String::from("metadata"),
@@ -502,7 +510,16 @@ async fn applied_flags_blocking_selection_skips_live_tag_filter() {
     let messages = request.get("messages").unwrap();
     let selection = Selection("chat", messages, None, &request, None, None);
     install_applied(&router, &[("enable_tag_filtering", "true")]);
-    routing.select(&selection).await.unwrap_err();
+    let selected = routing.select(&selection).await;
+    if async_filter {
+        let error = selected.unwrap_err();
+        assert!(error.to_string().contains("model=chat and tags=['west']"));
+    } else {
+        assert_eq!(
+            selected.unwrap().model_info.get("id"),
+            Some(&text("dep-east"))
+        );
+    }
     let picked = routing.select_sync(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-east")));
 }
