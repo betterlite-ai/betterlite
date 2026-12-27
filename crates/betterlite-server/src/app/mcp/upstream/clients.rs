@@ -135,20 +135,16 @@ pub(super) fn build(
         signer: Arc::clone(&shared.jwt_signer),
         aws: Box::new(Signer(Arc::clone(&shared.aws_credentials.native))),
     };
-    let reader = tokens
-        .credentials
+    let credentials = &tokens.credentials;
+    let reader = credentials
         .stores
         .as_ref()
         .map(|stores| -> Arc<dyn UserEnvReader> {
             Arc::new(UserVariables {
                 stores: stores.clone(),
-                cipher: Arc::clone(&tokens.credentials.cipher),
+                cipher: Arc::clone(&credentials.cipher),
             })
         });
-    Ok(UpstreamClients::new(
-        services,
-        settings,
-        reader,
-        Arc::new(TokioClock),
-    ))
+    let clock = Arc::new(TokioClock);
+    Ok(UpstreamClients::new(services, settings, reader, clock))
 }

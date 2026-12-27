@@ -80,16 +80,12 @@ impl McpUpstream {
         ));
         let root = &config.sections.request_root_paths.server_root_path;
         let settings = clients::settings(core, shared, tls, timeouts.client, root);
-        let clients = Arc::new(clients::build(
-            tokens,
-            shared,
-            settings,
-            Box::new(callbacks::Factory {
-                state: Arc::downgrade(state),
-                timeout: timeouts.client,
-                tracker: shared.http.tracker.clone(),
-            }),
-        )?);
+        let callbacks = Box::new(callbacks::Factory {
+            state: Arc::downgrade(state),
+            timeout: timeouts.client,
+            tracker: shared.http.tracker.clone(),
+        });
+        let clients = Arc::new(clients::build(tokens, shared, settings, callbacks)?);
         let (fetcher, guard) = listing::fetcher(core, shared, &runtime);
         let listing = listing::build(core, &clients, fetcher, timeouts.listing, redactor);
         Ok(Self {

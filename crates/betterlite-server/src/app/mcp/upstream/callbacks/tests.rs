@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -23,7 +23,7 @@ use betterlite_server_mcp::mcp::sampling_handler::ports::{
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
-use super::{Catalog, Gateway, Target, completion};
+use super::{Catalog, Gateway, completion};
 use crate::app::inference::chat_stream::tests::{booted, config};
 use crate::app::start;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -201,7 +201,7 @@ async fn sampling_metadata() {
         gateway.client_ip.as_deref(),
         &gateway.exclusions,
     );
-    let (intake, output) = completion::prepare(&gateway.state, &token, &request, &data)
+    let intake = completion::intake(&gateway.state, &token, &request)
         .await
         .unwrap();
     assert_eq!(intake.uri.path(), "/mcp/sampling/createMessage");
@@ -216,7 +216,7 @@ async fn sampling_metadata() {
     assert!(!intake.headers.contains_key("x-proxy-key"));
     assert!(!intake.headers.contains_key("x-client-key"));
     assert!(!intake.headers.contains_key("host"));
-    let data_for_hooks = Target::take(&state, output, &gateway.target).unwrap();
+    let data_for_hooks = gateway.enrich(data, &request, &token).await.unwrap();
     let chosen = gateway
         .target
         .get()
@@ -284,13 +284,16 @@ async fn isolated_transport_overrides(
     let request =
         build_synthetic_mcp_request("/mcp/sampling/createMessage", Some(&headers), None, &[]);
     let data = serde_json::from_str(r#"{"model":"chat","messages":[]}"#).unwrap();
-    let (_, output) = completion::prepare(&state, &token, &request, &data)
-        .await
-        .unwrap();
-    let target = OnceLock::new();
-    let _data = Target::take(&state, output, &target).unwrap();
+    let caller = CallerCapture {
+        user_api_key_auth: Some(token.clone()),
+        raw_headers: None,
+        client_ip: None,
+    };
+    let gateway = Gateway::new(Arc::clone(&state), caller).await.unwrap();
+    let enriched = gateway.enrich(data, &request, &token).await.unwrap();
+    assert_eq!(enriched.get("model"), Some(&Json::Text("chat".to_owned())));
     let original = &state.executor.deployments[0];
-    let scoped = target.get().unwrap();
+    let scoped = gateway.target.get().unwrap();
     assert_eq!(scoped.name(), "acompletion");
     let chosen = scoped.pick(&attempt(&original.model_id)).unwrap();
     assert_eq!(chosen.api_base, original.api_base);

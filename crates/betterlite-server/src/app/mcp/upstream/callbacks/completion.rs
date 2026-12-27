@@ -1,3 +1,4 @@
+use std::mem;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -6,11 +7,11 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts as _, OriginalUri};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_core::routes::CallType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_mcp::server_utils::synthetic::SyntheticMcpRequest;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
@@ -19,6 +20,7 @@ use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{SamplingCallError, SamplingPipeline};
 use chrono::Utc;
 use http::{Request, Uri};
+use secrecy::SecretString;
 
 use super::{Gateway, Target};
 use crate::api::request_intake::IntakeCaller;
@@ -74,8 +76,31 @@ impl SamplingPipeline for Gateway {
         request: &SyntheticMcpRequest,
         token: &UserAPIKeyAuth,
     ) -> RequestStep {
-        let (_, output) = prepare(&self.state, token, request, &data).await?;
-        Target::take(&self.state, output, &self.target)
+        let caller = intake(&self.state, token, request).await?;
+        let bytes = serde_json::to_vec(&data)
+            .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
+        // Public chat defaults could replace the model already authorized for sampling.
+        let mut output = request_setup::prepare(&self.state, &caller, &bytes).map_err(|error| {
+            SamplingCallError::Propagated(Box::new(exception(error.message, error.status.as_u16())))
+        })?;
+        let mut enriched = mem::take(&mut output.data);
+        enriched.shift_remove("secret_fields");
+        enriched.shift_remove("headers");
+        output.secret_fields.raw_headers.clear();
+        let key = if let Some(Json::Text(secret)) = enriched.shift_remove("api_key") {
+            Some(SecretString::from(secret))
+        } else {
+            None
+        };
+        let target = Target {
+            state: Arc::clone(&self.state),
+            key,
+            intake: output,
+        };
+        self.target.set(Arc::new(target)).map_err(|_| {
+            SamplingCallError::Failed("sampling request already prepared".to_owned())
+        })?;
+        Ok(enriched)
     }
 
     async fn guardrails(&self, data: RequestData, token: &UserAPIKeyAuth) -> RequestStep {
@@ -123,31 +148,22 @@ impl SamplingPipeline for Gateway {
             answered_at: Utc::now().fixed_offset(),
         };
         routers.logging.success.log_full_reply(&handle.state, reply);
-        serde_json::to_value(body)
-            .and_then(serde_json::from_value)
-            .map_err(|error| SamplingCallError::Failed(error.to_string()))
+        convert(&body).map_err(|error| SamplingCallError::Failed(error.to_string()))
     }
 }
 
-pub(super) async fn prepare(
+pub(super) async fn intake(
     state: &Arc<ServerState>,
     caller: &UserAPIKeyAuth,
     synthetic: &SyntheticMcpRequest,
-    data: &RequestData,
-) -> Result<(IntakeCaller, RequestIntakeResult), SamplingCallError> {
+) -> Result<IntakeCaller, SamplingCallError> {
     let request = chat_request(state, caller, synthetic)
         .map_err(|error| SamplingCallError::Failed(error.to_string()))?;
     let (mut parts, _) = request.into_parts();
     let Ok(mut intake) = IntakeCaller::from_request_parts(&mut parts, &()).await;
     // The synthetic server belongs to the URL only. A Host header would reach the guardrails.
     intake.host = Some(format!("{}:{}", synthetic.server.0, synthetic.server.1));
-    let bytes =
-        serde_json::to_vec(data).map_err(|error| SamplingCallError::Failed(error.to_string()))?;
-    // Sampling already authorized the model. The public chat step would apply model defaults again.
-    let output = request_setup::prepare(state, &intake, &bytes).map_err(|error| {
-        SamplingCallError::Propagated(Box::new(exception(error.message, error.status.as_u16())))
-    })?;
-    Ok((intake, output))
+    Ok(intake)
 }
 
 // Keep the gateway's routing, checks, cooldowns, counters and fallbacks, including for retries.

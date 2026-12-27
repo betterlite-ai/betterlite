@@ -108,9 +108,9 @@ impl Gateway {
         caller: CallerCapture<UserAPIKeyAuth>,
     ) -> Result<Self, ErrorData> {
         let slot = &state.virtual_key_auth.central_ports;
-        let stores = || shared_stores(&state.shared);
+        let tasks = &state.auth_key_lookup.tasks;
         let ports = slot
-            .install(&state, stores, &state.auth_key_lookup.tasks)
+            .install(&state, || shared_stores(&state.shared), tasks)
             .ok_or_else(|| ErrorData::internal_error("MCP sampling checks unavailable", None))?;
         let headers = caller.raw_headers.into_iter().flatten().collect::<Vec<_>>();
         let exclusions = headers::exclusions(&state, &headers).await;
