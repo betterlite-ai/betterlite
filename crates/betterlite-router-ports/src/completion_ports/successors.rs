@@ -1,4 +1,4 @@
-use std::ptr;
+use std::ptr::addr_eq;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -205,7 +205,7 @@ impl<'walk> Successors<'_, 'walk> {
         if let Some(group) = self
             .groups
             .iter()
-            .find(|list| list.first().is_some_and(|target| ptr::eq(*target, *first)))
+            .find(|list| list.first().is_some_and(|target| addr_eq(*target, *first)))
         {
             return Arc::clone(group);
         }

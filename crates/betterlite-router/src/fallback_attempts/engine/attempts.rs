@@ -219,7 +219,22 @@ fn prepare_target(
     let mut next = JsonMap::new();
     apply_target(&mut next, target)?;
     let mut changes = Changes::default();
-    changes.save_metadata(request, &mut next);
+    for key in metadata::ROUTER_METADATA_BUCKETS {
+        if next.contains_key(key) {
+            continue;
+        }
+        if let Some(Json::Object(fields)) = request.get(key) {
+            let saved: JsonMap = fields
+                .iter()
+                .filter(|(name, _)| STAMPS.contains(&name.as_str()))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            next.insert(key.to_owned(), Json::Object(saved.clone()));
+            changes.buckets.push((key, saved));
+        } else if let Some(value) = request.get(key) {
+            next.insert(key.to_owned(), value.clone());
+        }
+    }
     stamp_hop_metadata(
         &mut next,
         level.metadata_key,
@@ -237,25 +252,6 @@ fn prepare_target(
 }
 
 impl Changes {
-    fn save_metadata(&mut self, request: &JsonMap, next: &mut JsonMap) {
-        for key in metadata::ROUTER_METADATA_BUCKETS {
-            if next.contains_key(key) {
-                continue;
-            }
-            if let Some(Json::Object(fields)) = request.get(key) {
-                let saved: JsonMap = fields
-                    .iter()
-                    .filter(|(name, _)| STAMPS.contains(&name.as_str()))
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect();
-                next.insert(key.to_owned(), Json::Object(saved.clone()));
-                self.buckets.push((key, saved));
-            } else if let Some(value) = request.get(key) {
-                next.insert(key.to_owned(), value.clone());
-            }
-        }
-    }
-
     fn apply(&mut self, request: &mut JsonMap, mut next: JsonMap) {
         for (key, _) in &self.buckets {
             if let Some(Json::Object(fields)) = request.get_mut(*key)
