@@ -1,6 +1,11 @@
-use std::sync::{Arc, PoisonError};
-use std::time::Duration;
-
+use super::failure::report_headers;
+use crate::api::request_intake::apply_edge_overrides;
+use crate::app::inference::completion_target::Client;
+use crate::app::inference::failure_logging::FailureExit;
+use crate::app::inference::shadow_eval::shadow_routers;
+use crate::app::mcp::state::McpState;
+use crate::server::chat_setup::entry::RowInputs;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
@@ -29,18 +34,12 @@ use betterlite_sdk::completion_call::request::{
     chat_body, chat_operation, dispatch_model_id, execute,
 };
 use betterlite_sdk::completion_request::{call::PreparedCompletion, prepare_acompletion};
+use betterlite_server_mcp::mcp::sampling_handler::ports::SamplingCallError::{self, Failed};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use secrecy::SecretString;
 use serde_json::Number;
-
-use super::failure::report_headers;
-use crate::api::request_intake::apply_edge_overrides;
-use crate::app::inference::completion_target::Client;
-use crate::app::inference::failure_logging::FailureExit;
-use crate::app::inference::shadow_eval::shadow_routers;
-use crate::app::mcp::state::McpState;
-use crate::server::chat_setup::entry::RowInputs;
-use crate::state::ServerState;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 // The shared router chooses a deployment on each attempt. Only the transport overrides belong to this caller.
 pub(super) struct Services {
@@ -50,18 +49,18 @@ pub(super) struct Services {
 
 pub(super) struct Target {
     pub(super) state: Arc<ServerState>,
+    pub(super) services: Arc<Services>,
     pub(super) clock: Arc<dyn WrapperClock>,
     pub(super) key: Option<SecretString>,
     pub(super) intake: RequestIntakeResult,
 }
-
 impl Target {
     pub(super) fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let id = dispatch_model_id(request, "");
         let rows = &self.state.executor.deployments;
         let selected = match rows.iter().find(|row| row.model_id == id) {
             Some(row) => row.clone(),
-            None => self.services()?.resolve(request, id)?,
+            None => self.services.resolve(request, id)?,
         };
         let mut deployment = apply_edge_overrides(selected, &self.intake);
         if let Some(key) = &self.key {
@@ -76,7 +75,7 @@ impl Target {
         request: &RequestMap,
         deployment: ChatDeployment,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let client = &self.services()?.client;
+        let client = &self.services.client;
         let deadline = Deadline(deployment.timeout);
         let bridge = client.bridge();
         let calls = Arc::clone(&client.calls);
@@ -106,36 +105,36 @@ impl Target {
     fn classify(&self, error: &CompletionCallError, model: &str, provider: String) -> CallError {
         let redactor = &self.state.redactor;
         let mut mapped = into_call_error(error, model, &provider, redactor);
-        if let CompletionCallError::Dispatch(DispatchError::Chat {
+        let CompletionCallError::Dispatch(DispatchError::Chat {
             source: ChatFailure::Route(ChatError::Provider { response }),
         }) = error
-        {
-            let status_code = Some(response.status);
-            let body = serde_json::from_slice::<RawExceptionBody>(&response.body).ok();
-            let message = extract_facts(&response.body, status_code).message;
-            let mut error_str = message.unwrap_or_else(|| error.to_string());
-            if let Some(fields) = &body {
-                let markers = match &fields.error {
-                    Some(detail) => [&detail.kind, &detail.code],
-                    None => [&fields.kind, &fields.code],
-                };
-                for marker in markers.into_iter().flatten() {
-                    error_str.push(' ');
-                    error_str.push_str(marker);
-                }
+        else {
+            return mapped;
+        };
+        let status_code = Some(response.status);
+        let body = serde_json::from_slice::<RawExceptionBody>(&response.body).ok();
+        let message = extract_facts(&response.body, status_code).message;
+        let mut error_str = message.unwrap_or_else(|| error.to_string());
+        if let Some(fields) = &body {
+            let flat = [&fields.kind, &fields.code];
+            let detail = fields.error.as_ref();
+            let markers = detail.map_or(flat, |nested| [&nested.kind, &nested.code]);
+            for marker in markers.into_iter().flatten() {
+                error_str.push(' ');
+                error_str.push_str(marker);
             }
-            let raw = RawException {
-                model: model.to_owned(),
-                custom_llm_provider: provider,
-                error_str,
-                message: None,
-                status_code,
-                status_code_is_synthesized: false,
-                body,
-                exception_type: String::new(),
-            };
-            mapped.class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
         }
+        let raw = RawException {
+            model: model.to_owned(),
+            custom_llm_provider: provider,
+            error_str,
+            message: None,
+            status_code,
+            status_code_is_synthesized: false,
+            body,
+            exception_type: String::new(),
+        };
+        mapped.class = dispatch(&DispatchInput::Raw(Box::new(raw)), redactor);
         mapped
     }
 
@@ -187,26 +186,6 @@ impl Target {
             .await;
         Ok(())
     }
-
-    fn services(&self) -> Result<Arc<Services>, CallError> {
-        let state = &self.state;
-        let mcp = McpState::shared(state);
-        let runtime = mcp.upstream.as_ref();
-        let upstream = runtime.map_err(|err| plain_error(&err.to_string()))?;
-        let calls = state.chat_calls();
-        let calls_for_client = calls.map_err(|err| plain_error(&err.to_string()))?;
-        Ok(Arc::clone(upstream.transport.get_or_init(|| {
-            Arc::new(Services {
-                client: Client::over_calls(state, calls_for_client),
-                rows: RowInputs::new(
-                    &state.config,
-                    state.shared.environment.clone(),
-                    Arc::clone(&state.executor.model_cost),
-                    Arc::clone(&state.azure_runtime.composition),
-                ),
-            })
-        })))
-    }
 }
 
 type Outcome = Result<CallOutcome, CallError>;
@@ -247,7 +226,9 @@ impl CallTarget for Target {
                 .map_err(|err| plain_error(&err.to_string()))?;
             self.update_log(&failed, model, &request, Some((timing, timeout)))?;
             self.log_failure(&failed, failure, timing).await?;
-        } else if let Some(current) = logging {
+            return result;
+        }
+        if let Some(current) = logging {
             self.update_log(current, model, &request, None)?;
         }
         result
@@ -257,8 +238,26 @@ impl CallTarget for Target {
         self.call(request, logging).await
     }
 }
-
 impl Services {
+    pub(super) async fn shared(state: &Arc<ServerState>) -> Result<Arc<Self>, SamplingCallError> {
+        let mcp = McpState::shared(state);
+        let runtime = mcp.upstream.as_ref();
+        let upstream = runtime.map_err(|err| Failed(err.to_string()))?;
+        let cache = &upstream.lifecycle.transport;
+        let init = || async {
+            let calls = state.chat_calls().map_err(|err| Failed(err.to_string()))?;
+            let env = state.shared.environment.clone();
+            let costs = Arc::clone(&state.executor.model_cost);
+            let azure = Arc::clone(&state.azure_runtime.composition);
+            Ok::<_, SamplingCallError>(Arc::new(Self {
+                client: Client::over_calls(state, calls),
+                rows: RowInputs::new(&state.config, env, costs, azure),
+            }))
+        };
+        let shared = cache.get_or_try_init(init).await?;
+        Ok(Arc::clone(shared))
+    }
+
     // A row added after startup exists only in the live router's merged attempt arguments.
     fn resolve(&self, request: &RequestMap, id: String) -> Result<ChatDeployment, CallError> {
         let model: String =
@@ -267,9 +266,11 @@ impl Services {
             .map(|fields| field(fields, "model_group"))
             .transpose()?
             .flatten();
-        let seconds = |name: &str| match request.get(name)? {
-            Json::Number(number) => number.as_f64(),
-            Json::Null | Json::Text(_) | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
+        let seconds = |name: &str| {
+            let Json::Number(value) = request.get(name)? else {
+                return None;
+            };
+            value.as_f64()
         };
         let deployment = ModelDeployment {
             model_name: group.unwrap_or_else(|| model.clone()),

@@ -1,6 +1,5 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
+use crate::app::mcp::core::{McpCore, health::McpHealth};
+use crate::state::ServerState;
 use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
@@ -9,12 +8,11 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
 use betterlite_server_mcp::mcp::tool_listing::{ToolListing, fetch::NativeFetcher};
 use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tokio_util::sync::DropGuard;
-
-use crate::app::mcp::core::{McpCore, health::McpHealth};
-use crate::state::ServerState;
 
 // The generic ops backend only requires Sync. Put the Arc around the gateway's concrete Send service.
 pub struct Instructions(pub Arc<McpHealth>);

@@ -1,7 +1,15 @@
-use std::mem;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-
+use super::{Gateway, Target};
+use crate::api::request_intake::IntakeCaller;
+use crate::api::request_setup;
+use crate::app::inference::handler_hooks::HandlerHooks;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::shadow_eval::shadow_routers;
+use crate::app::inference::success_logging::FullReply;
+use crate::app::mcp::upstream::transport::Services;
+use crate::auth::master_database_auth::{master_context, project};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, exception, hook_exception};
+use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequestParts as _, OriginalUri};
@@ -25,18 +33,9 @@ use betterlite_server_mcp::mcp::sampling_handler::ports::SamplingCallError::{Fai
 use betterlite_server_mcp::mcp::sampling_handler::ports::{SamplingCallError, SamplingPipeline};
 use http::{Request, Uri};
 use secrecy::SecretString;
-
-use super::{Gateway, Target};
-use crate::api::request_intake::IntakeCaller;
-use crate::api::request_setup;
-use crate::app::inference::handler_hooks::HandlerHooks;
-use crate::app::inference::router_completion::router_completion;
-use crate::app::inference::shadow_eval::shadow_routers;
-use crate::app::inference::success_logging::FullReply;
-use crate::auth::master_database_auth::{master_context, project};
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::routes::chat::call_hooks::failure::{RaisedAt, exception, hook_exception};
-use crate::state::ServerState;
+use std::mem;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 pub(super) fn chat_request(
     state: &Arc<ServerState>,
@@ -131,12 +130,13 @@ impl SamplingPipeline for Gateway {
         let target = Target {
             state: Arc::clone(&self.state),
             clock: Arc::clone(&router.completion.parts.clock),
+            services: Services::shared(&self.state).await?,
             key: convert(&enriched.shift_remove("api_key")).map_err(hook_error)?,
             intake: output,
         };
         self.target
             .set(Arc::new(target))
-            .map_err(|_| Failed("sampling request already prepared".to_owned()))?;
+            .map_err(|_existing| Failed("sampling request already prepared".to_owned()))?;
         Ok(enriched)
     }
 

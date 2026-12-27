@@ -5,9 +5,11 @@ pub mod failure;
 pub mod listing;
 mod tests;
 mod transport;
-
-use std::sync::{Arc, OnceLock};
-
+use self::capture::ServerErrorCapture;
+use self::listing::Listing;
+use super::core::McpCore;
+use super::tokens::McpTokens;
+use crate::state::ServerState;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_http::proxy::base_builder;
@@ -17,15 +19,10 @@ use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
 use betterlite_mcp::client::sessions::stdio::SDK_SHUTDOWN;
 use betterlite_mcp::mcp_preview::timeouts::{TimeoutError, Timeouts};
 use betterlite_server_mcp::mcp::upstream_client::UpstreamClients;
+use std::sync::Arc;
 use tokio::sync::OnceCell;
 use tokio::task::JoinError;
 use tokio_util::sync::DropGuard;
-
-use self::capture::ServerErrorCapture;
-use self::listing::Listing;
-use super::core::McpCore;
-use super::tokens::McpTokens;
-use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamBuildError {
@@ -45,11 +42,14 @@ pub struct McpUpstream {
     pub runtime: Arc<SdkRuntime>,
     pub clients: Arc<UpstreamClients>,
     pub listing: Arc<Listing>,
-    validation: OnceCell<Result<(), Arc<UpstreamBuildError>>>,
-    transport: OnceLock<Arc<transport::Services>>,
-    _shutdown: DropGuard,
+    pub lifecycle: Lifecycle,
 }
 
+pub struct Lifecycle {
+    validation: OnceCell<Result<(), Arc<UpstreamBuildError>>>,
+    transport: OnceCell<Arc<transport::Services>>,
+    _shutdown: DropGuard,
+}
 impl McpUpstream {
     pub fn build(
         core: &McpCore,
@@ -64,9 +64,7 @@ impl McpUpstream {
             proxy: Arc::clone(&shared.http.policy),
             tls: tls.clone(),
         };
-        let capture = Arc::new(ServerErrorCapture {
-            redactor: Arc::clone(&state.redactor),
-        });
+        let capture = Arc::new(ServerErrorCapture(Arc::clone(&state.redactor)));
         let tracker = shared.http.tracker.clone();
         let runtime = Arc::new(SdkRuntime::new(base, capture, tracker, SDK_SHUTDOWN));
         let root = &config.sections.request_root_paths.server_root_path;
@@ -82,14 +80,17 @@ impl McpUpstream {
             runtime,
             clients,
             listing,
-            validation: OnceCell::new(),
-            transport: OnceLock::new(),
-            _shutdown: guard,
+            lifecycle: Lifecycle {
+                validation: OnceCell::new(),
+                transport: OnceCell::new(),
+                _shutdown: guard,
+            },
         })
     }
 
     pub async fn validate_tls(&self) -> Result<(), Arc<UpstreamBuildError>> {
-        self.validation
+        self.lifecycle
+            .validation
             .get_or_init(|| async {
                 let tls = self.clients.settings.tls.clone();
                 let tracker = &self.listing.fetcher.tracker;

@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
+use crate::state::ServerState;
 use betterlite_mcp::request_headers::client_headers::{
     MCP_ACCESS_GROUPS_HEADER, MCP_SERVERS_HEADER,
 };
-
-use crate::state::ServerState;
+use std::collections::BTreeSet;
 
 pub(super) async fn exclusions(state: &ServerState, headers: &[(String, String)]) -> Vec<String> {
     let sections = &state.config.sections;

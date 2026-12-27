@@ -1,5 +1,8 @@
-use std::sync::Arc;
-
+use super::Gateway;
+use super::completion::chat_request;
+use crate::auth::auth_common_checks::{prefetch, stage_input};
+use crate::auth::auth_identity::{AuthContext, StageInput};
+use crate::auth::central_auth_checks::policy::ProductionPolicy;
 use async_trait::async_trait;
 use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::central_auth_checks::input::{CommonChecksRequest, UserFetch};
@@ -10,12 +13,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_server_mcp::mcp::sampling_handler::ports::{
     SamplingBudgetCheck, SamplingBudgetRequest, SamplingEntities, SamplingEntityError,
 };
-
-use super::Gateway;
-use super::completion::chat_request;
-use crate::auth::auth_common_checks::{prefetch, stage_input};
-use crate::auth::auth_identity::{AuthContext, StageInput};
-use crate::auth::central_auth_checks::policy::ProductionPolicy;
+use std::sync::Arc;
 
 type Entity<Row> = Result<Option<Row>, SamplingEntityError>;
 

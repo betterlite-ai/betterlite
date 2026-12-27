@@ -1,5 +1,4 @@
-use std::time::Duration;
-
+use super::Factory;
 use betterlite_mcp::request_context::elicitation::{
     DownstreamElicitSession, ElicitRequestParams, ElicitResult,
 };
@@ -9,11 +8,10 @@ use opentelemetry::Context;
 use rmcp::model::{ClientResult, ElicitRequest, ElicitRequestParams as Params, ServerRequest};
 use rmcp::service::{OriginatingRequestId, PeerRequestOptions, RequestContext};
 use rmcp::{Peer, RoleServer, ServiceError};
+use std::time::Duration;
 use tokio::task::JoinError;
 use tokio::time::{error::Elapsed, timeout};
 use tokio_util::task::{AbortOnDropHandle, TaskTracker};
-
-use super::Factory;
 
 pub(super) struct Downstream {
     peer: Peer<RoleServer>,
@@ -53,7 +51,6 @@ pub(super) enum RelayError {
     #[error("MCP elicitation task failed")]
     Task(#[from] JoinError),
 }
-
 impl DownstreamElicitSession for Downstream {
     type Error = RelayError;
 

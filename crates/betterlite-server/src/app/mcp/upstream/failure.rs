@@ -1,5 +1,5 @@
 mod tests;
-
+use super::capture::request;
 use betterlite_mcp::client::http_transport::error::McpHttpError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
@@ -10,19 +10,13 @@ use betterlite_server_mcp::mcp::debug::preview::upstream::{
 use http::StatusCode;
 use indexmap::IndexMap;
 
-use super::capture::request;
-
 pub(super) fn report_headers(headers: &ResponseHeaders) -> IndexMap<String, String> {
     let response_credentials = ["set-cookie", "www-authenticate", "proxy-authenticate"];
+    let hidden = CREDENTIAL_HEADER_NAMES.iter().chain(&response_credentials);
     headers
         .0
         .iter()
-        .filter(|(name, _)| {
-            !CREDENTIAL_HEADER_NAMES
-                .iter()
-                .chain(&response_credentials)
-                .any(|credential| name.eq_ignore_ascii_case(credential))
-        })
+        .filter(|(name, _)| !hidden.clone().any(|key| name.eq_ignore_ascii_case(key)))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
 }
@@ -48,7 +42,6 @@ impl From<&McpHttpError> for Diagnostic {
         }))
     }
 }
-
 impl From<&SdkError> for Diagnostic {
     fn from(error: &SdkError) -> Self {
         let SdkError::Http(source) = error else {
@@ -57,7 +50,6 @@ impl From<&SdkError> for Diagnostic {
         Self::from(source.as_ref())
     }
 }
-
 impl UpstreamFailure for Diagnostic {
     fn response(&self) -> Option<&UpstreamResponse> {
         self.0.as_ref()

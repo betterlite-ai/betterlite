@@ -3,12 +3,10 @@ mod completion;
 mod elicitation;
 mod headers;
 mod tests;
-
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::{Arc, OnceLock, Weak};
-use std::time::Duration;
-
+use super::transport::Target;
+use crate::state::ServerState;
+use crate::state::central_auth_checks::CentralPorts;
+use crate::state::shared::shared_stores;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client::sdk_runtime::handler::{SamplingRequest, ServerRequestHandlers};
@@ -29,12 +27,12 @@ use betterlite_server_mcp::mcp::upstream_client::{
     callbacks::LegacyCallbacks, ports::CallbackFactory,
 };
 use rmcp::model::{ErrorCode, ErrorData};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
-
-use super::transport::Target;
-use crate::state::ServerState;
-use crate::state::central_auth_checks::CentralPorts;
-use crate::state::shared::shared_stores;
 
 #[derive(Clone)]
 pub(super) struct Factory {
@@ -42,7 +40,6 @@ pub(super) struct Factory {
     pub(super) timeout: Duration,
     pub(super) tracker: TaskTracker,
 }
-
 impl CallbackFactory for Factory {
     fn handlers(
         &self,
@@ -56,7 +53,6 @@ impl CallbackFactory for Factory {
         .handlers(caller, enabled)
     }
 }
-
 impl SamplingHandler<UserAPIKeyAuth> for Factory {
     type Context = ();
     type Params = SamplingRequest;
@@ -97,9 +93,8 @@ struct Gateway {
     headers: Vec<(String, String)>,
     exclusions: Vec<String>,
     client_ip: Option<String>,
-    target: OnceLock<Arc<Target>>,
+    target: OnceCell<Arc<Target>>,
 }
-
 impl Gateway {
     async fn new(
         state: Arc<ServerState>,
@@ -119,7 +114,7 @@ impl Gateway {
             headers,
             exclusions,
             client_ip: caller.client_ip,
-            target: OnceLock::new(),
+            target: OnceCell::new(),
         })
     }
 
@@ -177,16 +172,14 @@ struct Catalog {
     names: Vec<String>,
     info: BTreeMap<String, ModelInfo>,
 }
-
 impl Catalog {
     fn load(state: &ServerState) -> Self {
         let router = state.shared.router.get();
-        let mut names = Vec::new();
-        if let Some(active) = &router {
+        let mut names = router.as_ref().map_or_else(Vec::new, |active| {
             let snapshot = active.catalog_snapshot();
             let queries = active.catalog_queries(&snapshot);
-            names = queries.lookup.get_model_names(None).unwrap_or_default();
-        }
+            queries.lookup.get_model_names(None).unwrap_or_default()
+        });
         if names.is_empty() {
             let configured = &state.config.model_list;
             names.extend(configured.iter().map(|row| row.model_name.clone()));

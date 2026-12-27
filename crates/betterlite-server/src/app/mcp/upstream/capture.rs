@@ -1,7 +1,4 @@
 mod tests;
-
-use std::sync::Arc;
-
 use betterlite_http::user_url::httpx_url::HttpxUrl;
 use betterlite_mcp::client::http_transport::capture::{
     BodyChunks, CapturedBody, ErrorCapture, Exchange,
@@ -13,10 +10,9 @@ use betterlite_server_mcp::mcp::debug::preview::upstream::{
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, Stream};
 use http::StatusCode;
+use std::sync::Arc;
 
-pub(super) struct ServerErrorCapture {
-    pub(super) redactor: Arc<Redactor>,
-}
+pub(super) struct ServerErrorCapture(pub(super) Arc<Redactor>);
 
 impl ErrorCapture for ServerErrorCapture {
     fn capture<'body>(
@@ -31,7 +27,6 @@ impl ErrorCapture for ServerErrorCapture {
         Box::pin(self.read(exchange, chunks))
     }
 }
-
 impl ServerErrorCapture {
     async fn read<Chunks, Error>(&self, exchange: Exchange, chunks: Chunks) -> CapturedBody
     where
@@ -44,7 +39,7 @@ impl ServerErrorCapture {
             body: BodyState::NotRead,
             captured: None,
         };
-        capture_error_response(&mut response, chunks, &self.redactor).await;
+        capture_error_response(&mut response, chunks, &self.0).await;
         CapturedBody {
             retained: match response.body {
                 BodyState::Read(bytes) => bytes,

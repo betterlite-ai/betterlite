@@ -28,9 +28,7 @@ use crate::routes::tests::empty_config;
 
 fn adapter() -> ServerErrorCapture {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    ServerErrorCapture {
-        redactor: Arc::new(redactor),
-    }
+    ServerErrorCapture(Arc::new(redactor))
 }
 
 fn exchange() -> Exchange {
