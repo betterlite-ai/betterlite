@@ -2,10 +2,13 @@
 
 use std::sync::Arc;
 
+use axum::Router;
+use axum::http::StatusCode;
 use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_db::mcp_server_encoding::request::FieldsSet;
 use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_mcp::server_payload::request::NewMCPServerRequest;
+use betterlite_mcp::server_payload::request::{NewMCPServerRequest, UpdateMCPServerRequest};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::mcp::server_admin::ports::{
     McpServerStore as _, McpTokenMaintenance as _,
@@ -13,9 +16,9 @@ use betterlite_server_mcp::mcp::server_admin::ports::{
 use betterlite_server_mcp::mcp::server_writes::ServerWriteError;
 
 use super::Store;
-use crate::app::mcp::server_admin::tests::{CREATE, config, database_state};
+use crate::app::mcp::server_admin::tests::{CREATE, SERVER, config, database_state, send};
 use crate::app::mcp::state::McpState;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 
@@ -26,6 +29,42 @@ fn store_for(state: &Arc<ServerState>) -> Store {
         caches: Arc::clone(&mcp.tokens.caches),
         publish: redis_config_change_publisher(None),
     }
+}
+
+#[tokio::test]
+async fn update_refuses_a_key_absent_from_the_validated_model_before_writing() {
+    let state = state_for(&config());
+    let store = store_for(&state);
+    let payload: UpdateMCPServerRequest = serde_json::from_str(CREATE).unwrap();
+    let fields = FieldsSet::from(["server_id".to_owned(), "approval_status".to_owned()]);
+    let error = store.update(&payload, "admin", &fields).await.unwrap_err();
+    assert!(matches!(error, ServerWriteError::UnknownColumn { name } if name == "approval_status"));
+}
+
+#[tokio::test]
+async fn rejected_updates_preserve_approval_and_submission_metadata() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    let create = r#"{"server_id":"docs","server_name":"docs_search","transport":"http","url":"https://mcp.example.test/mcp","description":"before","approval_status":"pending_review"}"#;
+    send(&app, "POST", SERVER, create, StatusCode::CREATED).await;
+    db.run(
+        r#"UPDATE "LiteLLM_MCPServerTable" SET submitted_by = 'alice',
+        submitted_at = '2026-01-02 03:04:05' WHERE server_id = 'docs'"#,
+    )
+    .await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    assert!(before.submitted_at.is_some());
+    let echo = r#"{"server_id":"docs","description":"changed","approval_status":"active"}"#;
+    let reply = send(&app, "PUT", SERVER, echo, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert!(str::from_utf8(&reply).unwrap().contains("approval_status"));
+    let after = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(after.description.as_deref(), Some("before"));
+    assert_eq!(after.approval_status.as_deref(), Some("active"));
+    assert_eq!(after.submitted_by.as_deref(), Some("alice"));
+    assert_eq!(after.submitted_at, before.submitted_at);
+    db.close().await;
 }
 
 #[tokio::test]

@@ -99,6 +99,18 @@ fn only_the_publication_post_is_added_to_admission() {
     admit("/v1/mcp/other", "PUT").unwrap_err();
 }
 
+#[rstest]
+#[case::submitted_by(r#"{"server_id":"docs","submitted_by":"alice"}"#, "submitted_by")]
+#[case::submitted_at(r#"{"server_id":"docs","submitted_at":null}"#, "submitted_at")]
+#[case::other(r#"{"server_id":"docs","extra_setting":false}"#, "extra_setting")]
+#[tokio::test]
+async fn put_names_unsupported_fields(#[case] body: &'static str, #[case] field: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
+    let reply = send(&app, "PUT", SERVER, body, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let expected = format!(r#""loc":["body","{field}"]"#);
+    assert!(str::from_utf8(&reply).unwrap().contains(&expected));
+}
+
 #[tokio::test(start_paused = true)]
 async fn stalled_publication_returns_request_timeout() {
     let app = mount(Router::new(), &state_for(&config()));

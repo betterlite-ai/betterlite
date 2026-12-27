@@ -1,5 +1,6 @@
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -27,6 +28,7 @@ use betterlite_server_mcp::mcp::server_writes::{
     CreatedServer, DeletedServer, ServerWriteError, UpdatedServer,
 };
 use serde::Serialize;
+use serde::de::IgnoredAny;
 
 use crate::app::mcp::tokens::per_user::{Caches, Credentials};
 
@@ -57,10 +59,20 @@ impl Store {
     }
 }
 
-fn encode<T: Serialize>(payload: &T) -> Result<McpServerRequest, ServerWriteError> {
-    serde_json::to_vec(payload)
-        .and_then(|bytes| serde_json::from_slice(&bytes))
-        .map_err(ServerWriteError::Json)
+fn encode<T: Serialize>(
+    payload: &T,
+    fields: Option<&FieldsSet>,
+) -> Result<McpServerRequest, ServerWriteError> {
+    let bytes = serde_json::to_vec(payload).map_err(ServerWriteError::Json)?;
+    // The wider database request supplies null defaults for create-only fields.
+    if let Some(keys) = fields {
+        let model: BTreeMap<String, IgnoredAny> =
+            serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)?;
+        if let Some(name) = keys.iter().find(|key| !model.contains_key(*key)) {
+            return Err(ServerWriteError::UnknownColumn { name: name.clone() });
+        }
+    }
+    serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)
 }
 
 #[async_trait]
@@ -78,7 +90,7 @@ impl McpServerStore for Store {
         payload: &NewMCPServerRequest,
         touched_by: &str,
     ) -> Result<CreatedServer, ServerWriteError> {
-        let request = encode(payload)?;
+        let request = encode(payload, None)?;
         create_if_free(
             &self.writes()?,
             &self.credentials.cipher,
@@ -94,7 +106,7 @@ impl McpServerStore for Store {
         touched_by: &str,
         fields_set: &FieldsSet,
     ) -> Result<UpdatedServer, ServerWriteError> {
-        let request = encode(payload)?;
+        let request = encode(payload, Some(fields_set))?;
         update_mcp_server(
             &self.writes()?,
             &self.credentials.cipher,

@@ -1,0 +1,9 @@
+task: B8627
+deviations:
+  - what: PUT /v1/mcp/server returns 422 and names the first unsupported top-level field, including approval_status, submitted_by and submitted_at.
+    why: LiteLLM drops fields outside UpdateMCPServerRequest. Rejecting them prevents an echoed lifecycle field from selecting a null value in the wider database request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1712-L1759
+  - what: MCP server administration requests that exceed the gateway's 30-second deadline return 408.
+    why: A stalled configuration reload or registry lock must have a bounded wait.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3119-L3145
+kept_bugs: []
