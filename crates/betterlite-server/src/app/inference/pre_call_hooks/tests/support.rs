@@ -387,9 +387,9 @@ impl SpendReader for SpendAnswer {
             Self::Unverifiable => Err(CurrentSpendError::Unverifiable {
                 counter_key: query.counter_key.to_owned(),
             }),
-            Self::Broken => Err(CurrentSpendError::Cache(SpendReadFailure {
-                message: String::from("the spend counter read failed"),
-            })),
+            Self::Broken => Err(CurrentSpendError::Cache(SpendReadFailure::Message(
+                String::from("the spend counter read failed"),
+            ))),
         }
     }
 }

@@ -168,9 +168,9 @@ impl SpendReader for ScriptedReader {
             } else {
                 Decimal::ZERO
             }),
-            Answer::Unavailable => Err(CurrentSpendError::Cache(SpendReadFailure {
-                message: SPEND_FAILURE.to_owned(),
-            })),
+            Answer::Unavailable => Err(CurrentSpendError::Cache(SpendReadFailure::Message(
+                SPEND_FAILURE.to_owned(),
+            ))),
         }
     }
 }

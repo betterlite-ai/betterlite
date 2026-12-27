@@ -46,6 +46,7 @@ use self::model_budget::ModelBudgetPorts;
 use self::model_budget::callback::CALLBACK_NAME;
 use self::reservation::{NoSettlement, SpendCounterEngine};
 use self::reservation_ports::ReservationBackend;
+use self::reservation_ports::validation::ValidationCounters;
 use self::shared_spend::SpendCounterCache;
 use crate::shadow_eval_job_loading::attempt::SpendCounter;
 use crate::shadow_evaluation::pipeline::JobSpendReader;
@@ -80,6 +81,7 @@ struct SettlementPorts {
     settlement: Arc<dyn ReservationSettlement>,
     releaser: Arc<BudgetReleaser>,
     spend: Option<SpendCounters>,
+    validation: Option<Arc<dyn ValidationCounters>>,
     reservations: Option<Arc<dyn ReservationBackend>>,
 }
 
@@ -237,6 +239,7 @@ where
                 }),
                 writer: Arc::<NoSettlement>::clone(&no_settlement),
             }),
+            validation: None,
             reservations: None,
         };
     };
@@ -256,6 +259,7 @@ where
         settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
+        validation: Some(Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine)),
         reservations: Some(engine),
     }
 }
