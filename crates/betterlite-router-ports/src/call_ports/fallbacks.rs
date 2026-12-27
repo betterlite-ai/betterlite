@@ -50,10 +50,6 @@ impl BridgeAttempt {
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         AsyncAnswer::Response(Box::new(Json::Text(String::new())))
     }
-    fn restore(&self, error: RouterError, retry_skip: Option<String>) -> GenericError {
-        let failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        failures.restore(error, retry_skip)
-    }
 }
 pub(super) fn restore_original(
     original: GenericError,
@@ -124,7 +120,8 @@ impl RetryBudget {
                 context_window_fallbacks: count(&run.context_window_fallbacks),
                 content_policy_fallbacks: count(&run.content_policy_fallbacks),
                 regular_fallbacks: count(&run.fallbacks),
-                ..Availability::default()
+                healthy_deployments: 0_usize,
+                all_deployments: 0_usize,
             },
         }
     }
@@ -247,7 +244,11 @@ impl GenericFallbacksAdapter {
                 let slot = bridge.slot.lock().unwrap_or_else(PoisonError::into_inner);
                 finish_run(answer, slot.take(), retry_skip)
             }
-            Err(error) => Err(bridge.restore(error, retry_skip)),
+            Err(error) => {
+                let locked = bridge.failures.lock();
+                let failures = locked.unwrap_or_else(PoisonError::into_inner);
+                Err(failures.restore(error, retry_skip))
+            }
         }
     }
 }

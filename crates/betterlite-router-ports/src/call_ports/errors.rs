@@ -107,10 +107,6 @@ pub(super) fn retry_skip_id(request: &RequestMap) -> Option<String> {
     (!id.is_empty()).then(|| id.clone())
 }
 struct BridgeFailure(Option<GenericError>, RouterError);
-fn carry_retry_counts(target: &mut ErrorClass, engine: &ErrorClass) {
-    let retry = engine.metadata().retry;
-    set_retry_counts(target, (retry.max_retries, retry.num_retries));
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameMode {
     Ordinary,
@@ -281,7 +277,8 @@ impl FallbackState {
             return generic_from_router(error, retry_skip);
         };
         if Some(index) == last {
-            carry_retry_counts(&mut failure.1.class, &error.class);
+            let retry = error.class.metadata().retry;
+            set_retry_counts(&mut failure.1.class, (retry.max_retries, retry.num_retries));
         } else {
             budget.finalize(router, frame, &mut failure.1);
         }
