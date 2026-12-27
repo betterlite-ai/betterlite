@@ -373,6 +373,7 @@ async fn oneshot_exports_storage_reference_before_reading_the_running_flag(
         ("STORE_MODEL_IN_DB", original),
     ];
     let app = Gateway::start(&yaml, &env).await;
+    assert!(app.started.database.is_some());
     assert_eq!(
         app.launch.environment.get("STORE_MODEL_IN_DB").unwrap(),
         referenced

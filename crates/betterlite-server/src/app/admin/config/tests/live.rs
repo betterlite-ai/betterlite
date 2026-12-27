@@ -235,7 +235,9 @@ impl ConfigStateDatabase for ConcurrentSave {
         &self,
         write: &SectionWrite,
     ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
-        assert_eq!(write.section, Section::GeneralSettings);
+        if write.section != Section::GeneralSettings {
+            return Ok(Some(write.changed.clone()));
+        }
         let mut live = self
             .0
             .try_lock()
@@ -285,8 +287,14 @@ async fn concurrent_save(state: &ServerState) -> LivePolicy {
         .apply_db_row(DbRow::GeneralSettings, original);
     let baseline =
         serde_json::from_str(r#"{"general_settings":{"removed":true,"kept":11}}"#).unwrap();
-    let config_values =
-        serde_json::from_str(r#"{"general_settings":{"ui_theme":"dark","kept":11}}"#).unwrap();
+    let config_values = serde_json::from_str(
+        r#"{
+        "general_settings":{"ui_theme":"dark","kept":11},
+        "router_settings":{"num_retries":3},
+        "litellm_settings":{"turn_off_message_logging":true}
+    }"#,
+    )
+    .unwrap();
     let policy = LivePolicy {
         store: Arc::new(store),
         snapshot: Arc::clone(&state.shared.config_sync.policy),
@@ -318,6 +326,14 @@ async fn check_saved_values(policy: &LivePolicy) {
     assert_eq!(settings.get("removed"), None);
     assert_eq!(settings.get("kept"), snapshot.get("kept"));
     assert_eq!(snapshot.get("kept"), Some(&JsonValue::from(11_i64)));
+    assert_eq!(
+        current.router_settings.get("num_retries"),
+        Some(&JsonValue::from(3_i64))
+    );
+    assert_eq!(
+        current.litellm_settings.get("turn_off_message_logging"),
+        Some(&JsonValue::Bool(true))
+    );
 }
 
 #[tokio::test]
