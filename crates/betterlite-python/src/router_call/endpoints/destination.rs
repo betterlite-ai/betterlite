@@ -10,12 +10,12 @@ use betterlite_sdk::router_call_contract::{
     error::{FailureCause, GenericError},
 };
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const BASES: [&str; 2] = ["api_base", "base_url"];
 
-// Reject caller overrides before the first attempt, even if a fallback is never taken.
-// Decode the router's own chain type so group names never become request parameters.
+// Reject overrides before the first attempt, even in fallbacks that may never run.
 pub(super) fn check_caller(args: &RequestMap) -> Result<(), ConvertError> {
     for field in BASES {
         if args.contains_key(field) {
@@ -63,18 +63,19 @@ struct Guarded {
     provider: Executor,
 }
 
-pub(in crate::router_call) fn guard<'config>(
-    entries: &mut [(String, Executor)],
-    settings: impl IntoIterator<Item = &'config RequestMap>,
-) {
+pub(in crate::router_call) fn guard<'config, Maps>(entries: &mut [(String, Executor)], config: Maps)
+where
+    Maps: IntoIterator<Item = &'config RequestMap>,
+{
     let mut bases = BTreeSet::new();
-    for params in settings {
+    for params in config {
         for field in BASES {
             if let Some(Json::Text(base)) = params.get(field) {
                 bases.insert(base.clone());
             }
         }
     }
+
     let configured = Arc::new(bases);
     for (_, provider) in entries {
         *provider = Arc::new(Guarded {
@@ -84,8 +85,7 @@ pub(in crate::router_call) fn guard<'config>(
     }
 }
 
-// This runs on the final merged arguments of every attempt, including retries and
-// fallback hops. An absent destination leaves resolution to trusted session defaults.
+// Fallbacks can change merged arguments, so check each attempt at dispatch.
 #[async_trait]
 impl GenericCallExecutor for Guarded {
     async fn call(&self, request: GenericRequest) -> Answer {

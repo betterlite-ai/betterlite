@@ -181,6 +181,7 @@ impl ImageGenerationTransport for ImageTransport<'_> {
         Ok(response)
     }
 }
+
 impl ImageTransport<'_> {
     fn failure(self, error: &ImageGenerationFailure, state: &SessionState) -> ImageRouteFailure {
         let mut rejected = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
@@ -197,8 +198,7 @@ impl ImageTransport<'_> {
     }
 }
 
-// The shared moderation executor always writes its deployment model. A model-free
-// call needs the same credentials and retry policy but only the caller's input.
+// The shared moderation executor would add a model the caller omitted.
 async fn model_free(
     client: &ProxiedClient,
     deployment: &ChatDeployment,

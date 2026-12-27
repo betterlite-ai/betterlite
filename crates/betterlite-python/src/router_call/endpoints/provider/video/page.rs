@@ -1,9 +1,9 @@
-use super::{GenericError, Json, Kind, RequestMap, VideoReply, convert, internal};
+use super::{GenericError, Json, Kind, VideoReply, convert, internal};
 use betterlite_openai::videos::list;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
+use betterlite_sdk::call_setup::RequestMap;
 
-// Capture the selected deployment before request construction consumes the fields.
-// The router's fallback walk adds the actual attempt counts to these headers.
+// Capture the deployment before request construction consumes its metadata.
 pub(super) fn route(kind: Kind, fields: &RequestMap) -> Option<RequestMap> {
     if kind != Kind::List {
         return None;
