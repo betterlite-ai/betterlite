@@ -46,10 +46,12 @@ async fn vault_exports(mut config: Config, process: &Env, vault: &MockVault) -> 
     check_exports(&overlay, process);
     drop(overlay);
     let requests = vault.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert!(config.general_settings.master_key.is_some());
     assert!(requests[0].starts_with("GET /v1/secret/data/OPENAI_API_KEY "));
     assert!(requests[1].starts_with("GET /v1/secret/data/LITELLM_MASTER_KEY "));
+    assert!(requests[2].starts_with("GET /v1/secret/data/STORE_MODEL_IN_DB "));
+    assert!(config.sections.model_public_settings.store_model_in_db);
     secrets
 }
 

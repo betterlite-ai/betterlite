@@ -2,13 +2,12 @@ use std::panic;
 use std::sync::Arc;
 use std::thread::Builder;
 
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_db::database_reencryption::SALT_KEY_ENV_VAR;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::{Mutex, oneshot};
 
 use super::error::ConfigLoadError;
@@ -23,6 +22,7 @@ struct Exports {
     environment: Env,
     master_key: Option<SecretString>,
     public_details: Option<bool>,
+    storage: bool,
 }
 
 pub async fn resolve_environment(
@@ -49,6 +49,7 @@ pub async fn resolve_environment(
     if let Some(details) = loaded.public_details {
         config.sections.health_readiness.allow_public_details = details;
     }
+    config.sections.model_public_settings.store_model_in_db = loaded.storage;
     let general = &mut config.general_settings;
     general.master_key = loaded.master_key;
     general.cipher.signing_key = loaded
@@ -73,32 +74,36 @@ fn exports(
     resolver
         .resolve_entries(raw.get_mut("environment_variables"), 0)
         .map_err(|error| StepError::new("environment_variables", error))?;
-    let public_details = readiness(config, &resolver)?;
+    let public_details = if let Some(ConfigValue::Text(reference)) =
+        config.document.general_settings.get(HEALTH_DETAILS_SETTING)
+        && reference.starts_with(ENVIRONMENT_PREFIX)
+    {
+        Some(flag(lookup, process, reference)?)
+    } else {
+        None
+    };
     let environment = env_overlay(&raw, process, lookup)
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     let master_key = effective_master_key(config, &environment, lookup)
         .map_err(|source| ConfigLoadError::SecretLookup(Box::new(source)))?;
     Ok(Exports {
+        storage: flag(lookup, &environment, "STORE_MODEL_IN_DB")?,
         environment,
         master_key,
         public_details,
     })
 }
 
-fn readiness(config: &Config, resolver: &Resolver<'_>) -> Result<Option<bool>, LifespanError> {
-    let Some(ConfigValue::Text(raw)) = config.document.general_settings.get(HEALTH_DETAILS_SETTING)
-    else {
-        return Ok(None);
-    };
-    let Some(name) = raw.strip_prefix(ENVIRONMENT_PREFIX) else {
-        return Ok(None);
-    };
-    let mut value = JsonValue::String(raw.clone());
-    resolver
-        .resolve_entries([&mut value], 1)
-        .map_err(|error| StepError::new(HEALTH_DETAILS_SETTING, error))?;
-    if let Some(text) = value.as_str() {
-        return Ok(Some(betterlite_env::flag(name, text)?.unwrap_or(false)));
+fn flag(lookup: &SecretLookup, env: &Env, key: &str) -> Result<bool, LifespanError> {
+    let value = lookup
+        .get_secret(env, key, None)
+        .map_err(|source| ConfigLoadError::SecretLookup(Box::new(source)))?;
+    match value {
+        Some(SecretValue::Bool(enabled)) => Ok(enabled),
+        Some(SecretValue::Text(text)) => {
+            let name = key.strip_prefix(ENVIRONMENT_PREFIX).unwrap_or(key);
+            Ok(betterlite_env::flag(name, text.expose_secret())?.unwrap_or(false))
+        }
+        None => Ok(false),
     }
-    Ok(Some(value.as_bool().unwrap_or(false)))
 }

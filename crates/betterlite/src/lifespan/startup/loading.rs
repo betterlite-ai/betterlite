@@ -5,7 +5,6 @@ use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_pyhost::json_values::JsonObject;
-use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
@@ -13,14 +12,12 @@ use betterlite_server::routing::routing_value_store::apply_store_environment;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use secrecy::ExposeSecret as _;
 
 use super::Runner;
 use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::{Resolved, Shared};
-use crate::background_jobs::adapters::worker::run_off_runtime;
 use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
 use crate::db_config_overlay::reload::{PendingReload, resolve_reload};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
@@ -170,24 +167,6 @@ async fn start_audit(
         .map_err(LifespanError::from)
 }
 
-// Vault's blocking transport refuses threads with a Tokio handle, including spawn_blocking.
-async fn storage_enabled(runner: &Runner<'_>, workers: &Workers) -> Result<bool, LifespanError> {
-    let key = "STORE_MODEL_IN_DB";
-    let lookup = Arc::clone(&runner.secrets);
-    let environment = runner.inputs.environment.clone();
-    let value = run_off_runtime(workers, move || lookup.get_secret(&environment, key, None))
-        .await
-        .map_err(|error| StepError::new("proxy_config", error))?
-        .map_err(|error| StepError::new(key, error))?;
-    Ok(match value {
-        Some(SecretValue::Bool(enabled)) => enabled,
-        Some(SecretValue::Text(text)) => {
-            betterlite_env::flag(key, text.expose_secret())?.unwrap_or(false)
-        }
-        None => false,
-    })
-}
-
 // configuration already refused LITELLM_CONFIG_BUCKET_NAME, so the source has no bucket reader
 async fn file_state(
     runner: &Runner<'_>,
@@ -214,8 +193,13 @@ async fn file_state(
             .await
             .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
-    let enabled = storage_enabled(runner, &values.workers).await?;
-    let mut state = proxy_config(&file, path.unwrap_or_default(), enabled)?;
+    let store = runner
+        .inputs
+        .config
+        .sections
+        .model_public_settings
+        .store_model_in_db;
+    let mut state = proxy_config(&file, path.unwrap_or_default(), store)?;
     let general = state.general_settings.get("store_model_in_db");
     let reference = general.and_then(JsonValue::as_str).unwrap_or_default();
     state.store_model_in_db = state.store_model_in_db_enabled()

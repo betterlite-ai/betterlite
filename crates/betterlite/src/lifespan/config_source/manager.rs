@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::iter::once;
 use std::panic;
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
@@ -252,20 +253,23 @@ pub(super) fn litellm_ssl_verify(config: &ConfigMap) -> Option<VerifySetting> {
     serde_json::from_value(value.clone()).ok()
 }
 
-// The typed loader consumes model_list and the forwarded IP flag before the live store exists.
+// The router reads model_list from the loaded document, so the references become their answers there as LiteLLM writes them into its config dict.
 fn apply_document_answers(config: &mut ConfigMap, answers: &BTreeMap<String, JsonValue>) {
-    let mut visit = ReferenceVisit::Substitute { answers };
-    walk_entries(&mut visit, config.get_mut(MODEL_LIST), 0).unwrap_or_default();
     if let Some(flag) = config
         .get_mut(GENERAL_SETTINGS)
         .and_then(|fields| fields.get_mut("use_x_forwarded_for"))
-    {
-        walk_entries(&mut visit, [&mut *flag], 1).unwrap_or_default();
-        if flag
+        && let Some(reference) = flag
             .as_str()
-            .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
-        {
-            *flag = JsonValue::Null;
-        }
+            .filter(|raw| raw.starts_with(ENVIRONMENT_PREFIX))
+    {
+        *flag = answers.get(reference).cloned().unwrap_or(JsonValue::Null);
     }
+    if answers.is_empty() {
+        return;
+    }
+    let Some(model_list) = config.get_mut(MODEL_LIST) else {
+        return;
+    };
+    let mut visit = ReferenceVisit::Substitute { answers };
+    walk_entries(&mut visit, once(model_list), 0).unwrap_or_default();
 }
