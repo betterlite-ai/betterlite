@@ -435,6 +435,41 @@ fn eden_without_a_key_is_the_missing_key_authentication_error() {
 }
 
 #[tokio::test]
+async fn live_prepared_host() {
+    let fixture = live_fixture(
+        "deepseek",
+        environment_of(&[
+            ("DEEPSEEK_API_KEY", "managed"),
+            ("DEEPSEEK_ANTHROPIC_API_BASE", "https://managed.example"),
+        ]),
+    )
+    .await;
+    let config = select_messages_host("deepseek").unwrap();
+    let prepared = fixture
+        .call()
+        .prepare(&config, Headers::new(), &mut NoCapabilities)
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared
+            .environment
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("managed")
+    );
+    assert!(prepared.environment.api_base.is_none());
+    assert_eq!(
+        prepared.url,
+        "https://managed.example/anthropic/v1/messages"
+    );
+    assert_eq!(
+        prepared.body.get("model").and_then(Json::as_str),
+        Some(fixture.model.as_str())
+    );
+}
+
+#[tokio::test]
 async fn deepseek_validate_adds_the_key_and_the_anthropic_headers() {
     let fixture = live_fixture(
         "deepseek",

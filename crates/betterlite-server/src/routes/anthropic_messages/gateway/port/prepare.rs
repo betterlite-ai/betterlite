@@ -133,21 +133,15 @@ where
             lookup: &sources.lookup,
         },
     };
-    let prepared = config
-        .validate_environment(&host_call, input.headers)
-        .map_err(|error| host_failure(&error))?;
-    let url = config
-        .complete_url(&host_call, prepared.api_base.as_deref())
-        .map_err(|error| host_failure(&error))?;
-    let body = config
-        .transform_request(thinking, &host_call)
+    let prepared = host_call
+        .prepare(config, input.headers, thinking)
         .await
         .map_err(|error| host_failure(&error))?;
     Ok((
         PreparedTarget {
-            url,
-            headers: prepared.headers,
+            url: prepared.url,
+            headers: prepared.environment.headers,
         },
-        body,
+        prepared.body,
     ))
 }

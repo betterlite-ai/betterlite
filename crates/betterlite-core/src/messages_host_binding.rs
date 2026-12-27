@@ -100,6 +100,12 @@ pub struct MessagesHostPrepared {
     pub api_base: Option<String>,
 }
 
+pub struct PreparedHostRequest {
+    pub environment: MessagesHostPrepared,
+    pub url: String,
+    pub body: Object,
+}
+
 pub struct MessagesHostReply<'call> {
     pub body: &'call [u8],
     pub status: u16,

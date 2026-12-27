@@ -7,19 +7,18 @@ use std::time::Duration;
 
 use betterlite_anthropic::request::BillingHeader;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
-use betterlite_core::api::anthropic_beta_filter::Headers;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::messages_host_binding::error::MessagesHostError;
-use betterlite_core::messages_host_binding::live::{CallSources, SourceRequest, read_sources};
+use betterlite_core::messages_host_binding::live::{SourceRequest, read_sources};
 use betterlite_core::messages_host_binding::{
     MessagesHostCall, MessagesHostConfig, MessagesHostReply, MessagesHostSources,
-    select_messages_host,
+    PreparedHostRequest, select_messages_host,
 };
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
-use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_prompts::arguments::json::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -68,20 +67,6 @@ struct Failure {
     status: u16,
 }
 
-struct Fixture {
-    hosts: HostSettings,
-    sources: CallSources,
-    explicit: Option<SecretString>,
-}
-
-struct Prepared {
-    key: Option<SecretString>,
-    headers: Headers,
-    api_base: Option<String>,
-    url: String,
-    body: Object,
-}
-
 pub(crate) struct Op;
 
 impl Helper for Op {
@@ -99,16 +84,16 @@ fn answer(config: &MessagesHostConfig, input: &Input) -> HelperResult {
     let runtime = Builder::new_current_thread()
         .build()
         .map_err(|source| invalid(source.to_string()))?;
-    let prepared = runtime.block_on(prepared_steps(config, input))?;
+    let (key, prepared) = runtime.block_on(prepared_steps(config, input))?;
     let (reply, cost) = decoded_reply(config, input)?;
     let exception = config.error_class(&input.error.message, input.error.status);
     Ok(json!({
         "config": config.class_name(),
         "provider": config.provider().to_string(),
-        "key": prepared.key.as_ref().map(ExposeSecret::expose_secret),
+        "key": key.as_ref().map(ExposeSecret::expose_secret),
         "url": prepared.url,
-        "headers": prepared.headers,
-        "api_base": prepared.api_base,
+        "headers": prepared.environment.headers,
+        "api_base": prepared.environment.api_base,
         "body": prepared.body,
         "reply": reply,
         "cost": cost,
@@ -122,41 +107,45 @@ fn answer(config: &MessagesHostConfig, input: &Input) -> HelperResult {
 async fn prepared_steps(
     config: &MessagesHostConfig,
     input: &Input,
-) -> Result<Prepared, Box<HelperError>> {
-    let fixture = fixture(config, input).await?;
+) -> Result<(Option<SecretString>, PreparedHostRequest), Box<HelperError>> {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(input.environment.clone())),
+    };
+    let hosts = HostSettings {
+        global_api_key: input.global_api_key.as_deref().map(SecretString::from),
+    };
+    let explicit = input.api_key.as_deref().map(SecretString::from);
+    let request = SourceRequest {
+        api_key: explicit.as_ref(),
+        api_base: input.api_base.as_deref(),
+        headers: &input.headers,
+        global_api_key: hosts.global_api_key.as_ref(),
+        use_bearer_for_custom_base: false,
+    };
+    let sources = read_sources(&secrets, config, request)
+        .await
+        .or_value_error()?;
     let call = MessagesHostCall {
         model: &input.model,
         messages: &input.messages,
         optional_params: &input.optional_params,
-        api_base: input.api_base.as_deref(),
-        api_key: fixture.explicit.as_ref(),
+        api_base: request.api_base,
+        api_key: request.api_key,
         sources: MessagesHostSources {
-            hosts: &fixture.hosts,
-            host: &fixture.sources.host,
-            anthropic: &fixture.sources.anthropic,
-            eden: &fixture.sources.eden,
-            lookup: &fixture.sources.lookup,
+            hosts: &hosts,
+            host: &sources.host,
+            anthropic: &sources.anthropic,
+            eden: &sources.eden,
+            lookup: &sources.lookup,
         },
     };
     let key = config.api_key(&call).map_err(|error| failure(&error))?;
-    let validated = config
-        .validate_environment(&call, input.headers.clone())
-        .map_err(|error| failure(&error))?;
-    let url = config
-        .complete_url(&call, validated.api_base.as_deref())
-        .map_err(|error| failure(&error))?;
-    let mut capabilities = Plain;
-    let body = config
-        .transform_request(&mut capabilities, &call)
+    let prepared = call
+        .prepare(config, input.headers.clone(), &mut Plain)
         .await
         .map_err(|error| failure(&error))?;
-    Ok(Prepared {
-        key,
-        headers: validated.headers,
-        api_base: validated.api_base,
-        url,
-        body,
-    })
+    Ok((key, prepared))
 }
 
 fn decoded_reply(
@@ -182,32 +171,6 @@ fn decoded_reply(
         .map(|value| serde_json::to_value(value).map_err(|error| invalid(error.to_string())))
         .transpose()?;
     Ok((Some(reply), cost))
-}
-
-async fn fixture(config: &MessagesHostConfig, input: &Input) -> Result<Fixture, Box<HelperError>> {
-    let secrets = LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::new(AsyncMutex::new(input.environment.clone())),
-    };
-    let hosts = HostSettings {
-        global_api_key: input.global_api_key.as_deref().map(SecretString::from),
-    };
-    let explicit = input.api_key.as_deref().map(SecretString::from);
-    let request = SourceRequest {
-        api_key: explicit.as_ref(),
-        api_base: input.api_base.as_deref(),
-        headers: &input.headers,
-        global_api_key: hosts.global_api_key.as_ref(),
-        use_bearer_for_custom_base: false,
-    };
-    let sources = read_sources(&secrets, config, request)
-        .await
-        .or_value_error()?;
-    Ok(Fixture {
-        hosts,
-        sources,
-        explicit,
-    })
 }
 
 fn logging_state() -> Result<LoggingState, Box<HelperError>> {

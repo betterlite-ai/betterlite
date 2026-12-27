@@ -17,8 +17,29 @@ use super::json::{credentials, passed_base};
 use super::native::base_exception;
 use super::{
     MessagesHostCall, MessagesHostConfig, MessagesHostException, MessagesHostPrepared,
-    MessagesHostReply, MessagesHostStream, eden,
+    MessagesHostReply, MessagesHostStream, PreparedHostRequest, eden,
 };
+
+impl MessagesHostCall<'_> {
+    pub async fn prepare<Capabilities>(
+        &self,
+        config: &MessagesHostConfig,
+        headers: Headers,
+        capabilities: &mut Capabilities,
+    ) -> Result<PreparedHostRequest, MessagesHostError>
+    where
+        Capabilities: ThinkingCapabilities + Send,
+    {
+        let environment = config.validate_environment(self, headers)?;
+        let url = config.complete_url(self, environment.api_base.as_deref())?;
+        let body = config.transform_request(capabilities, self).await?;
+        Ok(PreparedHostRequest {
+            environment,
+            url,
+            body,
+        })
+    }
+}
 
 impl MessagesHostConfig {
     #[must_use]
@@ -61,27 +82,26 @@ impl MessagesHostConfig {
         }
     }
 
-    // the native configs read their own environment; Eden's key comes from its own settings
     pub fn api_key(
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
-        let (environment, global) = match self {
-            // the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
-            Self::Native(_) => (
-                call.sources.host.api_key.as_ref(),
-                call.sources.hosts.global_api_key.as_ref(),
-            ),
-            // OpenAILikeAnthropicMessagesConfig reads no environment, so only the caller's key counts
-            Self::OpenAiLike { .. } => (None, None),
+        let mut keys = KeySources {
+            explicit: call.api_key,
+            environment: None,
+            global: None,
+        };
+        match self {
+            Self::Native(_) => {
+                keys.environment = call.sources.host.api_key.as_ref();
+                keys.global = call.sources.hosts.global_api_key.as_ref();
+            }
+            // The generic pass-through accepts only the caller's key.
+            Self::OpenAiLike { .. } => {}
             Self::Json(policy) => return Ok(policy.resolve_api_key(&credentials(call, None))),
             Self::EdenAi(_) => return eden::api_key(call),
-        };
-        Ok(resolve_key(KeySources {
-            explicit: call.api_key,
-            environment,
-            global,
-        }))
+        }
+        Ok(resolve_key(keys))
     }
 
     pub fn complete_url(
@@ -89,14 +109,13 @@ impl MessagesHostConfig {
         call: &MessagesHostCall<'_>,
         api_base: Option<&str>,
     ) -> Result<String, MessagesHostError> {
-        match self {
-            Self::Native(host) => Ok(host.complete_url(call, api_base)),
-            // the JSON parent's get_complete_url: the caller's base, then the descriptor's api_base_env, then its default
+        Ok(match self {
+            Self::Native(host) => host.complete_url(call, api_base),
             Self::EdenAi(policy) | Self::Json(policy) => {
-                Ok(policy.complete_url(&credentials(call, api_base))?)
+                policy.complete_url(&credentials(call, api_base))?
             }
-            Self::OpenAiLike { .. } => Ok(generic_complete_url(api_base)?),
-        }
+            Self::OpenAiLike { .. } => generic_complete_url(api_base)?,
+        })
     }
 
     // the environment step returns the headers to send and the base the URL step then reads
