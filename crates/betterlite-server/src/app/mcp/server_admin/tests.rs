@@ -20,7 +20,7 @@ use rstest::rstest;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use crate::app::mcp::mount;
+use super::is_admin_write;
 use crate::app::mcp::state::McpState;
 use crate::auth::route_match::admit;
 use crate::routes::tests::{router, state_for, state_over};
@@ -99,6 +99,15 @@ fn only_the_publication_post_is_added_to_admission() {
     admit("/v1/mcp/other", "PUT").unwrap_err();
 }
 
+#[test]
+fn deadline_is_scoped_to_admin_writes() {
+    assert!(is_admin_write(SERVER, "PUT"));
+    assert!(is_admin_write("/v1/mcp/server/{server_id}", "DELETE"));
+    assert!(!is_admin_write(SERVER, "GET"));
+    assert!(!is_admin_write("/v1/mcp/server/{server_id}", "GET"));
+    assert!(!is_admin_write("/v1/mcp/toolsets", "POST"));
+}
+
 #[rstest]
 #[case::submitted_by(r#"{"server_id":"docs","submitted_by":"alice"}"#, "submitted_by")]
 #[case::submitted_at(r#"{"server_id":"docs","submitted_at":null}"#, "submitted_at")]
@@ -111,11 +120,20 @@ async fn put_names_unsupported_fields(#[case] body: &'static str, #[case] field:
     assert!(str::from_utf8(&reply).unwrap().contains(&expected));
 }
 
+#[rstest]
+#[case::create("POST", SERVER)]
+#[case::import("POST", IMPORT)]
+#[case::update("PUT", SERVER)]
+#[case::delete("DELETE", ITEM)]
+#[case::publish("POST", PUBLIC)]
 #[tokio::test(start_paused = true)]
-async fn stalled_publication_returns_request_timeout() {
-    let app = mount(Router::new(), &state_for(&config()));
+async fn stalled_upload_times_out_through_key_auth(#[case] method: &str, #[case] path: &str) {
+    let app = router(state_for(&config()), Router::new(), Router::new());
     let body = Body::from_stream(stream::pending::<Result<Bytes, Infallible>>());
-    let request = Request::post(PUBLIC)
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
         .header(header::CONTENT_TYPE, "application/json")
         .body(body)
         .unwrap();
@@ -124,6 +142,12 @@ async fn stalled_publication_returns_request_timeout() {
         .unwrap()
         .unwrap();
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let bytes = to_bytes(response.into_body(), MAX_REPLY).await.unwrap();
+    assert!(
+        str::from_utf8(&bytes)
+            .unwrap()
+            .contains("request timed out")
+    );
 }
 
 #[tokio::test]

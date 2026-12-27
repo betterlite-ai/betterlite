@@ -5,12 +5,13 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest as _, Request};
-use axum::http::Method;
 use axum::http::request::Parts;
+use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
@@ -21,12 +22,36 @@ use betterlite_server_mcp::mcp::server_admin::{ServerAdmin, routes as admin_rout
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use tokio::time::timeout;
 
 use self::config::ProxyConfig;
 use self::public_servers::RegistryPublicServers;
 use self::store::Store;
 use super::state::McpState;
+use crate::error_body::json_error;
 use crate::state::shared::Shared;
+
+pub(crate) fn is_admin_write(pattern: &str, method: &str) -> bool {
+    matches!(
+        (pattern, method),
+        ("/v1/mcp/server", "POST" | "PUT")
+            | ("/v1/mcp/server/import" | "/v1/mcp/make_public", "POST")
+            | ("/v1/mcp/server/{server_id}", "DELETE")
+    )
+}
+
+// Key auth buffers the upload before the handler's timeout layer can run.
+pub(crate) async fn with_auth_deadline(request: Request, next: Next) -> Response {
+    match timeout(Duration::from_secs(30), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => json_error(
+            StatusCode::REQUEST_TIMEOUT,
+            "request timed out",
+            "invalid_request_error",
+            "408",
+        ),
+    }
+}
 
 pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {
     let registry = &shared.mcp_registry;
