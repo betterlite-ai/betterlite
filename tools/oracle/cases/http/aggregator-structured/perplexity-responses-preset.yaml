@@ -99,6 +99,12 @@ config: |
         model: openai/gpt-4o
         api_base: "{{upstream}}/v1"
         api_key: oracle-metered-key
+    - model_name: prefixed-info
+      model_info: {id: openai/gpt-4o, input_cost_per_token: 0.000005}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-metered-key
     - model_name: base-priced
       model_info: {base_model: gpt-4.1-mini}
       litellm_params:
@@ -421,6 +427,30 @@ steps:
     upstream: *text_result
     capture:
       - {name: info_cost, pointer: /headers/x-litellm-response-cost}
+    compare: *priced
+  # Registration under gpt-4o combines the input override and catalog output rate for a charge of 8e-05.
+  - name: prefixed-id-uses-model-info-input-and-catalog-output
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body: {model: prefixed-info, input: Name a river animal.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_gpt_4o
+          object: response
+          created_at: 1741476650
+          status: completed
+          model: gpt-4o
+          output: *text_output
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *search_usage
+    capture:
+      - {name: prefixed_info_cost, pointer: /headers/x-litellm-response-cost}
     compare: *priced
   - name: base-model-precedes-response-model
     request:

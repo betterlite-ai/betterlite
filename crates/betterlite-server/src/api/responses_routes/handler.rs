@@ -137,7 +137,18 @@ async fn complete(
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            let pricing = pricing_for(&state.server, deployment);
+            let sections = &state.server.config.sections;
+            let rows = &state.server.executor.deployments;
+            let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
+            let dispatch = &sections.vertex_embedding_dispatch.deployments;
+            let params = index.and_then(|slot| dispatch.get(slot));
+            let info = index.and_then(|slot| sections.model_info_v1.deployments.get(slot));
+            let pricing = processing::Pricing {
+                deployment,
+                base_model: processing::text(params.and_then(|row| row.0.get("base_model")))
+                    .or_else(|| info?.base_model.as_deref()),
+                rates: index.and_then(|slot| pricing_for(&state.server, deployment, slot)),
+            };
             let data = &served.hooked.data;
             let priced = Box::pin(processing::priced(state, created, &pricing, data)).await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
@@ -158,45 +169,35 @@ async fn complete(
 }
 
 // The router also registers model_info prices and inherited cache, tier and output rates.
-fn pricing_for<'call>(
-    server: &'call ServerState,
-    deployment: &'call ChatDeployment,
-) -> processing::Pricing<'call> {
-    let mut pricing = processing::Pricing {
-        deployment,
-        base_model: None,
-        rates: None,
-    };
-    let rows = &server.executor.deployments;
-    let Some(index) = rows.iter().position(|row| ptr::addr_eq(row, deployment)) else {
-        return pricing;
-    };
-    let sections = &server.config.sections;
-    let params = sections.vertex_embedding_dispatch.deployments.get(index);
-    let info = sections.model_info_v1.deployments.get(index);
-    pricing.base_model = processing::text(params.and_then(|row| row.0.get("base_model")))
-        .or_else(|| info?.base_model.as_deref());
+fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> Option<JsonObject> {
     let router = server.shared.router_views.handle.get();
     let snapshot = router.as_ref().map(|active| active.catalog_snapshot());
     if let (Some(active), Some(catalog)) = (router, snapshot)
         && let Some(listed) = server.config.model_list.get(index)
         && let Some(spec) = catalog.models.get(index)
         && let Some(id) = spec.id()
-        && (listed.model_info.id.is_none() || id == deployment.model_id)
+        && (listed.model_info.id.is_none() || id == picked.model_id)
         && catalog.id_index.get(id) == Some(&index)
-        && spec.model_name == deployment.model_group
-        && litellm_model(spec) == deployment.litellm_model
+        && spec.model_name == picked.model_group
+        && litellm_model(spec) == picked.litellm_model
         && (takes_custom_pricing(&spec.litellm_params) || takes_custom_pricing(&spec.model_info))
-        && let Some(raw) = active.cost_map_snapshot().entries.get(id)
+        && let Ok(service) = &server.cost_service.service
     {
-        pricing.rates = serde_json::from_str(raw.get()).ok();
-    } else if let Some(row) = sections.deployment_pricing_params.deployments.get(index) {
-        pricing.rates = transcode(row)
-            .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
-            .ok()
-            .filter(takes_custom_pricing);
+        let builtin = server.shared.model_cost.load();
+        let key = processing::registration_key(&service.lookup, &builtin.cost_map, id);
+        if let Some(raw) = active.cost_map_snapshot().entries.get(&key) {
+            return serde_json::from_str(raw.get()).ok();
+        }
     }
-    pricing
+    let sections = &server.config.sections;
+    let prices = &sections.deployment_pricing_params.deployments;
+    let mut row = prices.get(index)?.clone();
+    let declared = sections.quality_router.deployments.get(index);
+    row.input_token = row.input_token.or_else(|| declared?.input_cost_per_token);
+    transcode(&row)
+        .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
+        .ok()
+        .filter(takes_custom_pricing)
 }
 
 fn plan<'state>(

@@ -26,9 +26,9 @@ use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
-use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
+use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
 use betterlite_models::{price_lookup::PriceLookup as _, tiered_pricing::Scalar};
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
@@ -149,11 +149,16 @@ pub(super) async fn priced(
     created
 }
 
-fn registration_key(lookup: &CatalogLookup, id: &str) -> Option<String> {
-    match lookup.effective_model_info(id, None)?.remove("key") {
-        Some(Scalar::Text(key)) => Some(key),
-        _ => None,
+// A provider-prefixed alias can resolve to a different registration key.
+pub(super) fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &str) -> String {
+    if !map.entries.contains_key(id)
+        && let Some(mut info) = lookup.effective_model_info(id, None)
+        && let Some(Scalar::Text(key)) = info.remove("key")
+        && map.entries.contains_key(&key)
+    {
+        return key;
     }
+    id.to_owned()
 }
 
 fn deployment_service(
@@ -164,17 +169,12 @@ fn deployment_service(
 ) -> Result<CostService<ProviderFormulas>, PortFailure> {
     let snapshot = state.server.shared.model_cost.load();
     let catalog = &snapshot.cost_map.entries;
-    // A provider-prefixed alias can resolve to a different registration key.
-    let resolved = registration_key(&shared.lookup, id);
-    let key = resolved
-        .as_deref()
-        .filter(|name| !catalog.contains_key(id) && catalog.contains_key(*name))
-        .unwrap_or(id);
-    let source = catalog.get(key).map_or("{}", |row| row.get());
+    let key = registration_key(&shared.lookup, &snapshot.cost_map, id);
+    let source = catalog.get(&key).map_or("{}", |row| row.get());
     let mut entry = serde_json::from_str(source)?;
     update_dictionary(&mut entry, rates);
     let raw = to_raw_value(&entry)?;
-    let mut entries = IndexMap::from([(key, raw.as_ref())]);
+    let mut entries = IndexMap::from([(key.as_str(), raw.as_ref())]);
     for (name, price) in catalog {
         entries.entry(name.as_str()).or_insert(price.as_ref());
     }
