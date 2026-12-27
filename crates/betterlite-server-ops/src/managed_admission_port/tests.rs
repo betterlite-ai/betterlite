@@ -493,13 +493,13 @@ struct Reload {
 }
 
 impl Resync for Reload {
-    async fn resync(&self, key: &str) -> Result<bool, ResyncError> {
+    fn resync(&self, key: &str) -> impl Future<Output = Result<bool, ResyncError>> + Send {
         self.asked.lock().unwrap().push(key.to_owned());
-        if key == "managed-agent" {
+        let found = key == "managed-agent";
+        if found {
             self.registry.register_agent(agent(MANAGED));
-            return Ok(true);
         }
-        Ok(false)
+        ready(Ok(found))
     }
 }
 
