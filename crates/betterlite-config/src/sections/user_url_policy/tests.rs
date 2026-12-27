@@ -15,7 +15,8 @@ fn stored_host_lists_keep_entries_and_reject_mixed_types() {
         ["Example.test.", "[::1]:443"]
     );
     assert!(parse_host_list(json!(null)).unwrap().is_empty());
-    assert!(parse_host_list(json!(["example.test", false])).is_err());
+    let error = parse_host_list(json!(["example.test", false])).unwrap_err();
+    assert!(error.is_data());
 }
 
 fn load(yaml: &str, variables: &[(&str, &str)]) -> Option<(bool, Vec<String>)> {

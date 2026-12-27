@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::mem;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -51,7 +52,7 @@ impl UserUrlPolicySource for Mutex<Vec<String>> {
     }
 
     fn allowed_hosts(&self) -> Vec<String> {
-        std::mem::take(&mut *self.lock().unwrap())
+        mem::take(&mut *self.lock().unwrap())
     }
 }
 
@@ -129,8 +130,8 @@ async fn live_validation_overrides_the_fetcher_flag_in_both_directions() {
     ));
     policy.lock().unwrap().user_url_validation = false;
     assert!(!fetcher.validator.validation_on(true));
-    let fetched = fetcher.fetch(&client, &url, &headers).await.unwrap();
-    assert_eq!(fetched.response.status().as_u16(), 200);
+    let result = fetcher.fetch(&client, &url, &headers).await.unwrap();
+    assert_eq!(result.response.status().as_u16(), 200);
 }
 
 #[async_trait]

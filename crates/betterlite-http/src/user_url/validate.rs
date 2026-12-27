@@ -53,9 +53,8 @@ pub struct UrlValidator<R> {
 }
 
 impl<R: fmt::Debug> fmt::Debug for UrlValidator<R> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("UrlValidator")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UrlValidator")
             .field("resolver", &self.resolver)
             .field("keep_https", &self.keep_https)
             .finish_non_exhaustive()
