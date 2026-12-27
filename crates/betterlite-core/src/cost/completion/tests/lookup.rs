@@ -704,6 +704,7 @@ fn ends_before_breakdown_handles_images() {
     let chat = chat_view(&usage, None, None);
     let image_billing = ImageBilling {
         image_count: 1,
+        provider_specific_fields: Vec::new(),
         size: None,
         quality: None,
         usage: None,

@@ -18,6 +18,7 @@ use super::seam::{RouteImageOperations, not_supported};
 
 mod aiml;
 mod dashscope;
+mod fal;
 mod recraft;
 mod runway;
 mod stability;
@@ -27,6 +28,10 @@ pub(super) async fn send(
     operations: &RouteImageOperations<'_>,
     request: &GenericRequest<'_>,
 ) -> Result<BranchAnswer, Box<RawException>> {
+    if let ImageGenerationConfigTag::FalAi(model) = &request.config {
+        let config = fal::resolve(operations, request, model).await?;
+        return generated(operations, request, &config).await;
+    }
     if matches!(request.config, ImageGenerationConfigTag::Stability(_)) {
         let config = stability::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
@@ -42,6 +47,13 @@ pub(super) async fn send(
         let config = aiml::resolved_config(operations, request).await?;
         return generated(operations, request, &config).await;
     }
+    send_regional(operations, request).await
+}
+
+async fn send_regional(
+    operations: &RouteImageOperations<'_>,
+    request: &GenericRequest<'_>,
+) -> Result<BranchAnswer, Box<RawException>> {
     match image_kind(&request.config) {
         Some(RegionalImageKind::Family(brand)) => {
             let config = dashscope::resolved_config(operations, request, brand).await?;
