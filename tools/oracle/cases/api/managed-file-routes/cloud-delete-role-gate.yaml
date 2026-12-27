@@ -1,0 +1,67 @@
+kind: http_scenario
+name: cloud-delete-role-gate
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: m
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: sk-deploy}
+      model_info: {id: d}
+env: {}
+setup:
+  users: [{user_id: user}, {user_id: viewer}, {user_id: admin}]
+  keys:
+    - {token: sk-user, user_id: user, role: internal_user, models: [other]}
+    - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+    - {token: sk-admin, user_id: admin, role: proxy_admin}
+steps:
+  - name: ordinary
+    request:
+      method: DELETE
+      path: "/files/s3://bucket/key"
+      headers: {"authorization":"Bearer sk-user"}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole
+  - name: viewer
+    request:
+      method: DELETE
+      path: "/v1/files/gs://bucket/key"
+      headers: {"authorization":"Bearer sk-viewer"}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole
+  - name: admin
+    request:
+      method: DELETE
+      path: "/openai/v1/files/s3://bucket/key"
+      headers: {"authorization":"Bearer sk-admin"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: case-sensitive
+    request:
+      method: DELETE
+      path: "/files/GS://bucket/key"
+      headers: {"authorization":"Bearer sk-viewer"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole

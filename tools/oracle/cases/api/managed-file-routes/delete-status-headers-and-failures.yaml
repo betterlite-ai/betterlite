@@ -1,0 +1,48 @@
+kind: http_scenario
+name: delete-status-headers-and-failures
+config: |-
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: m
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: sk-deploy}
+      model_info: {id: d}
+env: {}
+steps:
+  - name: negative-ack
+    request:
+      method: DELETE
+      path: "/files/f"
+      headers: {"authorization":"Bearer sk-test"}
+    upstream:
+      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":false}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+      body: whole
+  - name: not-found
+    request:
+      method: DELETE
+      path: "/v1/files/f"
+      headers: {"authorization":"Bearer sk-test"}
+    upstream:
+      - {"status":404,"headers":{"content-type":"application/json"},"body":{"error":{"message":"missing","type":"invalid_request_error","param":"file_id","code":"missing_file"}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore: []
+  - name: legacy-without-hook
+    request:
+      method: DELETE
+      path: "/files/bGl0ZWxsbV9wcm94eTpm"
+      headers: {"authorization":"Bearer sk-test"}
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole
