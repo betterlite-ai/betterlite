@@ -394,3 +394,10 @@ path = "fuzz_targets/preview_config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mcp_update_fields"
+path = "fuzz_targets/mcp_update_fields.rs"
+test = false
+doc = false
+bench = false

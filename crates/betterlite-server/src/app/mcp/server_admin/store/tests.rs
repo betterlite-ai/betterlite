@@ -42,6 +42,32 @@ async fn update_refuses_a_key_absent_from_the_validated_model_before_writing() {
 }
 
 #[tokio::test]
+async fn duplicate_descriptions_are_rejected_without_writing() {
+    let db = AgentDatabase::start().await;
+    let state = database_state(&db);
+    let store = store_for(&state);
+    let app = router(state, Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let before = store.get_server("docs").await.unwrap().unwrap();
+    let duplicate = r#"{"server_id":"docs","description":"first","description":"last"}"#;
+    let reply = send(
+        &app,
+        "PUT",
+        SERVER,
+        duplicate,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let message = str::from_utf8(&reply).unwrap();
+    assert!(message.contains("duplicate field"));
+    assert!(message.contains("description"));
+    let after = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(after.description.as_deref(), Some("before"));
+    assert_eq!(after.updated_at, before.updated_at);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn rejected_updates_preserve_approval_and_submission_metadata() {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);
