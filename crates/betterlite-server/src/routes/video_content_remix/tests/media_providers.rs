@@ -562,7 +562,7 @@ async fn artifact_timeout_status() {
         reply(
             "504 Gateway Timeout",
             &[("content-type", "text/plain; charset=utf-7")],
-            "+AFI-equest timed out",
+            "+AFI-\x65\x71\x75\x65\x73\x74 timed out",
         ),
         binary_reply(
             "504 Gateway Timeout",

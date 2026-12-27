@@ -16,31 +16,53 @@ pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, Decode
     decode_module(module, body)
 }
 
+type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
+
+const NON_TEXT: DecodeFn = |_| Err(DecodeError::MissingUtf32Bom);
+const LATIN: DecodeFn = |body| Ok(body.iter().map(|&byte| char::from(byte)).collect());
+const EXACT_CODECS: &[(&str, DecodeFn)] = &[
+    ("ascii", |body| Ok(decode_ascii(body))),
+    ("base64_codec", NON_TEXT),
+    ("bz2_codec", NON_TEXT),
+    ("charmap", LATIN),
+    ("hex_codec", NON_TEXT),
+    ("idna", NON_TEXT),
+    ("latin_1", LATIN),
+    ("quopri_codec", NON_TEXT),
+    ("rot_13", NON_TEXT),
+    ("undefined", NON_TEXT),
+    ("utf_16", decode_utf16),
+    ("utf_16_be", |body| decode_fallback("utf_16_be", body)),
+    ("utf_16_le", |body| decode_fallback("utf_16_le", body)),
+    ("utf_32", |body| decode_fallback("utf_32", body)),
+    ("utf_32_be", |body| decode_fallback("utf_32_be", body)),
+    ("utf_32_le", |body| decode_fallback("utf_32_le", body)),
+    ("utf_7", |body| Ok(decode_utf7(body))),
+    ("utf_8", |body| body_text(&HeaderMap::new(), body)),
+    ("utf_8_sig", decode_utf8_sig),
+    ("uu_codec", NON_TEXT),
+    ("zlib_codec", NON_TEXT),
+];
+
 fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
-    match module {
-        "ascii" => Ok(body
-            .iter()
-            .map(|&byte| {
-                if byte.is_ascii() {
-                    char::from(byte)
-                } else {
-                    char::REPLACEMENT_CHARACTER
-                }
-            })
-            .collect()),
-        "latin_1" | "charmap" => Ok(body.iter().map(|&byte| char::from(byte)).collect()),
-        "utf_8" => body_text(&HeaderMap::new(), body),
-        "utf_8_sig" => body_text(&HeaderMap::new(), body)
-            .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()),
-        "utf_16" => decode_utf16(body),
-        "utf_16_le" | "utf_16_be" | "utf_32" | "utf_32_le" | "utf_32_be" => {
-            decode_fallback(module, body)
-        }
-        "utf_7" => Ok(decode_utf7(body)),
-        "idna" | "undefined" | "base64_codec" | "bz2_codec" | "hex_codec" | "quopri_codec"
-        | "rot_13" | "uu_codec" | "zlib_codec" => Err(DecodeError::MissingUtf32Bom),
-        _ => decode_fallback(module, body),
-    }
+    EXACT_CODECS
+        .iter()
+        .find(|entry| entry.0 == module)
+        .map_or_else(|| decode_fallback(module, body), |entry| (entry.1)(body))
+}
+
+const REPLACEMENT: char = char::REPLACEMENT_CHARACTER;
+
+fn decode_ascii(body: &[u8]) -> String {
+    body.iter()
+        .map(|&byte| char::from(byte))
+        .map(|ch| if ch.is_ascii() { ch } else { REPLACEMENT })
+        .collect()
+}
+
+fn decode_utf8_sig(body: &[u8]) -> Result<String, DecodeError> {
+    body_text(&HeaderMap::new(), body)
+        .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
 }
 
 fn decode_fallback(module: &str, body: &[u8]) -> Result<String, DecodeError> {

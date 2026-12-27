@@ -231,8 +231,16 @@ use super::fal_artifact_text::decode_artifact;
     b"R\0e\0q\0u\0e\0s\0t\0 \0t\0i\0m\0e\0d\0 \0o\0u\0t\0",
     "Request timed out"
 )]
-#[case::utf7_phrase("utf-7", b"+AFI-equest timed out", "Request timed out")]
-#[case::utf7_alias("utf7", b"+AFI-equest timed out", "Request timed out")]
+#[case::utf7_phrase(
+    "utf-7",
+    b"+AFI-\x65\x71\x75\x65\x73\x74 timed out",
+    "Request timed out"
+)]
+#[case::utf7_alias(
+    "utf7",
+    b"+AFI-\x65\x71\x75\x65\x73\x74 timed out",
+    "Request timed out"
+)]
 #[case::utf7_plus("utf-7", b"a+-b", "a+b")]
 #[case::utf7_twobyte("utf-7", b"+AOk-", "\u{e9}")]
 #[case::utf7_two_units("utf-7", b"+AOkA6Q-", "\u{e9}\u{e9}")]
@@ -250,7 +258,7 @@ use super::fal_artifact_text::decode_artifact;
     b"\xd9\x85\x98\xa4\x85\xa2\xa3@\xa3\x89\x94\x85\x84@\x96\xa4\xa3",
     "Request timed out"
 )]
-#[case::latin1("latin-1", b"caf\xe9", "caf\u{e9}")]
+#[case::latin1("latin-1", b"\x63\x61\x66\xe9", "\u{63}\u{61}\u{66}\u{e9}")]
 #[case::latin1_control("latin-1", b"\x80", "\u{80}")]
 #[case::utf8sig("utf_8_sig", b"\xef\xbb\xbfRequest timed out", "Request timed out")]
 #[case::utf8sig_plain("utf_8_sig", b"Request timed out", "Request timed out")]
