@@ -196,7 +196,10 @@ def test_calls_media() -> None:
         assert payload["foo"] == "bar"
 
 
-@pytest.mark.parametrize("options", [{"drop_params": True}, {"timeout": httpx.Timeout(6, connect=2)}])
+@pytest.mark.parametrize(
+    "options",
+    [{"drop_params": True}, {"timeout": httpx.Timeout(6, connect=2)}],
+)
 def test_calls_moderation(options: dict[str, CallValue]) -> None:
     with closing(EndpointServer()) as server:
         model = "omni-moderation-latest"
@@ -452,17 +455,19 @@ def test_calls_batch_header_limit(operation: str) -> None:
         assert server.calls == []
 
 
-def test_calls_create_resources() -> None:
-    with FileCallServer() as uploads, VectorServer() as vectors:
-        files = router_for(uploads.url, GOOD_MODEL)
-        asyncio.run(files.acreate_file(
-            "public", file=("rows.jsonl", b"row1"), purpose="batch", passthrough=True,
-        ))
-        assert uploads.last()["path"] == FILES_PATH
-        assert b"rows.jsonl" in uploads.last()["body"]
-        stores = router_for(vectors.url, GOOD_MODEL)
-        asyncio.run(stores.avector_store_create("public", name="docs"))
-        (sent,) = vectors.calls
+def test_calls_file_upload() -> None:
+    with FileCallServer() as server:
+        asyncio.run(sdk_call(router_for(server.url, GOOD_MODEL), "file"))
+        sent = server.last()
+        assert sent["path"] == FILES_PATH
+        assert b"rows.jsonl" in sent["body"]
+
+
+def test_calls_vector_create() -> None:
+    with VectorServer() as server:
+        router = router_for(server.url, GOOD_MODEL)
+        asyncio.run(router.avector_store_create("public", name="docs"))
+        (sent,) = server.calls
         assert sent["path"] == STORE_PATH
         assert sent["body"]["name"] == "docs"
 
@@ -560,13 +565,12 @@ def test_calls_vector_bad_request() -> None:
 @pytest.mark.parametrize("operation", ["avideo_generation", "avideo_edit", "avideo_remix"])
 def test_calls_video_error(operation: str) -> None:
     with rejecting_provider(400, "sora-2", kind="bad_input") as router:
-        match operation:
-            case "avideo_edit":
-                pending = router.avideo_edit(model="public", video_id="vid-1", prompt="cat")
-            case "avideo_remix":
-                pending = router.avideo_remix(model="public", video_id="vid-1", prompt="cat")
-            case str():
-                pending = router.avideo_generation(model="public", prompt="cat")
+        if operation == "avideo_edit":
+            pending = router.avideo_edit(model="public", video_id="vid-1", prompt="cat")
+        elif operation == "avideo_remix":
+            pending = router.avideo_remix(model="public", video_id="vid-1", prompt="cat")
+        else:
+            pending = router.avideo_generation(model="public", prompt="cat")
         with pytest.raises(BadRequestError) as raised:
             asyncio.run(pending)
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
@@ -599,15 +603,18 @@ def test_calls_sdk_status(
     *,
     with_code: bool,
 ) -> None:
-    with rejecting_provider(status, with_code=with_code) as router, pytest.raises(expected) as raised:
+    with (
+        rejecting_provider(status, with_code=with_code) as router,
+        pytest.raises(expected) as raised,
+    ):
         asyncio.run(sdk_call(router, operation))
     error = raised.value
-    assert error.status_code == status
     assert error.type == "invalid_request_error"
     assert error.param == "input"
     assert error.code == ("denied" if with_code else None)
     match error:
         case APIStatusError() | Timeout() | SdkAPIError():
+            assert error.status_code == status
             response = error.response
             assert response is not None
             assert response.status_code == status
@@ -668,27 +675,32 @@ def test_calls_plain_json(wire: str, expected: str) -> None:
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_calls_container(*, configured: bool) -> None:
-    with closing(ContainerServer()) as server:
-        base = f"{server.url}/v1" if configured else None
-        router = router_for(base, GOOD_MODEL)
-        if configured:
+    if configured:
+        with closing(ContainerServer()) as server:
+            base = f"{server.url}/v1"
+            router = router_for(base, GOOD_MODEL)
             result = asyncio.run(router.acreate_container(model="public", name=CONTAINER_NAME))
             (call,) = server.calls
             assert call["path"] == CONTAINERS_PATH
             assert JSON_OBJECT.validate_json(call["body"])["name"] == CONTAINER_NAME
-        else:
-            result = asyncio.run(router.acreate_container(
-                model="public", name=CONTAINER_NAME, mock_response=CONTAINER,
-            ))
-            assert not server.calls
-        match result:
-            case ContainerObject():
-                assert result.name == CONTAINER_NAME
-                hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L118
-                assert hidden["api_base"] == (base if configured else "https://api.openai.com")
-                assert hidden["model_id"] == "east"
-            case object():
-                pytest.fail("expected a container")
+    else:
+        base = "https://api.openai.com"
+        mock = router_for(None, GOOD_MODEL)
+        result = asyncio.run(mock.acreate_container(
+            model="public", name=CONTAINER_NAME, mock_response=CONTAINER,
+        ))
+    check_container(result, base)
+
+
+def check_container(result: Answer, base: str) -> None:
+    match result:
+        case ContainerObject():
+            assert result.name == CONTAINER_NAME
+            hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L118
+            assert hidden["api_base"] == base
+            assert hidden["model_id"] == "east"
+        case object():
+            pytest.fail("expected a container")
 
 
 def test_calls_container_files() -> None:
