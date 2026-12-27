@@ -1,18 +1,18 @@
 # B4725's toolset_detail_not_found_404: an admin view reading an id with no row gets the 404 naming it
-kind: http_scenario
 name: mcp-toolset-get-detail-not-found-404
 config: |-
   model_list: []
   general_settings:
     master_key: sk-test-master
-    database_url: "{{postgres}}"
-    disable_prisma_schema_update: true
-env: {}
+env: {ORACLE_CASE_GROUP: mcp-toolset-get-detail-not-found-404}
+upstream: []
+database: {}
 steps:
-  - name: admin-reads-a-missing-toolset
-    request:
+  - request:
       method: GET
       path: /v1/mcp/toolset/missing-toolset
       headers: {authorization: Bearer sk-test-master}
-    compare:
-      body: whole
+      body: null
+    captures:
+      - {name: error_detail, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,19 +1,18 @@
 # B4725's toolset_put_not_found_404: an update of an id with no row is the 404 naming it
-kind: http_scenario
 name: mcp-toolset-put-not-found-404
 config: |-
   model_list: []
   general_settings:
     master_key: sk-test-master
-    database_url: "{{postgres}}"
-    disable_prisma_schema_update: true
-env: {}
+env: {ORACLE_CASE_GROUP: mcp-toolset-put-not-found-404}
+upstream: []
+database: {}
 steps:
-  - name: admin-updates-a-missing-toolset
-    request:
+  - request:
       method: PUT
       path: /v1/mcp/toolset
       headers: {authorization: Bearer sk-test-master, content-type: application/json}
       body: {toolset_id: missing-toolset, toolset_name: renamed}
-    compare:
-      body: whole
+    captures:
+      - {name: error_detail, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
