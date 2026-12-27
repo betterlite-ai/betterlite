@@ -10,8 +10,10 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::lock::find_identifier_conflict;
+use betterlite_db::mcp::table_access::server_reads::db_find_mcp_server_row;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
+use betterlite_db::mcp_user_credentials::rows::text_field;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::server_payload::names::validate_and_normalize_payload;
 use betterlite_mcp::server_payload::request::UpdateMCPServerRequest;
@@ -88,7 +90,7 @@ async fn apply_update(
     check_discovery(payload, fields_set, &snapshot)?;
     check_dcr(payload, &snapshot)?;
     if let Some(field) = &update.oversized {
-        check_target(database, update, &snapshot).await?;
+        check_target(database, update).await?;
         return Err(AdminError::Body(BodyError::value_error(
             &["body", field],
             "MCP server field exceeds the storage limit".to_owned(),
@@ -111,24 +113,26 @@ async fn apply_update(
 async fn check_target(
     database: &Arc<PostgresStore>,
     update: &ValidatedUpdate,
-    snapshot: &Snapshot,
 ) -> Result<(), AdminError> {
     let payload = &update.payload;
+    let stores = RoutedStores::writer_only(Arc::clone(database));
+    let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))
+        .map_err(AdminError::Lookup)?;
+    // The advisory snapshot may fail to decode unrelated metadata on an existing row.
+    let stored = db_find_mcp_server_row(&table, &payload.server_id)
+        .await
+        .map_err(AdminError::Lookup)?;
     let alias = payload.alias.as_deref();
     let name = if alias.is_none_or(str::is_empty)
         && update.fields_set.contains("alias")
         && !update.fields_set.contains("server_name")
     {
-        snapshot
-            .row
+        stored
             .as_ref()
-            .and_then(|row| row.server_name.as_deref())
+            .and_then(|row| text_field(row, "server_name"))
     } else {
         payload.server_name.as_deref()
     };
-    let stores = RoutedStores::writer_only(Arc::clone(database));
-    let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))
-        .map_err(AdminError::Lookup)?;
     if let Some(conflict) = find_identifier_conflict(&table, name, alias, Some(&payload.server_id))
         .await
         .map_err(AdminError::Lookup)?
@@ -137,7 +141,7 @@ async fn check_target(
             message: identifier_conflict_message(&conflict),
         });
     }
-    if !snapshot.read_failed && snapshot.row.is_none() {
+    if stored.is_none() {
         return Err(AdminError::NotFoundUpdate {
             server_id: payload.server_id.clone(),
         });

@@ -5,6 +5,7 @@ mod scalar;
 mod tests;
 
 use std::fmt::{self, Debug, Display, Formatter};
+use std::slice;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -231,26 +232,25 @@ fn prepare(mut fields: Object) -> Result<ValidatedUpdate, UpdateError> {
 }
 
 fn exceeds_storage(name: &str, value: &RequestJson) -> Result<bool, UpdateError> {
-    // Dumper builds env_vars separately and decodes mcp_info as a map of stored values.
-    if name == "env_vars" {
-        return Ok(false);
-    }
-    if let ("mcp_info", RequestJson::Object(metadata)) = (name, value) {
-        for entry in metadata.values() {
+    // Both MCPInfo and the registry's environment maps decode each member as a stored value.
+    let maps = match (name, value) {
+        ("env_vars", RequestJson::List(entries)) => entries.as_slice(),
+        ("mcp_info", RequestJson::Object(_)) => slice::from_ref(value),
+        ("max_concurrent_requests", RequestJson::Number(number)) => return Ok(!number.is_i64()),
+        _ => {
+            let encoded = serde_json::to_vec(value).map_err(UpdateError::Encoding)?;
+            return Ok(encoded.len() > MAX_STORED_BYTES);
+        }
+    };
+    for fields in maps.iter().filter_map(RequestJson::as_object) {
+        for entry in fields.values() {
             let bytes = serde_json::to_vec(entry).map_err(UpdateError::Encoding)?;
             if bytes.len() > MAX_STORED_BYTES {
                 return Ok(true);
             }
         }
-        return Ok(false);
     }
-    if name == "max_concurrent_requests"
-        && let RequestJson::Number(number) = value
-    {
-        return Ok(!number.is_i64());
-    }
-    let encoded = serde_json::to_vec(value).map_err(UpdateError::Encoding)?;
-    Ok(encoded.len() > MAX_STORED_BYTES)
+    Ok(false)
 }
 
 pub(super) async fn check_update_fields(
