@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use betterlite_env::EnvError;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use rstest::rstest;
 
 use super::{
@@ -144,6 +145,44 @@ fn servers_must_be_named_in_a_mapping() {
     let lookup = BTreeMap::new();
     let error = ConfigLoader { lookup }
         .load("mcp_servers: [docs]")
+        .unwrap_err();
+    assert!(matches!(error, ConfigError::Yaml { .. }));
+}
+
+#[test]
+fn aliases_survive_loading_for_the_registry() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let source = "litellm_settings:\n  mcp_aliases: {gh: github, wiki: docs}\n";
+    let config = loader.load(source).unwrap();
+    let Some(ConfigValue::Object(settings)) = config.document.values.get("litellm_settings") else {
+        panic!("missing litellm_settings");
+    };
+    let Some(ConfigValue::Object(aliases)) = settings.get("mcp_aliases") else {
+        panic!("missing mcp_aliases");
+    };
+    assert_eq!(
+        aliases.get("gh"),
+        Some(&ConfigValue::Text("github".to_owned()))
+    );
+    assert_eq!(
+        aliases.get("wiki"),
+        Some(&ConfigValue::Text("docs".to_owned()))
+    );
+    let error = loader
+        .load(&format!("{source}  mcp_alias: {{}}"))
+        .unwrap_err();
+    assert!(
+        matches!(error, ConfigError::Unsupported { paths } if paths == ["litellm_settings.mcp_alias"])
+    );
+}
+
+#[test]
+fn aliases_require_a_mapping() {
+    let lookup = BTreeMap::new();
+    let error = ConfigLoader { lookup }
+        .load("litellm_settings:\n  mcp_aliases: [github]")
         .unwrap_err();
     assert!(matches!(error, ConfigError::Yaml { .. }));
 }
