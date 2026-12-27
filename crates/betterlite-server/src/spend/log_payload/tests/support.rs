@@ -89,6 +89,7 @@ pub(super) fn stored_row(request_id: &str, call_id: Option<&str>, user: Option<&
 pub(super) struct FakeTable {
     pub(super) rows: Vec<StoredRow>,
     pub(super) events: Events,
+    payload_error: Mutex<Option<VisibilityError>>,
 }
 
 impl FakeTable {
@@ -123,6 +124,10 @@ impl VisibilityStore for FakeTable {
             | PayloadBinds::OwnerOrTeams((lookup_id, user, _)) => (lookup_id, Some(user)),
         };
         record(&self.events, format!("payload_rows {lookup_id}"));
+        let failure = self.payload_error.lock().unwrap().take();
+        if let Some(error) = failure {
+            return Err(error);
+        }
         let mut found: Vec<PayloadRow> = self
             .matching(lookup_id)
             .filter(|stored| {
@@ -334,6 +339,7 @@ pub(super) enum FakeKind {
 // the route over its own router, with a database only when a table is given
 pub(super) struct Fixture {
     pub(super) table: Option<Vec<StoredRow>>,
+    pub(super) payload_error: Option<VisibilityError>,
     pub(super) loggers: FakeLoggers,
     pub(super) selected: Option<&'static str>,
     pub(super) events: Events,
@@ -343,6 +349,7 @@ impl Fixture {
     pub(super) fn new(table: Option<Vec<StoredRow>>) -> Self {
         Self {
             table,
+            payload_error: None,
             loggers: FakeLoggers::default(),
             selected: None,
             events: Events::default(),
@@ -369,9 +376,13 @@ impl Fixture {
         let loggers = Arc::new(self.loggers);
         let state = LogPayloadState {
             notices: Slot::new(&empty_config()).notices,
-            visibility: self
-                .table
-                .map(|rows| Arc::new(visibility(FakeTable { rows, events }))),
+            visibility: self.table.map(|rows| {
+                Arc::new(visibility(FakeTable {
+                    rows,
+                    events,
+                    payload_error: Mutex::new(self.payload_error),
+                }))
+            }),
             loggers: Arc::<FakeLoggers>::clone(&loggers),
             cold_storage: Arc::new(cold_handler(loggers, self.selected)),
         };

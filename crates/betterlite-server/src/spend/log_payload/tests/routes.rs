@@ -2,13 +2,20 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::team_repository::repository::TeamQueryError;
+use deadpool_postgres::PoolError;
 use rstest::rstest;
 
 use super::support::{Answer, FakeKind, Fixture, admin, internal, json, seen, stored_row, viewer};
+use crate::management_admins::ports::TeamReadError;
+use crate::spend::visibility::error::VisibilityError;
 
 const OWN_PAYLOAD: &str = r#"{"messages":"own","metadata":{"user_api_key_user_id":"alice"}}"#;
 const INTERNAL_ERROR: &str =
     r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+const UNAVAILABLE: &str = r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#;
 const FOREIGN_PAYLOAD: &str =
     r#"{"messages":"foreign","metadata":{"user_api_key_user_id":"mallory"}}"#;
 const NO_DATABASE: &str = "Cannot authorize spend log access without a database connection. Connect a database or use a proxy admin key.";
@@ -65,6 +72,44 @@ async fn a_foreign_id_is_refused_before_its_dates_are_read() {
         json(r#"{"detail":{"error":"Not authorized to view spend log for request_id=req-1"}}"#)
     );
     assert_eq!(seen(&events), ["owners req-1"]);
+}
+
+#[rstest]
+#[case::closed_pool(
+    VisibilityError::from(DbError::Pool { source: PoolFailure { driver: PoolError::Closed } }),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::team_query(
+    VisibilityError::Team(Box::new(TeamQueryError::from(DbError::NoDbConnected))),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::team_list(
+    VisibilityError::TeamList(Box::new(TeamReadError::Database(DbError::NoDbConnected))),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::data_error(
+    VisibilityError::from(DbError::CreateNull),
+    StatusCode::INTERNAL_SERVER_ERROR,
+    INTERNAL_ERROR
+)]
+#[tokio::test]
+async fn failed_payload_reads_use_the_shared_error_envelope(
+    #[case] error: VisibilityError,
+    #[case] status: StatusCode,
+    #[case] expected: &str,
+) {
+    let mut fixture = Fixture::new(Some(vec![stored_row("req-1", None, Some("alice"))]));
+    fixture.payload_error = Some(error);
+    let events = Arc::clone(&fixture.events);
+    let reply = fixture
+        .call("/spend/logs/ui/req-1", Some(&internal("alice")))
+        .await;
+    assert_eq!(seen(&events), ["owners req-1", "payload_rows req-1"]);
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.json(), json(expected));
 }
 
 #[rstest]
