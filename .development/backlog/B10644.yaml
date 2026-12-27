@@ -1,13 +1,13 @@
 id: B10644
 milestone: R2 bug fixes
 title: Two chat setup tests red on main in the uncapped nightly run
-status: todo
+status: done
 depends_on: []
 file: tasks/B10644-chat-setup-red-tests.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4749
