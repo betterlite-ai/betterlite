@@ -1,0 +1,57 @@
+name: container-item
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-containers-db
+database:
+  seed:
+    users: [{user_id: owner}, {user_id: stranger}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_box, object: container, name: box, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_box, object: container.deleted, deleted: true}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_box, object: container.deleted, deleted: true}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {user_id: owner}
+    captures:
+      - {name: owner, source: {body: {pointer: /key}}, secret: true}
+    compare: &generated
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: Each proxy mints an independent secret.}
+        - {pointer: /key_name, why: A key name includes part of the secret.}
+        - {pointer: /token, why: A token hashes the generated key.}
+        - {pointer: /token_id, why: This identifier depends on the token.}
+        - {pointer: /created_at, why: Each database stamps its own row.}
+        - {pointer: /updated_at, why: Each database stamps its own row.}
+        - {pointer: /router_settings, why: B770 keeps the caller's object where LiteLLM expands router defaults.}
+  - request: {method: POST, path: "/v1/containers", headers: {authorization: "Bearer {{capture:owner:raw}}", content-type: application/json}, body: {name: box}}
+    compare: &ok {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: GET, path: "/v1/containers/cntr_box", headers: {authorization: "Bearer {{capture:owner:raw}}"}, body: null}
+    compare: *ok
+  - request: {method: GET, path: "/containers/cntr_box", headers: {authorization: "Bearer {{capture:owner:raw}}"}, body: null}
+    compare: *ok
+  - request: {method: DELETE, path: "/v1/containers/cntr_box", headers: {authorization: "Bearer {{capture:owner:raw}}"}, body: null}
+    compare: *ok
+  - request: {method: DELETE, path: "/containers/cntr_box", headers: {authorization: "Bearer {{capture:owner:raw}}"}, body: null}
+    compare: *ok

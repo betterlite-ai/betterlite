@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
@@ -8,8 +9,12 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
+use tokio_util::task::TaskTracker;
 
-use crate::api::rerank_routes::{PassThroughHooks, RerankHooks as _, failure::RerankFailure};
+use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure};
+use crate::app::inference::handler_hooks::HandlerHooks;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::testing::proxy_logging;
 
 use super::{
     BODY, PATH, Reject, error_body, error_text, exchange, exchange_as, harness, request, response,
@@ -94,8 +99,18 @@ async fn a_rejecting_hook_prevents_dispatch_and_invokes_failure_logging() {
 async fn the_default_hooks_pass_the_failure_through() {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("a key record");
     let failure = RerankFailure::internal(&String::from("sentinel"));
-    let answer = PassThroughHooks
+    let test = proxy_logging().unwrap();
+    let adapter = HandlerHooks {
+        logging: Arc::clone(&test.logging),
+        tasks: TaskTracker::new(),
+    };
+    let answer = adapter
         .post_call_failure_hook(&key, &RequestData::new(), &failure)
         .await;
     assert!(answer.is_none());
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::Other(String::from("sentinel"))
+    );
 }
