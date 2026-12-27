@@ -304,7 +304,7 @@ async fn every_invalid_parameter_is_reported_in_declaration_order() {
             issue(
                 "date_from_datetime_parsing",
                 "start_date",
-                "Input should be a valid date or datetime"
+                "Input should be a valid date or datetime, invalid character in year"
             ),
             issue("literal_error", "provider", "Input should be 'openai'"),
             issue(
@@ -313,6 +313,38 @@ async fn every_invalid_parameter_is_reported_in_declaration_order() {
                 "Input should be a valid number, unable to parse string as a number"
             )
         )
+    );
+}
+
+#[tokio::test]
+async fn invalid_calendar_dates_report_year_and_day_errors_before_billing() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let reply = call(&harness, Some(admin()), &window("0000-01-01", "2026-02-29")).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let year = issue(
+        "date_parsing",
+        "start_date",
+        "Input should be a valid date in the format YYYY-MM-DD, year 0 is out of range",
+    );
+    let day = issue(
+        "date_from_datetime_parsing",
+        "end_date",
+        "Input should be a valid date or datetime, day value is outside expected range",
+    );
+    assert_eq!(reply.body, format!(r#"{{"detail":[{year},{day}]}}"#));
+    assert!(harness.billing.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn first_calendar_year_and_leap_day_are_valid() {
+    let parsed = decode_capture_query(b"start_date=0001-01-01&end_date=2024-02-29").unwrap();
+    assert_eq!(parsed.start_date, NaiveDate::from_ymd_opt(1, 1, 1).unwrap());
+    assert_eq!(
+        parsed.end_date,
+        NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()
     );
 }
 

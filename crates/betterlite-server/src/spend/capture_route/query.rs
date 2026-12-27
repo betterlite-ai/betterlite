@@ -4,6 +4,8 @@ use betterlite_models::capture_rate::settings::SpendCaptureProvider;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use speedate::Date;
+use strum::EnumMessage as _;
 
 pub const DEFAULT_THRESHOLD: &str = "0.9";
 
@@ -73,23 +75,33 @@ fn date_parameter(
         issues.push(missing(name));
         return None;
     };
-    let parsed = strict_date(value);
-    if parsed.is_none() {
-        issues.push(ValidationIssue {
-            kind: "date_from_datetime_parsing",
-            loc: ["query", name],
-            msg: "Input should be a valid date or datetime".to_owned(),
-        });
-    }
-    parsed
-}
-
-// pydantic reads the calendar form only: four digits, two, two.
-fn strict_date(value: &str) -> Option<NaiveDate> {
-    let [_, _, _, _, b'-', _, _, b'-', _, _] = value.as_bytes() else {
-        return None;
+    let date = match Date::parse_str_rfc3339(value) {
+        Ok(date) => date,
+        Err(error) => {
+            let reason = error.get_documentation().unwrap_or("invalid date");
+            issues.push(ValidationIssue {
+                kind: "date_from_datetime_parsing",
+                loc: ["query", name],
+                msg: format!("Input should be a valid date or datetime, {reason}"),
+            });
+            return None;
+        }
     };
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+    // Both speedate and chrono allow year zero, but Python's date starts at year one.
+    if date.year == 0 {
+        issues.push(ValidationIssue {
+            kind: "date_parsing",
+            loc: ["query", name],
+            msg: "Input should be a valid date in the format YYYY-MM-DD, year 0 is out of range"
+                .to_owned(),
+        });
+        return None;
+    }
+    NaiveDate::from_ymd_opt(
+        i32::from(date.year),
+        u32::from(date.month),
+        u32::from(date.day),
+    )
 }
 
 fn provider_parameter(
