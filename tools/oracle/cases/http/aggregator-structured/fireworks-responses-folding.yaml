@@ -57,7 +57,7 @@ steps:
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
-  # Only the deployment changes, so the two upstream transcripts distinguish folding from message typing.
+  # Same request and token counts on two deployments distinguish both the transform and the price.
   - name: fireworks-folds-the-developer-message
     request:
       method: POST
@@ -90,7 +90,7 @@ steps:
           parallel_tool_calls: true
           tools: []
           tool_choice: auto
-          usage: {input_tokens: 26, output_tokens: 2, total_tokens: 28}
+          usage: {input_tokens: 32, output_tokens: 7, total_tokens: 39}
     capture:
       - {name: local_text, pointer: /body/output/0/content/0/text}
     compare: *completed
