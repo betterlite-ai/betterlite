@@ -156,6 +156,42 @@ async fn two_half_megabyte_values_survive_the_update_and_reload() {
     StatusCode::NOT_FOUND,
     "MCP Server not found, passed server_id=missing"
 )]
+#[case::alias_conflict(
+    "docs",
+    r#""alias":"Other Search","#,
+    StatusCode::BAD_REQUEST,
+    "alias 'Other_Search' already exists (server_id=other)"
+)]
+#[case::missing_alias_conflict(
+    "missing",
+    r#""alias":"other_search","#,
+    StatusCode::BAD_REQUEST,
+    "alias 'other_search' already exists (server_id=other)"
+)]
+#[case::name_conflict(
+    "docs",
+    r#""server_name":"OTHER_SEARCH","alias":"free","#,
+    StatusCode::BAD_REQUEST,
+    "server_name 'OTHER_SEARCH' already exists (server_id=other)"
+)]
+#[case::clear_reveals_name(
+    "docs",
+    r#""alias":null,"#,
+    StatusCode::BAD_REQUEST,
+    "server_name 'docs_search' already exists (server_id=other)"
+)]
+#[case::empty_alias(
+    "docs",
+    r#""alias":"","#,
+    StatusCode::BAD_REQUEST,
+    "server_name 'docs_search' already exists (server_id=other)"
+)]
+#[case::dcr_before_alias(
+    "docs",
+    r#""alias":"other_search","dcr_bridge":true,"#,
+    StatusCode::BAD_REQUEST,
+    "stored auth_type: 'none'"
+)]
 #[tokio::test]
 async fn server_checks_precede_metadata_storage_limits(
     #[case] id: &str,
@@ -169,6 +205,11 @@ async fn server_checks_precede_metadata_storage_limits(
     let app = router(state, Router::new(), Router::new());
     let create = r#"{"server_id":"docs","server_name":"docs_search","transport":"http","url":"https://mcp.example.test/mcp","auth_type":"none"}"#;
     send(&app, "POST", SERVER, create, StatusCode::CREATED).await;
+    db.run(
+        r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id, alias, server_name, mcp_access_groups)
+           VALUES ('other', 'other_search', 'DOCS_SEARCH', '{}')"#,
+    )
+    .await;
     let before = store.get_server("docs").await.unwrap().unwrap();
     let notes = "x".repeat(MAX_STORED_BYTES);
     let body = format!(r#"{{"server_id":"{id}",{extra}"mcp_info":{{"notes":"{notes}"}}}}"#);
@@ -257,6 +298,24 @@ async fn stored_variables(db: &AgentDatabase) -> String {
     StatusCode::UNPROCESSABLE_ENTITY
 )]
 #[case::storage("", "mcp_info", r#"{"notes":"X"}"#, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::own_alias(
+    r#""alias":"docs_search","#,
+    "mcp_info",
+    r#"{"notes":"X"}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::draft_alias(
+    r#""alias":"reserved","#,
+    "mcp_info",
+    r#"{"notes":"X"}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
+#[case::cleared_name(
+    r#""server_name":null,"alias":null,"#,
+    "mcp_info",
+    r#"{"notes":"X"}"#,
+    StatusCode::UNPROCESSABLE_ENTITY
+)]
 #[case::invalid_name(
     r#""server_name":"bad-name","#,
     "mcp_info",
@@ -289,6 +348,12 @@ async fn admin_writes_never_omit_oversized_fields(
     let store = store_for(&state);
     let app = router(state, Router::new(), Router::new());
     send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    db.run(
+        r#"UPDATE "LiteLLM_MCPServerTable" SET server_name = 'hidden' WHERE server_id = 'docs';
+           INSERT INTO "LiteLLM_MCPServerTable" (server_id, alias, approval_status, mcp_access_groups)
+           VALUES ('draft', 'reserved', 'draft', '{}'), ('other', 'HIDDEN', 'active', '{}')"#,
+    )
+    .await;
     let before = store.get_server("docs").await.unwrap().unwrap();
     let length = MAX_STORED_BYTES
         .checked_div(template.matches('X').count())
