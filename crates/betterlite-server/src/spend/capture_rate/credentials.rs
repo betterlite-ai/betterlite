@@ -8,11 +8,14 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use secrecy::SecretString;
 use tokio::sync::AcquireError;
 use tokio::sync::oneshot::error::RecvError;
+use tokio::time::error::Elapsed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BillingCredentialError {
     #[error(transparent)]
     Lookup(#[from] SecretLookupError),
+    #[error("the billing credential lookup timed out")]
+    TimedOut(#[from] Elapsed),
     #[error("the billing credential worker pool is closed")]
     Closed(#[source] AcquireError),
     #[error("the billing credential worker could not start")]

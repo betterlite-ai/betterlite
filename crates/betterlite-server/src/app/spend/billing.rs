@@ -1,10 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 use super::secrets::{WorkerError, off_runtime};
 use crate::spend::capture_rate::credentials::{
@@ -14,6 +16,8 @@ use crate::spend::capture_rate::store::{CapturedSpendSource, PostgresCapturedSpe
 use crate::spend::capture_route::handler::CaptureRateHandle;
 use crate::spend::runtime::SpendRuntimeSlot;
 use crate::state::ServerState;
+
+const BILLING_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct LiveBilling {
@@ -51,7 +55,8 @@ impl BillingCredentials for LiveBilling {
             return Err(BillingCredentialError::Unavailable);
         };
         let billing = self.clone();
-        off_runtime(&runtime.tasks, &self.slots, move || billing.admin_key()).await?
+        let lookup = off_runtime(&runtime.tasks, &self.slots, move || billing.admin_key());
+        timeout(BILLING_LOOKUP_TIMEOUT, lookup).await??
     }
 }
 

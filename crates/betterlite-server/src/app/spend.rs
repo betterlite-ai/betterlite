@@ -9,7 +9,7 @@ mod estimates;
 pub(crate) mod policy;
 mod reports;
 mod secrets;
-mod tests;
+pub(crate) mod tests;
 mod writer;
 
 use std::sync::{Arc, PoisonError};

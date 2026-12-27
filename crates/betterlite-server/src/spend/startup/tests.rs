@@ -1,12 +1,10 @@
 #![cfg(test)]
 
-use std::array;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
@@ -16,31 +14,27 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_auth::spend_reseed::cache::ReseedCache as _;
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_config::collector::TracebackPolicy;
-use betterlite_config::sections::settings::{DbRow, JsonValue};
-use betterlite_config::spend_storage::{ENV_STORE_PROMPTS, SpendUpdates};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::spend_storage::SpendUpdates;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::shadow_tables::rows::{
     AttemptOutcome, FunnelCounters, FunnelStage, ShadowAttemptRow, ShadowTables as _,
 };
+use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
 use betterlite_logging::callback_logger::CallbackLogger;
-use betterlite_logging::callback_logger::error::LoggerError;
-use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::collector_producer::PublishOutcome;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_redis::request_batch::batches::RequestRedisBatches;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_inference::shadow_calls::{ShadowRouter, ShadowRouterProvider};
 use betterlite_server_inference::shadow_eval_job_loading::attempt::SpendCounter as _;
 use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
@@ -50,15 +44,9 @@ use betterlite_server_inference::shadow_eval_logger::traits::{
 use betterlite_server_inference::shadow_evaluation::pipeline::{
     FunnelRecorder, JobSpendReader as _,
 };
-use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
-use futures_util::future::join_all;
+use chrono::Utc;
 use rust_decimal::Decimal;
-use secrecy::SecretString;
-use tokio::runtime::Handle;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
-use tokio::task::JoinSet;
-use tokio::time::{Instant, resume, timeout};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -68,18 +56,16 @@ use super::shadow::{
 };
 use super::{ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts, start};
 use crate::alerting::budget_alerts::CustomerSpend;
-use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::success_logging::tests::recording::record_successes;
-use crate::app::inference::success_logging::{SuccessExit, chat_reply};
-use crate::app::spend::policy::event_policy;
+use crate::app::spend;
 use crate::judge_targets::router::JudgeRouter;
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::executor_and_shared;
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{
     CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite, EventPolicy,
 };
-use crate::spend::capture_rate::credentials::BillingCredentials;
 use crate::spend::estimates::ports::SystemClock;
+use crate::spend::runtime::tests::support::{parts_with, pricing};
+use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::settlement::ports::{CounterBatchScope, ReservationSettlement};
 use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
@@ -87,7 +73,7 @@ use crate::state::ServerState;
 use crate::state::shared::Shared;
 
 // Seed the offline server's live settings before registering callbacks.
-pub(crate) fn seed_storage(shared: &Shared, config: &Config) {
+fn seed_storage(shared: &Shared, config: &Config) {
     shared
         .live_secrets
         .environment
@@ -103,218 +89,48 @@ pub(crate) fn seed_storage(shared: &Shared, config: &Config) {
     }
 }
 
-pub(crate) fn install_vault(shared: &Shared, reader: Arc<dyn SyncSecretReader>) {
-    let manager = ManagerState {
-        client: SecretManagerClient::Vault(reader),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::HashicorpVault),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-        writer: None,
-    };
-    *shared.live_secrets.lookup.manager.write().unwrap() = Some(Arc::new(manager));
-}
-
-pub(crate) struct ColdVault {
-    pub name: &'static str,
-    pub value: Option<&'static str>,
-}
-
-impl SyncSecretReader for ColdVault {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        assert_eq!(name, self.name);
-        Handle::try_current().unwrap_err();
-        self.value.map(SecretString::from)
-    }
-}
-
-struct WaitingVault {
-    name: &'static str,
-    started: Notify,
-    release: Mutex<Option<oneshot::Receiver<()>>>,
-}
-
-impl SyncSecretReader for WaitingVault {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        assert_eq!(name, self.name);
-        self.started.notify_one();
-        let mut gate = self.release.lock().unwrap();
-        if let Some(receiver) = gate.take() {
-            let _released = receiver.blocking_recv();
-        }
-        drop(gate);
-        Some(SecretString::from("true"))
-    }
-}
-
-fn waiting_vault(shared: &Shared, name: &'static str) -> (Arc<WaitingVault>, oneshot::Sender<()>) {
-    let (release, receiver) = oneshot::channel();
-    let reader = Arc::new(WaitingVault {
-        name,
-        started: Notify::new(),
-        release: Mutex::new(Some(receiver)),
+pub(crate) fn with_runtime(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+    connected: bool,
+) -> Arc<ServerState> {
+    let stores =
+        connected.then(|| RoutedStores::writer_only(Arc::new(PostgresStore { pool: None })));
+    let (executor, shared) = executor_and_shared(config, environment, stores);
+    seed_storage(&shared, config);
+    let settings =
+        SpendRuntimeSettings::from_policy(&config.sections.spend_storage, &shared.environment)
+            .unwrap();
+    let mut parts = parts_with(pricing());
+    parts.spend_logs = shared.db.as_deref().map(|store| {
+        Arc::new(PostgresSpendLogsWriter {
+            store: store.clone(),
+        })
     });
-    install_vault(shared, Arc::<WaitingVault>::clone(&reader));
-    (reader, release)
+    let runtime = SpendRuntime::new(settings, parts).unwrap();
+    let installed = shared.spend_runtime.get_or_init(|| Arc::clone(&runtime));
+    assert!(Arc::ptr_eq(installed, &runtime));
+    Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
 }
 
-pub(crate) async fn cancel_lookup(shared: &Shared, credentials: Arc<dyn BillingCredentials>) {
-    let runtime = shared.spend_runtime.get().unwrap();
-    let (reader, release) = waiting_vault(shared, "OPENAI_ADMIN_KEY");
-    let accounting = runtime.tasks.len();
-    let mut requests = JoinSet::new();
-    let request = requests.spawn(async move { credentials.resolve().await });
-    timeout(Duration::from_secs(5), reader.started.notified())
+pub(crate) async fn registered_spend(state: &Arc<ServerState>) -> Arc<dyn CallbackLogger> {
+    spend::start(state).await;
+    state
+        .shared
+        .spend_counter_cache
+        .memory_set("spend:user:u1", Decimal::ONE)
         .await
         .unwrap();
-    request.abort();
-    assert!(
-        requests
-            .join_next()
-            .await
-            .unwrap()
-            .unwrap_err()
-            .is_cancelled()
-    );
-    assert!(runtime.tasks.len() > accounting);
-    runtime.sender.lock().unwrap().take();
-    runtime.shutdown_signal.cancel();
-    runtime.tasks.close();
-    assert!(runtime.tasks.wait().now_or_never().is_none());
-    release.send(()).unwrap();
-    runtime.tasks.wait().await;
-}
-
-struct PolicyProbe {
-    policy: Arc<dyn EventPolicy>,
-    observed: mpsc::Sender<bool>,
-}
-
-#[async_trait]
-impl CallbackLogger for PolicyProbe {
-    fn callback_name(&self) -> &'static str {
-        "spend_policy_probe"
-    }
-
-    async fn async_log_success_event(&self, _event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let (policy, _) = self.policy.snapshot().await;
-        self.observed.try_send(policy.store_bodies).unwrap();
-        Ok(())
-    }
-}
-
-pub(crate) async fn dispatch_prompt() -> bool {
-    let state = state_for(&empty_config());
-    let tasks = TaskTracker::new();
-    let (observed, mut results) = mpsc::channel(1);
-    let probe = Arc::new(PolicyProbe {
-        policy: event_policy(&state, &tasks),
-        observed,
-    });
-    record_successes(&state, &probe);
-    let exit = SuccessExit::for_server(&state).unwrap();
-    PromptSource::Managed.change(&state.shared, true).await;
-    let call = logging(0.0);
-    let answered = DateTime::parse_from_rfc3339("2026-01-01T00:00:02Z").unwrap();
-    let body = br#"{"id":"c1","object":"chat.completion","created":7,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-    exit.log_full_reply(&call.state, chat_reply(body, answered).unwrap());
-    state.shared.shutdown.start_shutdown();
-    exit.tracker.close();
-    if timeout(Duration::from_secs(8), exit.tracker.wait())
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    tasks.close();
-    tasks.wait().await;
-    results.try_recv().unwrap()
-}
-
-pub(crate) async fn stalled_prompts(state: &ServerState) {
-    let tasks = TaskTracker::new();
-    let policy = event_policy(state, &tasks);
-    let (reader, release) = waiting_vault(&state.shared, ENV_STORE_PROMPTS);
-    let reads = array::from_fn::<_, 4, _>(|_| policy.snapshot());
-    let limit = Duration::from_secs(6);
-    let first = Instant::now();
-    let denied = timeout(limit, join_all(reads)).await.unwrap();
-    assert!(first.elapsed() >= Duration::from_secs(5));
-    assert!(denied.iter().all(|(settings, _)| !settings.store_bodies));
-    assert_eq!(tasks.len(), 4);
-    let next = Instant::now();
-    let (settings, _) = timeout(limit, policy.snapshot()).await.unwrap();
-    assert!(!settings.store_bodies);
-    assert!(next.elapsed() >= Duration::from_secs(5));
-    assert_eq!(tasks.len(), 4);
-    tasks.close();
-    assert!(tasks.wait().now_or_never().is_none());
-    resume();
-    timeout(limit, reader.started.notified()).await.unwrap();
-    release.send(()).unwrap();
-    timeout(limit, tasks.wait()).await.unwrap();
-    tasks.reopen();
-    let (restored, _) = timeout(limit, policy.snapshot()).await.unwrap();
-    assert!(restored.store_bodies);
-    tasks.close();
-    timeout(limit, tasks.wait()).await.unwrap();
-}
-
-pub(crate) enum PromptSource {
-    Environment,
-    Database,
-    Managed,
-    MissingSecret,
-    Yaml,
-}
-
-impl PromptSource {
-    pub(crate) async fn change(&self, shared: &Shared, enabled: bool) {
-        match self {
-            Self::Database | Self::Yaml => {
-                let key = "store_prompts_in_spend_logs".to_owned();
-                let mut live = shared.config_sync.live_config.lock().await;
-                let database = if matches!(self, Self::Yaml) {
-                    let text = if enabled { "TRUE" } else { " true " };
-                    live.general_settings.load_yaml(BTreeMap::from([(
-                        key.clone(),
-                        JsonValue::String(text.to_owned()),
-                    )]));
-                    !enabled
-                } else {
-                    enabled
-                };
-                live.general_settings.apply_db_row(
-                    DbRow::GeneralSettings,
-                    BTreeMap::from([(key, JsonValue::Bool(database))]),
-                );
-            }
-            Self::Environment | Self::Managed | Self::MissingSecret => {
-                self.change_secret(shared, enabled).await;
-            }
-        }
-    }
-
-    async fn change_secret(&self, shared: &Shared, enabled: bool) {
-        let managed = matches!(self, Self::Managed);
-        let fallback = if managed { !enabled } else { enabled };
-        shared
-            .live_secrets
-            .environment
-            .lock()
-            .await
-            .insert(ENV_STORE_PROMPTS.to_owned(), fallback.to_string());
-        if !matches!(self, Self::Environment) {
-            let text = if enabled { "true" } else { "false" };
-            install_vault(
-                shared,
-                Arc::new(ColdVault {
-                    name: ENV_STORE_PROMPTS,
-                    value: managed.then_some(text),
-                }),
-            );
-        }
-    }
+    let callbacks = state.shared.callbacks.read().unwrap();
+    callbacks
+        .loggers(CallbackPhase::Success)
+        .into_iter()
+        .find(|logger| logger.callback_name() == CALLBACK_NAME)
+        .unwrap()
 }
 
 #[async_trait]

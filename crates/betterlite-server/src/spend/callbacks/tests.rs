@@ -42,6 +42,7 @@ use super::response::CallbackResponse;
 use super::tracker::{CostTracker, track_success};
 use crate::alerting::budget_alerts::CustomerSpend;
 use crate::app::spend::policy::event_policy;
+use crate::app::spend::tests::secret_fixtures::PromptSource;
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit as _};
 use crate::routes::tests::{empty_config, state_for};
 use crate::spend::estimates::ports::SystemClock;
@@ -49,7 +50,6 @@ use crate::spend::failure::enrich::{FailureIdentityLookup, IdentityLookupError, 
 use crate::spend::settlement::ports::{
     CounterBatchScope, ReservationSettlement, SpendCounterIncrement,
 };
-use crate::spend::startup::tests::PromptSource;
 use crate::spend_cache_update::SpendCacheUpdateError;
 use crate::spend_cache_update::UpdateInput;
 use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
