@@ -680,23 +680,23 @@ def test_calls_plain_json(wire: str, expected: str) -> None:
     assert answer == JSON.validate_json(expected)
 
 
-@pytest.mark.parametrize("configured", [False, True])
-def test_calls_container(*, configured: bool) -> None:
-    if configured:
-        with closing(ContainerServer()) as server:
-            base = f"{server.url}/v1"
-            router = router_for(base, GOOD_MODEL)
-            result = asyncio.run(router.acreate_container(model="public", name=CONTAINER_NAME))
-            (call,) = server.calls
-            assert call["path"] == CONTAINERS_PATH
-            assert JSON_OBJECT.validate_json(call["body"])["name"] == CONTAINER_NAME
-    else:
-        base = "https://api.openai.com"
-        mock = router_for(None, GOOD_MODEL)
-        result = asyncio.run(mock.acreate_container(
-            model="public", name=CONTAINER_NAME, mock_response=CONTAINER,
-        ))
+def test_calls_container_configured() -> None:
+    with closing(ContainerServer()) as server:
+        base = f"{server.url}/v1"
+        router = router_for(base, GOOD_MODEL)
+        result = asyncio.run(router.acreate_container(model="public", name=CONTAINER_NAME))
+        (call,) = server.calls
+        assert call["path"] == CONTAINERS_PATH
+        assert JSON_OBJECT.validate_json(call["body"])["name"] == CONTAINER_NAME
     check_container(result, base)
+
+
+def test_calls_container_mock() -> None:
+    mock = router_for(None, GOOD_MODEL)
+    result = asyncio.run(mock.acreate_container(
+        model="public", name=CONTAINER_NAME, mock_response=CONTAINER,
+    ))
+    check_container(result, "https://api.openai.com")
 
 
 def check_container(result: Answer, base: str) -> None:
