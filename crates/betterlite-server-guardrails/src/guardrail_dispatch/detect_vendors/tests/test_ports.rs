@@ -13,10 +13,12 @@ pub(super) use crate::guardrail_dispatch::tests::test_ports::ports;
 
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::ports::ClassPorts;
+use crate::guardrail_dispatch::tests::test_ports::test_secrets;
 use crate::guardrail_dispatch::tests::{install, row, runtime};
 
 pub(super) fn env_ports(vars: &[(&str, &str)]) -> ClassPorts {
     let mut settings = ports();
+    settings.secrets = test_secrets(vars);
     settings.environment = Arc::new(
         vars.iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))

@@ -110,7 +110,7 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     let budget = build(ProductionBudget {
         db: startup.db.clone(),
         auth_cache: Arc::clone(&startup.auth_cache),
-        catalog: Arc::clone(&values.model_cost.load().catalog),
+        model_cost: Arc::clone(&values.model_cost),
         tasks: values.tasks.clone(),
         reservations_enabled: values.reservations_enabled,
         spend_counter_cache: Arc::clone(&startup.spend_counter_cache),
