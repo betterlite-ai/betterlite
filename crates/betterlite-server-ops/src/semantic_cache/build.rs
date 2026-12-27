@@ -9,6 +9,7 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::live::LiveQdrantTransport;
 use betterlite_prompts::qdrant_semantic_cache::options::{QdrantEnv, QdrantSemanticOptions};
 use betterlite_prompts::qdrant_semantic_cache::ports::SystemUuid;
+use betterlite_prompts::redis_semantic_cache::live::SharedIndexConnector;
 use betterlite_prompts::redis_semantic_cache::options::{
     DEFAULT_EMBEDDING_MODEL, RedisEnv, RedisSemanticOptions,
 };
@@ -16,6 +17,7 @@ use betterlite_prompts::valkey_semantic_cache::options::{ValkeyEnv, ValkeySemant
 use betterlite_router::semantic_embedding_inputs::resolve_embedding_timeout;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
+use url::Url;
 
 use super::embedder::{QdrantEmbedder, RouterEmbedder};
 use super::tokenizer::selector;
@@ -122,7 +124,14 @@ impl Options<'_> {
             redis_port: self.env("REDIS_PORT"),
             redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
         };
-        let factory = Arc::clone(&self.deps.factory);
+        let factory = Arc::new(SharedIndexConnector {
+            factory: Arc::clone(&self.deps.factory),
+            cloud_target: self
+                .deps
+                .cloud_target
+                .clone()
+                .or_else(|| self.redis_target()),
+        });
         let prompt = Prompt::default();
         Ok(match kind {
             RedisKind::Redis => {
@@ -135,6 +144,15 @@ impl Options<'_> {
                 SemanticBackend::Valkey(Arc::new(cache), prompt)
             }
         })
+    }
+
+    fn redis_target(&self) -> Option<Url> {
+        if let Some(raw) = self.env("REDIS_URL") {
+            return Url::parse(&raw).ok();
+        }
+        let host = self.env("REDIS_HOST")?;
+        let port = self.env("REDIS_PORT").unwrap_or_else(|| "6379".to_owned());
+        Url::parse(&format!("redis://{host}:{port}")).ok()
     }
 
     fn startup_nodes(&self) -> Result<Vec<String>, SemanticBuildError> {

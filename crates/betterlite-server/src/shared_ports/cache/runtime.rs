@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_redis::redis_cache::RedisCache;
+use secrecy::ExposeSecret as _;
+use url::Url;
 
 use betterlite_server_ops::semantic_cache::SemanticDeps;
 
@@ -15,8 +17,25 @@ impl CacheRuntime {
         usage_redis: Option<Arc<RedisCache>>,
         attach: CacheAttachTargets,
         env: CacheRuntimeEnv,
-        deps: SemanticDeps,
+        mut deps: SemanticDeps,
     ) -> Self {
+        if let Some(cache) = &usage_redis {
+            let settings = &cache.transport.settings;
+            deps.cloud_target = if let Some(url) = &settings.url {
+                Url::parse(url.expose_secret()).ok()
+            } else {
+                let scheme = if settings.ssl == Some(true) {
+                    "rediss"
+                } else {
+                    "redis"
+                };
+                let port = settings.port.unwrap_or(6379);
+                settings
+                    .host
+                    .as_ref()
+                    .and_then(|host| Url::parse(&format!("{scheme}://{host}:{port}")).ok())
+            };
+        }
         let usage = Arc::new(Mutex::new(usage_redis));
         let slot = Arc::new(ResponseCacheSlot::default());
         let reinit = Arc::new(ResponseCacheReinit {

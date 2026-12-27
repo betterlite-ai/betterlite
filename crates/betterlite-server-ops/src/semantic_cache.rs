@@ -32,6 +32,7 @@ pub trait EmbeddingRouter: Send + Sync {
 pub struct SemanticDeps {
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
+    pub cloud_target: Option<url::Url>,
     pub client: ProxiedClient,
     pub env: BTreeMap<String, String>,
 }

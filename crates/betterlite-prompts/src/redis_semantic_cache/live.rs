@@ -4,7 +4,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use redis::Value;
 use redis::cmd;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use url::Url;
 
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_factories::url::UrlClient;
@@ -88,12 +89,12 @@ impl SemanticIndexConnector for LiveSemanticIndexConnector {
         &self,
         redis_url: &str,
     ) -> Result<Arc<dyn SemanticRedisIndex>, RedisSemanticError> {
-        LiveClientFactory::new(None).connect(redis_url).await
+        SharedIndexConnector::default().connect(redis_url).await
     }
 }
 
 #[async_trait]
-impl SemanticIndexConnector for LiveClientFactory {
+impl SemanticIndexConnector for SharedIndexConnector {
     async fn connect(
         &self,
         redis_url: &str,
@@ -103,10 +104,34 @@ impl SemanticIndexConnector for LiveClientFactory {
     }
 }
 
+pub struct SharedIndexConnector {
+    pub factory: Arc<LiveClientFactory>,
+    pub cloud_target: Option<Url>,
+}
+
+impl Default for SharedIndexConnector {
+    fn default() -> Self {
+        Self {
+            factory: Arc::new(LiveClientFactory::new(None)),
+            cloud_target: None,
+        }
+    }
+}
+
 pub(crate) async fn open_index_client(
-    factory: &LiveClientFactory,
+    connector: &SharedIndexConnector,
     url: &SecretString,
 ) -> Result<LiveAsyncClient, LiveClientError> {
+    let factory = &connector.factory;
+    let use_cloud = connector.cloud_target.as_ref().is_some_and(|target| {
+        Url::parse(url.expose_secret()).is_ok_and(|store| {
+            store.username().is_empty()
+                && store.password().is_none()
+                && store.scheme() == target.scheme()
+                && store.host() == target.host()
+                && store.port().unwrap_or(6379) == target.port().unwrap_or(6379)
+        })
+    });
     let target = |credential_provider| {
         RedisClient::Url(UrlClient {
             url: url.clone(),
@@ -121,7 +146,7 @@ pub(crate) async fn open_index_client(
             passthrough: BTreeMap::new(),
         })
     };
-    let opened = factory.open_async(&target(true), None).await;
+    let opened = factory.open_async(&target(use_cloud), None).await;
     // A missing source is detected before connecting. Never fall back on an authentication or network failure.
     if let Err(LiveClientError::CredentialSourceMissing) = opened {
         return factory.open_async(&target(false), None).await;

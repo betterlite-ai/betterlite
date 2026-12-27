@@ -98,6 +98,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     SemanticDeps {
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),
+        cloud_target: None,
         client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
         env: vars
             .iter()
@@ -887,26 +888,37 @@ async fn read_live_info(backend: &SemanticBackend) {
 #[case::valkey_url("valkey-semantic", false)]
 #[tokio::test]
 async fn build_shared_factory(#[case] kind: &str, #[case] cloud: bool) {
-    let mut inputs = deps(&[]);
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", first.local_addr().unwrap());
+    let mut inputs = deps(&[("REDIS_URL", &url)]);
+    inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
+    let auth = handshake(&inputs, kind, first, "").await;
+    assert_eq!(auth, ["AUTH", "cloud", "issued"]);
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let credentials = if cloud { "" } else { "local:configured@" };
+    let next = handshake(&inputs, kind, second, credentials).await;
     if cloud {
-        inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
+        assert!(next.is_empty());
+    } else {
+        assert_eq!(next, ["AUTH", "local", "configured"]);
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+}
+
+async fn handshake(
+    inputs: &SemanticDeps,
+    kind: &str,
+    listener: TcpListener,
+    credentials: &str,
+) -> Vec<String> {
     let address = listener.local_addr().unwrap();
     let params = format!(
-        r#"{{"type":"{kind}","redis_url":"redis://local:configured@{address}","similarity_threshold":1}}"#
+        r#"{{"type":"{kind}","redis_url":"redis://{credentials}{address}","similarity_threshold":1}}"#
     );
-    let backend = build(&params, &inputs);
+    let backend = build(&params, inputs);
     let mut tasks = JoinSet::new();
     tasks.spawn(record_auth(listener));
     timeout(Duration::from_secs(5), read_live_info(&backend))
         .await
         .unwrap();
-    let auth = tasks.join_next().await.unwrap().unwrap();
-    let expected = if cloud {
-        ["AUTH", "cloud", "issued"]
-    } else {
-        ["AUTH", "local", "configured"]
-    };
-    assert_eq!(auth, expected);
+    tasks.join_next().await.unwrap().unwrap()
 }

@@ -276,10 +276,8 @@ impl EnvelopeBackend for SemanticBackend {
             input: field(lookup.input.as_ref()).map_err(adapter)?,
             metadata: field(projected.as_ref()).map_err(adapter)?,
         };
-        let hit = self
-            .with_prompt(prompt)
-            .read(key, Some(&mut metadata))
-            .await?;
+        let reader = self.with_prompt(prompt);
+        let hit = reader.read(key, Some(&mut metadata)).await?;
         if let Some(fields) = &mut lookup.metadata
             && let Some(Json::Number(score)) = metadata.get(SEMANTIC_SIMILARITY)
         {

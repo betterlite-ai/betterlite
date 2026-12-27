@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientFactory};
+use betterlite_redis::redis_live_client::LiveAsyncClient;
 use redis::Value;
 use redis::cmd;
 use secrecy::SecretString;
@@ -14,7 +14,7 @@ use super::schema::{
 };
 use crate::arguments::json::{Json, Object};
 use crate::redis_semantic_cache::CACHE_KEY_FIELD_NAME;
-use crate::redis_semantic_cache::live::open_index_client;
+use crate::redis_semantic_cache::live::{SharedIndexConnector, open_index_client};
 
 pub struct LiveValkeyConnector;
 
@@ -28,12 +28,12 @@ impl ValkeyConnector for LiveValkeyConnector {
         &self,
         url: &SecretString,
     ) -> Result<Arc<dyn ValkeyIndex>, ValkeySemanticError> {
-        LiveClientFactory::new(None).connect(url).await
+        SharedIndexConnector::default().connect(url).await
     }
 }
 
 #[async_trait]
-impl ValkeyConnector for LiveClientFactory {
+impl ValkeyConnector for SharedIndexConnector {
     async fn connect(
         &self,
         url: &SecretString,

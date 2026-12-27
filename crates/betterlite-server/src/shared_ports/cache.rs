@@ -178,6 +178,7 @@ impl CacheRuntimeEnv {
         SemanticDeps {
             router: Arc::<RouterHandle>::clone(&self.router),
             factory: Arc::clone(&self.wiring.factory),
+            cloud_target: None,
             env: self.environment.clone(),
             client,
         }
