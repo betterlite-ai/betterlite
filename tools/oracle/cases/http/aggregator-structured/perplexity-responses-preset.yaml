@@ -14,6 +14,19 @@ config: |
         model: perplexity/sonar
         api_key: oracle-perplexity-key
         api_base: "{{upstream}}"
+    - model_name: priced-search
+      model_info: {id: context-rates}
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_key: oracle-openai-key
+        api_base: "{{upstream}}/v1"
+        # Explicit zero token rates select the deployment price table and isolate the search charge.
+        input_cost_per_token: 0
+        output_cost_per_token: 0
+        search_context_cost_per_query:
+          search_context_size_low: 0.005
+          search_context_size_medium: 0.008
+          search_context_size_high: 0.012
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -54,7 +67,7 @@ steps:
       upstream_headers: [authorization, content-type]
       ignore:
         - {pointer: /id, why: the gateway wraps the provider response id with its own deployment and nonce}
-  # With identical output and usage, only the requested context changes Sonar's fee from 0.008 to 0.005.
+  # Perplexity suppresses the separate tool fee for both sizes.
   - name: sonar-default-search-context
     request:
       method: POST
@@ -73,7 +86,7 @@ steps:
           created_at: 1741476610
           status: completed
           model: sonar
-          output:
+          output: &web_call
             - type: web_search_call
               id: ws_otters
               status: completed
@@ -81,7 +94,7 @@ steps:
           parallel_tool_calls: true
           tools: []
           tool_choice: auto
-          usage: {input_tokens: 12, output_tokens: 2, total_tokens: 14}
+          usage: &search_usage {input_tokens: 12, output_tokens: 2, total_tokens: 14}
     capture:
       - {name: default_context_cost, pointer: /headers/x-litellm-response-cost}
       - {name: default_search_call, pointer: /body/output/0/type}
@@ -99,6 +112,48 @@ steps:
     capture:
       - {name: low_context_cost, pointer: /headers/x-litellm-response-cost}
       - {name: low_search_call, pointer: /body/output/0/type}
+    compare: *priced
+  # OpenAI uses the per-call table. Only the request identifies which rate applies.
+  - name: openai-default-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: priced-search
+        input: Search for otters.
+        tools: [{type: web_search_preview}]
+    upstream: &openai_search
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: resp_openai_search
+          object: response
+          created_at: 1741476620
+          status: completed
+          model: gpt-4o-mini
+          output: *web_call
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage: *search_usage
+    capture:
+      - {name: openai_default_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: openai_default_call, pointer: /body/output/0/type}
+    compare: *priced
+  - name: openai-low-search-context
+    request:
+      method: POST
+      path: /responses
+      headers: *client
+      body:
+        model: priced-search
+        input: Search for otters.
+        tools: [{type: web_search_preview, search_context_size: low}]
+    upstream: *openai_search
+    capture:
+      - {name: openai_low_cost, pointer: /headers/x-litellm-response-cost}
+      - {name: openai_low_call, pointer: /body/output/0/type}
     compare: *priced
   - name: provider-error
     request:
