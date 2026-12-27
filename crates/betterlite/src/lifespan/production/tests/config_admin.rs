@@ -70,6 +70,7 @@ const FLAG: &str = r#"{"forward_client_headers_to_llm_api":true}"#;
 const FIRST: &str = "10.0.0.1";
 const SECOND: &str = "10.0.0.2";
 const PLUGINS: &str = "/api/plugins";
+const CALLBACKS: &str = "/get/config/callbacks";
 const REDIS: &str = "/coordination_redis/settings";
 const ENABLE: &str =
     r#"{"field_name":"store_model_in_db","field_value":true,"config_type":"general_settings"}"#;
@@ -139,7 +140,7 @@ impl Gateway {
     async fn request(&self, from: &str, path: &str, payload: &str, status: StatusCode) -> Bytes {
         let method = match path {
             FLAGS => Method::PATCH,
-            GET_ALLOWED_IPS_PATH | PLUGINS | GET_UI_SETTINGS_PATH => Method::GET,
+            GET_ALLOWED_IPS_PATH | PLUGINS | GET_UI_SETTINGS_PATH | CALLBACKS => Method::GET,
             REDIS if payload.is_empty() => Method::GET,
             _ => Method::POST,
         };
@@ -173,6 +174,21 @@ impl Gateway {
             .request(FIRST, GET_UI_SETTINGS_PATH, "", StatusCode::OK)
             .await;
         serde_json::from_slice(&body).unwrap()
+    }
+
+    pub(crate) async fn with_db_allowlist() -> Self {
+        let app = Self::start(CONFIG, &[]).await;
+        let db = &app.started.database.as_ref().unwrap().store;
+        let overlay = &app.started.config_sync.shared.config_overlay;
+        set_general_settings(db, r#"{"allowed_ips":["10.0.0.1"]}"#).await;
+        overlay.reload_config().await.unwrap();
+        app
+    }
+
+    pub(crate) async fn check_ip_policy(&self, allowed: &str, blocked: &str) {
+        self.request(blocked, CALLBACKS, "", StatusCode::FORBIDDEN)
+            .await;
+        self.request(allowed, PLUGINS, "", StatusCode::OK).await;
     }
 
     pub(crate) async fn plugin_reload(url: &str, pending: &str) -> Self {
@@ -284,11 +300,8 @@ async fn oneshot_yaml_storage_preserves_both_addresses_through_the_live_overlay(
 
 #[tokio::test]
 async fn oneshot_reload_stops_trusting_forwarded_ips_when_yaml_removes_the_flag() {
-    let app = Gateway::start(CONFIG, &[]).await;
-    let db = &app.started.database.as_ref().unwrap().store;
+    let app = Gateway::with_db_allowlist().await;
     let overlay = &app.started.config_sync.shared.config_overlay;
-    set_general_settings(db, r#"{"allowed_ips":["10.0.0.1"]}"#).await;
-    overlay.reload_config().await.unwrap();
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     let yaml = CONFIG.replace("  use_x_forwarded_for: true\n", "");
     fs::write(app.directory.path().join("config.yaml"), yaml)

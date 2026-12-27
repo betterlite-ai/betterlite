@@ -398,6 +398,58 @@ async fn port_exports_the_row_when_the_environment_changes_while_the_state_lock_
     assert_eq!(published.get("SHARED").map(String::as_str), Some("old"));
 }
 
+async fn policy_port(app: &Gateway, database: OverlayDatabase) -> OverlayPortAdapter {
+    let sync = &app.started.config_sync;
+    let source = file_source(&sync.shared.live_config.lock().await.config_file_path);
+    OverlayPortAdapter::start(OverlayParts {
+        state: Arc::clone(&sync.overlay),
+        source,
+        database: Some(database),
+        environment: Arc::clone(&app.started.environment),
+        installer: Arc::new(RecordingInstaller::default()),
+        workers: Arc::clone(&app.started.stop.config_workers),
+        tracebacks: watch::Sender::new(TracebackPolicy::default()),
+    })
+}
+
+async fn check_live_allowlist(app: &Gateway) {
+    // A concurrent UI sync can republish the live stores before the overlay worker finishes.
+    let sync = &app.started.config_sync.shared;
+    let config = sync.live_config.lock().await;
+    sync.policy.publish(&config);
+    drop(config);
+    app.check_ip_policy("10.0.0.1", "10.0.0.2").await;
+}
+
+#[tokio::test]
+async fn port_keeps_db_allowlist_while_fetching_replacement() {
+    let app = Gateway::with_db_allowlist().await;
+    let (rows, started, gate) =
+        gated_database(&[("general_settings", json!({"allowed_ips": ["10.0.0.2"]}))]);
+    let adapter = policy_port(&app, rows).await;
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { adapter.reload_config().await });
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    check_live_allowlist(&app).await;
+    gate.add_permits(1);
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    app.check_ip_policy("10.0.0.2", "10.0.0.1").await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn port_keeps_db_allowlist_after_failed_fetch() {
+    let app = Gateway::with_db_allowlist().await;
+    let adapter = policy_port(&app, failing_database(acquisition_timeout)).await;
+    let error = adapter.reload_config().await.unwrap_err();
+    assert_eq!(error, ConfigOverlayPortError::DatabaseUnavailable);
+    check_live_allowlist(&app).await;
+    app.stop().await;
+}
+
 async fn plugin_server() -> (String, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
