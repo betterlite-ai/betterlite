@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::GatewaySetupError;
 use super::bridge::logging::BridgeLogging;
-use super::standins::{GatewayCompletion, GatewayStandins};
+use super::standins::{GatewayCompletion, GatewayStandins, SummaryTarget};
 use async_trait::async_trait;
 use betterlite_config::sections::summary_model_access::Settings;
 use betterlite_config::types::Config;
@@ -34,7 +34,7 @@ use betterlite_core::api::summary_history::count::TokenizerHistoryCounter;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::arguments::json::Json as PromptJson;
-use betterlite_router::model_catalog_lookup::alias::{AliasMap, from_config};
+use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use serde::de::DeserializeOwned;
@@ -47,6 +47,7 @@ pub(crate) struct GatewayPolyfill {
     settings: Settings,
     history: TokenizerHistoryCounter,
     pub(super) aliases: AliasMap,
+    pub(super) target: Option<SummaryTarget>,
     pub(super) logging: Option<BridgeLogging>,
 }
 
@@ -86,7 +87,8 @@ impl GatewayPolyfill {
             },
             counter,
             settings: config.sections.summary_model_access.clone(),
-            aliases: from_config(&config.sections.deployment_catalog.model_group_alias),
+            aliases: AliasMap::new(),
+            target: None,
             logging: None,
         })
     }

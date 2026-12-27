@@ -19,6 +19,7 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use serde::Serialize;
+use serde_json::Number;
 use thiserror::Error;
 
 use super::logging::BridgeLogging;
@@ -52,6 +53,7 @@ pub(in super::super) fn start(
     logging: &BridgeLogging,
     call: &SummaryCall<'_>,
     deployment: &ChatDeployment,
+    api_base: Option<&str>,
     aliases: &AliasMap,
 ) -> Result<LoggingState, SummaryLogError> {
     let input = SummaryInput {
@@ -69,7 +71,7 @@ pub(in super::super) fn start(
         redactor: &logging.redactor,
     };
     let mut state = build_state(request)?;
-    let mut params = deployment_params(&state, deployment);
+    let mut params = deployment_params(&state, deployment, api_base);
     update_kwargs_before_fallbacks(&mut params, call.model, aliases, "metadata")?;
     let (model, provider) = match &deployment.provider {
         Provider::OpenAi { model } => (model, Decision::Text("openai".to_owned())),
@@ -78,15 +80,30 @@ pub(in super::super) fn start(
     let update = CallUpdate {
         model: Some(model.clone()),
         user: call.user.map(str::to_owned),
-        optional_params: JsonObject::new(),
+        optional_params: model_parameters(call),
         additional_params: JsonObject::from([("custom_llm_provider".to_owned(), provider)]),
     };
     update_environment_variables(&mut state, &params, update)?;
     Ok(state)
 }
 
-fn deployment_params(state: &LoggingState, deployment: &ChatDeployment) -> JsonObject {
-    let api_base = Decision::Text(deployment.api_base.clone());
+fn model_parameters(call: &SummaryCall<'_>) -> JsonObject {
+    let mut params = JsonObject::from([(
+        "max_tokens".to_owned(),
+        Decision::Number(Number::from(call.max_tokens)),
+    )]);
+    if let Some(user) = call.user {
+        params.insert("user".to_owned(), Decision::Text(user.to_owned()));
+    }
+    params
+}
+
+fn deployment_params(
+    state: &LoggingState,
+    deployment: &ChatDeployment,
+    declared_base: Option<&str>,
+) -> JsonObject {
+    let api_base = declared_base.map(|base| Decision::Text(base.to_owned()));
     let model_info =
         JsonObject::from([("id".to_owned(), Decision::Text(deployment.model_id.clone()))]);
     let mut context = RequestContext::default();
@@ -97,7 +114,7 @@ fn deployment_params(state: &LoggingState, deployment: &ChatDeployment) -> JsonO
     context.update(&DeploymentView {
         model_name: &deployment.model_group,
         model: &deployment.litellm_model,
-        api_base: Some(&api_base),
+        api_base: api_base.as_ref(),
         model_info: &model_info,
         tags: &[],
         credential_name: None,
@@ -110,7 +127,7 @@ fn deployment_params(state: &LoggingState, deployment: &ChatDeployment) -> JsonO
             "model_info".to_owned(),
             Decision::Object(context.model_info),
         ),
-        ("api_base".to_owned(), api_base),
+        ("api_base".to_owned(), api_base.unwrap_or(Decision::Null)),
         (
             "litellm_trace_id".to_owned(),
             Decision::Text(state.litellm_trace_id.clone()),

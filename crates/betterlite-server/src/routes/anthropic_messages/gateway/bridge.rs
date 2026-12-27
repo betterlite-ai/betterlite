@@ -149,7 +149,7 @@ pub(super) fn ports(
         polyfill,
         completion: GatewayCompletion {
             executor: &parts.executor,
-            summary_model: parts.summary_model.as_deref(),
+            target: polyfill.target.as_ref(),
             aliases: &polyfill.aliases,
             logging: polyfill.logging.as_ref(),
         },

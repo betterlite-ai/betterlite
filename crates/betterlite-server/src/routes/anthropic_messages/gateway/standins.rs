@@ -26,15 +26,20 @@ use betterlite_db::resource_rows::project::ProjectTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::error::ErrorClass;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
+use betterlite_router::model_catalog_lookup::alias::AliasMap;
 
 // access, budget and rate seams answer allow: this route has no principal or database rows to read
 pub(super) struct GatewayStandins;
 
-// The router and direct editor paths resolve the summary deployment in the same executor.
+pub(super) struct SummaryTarget {
+    pub(super) index: usize,
+    pub(super) api_base: Option<String>,
+}
+
+// The router and direct editor paths use the same deployment and its declared base.
 pub(super) struct GatewayCompletion<'call> {
     pub(super) executor: &'call ChatExecutor,
-    pub(super) summary_model: Option<&'call str>,
+    pub(super) target: Option<&'call SummaryTarget>,
     pub(super) aliases: &'call AliasMap,
     pub(super) logging: Option<&'call BridgeLogging>,
 }
@@ -44,21 +49,17 @@ impl SummaryCompletion for GatewayCompletion<'_> {
         &self,
         call: SummaryCall<'_>,
     ) -> Result<CompletionAnswer, SummaryCallFailure> {
-        let Some(group) = self.summary_model else {
-            return Err(SummaryCallFailure {
-                message: String::from("no summary model is configured"),
-            });
-        };
-        let target = self
-            .aliases
-            .get(group)
-            .and_then(AliasTarget::resolved)
-            .unwrap_or(group);
-        let Some(deployment) = self.executor.deployments.iter().find(|deployment| {
-            deployment.model_group == target || deployment.litellm_model == target
+        let Some((deployment, api_base)) = self.target.and_then(|target| {
+            self.executor
+                .deployments
+                .get(target.index)
+                .map(|row| (row, target.api_base.as_deref()))
         }) else {
             return Err(SummaryCallFailure {
-                message: format!("no model_list entry serves the summary model {group}"),
+                message: format!(
+                    "no model_list entry serves the summary model {}",
+                    call.model
+                ),
             });
         };
         let completion = ExecutorCompletion {
@@ -68,7 +69,7 @@ impl SummaryCompletion for GatewayCompletion<'_> {
         let Some(logging) = self.logging else {
             return completion.complete(call).await;
         };
-        let started = summary::start(logging, &call, deployment, self.aliases);
+        let started = summary::start(logging, &call, deployment, api_base, self.aliases);
         let answer = completion.complete(call).await?;
         if let Err(error) = started.and_then(|state| summary::log(&logging.success, state, &answer))
         {
