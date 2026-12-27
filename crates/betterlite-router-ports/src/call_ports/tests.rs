@@ -24,7 +24,8 @@ use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{Target, Walks, completion, text};
 use crate::completion_ports::tests::{
-    ORDERED, failure_cause, ordered, request_tags, routed, scripted, weighted_request, weights_json,
+    CoolingAfter, ORDERED, assert_upstream_failure, failure_cause, ordered, request_tags, routed,
+    scripted, weighted_request, weights_json,
 };
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -945,7 +946,7 @@ async fn successful_primary_skips_large_mock_fallback_list() {
     let seen = lock(&attempt.seen);
     assert!(seen.len() == 1_usize && seen[0].get("model") == Some(&text("chat")));
 }
-fn ordered_backup_adapter(max_fallbacks: i64) -> GenericFallbacksAdapter {
+fn ordered_backup_adapter(reads: &Arc<AtomicUsize>) -> GenericFallbacksAdapter {
     let entries = vec![
         ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8),
         ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8),
@@ -954,22 +955,21 @@ fn ordered_backup_adapter(max_fallbacks: i64) -> GenericFallbacksAdapter {
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let mut adapter = generic_fallbacks(Arc::new(router));
-    Arc::get_mut(&mut adapter.config).unwrap().max_fallbacks = max_fallbacks;
+    let config = Arc::get_mut(&mut adapter.config).unwrap();
+    config.max_fallbacks = 5_i64;
+    config.services = Arc::new(CoolingAfter(Arc::clone(reads)));
     adapter
 }
 #[tokio::test]
 async fn mocked_ordered_backup_propagates_next_order_failure() {
-    let adapter = ordered_backup_adapter(5_i64);
-    let chain = r#"[{"chat":[{"model":"backup","mock_testing_fallbacks":true}]}]"#;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let adapter = ordered_backup_adapter(&reads);
+    let chain = r#"[{"chat":[{"model":"backup","mock_testing_fallbacks":true,"num_retries":1}]}]"#;
     let run = fallback_run(chat_request("chat"), chain);
     let (error, attempt) = scripted(&adapter, ORDERED, run).await;
     assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2");
-    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
-        failure_cause(error)
-    else {
-        panic!("the backup order failure survives the walk");
-    };
-    assert!(status == 503_u16 && &*body == b"next order down");
+    assert_upstream_failure(error, 503_u16, b"next order down");
+    assert_eq!(reads.load(Ordering::Relaxed), 6_usize);
 }
 type Hop = (i64, i64, Option<usize>);
 fn enter(state: &mut FallbackState, model: &str, hop: Hop) -> usize {

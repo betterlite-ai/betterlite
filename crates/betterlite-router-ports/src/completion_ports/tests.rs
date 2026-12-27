@@ -672,13 +672,13 @@ fn server_details(error: GenericError) -> Box<ErrorContext> {
     };
     details
 }
-fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_body: &[u8]) {
+pub(crate) fn assert_upstream_failure(error: GenericError, code: u16, content: &[u8]) {
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
         failure_cause(error)
     else {
         panic!("the upstream status survives the walk");
     };
-    assert!(status == expected_status && &*body == expected_body);
+    assert!(status == code && &*body == content);
 }
 pub(crate) fn ordered_adapter(max_fallbacks: i64) -> Adapter {
     let entries = vec![
@@ -758,7 +758,7 @@ async fn ancestor_internal_error_finalizes_planned_retry_counts() {
     let details = server_details(error);
     assert!(details.max_retries == Some(1_u32) && details.num_retries == Some(1_u32));
 }
-struct CoolingAfter(Arc<AtomicUsize>);
+pub(crate) struct CoolingAfter(pub(crate) Arc<AtomicUsize>);
 impl RouteServices for CoolingAfter {
     fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> CoolingFuture<'read> {
         let turn = self.0.fetch_add(1, Ordering::Relaxed);
