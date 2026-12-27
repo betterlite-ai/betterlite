@@ -105,19 +105,25 @@ impl ServerLookup for Servers {
 }
 
 pub struct Caches {
-    lists: Arc<Lists>,
+    pub lists: Arc<Lists>,
     pub legacy: MCPPerUserTokenCache<DualCacheTokenCacheBackend<TokenCache>>,
+    pub oauth: Arc<UserStore>,
+}
+
+pub struct UserStore {
     servers: Arc<Servers>,
     binding: Arc<Binding>,
     store: Arc<dyn InvalidatableOAuthTokenStore>,
 }
 
-impl OAuthTokenStore for Caches {
+type TokenLookup<'store> = BoxFuture<'store, Result<Option<OAuthToken>, TokenStoreUnavailable>>;
+
+impl OAuthTokenStore for UserStore {
     fn fetch<'store>(
         &'store self,
         user_id: &'store str,
         server_id: &'store str,
-    ) -> BoxFuture<'store, Result<Option<OAuthToken>, TokenStoreUnavailable>> {
+    ) -> TokenLookup<'store> {
         Box::pin(async move {
             let before = self.servers.contention.load(Ordering::Relaxed);
             let result = self
@@ -166,7 +172,7 @@ impl UserTokenCaches for Caches {
         user_id: &str,
         server_id: &str,
     ) -> Result<(), Self::CacheError> {
-        self.store.invalidate(user_id, server_id).await;
+        self.oauth.store.invalidate(user_id, server_id).await;
         Ok(())
     }
 
@@ -214,10 +220,12 @@ pub(super) fn build<Reader: CredentialReader + 'static>(
         key_prefix: PER_USER_TOKEN_KEY_PREFIX,
     };
     Arc::new(Caches {
-        store: Arc::new(store),
         lists: Arc::clone(&core.registry.lists),
         legacy: MCPPerUserTokenCache { backend },
-        servers,
-        binding: Arc::clone(binding),
+        oauth: Arc::new(UserStore {
+            store: Arc::new(store),
+            servers,
+            binding: Arc::clone(binding),
+        }),
     })
 }

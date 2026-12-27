@@ -92,32 +92,16 @@ async fn invalidation_reloads_only_the_named_grant() {
         &mcp.tokens.assertions.factory,
         Arc::clone(&reader),
     );
-    let first = caches.fetch("amy", "docs").await.unwrap().unwrap();
+    let first = caches.oauth.fetch("amy", "docs").await.unwrap().unwrap();
     assert_eq!(first.access_token.expose_secret(), "amy-docs-0");
     assert_eq!(first.scopes, ["read"]);
     assert_eq!(first.expires_at.unwrap().timestamp(), 4_070_908_800);
     caches.invalidate_oauth_store("ben", "docs").await.unwrap();
-    assert_eq!(
-        caches
-            .fetch("amy", "docs")
-            .await
-            .unwrap()
-            .unwrap()
-            .access_token
-            .expose_secret(),
-        "amy-docs-0"
-    );
+    let cached = caches.oauth.fetch("amy", "docs").await.unwrap().unwrap();
+    assert_eq!(cached.access_token.expose_secret(), "amy-docs-0");
     caches.invalidate_oauth_store("amy", "docs").await.unwrap();
-    assert_eq!(
-        caches
-            .fetch("amy", "docs")
-            .await
-            .unwrap()
-            .unwrap()
-            .access_token
-            .expose_secret(),
-        "amy-docs-1"
-    );
+    let reloaded = caches.oauth.fetch("amy", "docs").await.unwrap().unwrap();
+    assert_eq!(reloaded.access_token.expose_secret(), "amy-docs-1");
     assert_eq!(reader.reads.load(Ordering::SeqCst), 2);
 }
 
@@ -137,12 +121,12 @@ async fn binding_changes_evict_cached_and_reject_stored_tokens() {
         &mcp.tokens.assertions.factory,
         Arc::clone(&reader),
     );
-    assert!(caches.fetch("amy", "docs").await.unwrap().is_some());
-    assert!(caches.fetch("ben", "docs").await.unwrap().is_none());
+    assert!(caches.oauth.fetch("amy", "docs").await.unwrap().is_some());
+    assert!(caches.oauth.fetch("ben", "docs").await.unwrap().is_none());
     drop(install(&mcp, "https://new").await);
-    assert!(caches.fetch("amy", "docs").await.unwrap().is_none());
+    assert!(caches.oauth.fetch("amy", "docs").await.unwrap().is_none());
     assert_eq!(reader.reads.load(Ordering::SeqCst), 2);
-    assert!(caches.fetch("amy", "docs").await.unwrap().is_none());
+    assert!(caches.oauth.fetch("amy", "docs").await.unwrap().is_none());
     assert_eq!(reader.reads.load(Ordering::SeqCst), 3);
 }
 
@@ -159,7 +143,7 @@ async fn a_registry_write_cannot_bypass_binding() {
         Arc::new(Reader::default()),
     );
     let writer = mcp.core.registry.servers.write().await;
-    let mut fetch = caches.fetch("amy", "docs");
+    let mut fetch = caches.oauth.fetch("amy", "docs");
     assert!(fetch.as_mut().now_or_never().is_none());
     drop(writer);
     assert!(fetch.await.unwrap().is_none());
@@ -174,7 +158,7 @@ async fn a_registry_write_cannot_bypass_binding() {
         }),
     );
     let next_write = mcp.core.registry.servers.write().await;
-    let mut valid = matching.fetch("amy", "docs");
+    let mut valid = matching.oauth.fetch("amy", "docs");
     assert!(valid.as_mut().now_or_never().is_none());
     drop(next_write);
     assert!(valid.await.unwrap().is_some());

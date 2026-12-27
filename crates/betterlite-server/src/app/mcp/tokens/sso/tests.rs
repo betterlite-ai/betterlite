@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_http_fixture::{reply::reply, server::serve_each};
 use betterlite_mcp::credential_contracts::token_endpoint_auth::TokenEndpointAuthMethod;
 use betterlite_mcp::sso_assertions::assertion::SsoIdentityAssertion;
 use betterlite_server_mcp::mcp::outbound_credentials::sso_assertion_refresher::client_config::SsoClientSource as _;
@@ -105,6 +106,44 @@ async fn postgres_assertions_survive_a_cold_cache() {
     let store = &mcp.tokens.resolver.collaborators.sso_assertion_store;
     let found = store.fetch("amy").await.unwrap().unwrap();
     assert_eq!(found.id_token.expose_secret(), "saved");
+    drop(mcp);
+    drop(state);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn expired_postgres_assertion_renews_and_saves_rotated_grant() {
+    let body =
+        r#"{"id_token":"eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJpZHAifQ.c2ln","refresh_token":"rotated"}"#;
+    let service = serve_each(vec![reply("200 OK", &[], body)]).unwrap();
+    let endpoint = format!("http://{}/token", service.address);
+    let lookup = BTreeMap::from([
+        ("GENERIC_CLIENT_ID".to_owned(), "web".to_owned()),
+        ("GENERIC_TOKEN_ENDPOINT".to_owned(), endpoint),
+        ("GENERIC_CLIENT_SECRET".to_owned(), "password".to_owned()),
+        ("GENERIC_INCLUDE_CLIENT_ID".to_owned(), "TRUE".to_owned()),
+    ]);
+    let mut config = ConfigLoader { lookup }.load("{}").unwrap();
+    config.general_settings.cipher.signing_key = Some(SecretString::from("test-key"));
+    let db = AgentDatabase::start().await;
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&config, Some(stores));
+    let mcp = McpState::shared(&state);
+    let old = SsoIdentityAssertion {
+        id_token: SecretString::from("stale"),
+        refresh_token: Some(SecretString::from("initial")),
+        issuer: None,
+        expires_at: Some(DateTime::<Utc>::UNIX_EPOCH),
+    };
+    let access = &mcp.tokens.assertions.access;
+    access.persist("amy", &old).await.unwrap();
+    let store = &mcp.tokens.resolver.collaborators.sso_assertion_store;
+    let renewed = store.fetch("amy").await.unwrap().unwrap();
+    assert_eq!(renewed.issuer.as_deref(), Some("idp"));
+    assert_eq!(renewed.refresh_token.unwrap().expose_secret(), "rotated");
+    let calls = service.finish().unwrap();
+    assert!(calls[0].body.contains("client_id=web"));
+    assert!(calls[0].body.contains("refresh_token=initial"));
     drop(mcp);
     drop(state);
     db.close().await;

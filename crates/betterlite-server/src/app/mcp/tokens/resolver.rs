@@ -23,7 +23,7 @@ use betterlite_server_mcp::mcp::outbound_credentials::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::per_user::Caches;
+use super::per_user::UserStore;
 use super::sso::Assertions;
 
 // Keep refresh tokens and identity proofs inside the store.
@@ -36,13 +36,13 @@ pub(super) fn bearer(token: StoredToken) -> OAuthToken {
     }
 }
 
+type Grant<'call> = BoxFuture<'call, CredResult<OAuthToken>>;
+type ExchangeLeg<'call> = BoxFuture<'call, CredResult<ExchangedToken>>;
+
 struct Exchange(BuiltTokenExchanger<ProxiedClient>);
 
 impl TokenExchanger for Exchange {
-    fn exchange<'call>(
-        &'call self,
-        request: ExchangeRequest<'call>,
-    ) -> BoxFuture<'call, CredResult<OAuthToken>> {
+    fn exchange<'call>(&'call self, request: ExchangeRequest<'call>) -> Grant<'call> {
         Box::pin(async move {
             self.0
                 .exchange(
@@ -69,10 +69,7 @@ impl TokenExchanger for Exchange {
 struct Clients(ClientCredentialsTokenSource);
 
 impl ClientCredentialsSource for Clients {
-    fn get<'call>(
-        &'call self,
-        request: CredentialRequest<'call>,
-    ) -> BoxFuture<'call, CredResult<OAuthToken>> {
+    fn get<'call>(&'call self, request: CredentialRequest<'call>) -> Grant<'call> {
         Box::pin(async move {
             self.0
                 .get(request.server_id, request.config)
@@ -102,7 +99,7 @@ impl TokenEndpointClient for Endpoint {
         client_id: &'call str,
         grant_params: &'call BTreeMap<String, String>,
         client_auth: &'call ClientAuth,
-    ) -> BoxFuture<'call, CredResult<ExchangedToken>> {
+    ) -> ExchangeLeg<'call> {
         Box::pin(async move {
             let token = self
                 .0
@@ -118,7 +115,7 @@ impl TokenEndpointClient for Endpoint {
 
 pub(super) fn build(
     http: &ProxiedClient,
-    caches: &Arc<Caches>,
+    oauth: &Arc<UserStore>,
     assertions: &Arc<Assertions>,
 ) -> Arc<UpstreamCredentialProvider> {
     let client = Arc::new(http.clone());
@@ -135,7 +132,7 @@ pub(super) fn build(
         Tunables::default(),
     );
     let collaborators = Collaborators::default()
-        .with_oauth_token_store(Arc::<Caches>::clone(caches))
+        .with_oauth_token_store(Arc::<UserStore>::clone(oauth))
         .with_sso_assertion_store(Arc::<Assertions>::clone(assertions))
         .with_token_endpoint(Arc::new(Endpoint(endpoint)))
         .with_token_exchanger(Arc::new(Exchange(exchange)))

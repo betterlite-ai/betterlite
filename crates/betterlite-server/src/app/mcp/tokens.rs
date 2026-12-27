@@ -9,14 +9,13 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_mcp::outbound_credentials::resolver::UpstreamCredentialProvider;
-use betterlite_server_mcp::mcp::oauth_sessions::store::SessionStore;
 use betterlite_server_mcp::mcp::outbound_credentials::per_user_oauth_store::adapters::PooledTokenPost;
 use betterlite_server_ops::cache_settings_read::route::stored_cipher;
 
 use self::binding::Binding;
 use self::per_user::{Caches, Credentials};
 use self::redis::{Redis, TokenCache};
-use self::sessions::SessionAccess;
+use self::sessions::Sessions;
 use self::sso::Assertions;
 use super::core::McpCore;
 use super::identity::McpIdentity;
@@ -27,7 +26,7 @@ pub struct McpTokens {
     pub credentials: Arc<Credentials>,
     pub caches: Arc<Caches>,
     pub assertions: Arc<Assertions>,
-    pub sessions: Arc<SessionStore<SessionAccess>>,
+    pub sessions: Arc<Sessions>,
     pub resolver: Arc<UpstreamCredentialProvider>,
 }
 
@@ -62,7 +61,7 @@ impl McpTokens {
         );
         let assertions = sso::build(core, shared, redis);
         let sessions = sessions::build(core, identity, shared, &credentials, &caches);
-        let resolver = resolver::build(&shared.http, &caches, &assertions);
+        let resolver = resolver::build(&shared.http, &caches.oauth, &assertions);
         Self {
             binding,
             credentials,

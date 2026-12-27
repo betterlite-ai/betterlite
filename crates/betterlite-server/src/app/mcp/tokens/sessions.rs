@@ -40,6 +40,8 @@ use crate::app::mcp::core::McpCore;
 use crate::app::mcp::identity::{McpIdentity, access::LiveServerAccess};
 use crate::state::shared::Shared;
 
+pub type Sessions = SessionStore<SessionAccess>;
+
 pub struct SessionAccess(Option<Arc<LiveServerAccess>>);
 
 impl ServerAccessCheck for SessionAccess {
@@ -65,6 +67,11 @@ impl Clock for SystemClock {
     }
 }
 
+type ServerRead<'db> = BoxFuture<'db, Result<Option<McpServerTable>, McpTableError>>;
+type DraftRead<'db> = BoxFuture<'db, Result<Option<McpServerTable>, ServerWriteError>>;
+type DraftWrite<'db> = BoxFuture<'db, Result<McpServerTable, ServerWriteError>>;
+type ServerBuild<'build> = BoxFuture<'build, Result<MCPServer, BuildError>>;
+
 struct Drafts {
     stores: RoutedStores,
     cipher: Arc<DbCipher>,
@@ -73,20 +80,14 @@ struct Drafts {
 }
 
 impl SessionDatabase for Drafts {
-    fn get_server<'db>(
-        &'db self,
-        server_id: &'db str,
-    ) -> BoxFuture<'db, Result<Option<McpServerTable>, McpTableError>> {
+    fn get_server<'db>(&'db self, server_id: &'db str) -> ServerRead<'db> {
         Box::pin(async move {
             let table = McpTableStore::new(Some(self.stores.client()), Arc::clone(&self.publish))?;
             get_mcp_server(&table, &self.cipher, server_id).await
         })
     }
 
-    fn get_draft<'db>(
-        &'db self,
-        server_id: &'db str,
-    ) -> BoxFuture<'db, Result<Option<McpServerTable>, ServerWriteError>> {
+    fn get_draft<'db>(&'db self, server_id: &'db str) -> DraftRead<'db> {
         Box::pin(async move {
             let writes = PostgresServerWrites {
                 client: self.stores.client(),
@@ -100,7 +101,7 @@ impl SessionDatabase for Drafts {
         &'db self,
         request: &'db McpServerRequest,
         options: &'db DraftOptions,
-    ) -> BoxFuture<'db, Result<McpServerTable, ServerWriteError>> {
+    ) -> DraftWrite<'db> {
         Box::pin(async move {
             let writes = PostgresServerWrites {
                 client: self.stores.client(),
@@ -125,7 +126,7 @@ impl ServerFromTable for Builder {
         &'build self,
         table: &'build McpServerTable,
         credentials_are_encrypted: bool,
-    ) -> BoxFuture<'build, Result<MCPServer, BuildError>> {
+    ) -> ServerBuild<'build> {
         Box::pin(async move {
             let parts = &self.0.parts;
             let builder = ServerBuilder {
@@ -147,12 +148,11 @@ impl ServerFromTable for Builder {
 }
 
 fn redis_backend(shared: &Shared) -> Option<Arc<dyn CacheBackend>> {
-    let cache = shared.response_cache.get()?;
-    if cache.cache_type == LiteLlmCacheType::Redis {
-        Some(Arc::new(SlotBackend { cache }))
-    } else {
-        None
-    }
+    let cache = shared
+        .response_cache
+        .get()
+        .filter(|cache| cache.cache_type == LiteLlmCacheType::Redis)?;
+    Some(Arc::new(SlotBackend { cache }))
 }
 
 pub(super) fn build(
@@ -161,7 +161,7 @@ pub(super) fn build(
     shared: &Shared,
     credentials: &Credentials,
     caches: &Arc<Caches>,
-) -> Arc<SessionStore<SessionAccess>> {
+) -> Arc<Sessions> {
     let database = credentials
         .stores
         .clone()

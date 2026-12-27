@@ -47,7 +47,7 @@ pub struct ClientSource(Arc<McpSettings>);
 
 impl SsoClientSource for ClientSource {
     fn client(&self) -> Option<SsoClientConfig> {
-        // McpSettings already parsed GENERIC_* and sealed the secret at config load.
+        // McpSettings already parsed GENERIC_* at config load. Keep the secret in SecretString.
         let config = self.0.sso_client.as_ref()?;
         Some(SsoClientConfig {
             token_endpoint: config.token_endpoint.clone(),
