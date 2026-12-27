@@ -269,6 +269,11 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
     "Request timed out"
 )]
 #[case::unicode_escape_named("unicode_escape", b"Request\\N{SPACE}timed out", "Request timed out")]
+#[case::unicode_escape_named_mixed(
+    "unicode_escape",
+    b"Request\\N{space}timed out",
+    "Request timed out"
+)]
 #[case::unicode_escape_continuation(
     "unicode_escape",
     b"Request \\\ntimed out",
@@ -300,9 +305,16 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::raw_unicode_escape_double_slash("raw_unicode_escape", b"\\\\u0041", "\\\\u0041")]
 #[case::punycode_phrase("punycode", b"Request timed out-", "Request timed out")]
 #[case::punycode_encoded("punycode", b"Request timed out-9sb", "\u{e9}Request timed out")]
+#[case::punycode_trailing_newline("punycode", b"Request timed out-\n", "Request timed out")]
+#[case::punycode_encoded_newline("punycode", b"Request timed out-dtb\n", "Req\u{e9}uest timed out")]
 #[case::iso2022_jp_1("iso2022_jp_1", b"Request\x1b(J timed out", "Request timed out")]
 #[case::iso2022_jp_2("iso2022_jp_2", b"Request\x1b$(D\x1b(B timed out", "Request timed out")]
 #[case::iso2022_jp_2_shift("iso2022_jp_2", b"Request \x1bNtimed out", "Request timed out")]
+#[case::iso2022_jp_2_shift_controls(
+    "iso2022_jp_2",
+    b"Request \x0e\x0ftimed out",
+    "Request \x0e\x0ftimed out"
+)]
 #[case::iso2022_trailing_escape("iso2022_jp_2", b"Request\x1b", "Request\u{fffd}")]
 #[case::iso2022_jp_3("iso2022_jp_3", b"Request\x1b$(O\x1b(B timed out", "Request timed out")]
 #[case::iso2022_jp_2004(
@@ -318,7 +330,7 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
 #[case::iso2022_kr("iso2022_kr", b"Request\x1b$)C timed out", "Request timed out")]
 #[case::iso2022_kr_shift_controls("iso2022_kr", b"Request \x0e\x0ftimed out", "Request timed out")]
 #[case::johab_ascii("johab", b"Request timed out", "Request timed out")]
-#[case::johab_high_byte("johab", b"R\x80q", "R\u{fffd}q")]
+#[case::johab_high_byte("johab", b"R\xc2\x80q", "R\u{fffd}\u{fffd}q")]
 #[case::latin1("latin-1", b"\x63\x61\x66\xe9", "\u{63}\u{61}\u{66}\u{e9}")]
 #[case::latin1_control("latin-1", b"\x80", "\u{80}")]
 #[case::utf8sig("utf_8_sig", b"\xef\xbb\xbfRequest timed out", "Request timed out")]
@@ -375,6 +387,14 @@ fn extended_parameter_charset_decodes_unmarked_utf16() {
         Some("Request timed out")
     );
     assert_eq!(decode_parameter("utf-16", b"R"), None);
+}
+
+#[test]
+fn extended_parameter_charset_decodes_unmarked_utf32() {
+    let body = b"h\x00\x00\x00z\x00\x00\x00";
+    assert_eq!(decode_parameter("utf-32", body).as_deref(), Some("hz"));
+    assert_eq!(decode_parameter("utf-32le", body).as_deref(), Some("hz"));
+    assert_eq!(decode_parameter("utf-32", b"hz"), None);
 }
 
 #[rstest]

@@ -771,6 +771,30 @@ async fn artifact_timeout_parameter_and_escape_codecs() {
             b"Request\x1b$)C timed out".to_vec(),
         ),
         ("text/plain; charset=johab", b"Request timed out".to_vec()),
+        (
+            "text/plain; charset*=utf-32''h%00%00%00z%00%00%00",
+            b"Request ~\ntimed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=unicode_escape",
+            b"Request\\N{space}timed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=punycode",
+            b"Request timed out-\n".to_vec(),
+        ),
+        (
+            "text/plain; charset=punycode",
+            b"Request timed out-dtb".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_jp_2",
+            b"Request \x0e\x0ftimed out".to_vec(),
+        ),
+        (
+            "text/plain; charset=iso2022_kr",
+            b"Request \x0e\x0ftimed out".to_vec(),
+        ),
     ];
     let artifact = serve_each(
         cases
@@ -839,6 +863,18 @@ async fn artifact_timeout_parameter_and_escape_codecs() {
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
     let response = app.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    let response = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
     let response = app.oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
     assert_eq!(artifact.finish().unwrap().len(), cases.len());

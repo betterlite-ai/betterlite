@@ -161,7 +161,7 @@ where
 {
     execute_with_headers(request, context)
         .await
-        .map_err(|refused| (*refused).error)
+        .map_err(|refused| refused.error)
 }
 // route_request takes the credential shortcut on key presence, even for an explicit null.
 #[must_use]

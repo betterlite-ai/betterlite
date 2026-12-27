@@ -16,15 +16,20 @@ pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, Decode
     decode_module(module, body)
 }
 pub(crate) fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
-    match resolve_codec(label) {
-        Some("utf_16" | "utf_16_le" | "utf_16_be") if body.len().is_multiple_of(2) => {
-            decode_artifact(label, body)
-                .or_else(|_decode| decode_artifact("utf_16le", body))
-                .ok()
-        }
-        Some("utf_16" | "utf_16_le" | "utf_16_be") => None,
-        _ => decode_artifact(label, body).ok(),
+    let (divisor, fallback) = match resolve_codec(label) {
+        Some("utf_16" | "utf_16_le" | "utf_16_be") => (2_usize, "utf_16le"),
+        #[cfg(target_endian = "little")]
+        Some("utf_32" | "utf_32_le" | "utf_32_be") => (4_usize, "utf_32le"),
+        #[cfg(target_endian = "big")]
+        Some("utf_32" | "utf_32_le" | "utf_32_be") => (4_usize, "utf_32be"),
+        _ => (1_usize, label),
+    };
+    if !body.len().is_multiple_of(divisor) {
+        return None;
     }
+    decode_artifact(label, body)
+        .or_else(|_decode| decode_artifact(fallback, body))
+        .ok()
 }
 type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
 const NON_TEXT_NAMES: &str =
@@ -44,18 +49,22 @@ const EXACT_CODECS: &[(&str, DecodeFn)] = &[
     ("hz", |body| Ok(codecs::hz(body))),
     ("unicode_escape", |body| Ok(codecs::esc(body, false))),
     ("raw_unicode_escape", |body| Ok(codecs::esc(body, true))),
-    ("punycode", |body| {
-        let text = str::from_utf8(body).unwrap_or_default();
-        Ok(decode_to_string(text).unwrap_or_default())
-    }),
+    ("punycode", |body| Ok(decode_punycode(body))),
     ("johab", |body| Ok(decode_ascii(body))),
 ];
+fn decode_punycode(body: &[u8]) -> String {
+    let text = str::from_utf8(body).unwrap_or_default();
+    let prefix = |cut: usize| text.get(..cut).and_then(decode_to_string);
+    decode_to_string(text)
+        .or_else(|| text.char_indices().rev().find_map(|(cut, _)| prefix(cut)))
+        .unwrap_or_default()
+}
 fn decode_module(module: &str, body: &[u8]) -> Result<String, DecodeError> {
     if NON_TEXT_NAMES.split_whitespace().any(|name| name == module) {
         return Err(DecodeError::MissingUtf32Bom);
     }
     if module == "iso2022_kr" || module.starts_with("iso2022_jp_") {
-        return Ok(codecs::iso(body));
+        return Ok(codecs::iso(body, module));
     }
     if let Some(entry) = EXACT_CODECS.iter().find(|entry| entry.0 == module) {
         return (entry.1)(body);
