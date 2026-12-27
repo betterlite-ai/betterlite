@@ -94,7 +94,7 @@ fn advisor_policy(state: &ServerState) -> (AdvisorSettings, UrlValidator<SystemR
         .shared
         .config_sync
         .runtime_overrides
-        .user_urls(&state.config.sections.user_url_policy);
+        .user_urls(&state.config, &state.shared.environment);
     (AdvisorSettings::from_config(&state.config), urls.validator)
 }
 

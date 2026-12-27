@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use betterlite_config::sections::provider_url_destination::Settings as Destinations;
 use betterlite_config::sections::user_url_policy::Settings;
-use betterlite_config::tls::Verification;
+use betterlite_config::tls::{TlsPolicy, Verification};
+use betterlite_config::types::Config;
 use betterlite_core::api::request_intake::settings::PlaintextDecryption;
 use betterlite_core::api::request_setup_options::{RequestSetupOptions, RequestSetupSettings};
 use betterlite_http::user_url::fetch::UserUrlFetcher;
@@ -32,13 +33,21 @@ impl UserUrlPolicySource for LiveUserUrlPolicy {
 
 impl RuntimeOverrides {
     #[must_use]
-    pub fn user_urls(self: &Arc<Self>, startup: &Settings) -> UserUrlFetcher<SystemResolver> {
+    pub fn user_urls(
+        self: &Arc<Self>,
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+    ) -> UserUrlFetcher<SystemResolver> {
+        let startup = &config.sections.user_url_policy;
+        // Use the outbound client's default TLS policy. Pin the address if verification cannot be established.
+        let verification = TlsPolicy::resolve(config, environment, None)
+            .map_or(Verification::Disabled, |tls| tls.verification);
         let source = Arc::new(LiveUserUrlPolicy {
             overrides: Arc::clone(self),
             startup: startup.clone(),
         });
         UserUrlFetcher {
-            validator: UrlValidator::live(SystemResolver, source, &Verification::Enabled),
+            validator: UrlValidator::live(SystemResolver, source, &verification),
             validation: startup.user_url_validation,
         }
     }

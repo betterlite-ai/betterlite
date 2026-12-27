@@ -131,7 +131,7 @@ pub(super) fn image_fetcher(
             .shared
             .config_sync
             .runtime_overrides
-            .user_urls(&sections.user_url_policy),
+            .user_urls(&state.config, &state.shared.environment),
         sections.image_url_download.max_download_size_mb,
         clock,
     )

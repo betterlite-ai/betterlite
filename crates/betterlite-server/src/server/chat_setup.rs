@@ -196,7 +196,7 @@ impl MediaSource for Shared {
             urls: self
                 .config_sync
                 .runtime_overrides
-                .user_urls(&config.sections.user_url_policy),
+                .user_urls(config, &self.environment),
         }
     }
 }
@@ -211,7 +211,7 @@ fn chat_fetcher(
         shared
             .config_sync
             .runtime_overrides
-            .user_urls(&config.sections.user_url_policy),
+            .user_urls(config, &shared.environment),
         config.sections.image_url_download.max_download_size_mb,
         vertex_embedding::media_clock(),
     )
