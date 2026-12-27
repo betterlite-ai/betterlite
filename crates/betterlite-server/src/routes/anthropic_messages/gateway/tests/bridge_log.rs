@@ -75,12 +75,7 @@ struct Fixture {
 }
 
 fn fixture(config: &Config) -> Fixture {
-    let (mut executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
-    // The OpenAI adapter only forwards user for models in its catalog.
-    executor
-        .catalog
-        .chat_models
-        .insert("gpt-4o-mini".to_owned());
+    let (executor, mut shared) = executor_and_shared(config, BTreeMap::new(), None);
     shared.stream_assembler = Arc::new(LoggedStreamAssembler {
         chat: ChatStreamAssembler,
         gemini: transform,
@@ -355,7 +350,9 @@ async fn gateway_bridge_log_summary(#[case] alias: Option<&str>, #[case] suffix:
     assert!(main.finish().unwrap().body.contains("condensed"));
     let sent = summary.finish().unwrap();
     let wire = object(&sent.body);
-    assert_eq!(wire["user"], "end-user");
+    assert_eq!(wire["model"], "gpt-4o-mini");
+    // B004's empty executor catalog filters user from the provider body even when the log carries it.
+    assert!(!wire.contains_key("user"));
     assert_eq!(wire["max_tokens"], 4096_u64);
     assert!(!sent.body.contains("caller-hash"));
     let rows = run.logged().await;
