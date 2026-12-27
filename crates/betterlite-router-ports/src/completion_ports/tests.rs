@@ -66,7 +66,7 @@ use betterlite_sdk::router_completion::ports::{ErrorStamps as _, FallbackRuns as
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, FallbackRun as Run, RouterError, Selection,
 };
-use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
+use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks as _};
 use rstest::rstest;
 use serde_json::Number;
 use std::collections::{BTreeMap, BTreeSet};
@@ -185,7 +185,7 @@ async fn allowed_model_region_without_a_match_answers_no_deployment() {
     );
     let facts = error.no_deployment.unwrap();
     assert_eq!(facts.error_type, "rate_limit_error");
-    assert!((facts.cooldown_time - 5.0_f64).abs() < f64::EPSILON);
+    assert_eq!(facts.cooldown_time.to_bits(), 5.0_f64.to_bits());
 }
 fn json_number(value: u8) -> Json {
     Json::Number(Number::from(value))
@@ -575,19 +575,10 @@ fn generic_adapter(router: Arc<ProxyRouter>) -> Adapter {
     Adapter { source, config }
 }
 type Scripted = Arc<ScriptedAttempt>;
-async fn failed_run(adapter: &Adapter, run: Run, attempt: Arc<dyn GenericAttempt>) -> GenericError {
-    GenericFallbacks::run(adapter, Box::new(run), attempt)
-        .await
-        .err()
-        .unwrap()
-}
-async fn null_error(adapter: &Adapter, attempt: &Scripted, request: RequestMap) -> GenericError {
-    let run = fallback_run(request, Json::Null);
-    failed_run(adapter, run, Arc::<ScriptedAttempt>::clone(attempt)).await
-}
 async fn scripted(adapter: &Adapter, mode: u8, run: Run) -> (GenericError, Scripted) {
     let attempt = Arc::new(ScriptedAttempt(mode, Mutex::default()));
-    let error = failed_run(adapter, run, Arc::<ScriptedAttempt>::clone(&attempt)).await;
+    let handed = Arc::<ScriptedAttempt>::clone(&attempt);
+    let error = adapter.run(Box::new(run), handed).await.err().unwrap();
     (error, attempt)
 }
 fn request_tag(request: &RequestMap) -> String {
@@ -659,7 +650,7 @@ async fn upstream_status_400_retries_to_next_attempt() {
     let attempt = Arc::new(ScriptedAttempt(RETRY_400, Mutex::default()));
     let run = Box::new(fallback_run(chat_request("chat"), Json::Null));
     let handed = Arc::<ScriptedAttempt>::clone(&attempt);
-    let answer = GenericFallbacks::run(&adapter, run, handed).await.unwrap();
+    let answer = adapter.run(run, handed).await.unwrap();
     assert_eq!(lock(&attempt.1).len(), 2);
     assert!(matches!(answer, GenericOutcome::Json(body) if body == text("yes")));
 }
@@ -670,10 +661,10 @@ pub(crate) fn failure_cause(error: GenericError) -> FailureCause {
     failed.cause
 }
 fn policy_details(error: GenericError) -> Box<ResponseDetails<400>> {
-    let FailureCause::Class(ErrorClass::ContentPolicyViolation(d)) = failure_cause(error) else {
+    let FailureCause::Class(ErrorClass::ContentPolicyViolation(info)) = failure_cause(error) else {
         panic!("the policy error survives the walk");
     };
-    d
+    info
 }
 fn server_details(error: GenericError) -> Box<ErrorContext> {
     let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
@@ -723,15 +714,12 @@ async fn failed_walk(
     outcome.err().expect("the resumed walk fails")
 }
 async fn ordered_walk_tail(adapter: &Adapter) {
-    let ordered_attempt = Arc::new(ScriptedAttempt(ORDERED, Mutex::default()));
-    let first_order = null_error(adapter, &ordered_attempt, chat_request("chat")).await;
-    assert_upstream_failure(first_order, 503, b"next order down");
-    let latest_order = null_error(adapter, &ordered_attempt, targeted_request(2_u8)).await;
-    assert_upstream_failure(latest_order, 503, b"next order down");
-    ordered_chain_tail(adapter).await;
+    for request in [chat_request("chat"), targeted_request(2_u8)] {
+        let run = fallback_run(request, Json::Null);
+        let (failure, _attempt) = scripted(adapter, ORDERED, run).await;
+        assert_upstream_failure(failure, 503, b"next order down");
+    }
     ordered_single_tail().await;
-}
-async fn ordered_chain_tail(adapter: &Adapter) {
     let chain: Json = serde_json::from_str(r#"[{"chat":["backup"]},{"backup":["late"]}]"#).unwrap();
     let (error, attempt) =
         scripted(adapter, CHAIN, fallback_run(chat_request("chat"), chain)).await;
@@ -774,25 +762,20 @@ struct CoolingAfter(Arc<AtomicUsize>);
 impl RouteServices for CoolingAfter {
     fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> CoolingFuture<'read> {
         let turn = self.0.fetch_add(1, Ordering::Relaxed);
-        let cooled = if (turn & 1) == 0 {
-            Vec::new()
-        } else {
-            ids.to_vec()
-        };
-        Box::pin(ready(cooled))
+        let cooled = if turn & 1 == 0 { &[] } else { ids };
+        Box::pin(ready(cooled.to_vec()))
     }
 }
 #[tokio::test]
 async fn cooldown_changes_between_reads_keep_primary_without_retry_stamps() {
     let mut adapter = generic_adapter(with_backup());
-    let scripted = Arc::new(ScriptedAttempt(INTERNAL, Mutex::default()));
     let reads = Arc::new(AtomicUsize::new(0));
     Arc::get_mut(&mut adapter.config).unwrap().services =
         Arc::new(CoolingAfter(Arc::clone(&reads)));
     let run = fallback_run(chat_request("chat"), backup_chain());
-    let error = failed_run(&adapter, run, Arc::<ScriptedAttempt>::clone(&scripted)).await;
+    let (error, attempt) = scripted(&adapter, INTERNAL, run).await;
     assert_eq!(reads.load(Ordering::Relaxed), 3_usize);
-    assert!(request_tags(&lock(&scripted.1)) == "chat:0,chat:0,backup:0");
+    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,backup:0");
     let details = server_details(error);
     assert!(details.max_retries.is_none() && details.num_retries.is_none());
 }
@@ -847,8 +830,8 @@ async fn resumed_pre_routing_tier_order_survives_backup_failure() {
 async fn early_stopped_retry_keeps_nonretryable_fields() {
     let mut adapter = generic_adapter(two_deployments());
     Arc::get_mut(&mut adapter.config).unwrap().num_retries = 3_i64;
-    let attempt = Arc::new(ScriptedAttempt(RETRY_STOP, Mutex::default()));
-    let error = null_error(&adapter, &attempt, chat_request("chat")).await;
+    let run = fallback_run(chat_request("chat"), Json::Null);
+    let (error, attempt) = scripted(&adapter, RETRY_STOP, run).await;
     assert!(lock(&attempt.1).len() == 2_usize);
     let FailureCause::Class(ErrorClass::BadRequest(details)) = failure_cause(error) else {
         panic!("the stopped bad request survives the walk");
@@ -877,23 +860,23 @@ async fn ordinary_fallback_walks_restore_primary_upstream_status() {
     assert_upstream_failure(nested_error, 429, b"primary latest");
 }
 #[rstest]
-#[case::backup_fails((false, false))]
-#[case::before_attempt((true, false))]
-#[case::stamped_backup((false, true))]
+#[case::backup_fails((false, None))]
+#[case::before_attempt((true, None))]
+#[case::stamped_backup((false, Some(0_u8)))]
+#[case::resumed_backup((false, Some(1_u8)))]
 #[tokio::test]
-async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool, bool)) {
+async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool, Option<u8>)) {
     let adapter = generic_adapter(with_backup());
     let attempt = Arc::new(ScriptedAttempt(CHAIN, Mutex::default()));
-    let (prepare_fails, stamped) = setup;
+    let (prepare_fails, depth) = setup;
     let mut request = chat_request("chat");
     if prepare_fails {
-        request.insert(String::from("metadata"), Json::Text(String::from("bad")));
+        request.insert(String::from("metadata"), text("bad"));
     }
-    if stamped {
-        request.insert(
-            String::from(ATTEMPTED_TARGETS),
-            Json::List(vec![text("chat")]),
-        );
+    if let Some(level) = depth {
+        request.insert(ATTEMPTED_TARGETS.to_owned(), Json::List(vec![text("chat")]));
+        request.insert(String::from("fallback_depth"), json_number(level));
+        request.insert(String::from("max_fallbacks"), json_number(5_u8));
     }
     let raised = ResponseDetails::<400>::for_provider(String::from("policy blocked"), None, "");
     let policy = ErrorClass::ContentPolicyViolation(Box::new(raised));
@@ -911,8 +894,8 @@ async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool
 async fn retry_timeout_supersedes_a_primary_upstream_failure() {
     let mut adapter = generic_adapter(two_deployments());
     Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = TimeoutSeconds(0.5_f64);
-    let attempt = Arc::new(ScriptedAttempt(TIMEOUT_RETRY, Mutex::default()));
-    let error = null_error(&adapter, &attempt, chat_request("chat")).await;
+    let run = fallback_run(chat_request("chat"), Json::Null);
+    let (error, attempt) = scripted(&adapter, TIMEOUT_RETRY, run).await;
     assert_eq!(lock(&attempt.1).len(), 2);
     let FailureCause::Class(ErrorClass::Timeout(details)) = failure_cause(error) else {
         panic!("the retry deadline is the terminal failure");
@@ -984,7 +967,7 @@ async fn synchronous_services_delegate_blocking_reads() {
     });
     let supplied = Arc::new(WiredSync(ModelGeneralizations::default(), tier, counters));
     let svc = SyncRouteServices(Arc::<WiredSync>::clone(&supplied));
-    assert!((svc.min_cooldown(&[]) - 9.5_f64).abs() < f64::EPSILON);
+    assert_eq!(svc.min_cooldown(&[]).to_bits(), 9.5_f64.to_bits());
     assert_eq!(svc.cooldown_list(), vec![String::from("dep-a")]);
     assert_eq!(svc.cooling_deployments(&[]).await.len(), 1_usize);
     assert!(svc.health_inputs().await.enabled && svc.rpm_counts("dep-a", "g") == RpmUsage::Skipped);

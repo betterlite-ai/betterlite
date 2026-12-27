@@ -1,7 +1,6 @@
 use super::RoutingAdapter;
 use super::route_inputs::{RouteShape, mock_fallback_seed, prepared_route, route_context};
 use crate::completion_ports::error_classes::{context, selection_error};
-use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_config::sections::settings::JsonValue;

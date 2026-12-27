@@ -279,7 +279,7 @@ pub(crate) fn primary_order_fallback(router: &ProxyRouter, request: &RequestMap)
         return false;
     };
     let team = match request.get("metadata") {
-        Some(Json::Object(metadata)) => text(metadata, "user_api_key_team_id"),
+        Some(Json::Object(fields)) => text(fields, "user_api_key_team_id"),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
         | None => None,
     };

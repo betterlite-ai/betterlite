@@ -22,6 +22,7 @@ use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Runtime as SdkRuntime;
+use chrono::{DateTime, FixedOffset};
 
 use self::failure::ServiceFailure;
 use super::services::TuningServices;
@@ -110,18 +111,7 @@ impl GenericCallExecutor for TuningExecutor {
             Err(failure) => {
                 let error = failure.generic(&provider);
                 if let Some(handle) = &request.logging {
-                    let class = error.class();
-                    let exception = failure_facts(
-                        class_name(&class),
-                        class_message(&class),
-                        class_status(&class),
-                    );
-                    let report = FailureReport {
-                        exception: Arc::new(exception),
-                        traceback: String::new(),
-                        start_time: Some(start),
-                        end_time: Some(self.clock.now()),
-                    };
+                    let report = self.failure_report(&error, start);
                     // The router's failure listener must finish before the retry selects another deployment.
                     Box::pin(self.failure.log_call(&handle.state, report)).await;
                 }
@@ -147,6 +137,21 @@ impl GenericCallExecutor for TuningExecutor {
 }
 
 impl TuningExecutor {
+    fn failure_report(&self, error: &GenericError, start: DateTime<FixedOffset>) -> FailureReport {
+        let class = error.class();
+        let exception = failure_facts(
+            class_name(&class),
+            class_message(&class),
+            class_status(&class),
+        );
+        FailureReport {
+            exception: Arc::new(exception),
+            traceback: String::new(),
+            start_time: Some(start),
+            end_time: Some(self.clock.now()),
+        }
+    }
+
     // the route's own builder reads the merged arguments, then the matching service sends the call
     async fn run(&self, args: &RequestMap) -> Result<Json, ServiceFailure> {
         let data: JsonMap = transcode(args).map_err(ServiceFailure::Encode)?;

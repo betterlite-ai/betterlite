@@ -60,7 +60,9 @@ pub(super) struct FallbackState {
 // The completion walk caches every supplied header, but only Retry-After affects dispatch.
 fn retry_error(mapped: &RouterError) -> RouterError {
     let mut retry = RouterError::from(mapped.class.clone());
-    retry.failed_deployment_id = mapped.failed_deployment_id.clone();
+    retry
+        .failed_deployment_id
+        .clone_from(&mapped.failed_deployment_id);
     let headers = mapped.response_headers.as_deref();
     if let Some(seconds) = retry_after_seconds(headers, SystemTime::now()) {
         let delay = (String::from("retry-after"), seconds.to_string());
@@ -142,11 +144,12 @@ impl FallbackState {
             }
             let child = match (&parent.stamp, &next.stamp) {
                 (Some(old), Some(new)) => {
+                    // A resumed failure has no dispatched target and may already include its group.
                     (old.len() < new.len() && old.is_subset(new))
-                        || (index == 0 && parent.depth == 0 && old == new)
+                        || (index == 0 && parent.target.is_none() && old == new)
                 }
                 (Some(_), None) => false,
-                (None, Some(_)) | (None, None) => true,
+                (None, _) => true,
             };
             if child {
                 return Some(index);
@@ -158,11 +161,7 @@ impl FallbackState {
         let keep = self
             .parent_of(&next)
             .map_or(0, |index| index.saturating_add(1));
-        if keep == 0 {
-            self.frames.clear();
-        } else {
-            self.frames.truncate(keep);
-        }
+        self.frames.truncate(keep);
         let id = self.frames.len();
         self.frames.push(next);
         id

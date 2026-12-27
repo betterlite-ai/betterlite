@@ -276,11 +276,8 @@ async fn child_keeps_parent_stash() {
     let mut child = with_usage(payload(Some("child-call")), Some(CHILD_RESPONSE), None);
     child.metadata.user_api_key_hash = Some(hash);
     let logged = Arc::new(event(child, IndexMap::new()));
-    set.callbacks
-        .success
-        .async_log_success_event(logged)
-        .await
-        .unwrap();
+    let success = &set.callbacks.success;
+    success.async_log_success_event(logged).await.unwrap();
     assert_eq!(count(&proxy, &tokens).await, reserved.checked_add(20_i64));
     // the child charge released nothing, so the parent still holds the key's one slot
     let refused = chat(&proxy, HELLO).await;

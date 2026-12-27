@@ -12,6 +12,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AttemptScope};
@@ -420,7 +421,7 @@ async fn ignore_invalid_deployments_skips_an_unsupported_row() {
     let snapshot = built.router.get().unwrap().catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1_usize);
     assert_eq!(
-        snapshot.models.first().and_then(|spec| spec.id()),
+        snapshot.models.first().and_then(DeploymentSpec::id),
         Some("user-one")
     );
     let completion = &built.calls.completion;
@@ -474,7 +475,7 @@ async fn ignore_invalid_deployments_skips_a_recognizable_model_with_unsupported_
     let snapshot = built.router.get().unwrap().catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1_usize);
     assert_eq!(
-        snapshot.models.first().and_then(|spec| spec.id()),
+        snapshot.models.first().and_then(DeploymentSpec::id),
         Some("user-one")
     );
     let completion = &built.calls.completion;
@@ -534,7 +535,7 @@ async fn ignore_invalid_deployments_skips_an_invalid_tag_regex() {
     let snapshot = built.router.get().unwrap().catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1_usize);
     assert_eq!(
-        snapshot.models.first().and_then(|spec| spec.id()),
+        snapshot.models.first().and_then(DeploymentSpec::id),
         Some("user-one")
     );
     assert_eq!(
@@ -563,7 +564,7 @@ async fn ignore_invalid_deployments_skips_an_unresolvable_model_before_the_execu
     let snapshot = built.router.get().unwrap().catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1_usize);
     assert_eq!(
-        snapshot.models.first().and_then(|spec| spec.id()),
+        snapshot.models.first().and_then(DeploymentSpec::id),
         Some("user-one")
     );
     let completion = &built.calls.completion;
@@ -576,10 +577,8 @@ async fn ignore_invalid_deployments_skips_an_unresolvable_model_before_the_execu
 
 #[tokio::test]
 async fn ignore_invalid_deployments_accepts_only_invalid_rows() {
-    let config = format!(
-        r#"{{"model_list":[{}],"ignore_invalid_deployments":true}}"#,
-        UNSUPPORTED_ROW
-    );
+    let config =
+        format!(r#"{{"model_list":[{UNSUPPORTED_ROW}],"ignore_invalid_deployments":true}}"#);
     let built = source().build(user_config(&config)).await.unwrap();
     assert_eq!(model_names(&built), vec!["unsupported-model".to_owned()]);
     let snapshot = built.router.get().unwrap().catalog_snapshot();
@@ -614,7 +613,7 @@ async fn an_ignored_model_name_blocks_its_deployment_id_collision() {
     let snapshot = built.router.get().unwrap().catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1_usize);
     assert_eq!(
-        snapshot.models.first().and_then(|spec| spec.id()),
+        snapshot.models.first().and_then(DeploymentSpec::id),
         Some("unsupported-model")
     );
     let completion = &built.calls.completion;

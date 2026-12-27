@@ -69,11 +69,9 @@ impl From<UserRouterError> for UserConfigRefusal {
                 message,
                 param: Some("cache_responses".to_owned()),
             },
-            UserRouterError::Environment(_) | UserRouterError::Load(_) => Self::Invalid {
-                message,
-                param: None,
-            },
-            UserRouterError::Admission(InvalidDeployment::ProviderUnresolved { .. }) => {
+            UserRouterError::Environment(_)
+            | UserRouterError::Load(_)
+            | UserRouterError::Admission(InvalidDeployment::ProviderUnresolved { .. }) => {
                 Self::Invalid {
                     message,
                     param: None,

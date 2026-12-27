@@ -218,15 +218,13 @@ impl GenericFallbacksAdapter {
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
-        let health = Arc::new(Mutex::new(Vec::new()));
-        let mut state = FallbackState::new(&router, &run, failure.clone(), &self.config);
-        state.health = Arc::clone(&health);
+        let state = FallbackState::new(&router, &run, failure.clone(), &self.config);
+        let config = recorded_config(&self.config, Arc::clone(&state.health));
         let bridge = Arc::new(BridgeAttempt {
             attempt,
             slot: Mutex::new(None),
             failures: Mutex::new(state),
         });
-        let config = recorded_config(&self.config, health);
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),
             config,

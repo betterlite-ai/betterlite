@@ -21,7 +21,6 @@ use crate::call_ports::messages_entry::MessagesEntryAdapter;
 use crate::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use crate::call_ports::providers::GenericProvidersAdapter;
 use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
-use crate::completion_ports::errors::integer;
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{Target, Walks, completion, text};
 use crate::completion_ports::tests::{failure_cause, routed, weighted_request, weights_json};
@@ -68,6 +67,7 @@ use rust_decimal::Decimal;
 use serde_json::Number;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 fn messages_generic(
     router: Arc<ProxyRouter>,
     source: Arc<dyn RouterSource>,
@@ -223,7 +223,8 @@ fn endpoint_keeps_untouched_paths() {
         adapter.rewrite("/v1/models", "chat", "cohere/command-r", &RequestMap::new()),
         "/v1/models"
     );
-    assert!(adapter.rewrite("", "chat", "cohere/command-r", &RequestMap::new()) == "");
+    let empty = adapter.rewrite("", "chat", "cohere/command-r", &RequestMap::new());
+    assert!(empty.is_empty());
     let absent = EndpointModelsAdapter {
         source: Arc::new(Absent),
     };
@@ -657,7 +658,7 @@ async fn messages_call_redacts_failure() {
 #[case::g451("GuardrailRaisedException", Some(451_u16), Some(451_u16))]
 #[case::midstream("MidStreamFallbackError", None, Some(503_u16))]
 #[case::ctx400("AnthropicContextManagementError", Some(400_u16), Some(400_u16))]
-#[case("AnthropicContextManagementError", Some(500_u16), Some(500_u16))]
+#[case::ctx500("AnthropicContextManagementError", Some(500_u16), Some(500_u16))]
 #[case::unknown("MysteryError", None, None)]
 #[tokio::test]
 async fn messages_call_failure_classes(
@@ -719,8 +720,8 @@ fn upstream_error() -> GenericError {
         body: bytes::Bytes::from_static(b"slow"),
     })
 }
-#[tokio::test]
-async fn fallback_keeps_upstream_status() {
+#[test]
+fn fallback_keeps_upstream_status() {
     let mapped = router_from_generic(upstream_error());
     let run = fallback_run(chat_request("chat"), "null");
     let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
@@ -778,7 +779,7 @@ async fn blocking_selection_skips_an_exhausted_provider_budget() {
                     budget_limit: Some(Decimal::ONE),
                     period: Some(BudgetPeriod {
                         spec: String::from("1d"),
-                        seconds: std::time::Duration::from_hours(24),
+                        seconds: Duration::from_hours(24),
                     }),
                 },
             )])),
@@ -988,11 +989,7 @@ fn wide_chain_drops_completed_siblings() {
     else {
         panic!("the last target failed");
     };
-    let detail = headers
-        .iter()
-        .find(|(name, _)| name == "x-detail")
-        .unwrap()
-        .1;
+    let (_, detail) = headers.iter().find(|(name, _)| name == "x-detail").unwrap();
     assert_eq!(detail.len(), 8192_usize);
     assert!(detail.ends_with("127"));
     assert_eq!(body.len(), 0x0001_0000_usize);

@@ -43,7 +43,7 @@ pub(super) fn load_config(
     let snapshot = model_cost.load();
     let (admitted, carried) =
         admitted_deployments(&declared, construction, snapshot.catalog.as_ref())?;
-    if !admitted.iter().any(|keep| !*keep) {
+    if !admitted.contains(&false) {
         return Ok((declared, None, cache_responses, carried));
     }
     retain_admitted_rows(&mut document, &admitted);
@@ -71,7 +71,7 @@ fn admitted_deployments(
         .sections
         .deployment_identity
         .ignore_invalid_deployments;
-    let mut parts = router_parts(config, false, construction);
+    let parts = router_parts(config, false, construction);
     let known_model_names: BTreeSet<String> = parts
         .entries
         .iter()
@@ -89,7 +89,7 @@ fn admitted_deployments(
     };
     let declared_tags = &config.sections.tag_matchers.deployments;
     let mut admitted = Vec::with_capacity(parts.entries.len());
-    for (index, entry) in parts.entries.drain(..).enumerate() {
+    for (index, entry) in parts.entries.into_iter().enumerate() {
         let tag_regex = declared_tags
             .get(index)
             .and_then(|tags| tags.tag_regex.as_deref());
@@ -120,10 +120,10 @@ fn admit_entry(
     admit_provider(&spec, resolution)
 }
 fn check_tag_regex(model_name: &str, patterns: Option<&[String]>) -> Result<(), InvalidDeployment> {
-    let Some(patterns) = patterns else {
+    let Some(declared) = patterns else {
         return Ok(());
     };
-    for pattern in patterns {
+    for pattern in declared {
         Regex::new(pattern).map_err(|source| InvalidDeployment::TagRegex {
             model_name: model_name.to_owned(),
             pattern: pattern.clone(),
