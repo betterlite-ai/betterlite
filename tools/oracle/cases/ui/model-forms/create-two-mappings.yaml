@@ -3,6 +3,7 @@ name: ui-model-forms-create-two-mappings
 config: |
   general_settings:
     master_key: oracle-master
+    store_model_in_db: true
 # The Model Info JSON keeps both deployments inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
 env:
   STORE_MODEL_IN_DB: "true"
@@ -26,10 +27,18 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
-        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /litellm_params/model, why: The deployment name is encrypted on write.}
+        - {pointer: /litellm_params/custom_llm_provider, why: The provider is encrypted on write.}
+        - {pointer: /litellm_params/api_key, why: The inline key is encrypted on write.}
         - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
         - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
         - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+      expected_difference:
+        - pointer: /model_info/base_model
+          reference: gpt-4o
+          rust: gpt-4o
+          why: The second mapping inherits the same base model even though its upstream model differs.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/handle_add_model_submit.tsx#L111-L114
   # the second mapping is its own create with the same shared fields
   - request:
       method: POST

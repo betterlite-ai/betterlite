@@ -1,9 +1,10 @@
-# The Auto Routers tab saves a complexity router with the page's default heuristic config, the edit modal patches it with the admin's full body and then a proxy admin sends the litellm_params-only body of a member-managed router, the panel deletes it by id, and the modal's legacy branch edits a stored semantic router; each write is read back through /v2/model/info. A team member's own edit is not in this case.
+# The admin edits and deletes both router kinds. member-managed-router-edit covers the member session.
 name: ui-model-forms-auto-router-create-edit-delete
 # The tier models keep the router's model list non-empty, so /v2/model/info reaches the id lookup instead of answering an empty page.
 config: |
   general_settings:
     master_key: oracle-master
+    store_model_in_db: true
   model_list:
     - model_name: forms-simple
       litellm_params: {model: openai/forms-simple-upstream, api_base: "{{upstream}}", api_key: oracle-key}
@@ -41,6 +42,8 @@ steps:
             modality_pin_override: false
             escalation_keywords: [LITELLM ESCALATE]
           complexity_router_default_model: forms-simple
+          auto_router_routing_compression: none
+          auto_router_model_compression: none
         model_info: {access_groups: [forms-routers], supported_environments: [staging]}
     captures: [{name: router, source: {body: {pointer: /model_id}}}]
     compare: &row
@@ -49,17 +52,34 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
-        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /litellm_params/model, why: The strategy name is encrypted on write.}
+        - {pointer: /litellm_params/complexity_router_default_model, why: The default is encrypted on write.}
+        - {pointer: /litellm_params/auto_router_routing_compression, why: The routing setting is encrypted on write.}
+        - {pointer: /litellm_params/auto_router_model_compression, why: The model setting is encrypted on write.}
+        - {pointer: /litellm_params/auto_router_config, why: The legacy config is an encrypted JSON string.}
+        - {pointer: /litellm_params/auto_router_default_model, why: The legacy default is encrypted on write.}
+        - {pointer: /litellm_params/auto_router_embedding_model, why: The embedding model is encrypted on write.}
         - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
         - {pointer: /created_at, why: each database stamps the row itself}
         - {pointer: /updated_at, why: each database stamps the write itself}
   # AutoRoutersPanel and the edit modal read the stored router back by id
   - request: {method: GET, path: &readback "/v2/model/info?modelId={{capture:router:query}}", headers: *session, body: null}
-    compare: &read
+    compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+      ignore: &id [{pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}]
+      expected_difference:
+        - pointer: /data/0/litellm_params/auto_router_routing_compression
+          reference: none
+          rust: none
+          why: Choosing no compression is an explicit setting on the routing hop.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/handle_add_auto_router_submit.tsx#L28-L32
+        - pointer: /data/0/litellm_params/auto_router_model_compression
+          reference: none
+          rust: none
+          why: The model hop mirrors the selected routing setting.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/handle_add_auto_router_submit.tsx#L33-L37
   # edit_auto_router_modal, admin save: the stored params with the new config and default model, and the stored model_info with the new access groups
   - request:
       method: PATCH
@@ -80,6 +100,9 @@ steps:
             modality_pin_override: false
             escalation_keywords: [LITELLM ESCALATE]
           complexity_router_default_model: forms-complex
+          # Returning both controls to their inherited defaults clears the stored overrides.
+          auto_router_routing_compression: null
+          auto_router_model_compression: null
         model_info:
           id: "{{capture:router:raw}}"
           db_model: true
@@ -87,7 +110,22 @@ steps:
           supported_environments: [staging]
     compare: *row
   - request: {method: GET, path: *readback, headers: *session, body: null}
-    compare: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *id
+      expected_difference:
+        - pointer: /data/0/model_info/access_groups
+          reference: [forms-routers, forms-premium]
+          rust: [forms-routers, forms-premium]
+          why: The full edit replaces the access groups along with the config.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/edit_auto_router/edit_auto_router_modal.tsx#L563-L586
+        - pointer: /data/0/litellm_params/complexity_router_default_model
+          reference: forms-complex
+          rust: forms-complex
+          why: A successful edit changes the default served by the strategy.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/edit_auto_router/edit_auto_router_modal.tsx#L555-L561
   # the member-managed save body sent from the proxy admin session: only the config and the default model, everything else stays as stored
   - request:
       method: PATCH
@@ -108,7 +146,7 @@ steps:
           complexity_router_default_model: forms-simple
     compare: *row
   - request: {method: GET, path: *readback, headers: *session, body: null}
-    compare: *read
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: *id}
   # AutoRoutersPanel delete: the stored row goes by its id, and the read finds nothing
   - request:
       method: POST
@@ -121,7 +159,17 @@ steps:
       upstream_headers: []
       ignore: [{pointer: /message, why: the message names the deployment id each gateway minted on create}]
   - request: {method: GET, path: *readback, headers: *session, body: null}
-    compare: &empty {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    compare: &empty
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /data
+          reference: []
+          rust: []
+          why: A deleted router must disappear when fetched by deployment id.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15280-L15289
   # a stored legacy semantic router, the row the modal's second branch edits; the add tab only creates complexity routers, so it is written through the API
   - request:
       method: POST
@@ -156,7 +204,17 @@ steps:
           supported_environments: [staging]
     compare: *row
   - request: {method: GET, path: &semantic_read "/v2/model/info?modelId={{capture:semantic:query}}", headers: *session, body: null}
-    compare: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *id
+      expected_difference:
+        - pointer: /data/0/litellm_params/auto_router_default_model
+          reference: forms-complex
+          rust: forms-complex
+          why: The legacy save changes the semantic router default in its own field.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/edit_auto_router/edit_auto_router_modal.tsx#L594-L613
   - request:
       method: POST
       path: /model/delete

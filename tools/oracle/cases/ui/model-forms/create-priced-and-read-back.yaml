@@ -4,6 +4,7 @@ name: ui-model-forms-create-priced-and-read-back
 config: |
   general_settings:
     master_key: oracle-master
+    store_model_in_db: true
   model_list:
     - model_name: forms-existing
       litellm_params: {model: openai/forms-existing-upstream, api_base: "{{upstream}}", api_key: oracle-key}
@@ -32,7 +33,7 @@ steps:
           output_cost_per_token: 0.00001
           cache_read_input_token_cost: 0.0000025
           rpm: 7
-        model_info: {mode: chat, supported_environments: [staging]}
+        model_info: {mode: chat, access_groups: [beta-group], supported_environments: [staging]}
     captures: [{name: priced, source: {body: {pointer: /model_id}}}]
     compare:
       headers: [content-type]
@@ -40,11 +41,13 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
-        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /litellm_params/model, why: The deployment name is encrypted on write.}
+        - {pointer: /litellm_params/custom_llm_provider, why: The provider is encrypted on write.}
+        - {pointer: /litellm_params/api_key, why: The inline key is encrypted on write.}
         - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
         - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
         - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
-  # the row reads back with every price in per-token units and the api key decrypted
+  # Read the stored prices and access groups through the same endpoint as the dashboard.
   - request:
       method: GET
       path: "/v2/model/info?modelId={{capture:priced:query}}"
@@ -56,3 +59,14 @@ steps:
       upstream_headers: []
       ignore:
         - {pointer: /data/0/model_info/id, why: the deployment id each gateway minted on create}
+      expected_difference:
+        - pointer: /data/0/litellm_params/cache_read_input_token_cost
+          reference: 0.0000025
+          rust: 0.0000025
+          why: The default cache read price equals the input price after a single conversion.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/handle_add_model_submit.tsx#L56-L71
+        - pointer: /data/0/model_info/access_groups
+          reference: [beta-group]
+          rust: [beta-group]
+          why: The access group selected in the form belongs to the saved model info.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/handle_add_model_submit.tsx#L117-L118

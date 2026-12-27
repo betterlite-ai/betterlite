@@ -3,6 +3,7 @@ name: ui-model-forms-access-group-names-only
 config: |
   general_settings:
     master_key: oracle-master
+    store_model_in_db: true
   model_list:
     - model_name: forms-chat
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
@@ -12,11 +13,24 @@ config: |
       model_info: {access_groups: [beta-group, gamma-group]}
     - model_name: forms-plain
       litellm_params: {model: openai/gpt-4.1, api_base: "{{upstream}}", api_key: oracle-key}
-env: {}
+env: {STORE_MODEL_IN_DB: "true"}
+database: {seed: {}}
 upstream: []
 request:
   method: GET
   path: /models?include_model_access_groups=True&only_model_access_groups=True
   headers: {authorization: Bearer oracle-master}
   body: null
-compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
+  expected_difference:
+    - pointer: /data
+      reference: &groups
+        - {id: beta-group, object: model, created: 1677610602, owned_by: openai}
+        - {id: gamma-group, object: model, created: 1677610602, owned_by: openai}
+      rust: *groups
+      why: The picker must see each group once and no model names, including the ungrouped forms-plain.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L228-L233

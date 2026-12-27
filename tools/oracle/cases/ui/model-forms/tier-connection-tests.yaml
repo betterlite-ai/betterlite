@@ -1,6 +1,7 @@
 # The auto-router connection tester probes every tier model group, the embedding model when semantic matching is on and the classifier model with its reasoning effort, each by public name with the fixed "test from litellm" text and no max_tokens.
 name: ui-model-forms-tier-connection-tests
 config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
   model_list:
     - model_name: forms-simple
       litellm_params: {model: openai/forms-simple-upstream, api_base: "{{upstream}}", api_key: oracle-key}
@@ -12,7 +13,7 @@ config: |
       litellm_params: {model: openai/o3-mini, api_base: "{{upstream}}", api_key: oracle-key}
   router_settings:
     num_retries: 0
-env: {}
+env: {STORE_MODEL_IN_DB: "true"}
 database: {seed: {}}
 upstream:
   - status: 200
