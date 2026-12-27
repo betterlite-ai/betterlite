@@ -78,7 +78,8 @@ steps:
           parallel_tool_calls: true
           tools: []
           tool_choice: auto
-          usage: &usage {input_tokens: 10, output_tokens: 2, total_tokens: 12}
+          # These counts give the same header text with Python's float sums and decimal pricing.
+          usage: &usage {input_tokens: 11, output_tokens: 2, total_tokens: 13}
     capture:
       - {name: requested_flex_cost, pointer: /headers/x-litellm-response-cost}
     compare: &priced
