@@ -1,12 +1,18 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::sections::provider_url_destination::Settings as ProviderUrlPolicy;
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::user_url_policy::{Settings as UserUrlPolicy, parse_host_list};
+use betterlite_config::tls::{TlsPolicy, Verification};
+use betterlite_config::types::Config;
+use betterlite_http::user_url::fetch::UserUrlFetcher;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_server_spend::cost_settings_routes::port::CostWriter;
+
+use self::url_policy::LiveUserUrlPolicy;
 
 // LITELLM_SETTINGS_SAFE_DB_OVERRIDES: the litellm_settings keys a stored row also sets on the running proxy
 const SAFE_KEYS: [&str; 23] = [
@@ -178,6 +184,36 @@ impl RuntimeOverrides {
     pub fn provider_url_policy(&self) -> Option<ProviderUrlPolicy> {
         self.provider_url_allowed_hosts()
             .map(|allowed_hosts| ProviderUrlPolicy { allowed_hosts })
+    }
+
+    #[must_use]
+    pub fn user_urls(
+        self: &Arc<Self>,
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+    ) -> UserUrlFetcher<SystemResolver> {
+        let (validator, _) = self.user_url_validator(config, environment);
+        UserUrlFetcher {
+            validator,
+            validation: config.sections.user_url_policy.user_url_validation,
+        }
+    }
+
+    #[must_use]
+    pub fn user_url_validator(
+        self: &Arc<Self>,
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+    ) -> (UrlValidator<SystemResolver>, Verification) {
+        // Use the outbound client's default TLS policy. Pin the address if verification cannot be established.
+        let verification = TlsPolicy::resolve(config, environment, None)
+            .map_or(Verification::Disabled, |tls| tls.verification);
+        let source = Arc::new(LiveUserUrlPolicy {
+            overrides: Arc::clone(self),
+            startup: config.sections.user_url_policy.clone(),
+        });
+        let validator = UrlValidator::live(SystemResolver, source, &verification);
+        (validator, verification)
     }
 }
 
