@@ -21,8 +21,7 @@ use betterlite_sdk::completion_request::{
 };
 use serde_json::Number;
 
-// Chat fallbacks receive the original user message because their request builder
-// also sees litellm_system_prompt and applies its own system-message mapping.
+// The chat fallback needs the original user message to apply the system prompt once.
 pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
     let system = opt_text(args, "litellm_system_prompt")?;
     let supports_system = match args.shift_remove("supports_system_message") {
@@ -36,6 +35,7 @@ pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>,
     let Some(Json::Text(prompt)) = args.get("prompt") else {
         return Ok(None);
     };
+
     let provider_prompt = if supports_system {
         Json::List(vec![Json::Text(system), Json::Text(prompt.clone())])
     } else {

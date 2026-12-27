@@ -336,14 +336,14 @@ def test_calls_async_unknown() -> None:
         asyncio.run(router.atranscription(b"audio", "public"))
 
 
-@pytest.mark.parametrize("mock", [None, text.MOCK_TEXT])
-def test_calls_text(mock: str | None) -> None:
+@pytest.mark.parametrize(("mock", "expected"), [(None, "hello"), (text.MOCK_TEXT, text.MOCK_TEXT)])
+def test_calls_text(mock: str | None, expected: str) -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", text.TEXT_MODEL)
         sync = router.text_completion("public", "hello", mock_response=mock)
         match sync, asyncio.run(router.atext_completion("public", "hello", mock_response=mock)):
             case TextCompletionResponse() as first, TextCompletionResponse() as second:
-                assert first.choices[0].text == second.choices[0].text == (mock or "hello")
+                assert first.choices[0].text == second.choices[0].text == expected
             case object():
                 pytest.fail("expected text completions")
         assert [call["path"] for call in server.calls] == ([] if mock else [text.TEXT_PATH] * 2)
@@ -420,7 +420,7 @@ async def text_parts(router: RouterEndpoints) -> list[str | None]:
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_calls_chat_text(stream: bool) -> None:
+def test_calls_chat_text(*, stream: bool) -> None:
     with closing(text.TextServer()) as server:
         router = router_for(server.url, text.CHAT_MODEL)
         pending = router.atext_completion("public", "hello", stream=stream, complete_response=True)
