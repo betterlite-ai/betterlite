@@ -34,7 +34,6 @@ use thiserror::Error;
 
 use super::legacy_providers::{LegacyProviders, handler};
 
-// the runtimes one provider call reaches: the Anthropic gateway and the startup Azure composition
 #[derive(Clone, Copy)]
 pub(crate) struct Runtimes<'runtime> {
     pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
@@ -51,10 +50,15 @@ pub(crate) struct Runtimes<'runtime> {
 }
 
 impl Runtimes<'_> {
-    // the deployment's inputs with every runtime the call reaches
     #[must_use]
     pub(crate) fn inputs(self, deployment: &ChatDeployment) -> Deployment {
         let mut inputs = Deployment::from_chat(deployment);
+        // The shared xAI and Mistral adapter selects its API from the qualified name.
+        if let DeploymentProvider::Unsupported { model } = &deployment.provider
+            && matches!(Provider::slug(deployment), "xai" | "mistral" | "codestral")
+        {
+            inputs.model.clone_from(model);
+        }
         inputs.anthropic = self.anthropic.cloned();
         inputs.regional = self.regional.cloned();
         inputs.self_hosted = self.self_hosted.cloned();
@@ -170,7 +174,6 @@ fn completed_vertex(
     ))))
 }
 
-// The provider slug and the model LiteLLM's get_llm_provider splits off a model_list entry's model.
 fn vertex_slug(deployment: &ChatDeployment) -> Option<&str> {
     let DeploymentProvider::Unsupported { model } = &deployment.provider else {
         return None;
@@ -187,7 +190,6 @@ pub(crate) fn vertex_entry(deployment: &ChatDeployment) -> Option<VertexEntry> {
     }
 }
 
-// The vertex_ai operation both chat routes build from the deployment and the executor's startup state.
 pub(crate) fn vertex_operation(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
@@ -226,7 +228,6 @@ pub(crate) fn vertex_operation(
     }))
 }
 
-// The route's own error where it names the failure; otherwise the provider's error, or the wrong operation, kept as it is
 #[derive(Debug, Error)]
 pub(crate) enum CallError<Route> {
     #[error(transparent)]
