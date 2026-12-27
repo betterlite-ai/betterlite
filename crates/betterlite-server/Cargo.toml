@@ -128,6 +128,8 @@ uuid.workspace = true
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
+# Match betterlite-server-ops tests so running both suites together reuses the server test build.
+betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
