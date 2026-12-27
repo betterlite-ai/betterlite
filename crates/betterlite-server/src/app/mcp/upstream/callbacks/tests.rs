@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
@@ -39,9 +38,9 @@ async fn sampling_keeps_header_tags() {
     let input = serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs"]}}"#).unwrap();
     let enriched = gateway.enrich(input, &request, &token).await.unwrap();
     let guarded = gateway.guardrails(enriched, &token).await.unwrap();
-    let expected: RequestData =
-        serde_json::from_str(r#"{"model":"chat","metadata":{"tags":["docs","tools"]}}"#).unwrap();
-    assert_eq!(guarded, expected);
+    let data = serde_json::to_value(guarded).unwrap();
+    let expected = serde_json::to_value(["docs", "tools"]).unwrap();
+    assert_eq!(data["metadata"]["tags"], expected);
 }
 
 #[tokio::test]
@@ -122,6 +121,8 @@ async fn sampling_state() -> Arc<ServerState> {
         "general_settings:
   missing_session_id: reject
   use_x_forwarded_for: false
+  forward_llm_provider_auth_headers: true
+  forward_openai_org_id: true
   litellm_key_header_name: X-Proxy-Key
   mcp_client_side_auth_header_name: X-Client-Key
   user_header_name: X-User
@@ -156,6 +157,10 @@ fn sampling_headers() -> BTreeMap<String, String> {
         ("X-MCP-Access-Groups".to_owned(), "team".to_owned()),
         ("X-Forwarded-For".to_owned(), "192.0.2.2".to_owned()),
         ("Host".to_owned(), "caller.invalid".to_owned()),
+        ("X-LiteLLM-Api-Key".to_owned(), "sk-proxy".to_owned()),
+        ("X-Api-Key".to_owned(), "sk-provider".to_owned()),
+        ("OpenAI-Organization".to_owned(), "org-sample".to_owned()),
+        ("X-LiteLLM-Timeout".to_owned(), "17".to_owned()),
     ])
 }
 
@@ -179,7 +184,13 @@ async fn sampling_metadata() {
         r#"{"model":"chat","messages":[{"role":"user","content":"Hello"}],"max_tokens":12}"#,
     )
     .unwrap();
-    let (intake, output) = Box::pin(completion::prepare(&gateway, data, &token))
+    let request = build_synthetic_mcp_request(
+        "/mcp/sampling/createMessage",
+        Some(&gateway.headers),
+        gateway.client_ip.as_deref(),
+        &gateway.exclusions,
+    );
+    let (intake, output) = completion::prepare(&gateway.state, &token, &request, &data)
         .await
         .unwrap();
     assert_eq!(intake.uri.path(), "/mcp/sampling/createMessage");
@@ -193,13 +204,29 @@ async fn sampling_metadata() {
     assert!(!intake.headers.contains_key("x-mcp-docs-auth"));
     assert!(!intake.headers.contains_key("x-proxy-key"));
     assert!(!intake.headers.contains_key("x-client-key"));
-    let metadata = &output.data["metadata"];
-    assert_eq!(metadata["requester_ip_address"], "192.0.2.1");
-    assert!(
-        !serde_json::to_string(&output.data)
-            .unwrap()
-            .contains("orchid")
+    assert!(!intake.headers.contains_key("host"));
+    let guarded = gateway.guardrails(output.data, &token).await.unwrap();
+    let prepared = serde_json::to_value(guarded).unwrap();
+    assert_eq!(prepared["api_key"], "sk-provider");
+    assert_eq!(prepared["organization"], "org-sample");
+    assert_eq!(prepared["timeout"].as_f64(), Some(17.0_f64));
+    let proxy = &prepared["proxy_server_request"];
+    assert_eq!(
+        proxy["url"],
+        "http://127.0.0.1:4000/mcp/sampling/createMessage"
     );
+    assert!(!proxy["headers"].as_object().unwrap().contains_key("host"));
+    let metadata = &prepared["metadata"];
+    assert!(
+        !metadata["headers"]
+            .as_object()
+            .unwrap()
+            .contains_key("host")
+    );
+    assert_eq!(metadata["requester_ip_address"], "192.0.2.1");
+    assert!(!prepared.to_string().contains("orchid"));
+    assert!(!metadata.to_string().contains("sk-provider"));
+    assert!(!proxy["headers"].to_string().contains("sk-provider"));
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline

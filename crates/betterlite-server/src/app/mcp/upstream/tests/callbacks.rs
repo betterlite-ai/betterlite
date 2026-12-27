@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod elicitation;
+mod routing;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use betterlite_mcp::client::sdk_runtime::handler::{
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::sampling_convert::response::SamplingResponse;
 use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
+use betterlite_server_mcp::mcp::upstream_auth::RawHeaders;
 use betterlite_server_mcp::mcp::upstream_client::ClientRequest;
 use http::{StatusCode, header::CONTENT_TYPE};
 use rmcp::model::{ElicitationAction, ErrorCode};
@@ -23,6 +25,7 @@ use tokio::task::JoinSet;
 
 use super::server;
 use crate::app::inference::chat_stream::tests::{booted, config};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::mcp::state::McpState;
 use crate::app::start;
 use crate::routes::tests::{empty_config, state_for};
@@ -50,6 +53,7 @@ async fn automatic_callback_handshake() {
 async fn handlers(
     state: &Arc<ServerState>,
     auth: Option<&UserAPIKeyAuth>,
+    raw_headers: &RawHeaders,
 ) -> ServerRequestHandlers {
     let mcp = McpState::shared(state);
     let upstream = mcp.upstream.as_ref().unwrap();
@@ -59,6 +63,7 @@ async fn handlers(
     let mut input = ListingRequest::default();
     input.caller.client_ip = Some("127.0.0.1");
     input.caller.auth = auth;
+    input.caller.raw_headers = raw_headers;
     let mut request = ClientRequest {
         server: &record,
         mcp_auth_header: None,
@@ -115,7 +120,7 @@ async fn configured_sampling_default() {
         ),
     ])))
     .unwrap();
-    let callbacks = handlers(&state, Some(&caller)).await;
+    let callbacks = handlers(&state, Some(&caller), &[]).await;
     let response = callbacks
         .sampling
         .unwrap()
@@ -132,7 +137,7 @@ async fn configured_sampling_default() {
 #[tokio::test]
 async fn callbacks_without_caller() {
     let state = state_for(&empty_config());
-    let callbacks = handlers(&state, None).await;
+    let callbacks = handlers(&state, None, &[]).await;
     let sample = callbacks
         .sampling
         .unwrap()
@@ -174,9 +179,10 @@ async fn gateway(status: StatusCode) -> (Arc<ServerState>, JoinSet<()>) {
     });
     let yaml = config(
         &address.to_string(),
-        "general_settings:\n  missing_session_id: reject\n",
+        "general_settings:\n  missing_session_id: reject\nrouter_settings:\n  num_retries: 0\n",
     );
     let (_router, state) = Box::pin(booted(&yaml)).await;
+    install_router(&state, false);
     Box::pin(start(&state)).await.unwrap();
     (state, tasks)
 }
@@ -189,7 +195,7 @@ async fn forwards_caller_to_callbacks() {
         JsonData::String("sk-sampling".to_owned()),
     )])))
     .unwrap();
-    let callbacks = handlers(&state, Some(&caller)).await;
+    let callbacks = handlers(&state, Some(&caller), &[]).await;
     let result = callbacks
         .sampling
         .unwrap()
@@ -201,7 +207,7 @@ async fn forwards_caller_to_callbacks() {
     };
     assert_eq!(message.model, "gpt-4o-mini");
     let user = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    let restricted = handlers(&state, Some(&user)).await;
+    let restricted = handlers(&state, Some(&user), &[]).await;
     let denied = restricted
         .sampling
         .unwrap()
@@ -229,7 +235,7 @@ async fn provider_limit_is_propagated() {
         JsonData::String("sk-sampling".to_owned()),
     )])))
     .unwrap();
-    let callbacks = handlers(&state, Some(&caller)).await;
+    let callbacks = handlers(&state, Some(&caller), &[]).await;
     let error = callbacks
         .sampling
         .unwrap()

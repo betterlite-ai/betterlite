@@ -47,7 +47,7 @@ impl OperationsPort for Listing {
         _host_progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<GatewayResult, GatewayError> {
         assert!(matches!(operation, GatewayOperation::ListTools));
-        let callbacks = Box::pin(handlers(&self.state, None)).await;
+        let callbacks = Box::pin(handlers(&self.state, None, &[])).await;
         self.prepared.try_send(callbacks).unwrap();
         Ok(GatewayResult::ListTools(ListToolsResult {
             tools: Vec::new(),
