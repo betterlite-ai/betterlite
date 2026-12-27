@@ -60,8 +60,9 @@ use betterlite_sdk::router_completion::types::{
 };
 use betterlite_sdk::router_completion::{ATTEMPTED_TARGETS, RouterCompletion};
 use betterlite_sdk::router_generic::ports::{
-    EndpointModels as _, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
-    GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, RefusalChecks as _,
+    EndpointModels as _, FallbackControls as _, GenericAttempt, GenericDeployments as _,
+    GenericFallbacks as _, GenericProviders as _, MessagesAttempt, MessagesCall as _,
+    MessagesCallAnswer, RefusalChecks as _,
 };
 use betterlite_sdk::router_generic::{ANTHROPIC_MESSAGES, RouterGeneric, RouterGenericParts};
 use betterlite_sdk::router_single_calls::ports::{
@@ -212,7 +213,8 @@ fn endpoint_rewrites_model() {
     let request = RequestMap::new();
     let rewrite = |path: &str| adapter.rewrite(path, "chat", "cohere/command-r", &request);
     assert_eq!(rewrite("/v1/chat/completions"), "/v1/command-r/completions");
-    assert!(rewrite("/v1/model/chat/invoke") == "/v1/model/command-r/invoke");
+    let invoke = rewrite("/v1/model/chat/invoke");
+    assert_eq!(invoke, "/v1/model/command-r/invoke");
 }
 #[test]
 fn endpoint_keeps_untouched_paths() {
@@ -253,9 +255,10 @@ async fn blocking_fallback_next_deploy() {
     let answer = adapter.run(Box::new(run), handed).await.unwrap();
     let seen = lock(&attempt.seen).clone();
     assert!(seen.len() >= 2);
-    assert!(seen.first().and_then(|item| item.get("model")) == Some(&text("chat")));
+    let first = seen.first().unwrap().get("model");
+    let last = seen.last().unwrap().get("model");
     let target = text("openai/gpt-4o-mini");
-    assert!(seen.last().and_then(|item| item.get("model")) == Some(&target));
+    assert_eq!((first, last), (Some(&text("chat")), Some(&target)));
     let SyncAnswer::Response(body) = answer else {
         panic!("expected a response answer");
     };
@@ -279,9 +282,10 @@ async fn generic_fallback_preserves_bytes() {
 }
 #[tokio::test]
 async fn generic_fallback_preserves_http() {
+    let headers = vec![(String::from("x-test"), String::from("kept"))];
     let reply = PassthroughReply {
         status: 201,
-        headers: vec![(String::from("x-test"), String::from("kept"))],
+        headers: headers.clone(),
         body: PassthroughBody::Full(Box::new(bytes::Bytes::from_static(b"raw"))),
     };
     let answer = preserved(GenericOutcome::Http(reply)).await;
@@ -289,7 +293,7 @@ async fn generic_fallback_preserves_http() {
         panic!("expected an HTTP answer");
     };
     assert_eq!(received.status, 201);
-    assert!(received.headers == vec![(String::from("x-test"), String::from("kept"))]);
+    assert_eq!(received.headers, headers);
     let PassthroughBody::Full(body) = received.body else {
         panic!("expected a full HTTP body");
     };
@@ -345,9 +349,7 @@ async fn messages_adapter_fixed_answer() {
         (String::from("is_async"), Json::Bool(true)),
         (String::from("keep"), text("ok")),
     ]);
-    let called = MessagesCall::call(&adapter, native_input(forwarded))
-        .await
-        .unwrap();
+    let called = adapter.call(native_input(forwarded)).await.unwrap();
     let MessagesEntryResult::Response(answer) = called.answer else {
         panic!("expected a native response");
     };
@@ -366,7 +368,8 @@ async fn messages_entry_wraps_midstream_fallback() {
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     let fake = FakeDispatcher::new();
     lock(&fake.outcomes).push_back(Ok(support::failing_stream_result()));
-    lock(&fake.outcomes).push_back(Ok(stream_result(b"event: backup\n\n".to_vec())));
+    let backup = b"event: backup\n\n".to_vec();
+    lock(&fake.outcomes).push_back(Ok(stream_result(backup.clone())));
     let dispatcher: Arc<dyn MessagesDispatcher> = Arc::<FakeDispatcher>::clone(&fake);
     let generic = messages_generic(router, source, dispatcher);
     let mut request = chat_request("chat");
@@ -384,7 +387,7 @@ async fn messages_entry_wraps_midstream_fallback() {
     let GenericOutcome::Stream(mut stream) = answer else {
         panic!("expected a fallback wrapped stream");
     };
-    assert!(stream.next_chunk().await.unwrap() == Some(b"event: backup\n\n".to_vec()));
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(backup));
 }
 #[tokio::test]
 async fn no_router_messages_updates() {
@@ -394,7 +397,8 @@ async fn no_router_messages_updates() {
         source: Arc::new(Absent),
         dispatcher,
     };
-    let error = MessagesCall::call(&messages, native_input(IndexMap::new()))
+    let error = messages
+        .call(native_input(IndexMap::new()))
         .await
         .err()
         .unwrap()
@@ -422,7 +426,8 @@ async fn no_router_fallback_runs() {
     let generic = generic_fallbacks(Arc::new(Absent));
     let failure = generic.run(run.clone(), PlannedAttempt::new()).await;
     let fallback_error = failure.err().unwrap();
-    assert!(class_message(&router_from_generic(fallback_error).class) == NO_ROUTER);
+    let mapped = router_from_generic(fallback_error);
+    assert_eq!(class_message(&mapped.class), NO_ROUTER);
     let sync_attempt = Arc::new(ScriptedSync {
         seen: Mutex::default(),
     });
@@ -448,30 +453,21 @@ async fn no_router_attempt_checks() {
     .await
     .err()
     .unwrap();
-    assert!(class_message(&router_from_generic(attempt_error).class) == NO_ROUTER);
+    let failure = router_from_generic(attempt_error);
+    assert_eq!(class_message(&failure.class), NO_ROUTER);
 }
 #[test]
 fn no_router_default_answers() {
     let request = RequestMap::from([(String::from("num_retries"), json("3"))]);
-    assert_eq!(
-        FallbackControls::controls(
-            &FallbackControlsAdapter {
-                source: Arc::new(Absent),
-            },
-            &request
-        ),
-        JsonObject::new()
-    );
+    let controls = FallbackControlsAdapter {
+        source: Arc::new(Absent),
+    };
+    assert!(controls.controls(&request).is_empty());
     let params = JsonObject::from([(String::from("model"), text("openai/gpt-4o"))]);
-    assert_eq!(
-        GenericProviders::provider(
-            &GenericProvidersAdapter {
-                source: Arc::new(Absent),
-            },
-            &params
-        ),
-        None
-    );
+    let providers = GenericProvidersAdapter {
+        source: Arc::new(Absent),
+    };
+    assert!(providers.provider(&params).is_none());
     let refusal = default_refusal(Arc::new(Absent));
     assert!(!refusal.raises(
         "anthropic_messages",
@@ -485,16 +481,15 @@ async fn messages_call_mock_answer() {
     let fake = FakeDispatcher::new();
     *lock(&fake.outcome) = Some(Ok(mock_result("fixed")));
     let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
-    let called = MessagesCall::call(&adapter, native_input(IndexMap::new()))
-        .await
-        .unwrap();
+    let called = adapter.call(native_input(IndexMap::new())).await.unwrap();
     let MessagesEntryResult::Response(body) = called.answer else {
         panic!("expected a mock response");
     };
     let Json::Object(fields) = body else {
         panic!("expected a mock message object");
     };
-    assert!(fields.get("id") == Some(&text("msg_013Zva2CMHLNnXjNJJKqJ2EF")));
+    let id = text("msg_013Zva2CMHLNnXjNJJKqJ2EF");
+    assert_eq!(fields.get("id"), Some(&id));
     let Some(Json::List(content)) = fields.get("content") else {
         panic!("expected mock content");
     };
@@ -510,19 +505,19 @@ async fn messages_call_mock_answer() {
 #[tokio::test]
 async fn messages_call_stream_answer() {
     let hidden = JsonObject::from([(String::from("llm_provider-test"), text("seen"))]);
+    let chunks = Some(vec![json(r#"{"chunk":true}"#)]);
+    let messages = Some(vec![json(r#"{"message":true}"#)]);
     let source = Arc::new(StaticMessagesSource {
         hidden: hidden.clone(),
         buffered: true,
-        chunk_list: Some(vec![json(r#"{"chunk":true}"#)]),
-        message_list: Some(vec![json(r#"{"message":true}"#)]),
+        chunk_list: chunks.clone(),
+        message_list: messages.clone(),
         model_name: Some(String::from("provider-model")),
     });
     let fake = FakeDispatcher::with_source(source);
     *lock(&fake.outcome) = Some(Ok(stream_result(b"frame".to_vec())));
     let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
-    let called = MessagesCall::call(&adapter, native_input(IndexMap::new()))
-        .await
-        .unwrap();
+    let called = adapter.call(native_input(IndexMap::new())).await.unwrap();
     let MessagesEntryResult::Stream(mut stream) = called.answer else {
         panic!("expected a stream result");
     };
@@ -530,8 +525,8 @@ async fn messages_call_stream_answer() {
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     assert_eq!(called.source.hidden_params(), hidden);
     assert!(called.source.has_buffered_provider_output());
-    assert!(called.source.chunks() == Some(vec![json(r#"{"chunk":true}"#)]));
-    assert!(called.source.messages() == Some(vec![json(r#"{"message":true}"#)]));
+    assert_eq!(called.source.chunks(), chunks);
+    assert_eq!(called.source.messages(), messages);
     assert_eq!(called.source.model().as_deref(), Some("provider-model"));
 }
 #[tokio::test]
@@ -541,13 +536,15 @@ async fn messages_call_missing_native_answer() {
         MessagesEntryResult::None,
     ))));
     let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
-    let absent_answer = MessagesCall::call(&adapter, native_input(IndexMap::new()))
+    let absent_answer = adapter
+        .call(native_input(IndexMap::new()))
         .await
         .err()
         .unwrap()
         .class();
     let message = class_message(&absent_answer);
-    assert!(message == "the anthropic messages call answered with no response");
+    let expected = "the anthropic messages call answered with no response";
+    assert_eq!(message, expected);
 }
 #[tokio::test]
 async fn messages_call_runs_chat_bridge() {
@@ -560,9 +557,7 @@ async fn messages_call_runs_chat_bridge() {
         source: Arc::clone(&fake.source),
     }));
     let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
-    let called = MessagesCall::call(&adapter, native_input(IndexMap::new()))
-        .await
-        .unwrap();
+    let called = adapter.call(native_input(IndexMap::new())).await.unwrap();
     let MessagesEntryResult::Response(body) = called.answer else {
         panic!("expected a bridged response");
     };
@@ -582,7 +577,8 @@ async fn messages_call_redacts_failure() {
     };
     *lock(&fake.outcome) = Some(Err(failure));
     let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
-    let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
+    let error = adapter
+        .call(native_input(IndexMap::new()))
         .await
         .err()
         .unwrap()
@@ -647,7 +643,8 @@ async fn messages_call_failure_classes(
     };
     *lock(&fake.outcome) = Some(Err(failure));
     let adapter = call_adapter(Arc::<FakeDispatcher>::clone(&fake));
-    let error = MessagesCall::call(&adapter, native_input(IndexMap::new()))
+    let error = adapter
+        .call(native_input(IndexMap::new()))
         .await
         .err()
         .unwrap()
@@ -670,7 +667,8 @@ async fn prompt_rejects_non_boolean_deployment_selector() {
         .unwrap();
     assert_eq!(class_name(&error.class), "BadRequestError");
     assert_eq!(class_status(&error.class), Some(400));
-    assert!(class_message(&error.class) == "specific_deployment must be a boolean");
+    let message = class_message(&error.class);
+    assert_eq!(message, "specific_deployment must be a boolean");
 }
 fn upstream_error() -> GenericError {
     GenericError::from(PassthroughCallError::UpstreamStatus {
@@ -748,7 +746,8 @@ async fn blocking_selection_skips_an_exhausted_provider_budget() {
     let blocking = routing.select_sync(&selection).await.unwrap();
     assert_eq!(blocking.model_info.get("id"), Some(&text("dep-a")));
     let asynchronous = routing.select(&selection).await.unwrap_err();
-    assert!(asynchronous.to_string() == "No deployments available - crossed budget");
+    let expected = "No deployments available - crossed budget";
+    assert_eq!(asynchronous.to_string(), expected);
 }
 async fn failed_attempts(chain: &str) -> (GenericError, Arc<PlannedAttempt>) {
     let adapter = generic_fallbacks(Arc::new(with_backup()));
@@ -994,7 +993,8 @@ async fn mocked_ordered_backup_propagates_next_order_failure() {
     let chain = r#"[{"chat":[{"model":"backup","mock_testing_fallbacks":true,"num_retries":1}]}]"#;
     let run = fallback_run(chat_request("chat"), chain);
     let (error, attempt) = scripted(&adapter, ORDERED, run).await;
-    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2");
+    let expected = "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2";
+    assert_eq!(attempt.tags(), expected);
     assert_upstream_failure(error, 503_u16, b"next order down");
     assert_eq!(reads.load(Ordering::Relaxed), 6_usize);
 }

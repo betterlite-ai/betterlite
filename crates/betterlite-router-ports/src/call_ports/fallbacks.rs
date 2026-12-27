@@ -22,6 +22,7 @@ use betterlite_sdk::router_completion::types::{
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use betterlite_sdk::router_single_calls::ports::BlockingFallbacks;
+use std::iter::once;
 use std::sync::{Arc, Mutex, PoisonError};
 const RETRY_POP_KEYS: &str = "original_function fallbacks context_window_fallbacks content_policy_fallbacks model_group_retry_policy num_retries";
 pub struct GenericFallbacksAdapter {
@@ -90,8 +91,8 @@ impl WalkErrors {
             });
         }
         // The retry engine only reads Retry-After. The selected provider headers are held separately.
-        mapped.response_headers = retry_after
-            .map(|value| Box::new([(String::from("retry-after"), value)].into_iter().collect()));
+        mapped.response_headers =
+            retry_after.map(|value| Box::new(once((String::from("retry-after"), value)).collect()));
         mapped
     }
 

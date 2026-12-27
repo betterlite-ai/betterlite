@@ -183,11 +183,11 @@ fn execute_walk<'walk>(
     errors: Option<Arc<Mutex<WalkErrors>>>,
 ) -> Pin<Box<dyn Future<Output = Result<Answer, RouterError>> + Send + 'walk>> {
     Box::pin(async move {
-        let client_targets = source
-            .chains
-            .client_format
-            .then(|| source.chains.client_targets())
-            .unwrap_or_default();
+        let client_targets = if source.chains.client_format {
+            source.chains.client_targets()
+        } else {
+            Vec::new()
+        };
         let retain_facts = errors.is_none();
         let mut next = Successors {
             source: Arc::clone(&source),
@@ -266,12 +266,17 @@ impl FallbackRuns for FallbacksAdapter {
         update_kwargs_before_fallbacks(request, model, &router.aliases, key).map_err(fallback_error)
     }
 
-    async fn run(&self, run: BoxedRun, call: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
-        self.run_async(run, call, AsyncWalkOptions::default()).await
+    async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {
+        self.run_async(run, attempt, AsyncWalkOptions::default())
+            .await
     }
 
-    async fn run_sync(&self, run: BoxedRun, call: Arc<dyn SyncAttempt>) -> WalkResult<SyncAnswer> {
-        self.execute(*run, AttemptKind::Sync(call), None, None)
+    async fn run_sync(
+        &self,
+        run: BoxedRun,
+        attempt: Arc<dyn SyncAttempt>,
+    ) -> WalkResult<SyncAnswer> {
+        self.execute(*run, AttemptKind::Sync(attempt), None, None)
             .await
             .and_then(into_sync)
     }
