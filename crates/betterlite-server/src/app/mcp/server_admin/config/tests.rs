@@ -365,17 +365,24 @@ async fn assert_saved_rows(store: &PostgresStore) {
     assert_eq!(vars["KEEP"].as_str(), Some("original"));
 }
 
+#[rstest]
+#[case::root("proxy.yaml")]
+#[case::included("child.yaml")]
 #[tokio::test]
-async fn publication_reads_the_config_at_the_byte_limit_only() {
+async fn publication_reads_the_config_at_the_byte_limit_only(#[case] name: &str) {
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
+    let target = folder.path().join(name);
+    if target != path {
+        fs::write(&path, "include: [child.yaml]").await.unwrap();
+    }
     let mut source = b"model_list: []\n# ".to_vec();
     source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
-    fs::write(&path, &source).await.unwrap();
+    fs::write(&target, &source).await.unwrap();
     let values = file_values(&path).await.unwrap();
     assert_eq!(values["model_list"], JsonValue::Array(Vec::new()));
-    source.push(b'x');
-    fs::write(&path, source).await.unwrap();
+    source.push(u8::MAX);
+    fs::write(&target, source).await.unwrap();
     let error = file_values(&path).await.unwrap_err();
     assert!(
         matches!(error, ConfigStateError::WriteConfigFile { source, .. }
@@ -383,38 +390,64 @@ async fn publication_reads_the_config_at_the_byte_limit_only() {
     );
 }
 
+#[rstest]
+#[case::root(None)]
+#[case::public_mcp_servers(Some("litellm_settings: {public_mcp_servers: [old]}"))]
+#[case::mcp_servers(Some("mcp_servers: {}"))]
+#[case::litellm_settings(Some("litellm_settings: {drop_params: false}"))]
+#[case::general_settings(Some("general_settings: {store_model_in_db: true}"))]
 #[tokio::test]
-async fn publication_keeps_unresolved_secrets_in_the_file() {
+async fn publication_keeps_unresolved_secrets_in_the_file(#[case] root: Option<&str>) {
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
-    let yaml = "general_settings: {master_key: os.environ/PROXY_KEY}\nlitellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n";
-    fs::write(&path, yaml).await.unwrap();
-    let loaded = config();
-    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
-    let mut proxy = ProxyConfigState::new(path.clone(), false);
-    proxy.snapshot = serde_json::from_str(
-        r#"{"general_settings":{"master_key":"sk-mcp-master"},"litellm_settings":{"public_mcp_servers":["docs"]}}"#,
-    )
-    .unwrap();
-    shared.proxy_config = Arc::new(proxy);
-    let state = Arc::new(ServerState::new(
-        &loaded,
-        Arc::new(executor),
-        Arc::new(shared),
-    ));
+    let child = folder.path().join("child.yaml");
+    let yaml = "general_settings: {master_key: os.environ/PROXY_KEY}\n\
+        litellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n\
+        mcp_servers: {docs: {url: 'https://docs.example/mcp'}}\n";
+    if let Some(settings) = root {
+        fs::write(&path, format!("include: [child.yaml]\n{settings}"))
+            .await
+            .unwrap();
+        fs::write(&child, yaml).await.unwrap();
+    } else {
+        fs::write(&path, yaml).await.unwrap();
+    }
+    let initial: StoredConfig = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(file_values(&path).await.unwrap(), initial);
+    let state = publication_file_state(path.clone());
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let clear = r#"{"mcp_server_ids":[]}"#;
     send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
-    let text = fs::read_to_string(path).await.unwrap();
+    let text = fs::read_to_string(&path).await.unwrap();
     assert!(!text.contains("sk-mcp-master"));
     let saved: StoredConfig = serde_saphyr::from_str(&text).unwrap();
     let expected: StoredConfig = serde_saphyr::from_str(&yaml.replace("[docs]", "[]")).unwrap();
     assert_eq!(saved, expected);
+    assert_eq!(file_values(&path).await.unwrap(), expected);
+    if root.is_some() {
+        assert_eq!(fs::read_to_string(child).await.unwrap(), yaml);
+    }
     let live = state.shared.config_sync.live_config.lock().await;
     assert_eq!(
         live.snapshot["general_settings"]["master_key"].as_str(),
         Some("sk-mcp-master")
     );
+}
+
+fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
+    let loaded = config();
+    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
+    let mut proxy = ProxyConfigState::new(path, false);
+    proxy.snapshot = serde_json::from_str(
+        r#"{"general_settings":{"master_key":"sk-mcp-master"},"litellm_settings":{"public_mcp_servers":["docs"]}}"#,
+    )
+    .unwrap();
+    shared.proxy_config = Arc::new(proxy);
+    Arc::new(ServerState::new(
+        &loaded,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
 }
 
 #[tokio::test]

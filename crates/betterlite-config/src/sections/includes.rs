@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 use crate::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
 use crate::sections::Section;
 use crate::sections::settings::settings_rules::JsonValue as Value;
 use crate::types::Config;
-use serde::de::Deserialize;
 use thiserror::Error;
+
+pub const MAX_CONFIG_BYTES: u64 = 10 * 1024 * 1024;
 
 pub type ConfigMap = BTreeMap<String, Value>;
 
@@ -158,17 +159,35 @@ fn resolve_include_file_path(entry: &str, declared_in: &Path, root: &Path) -> Pa
     declared_relative
 }
 
+pub fn read_config_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut reader = File::open(path)?.take(MAX_CONFIG_BYTES.saturating_add(1));
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    if reader.limit() == 0 {
+        return Err(io::Error::from(ErrorKind::FileTooLarge));
+    }
+    Ok(bytes)
+}
+
+pub fn read_source(path: &Path) -> io::Result<String> {
+    String::from_utf8(read_config_bytes(path)?)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.utf8_error()))
+}
+
+pub fn parse_document(text: &str) -> Result<Value, Box<serde_saphyr::Error>> {
+    // YAML diagnostics can otherwise expose secrets from neighboring lines.
+    serde_saphyr::from_str_with_options(text, serde_saphyr::options! { with_snippet: false })
+        .map_err(Box::new)
+}
+
 pub fn read_config(path: &Path) -> Result<ConfigMap, IncludeError> {
-    let source = fs::read_to_string(path).map_err(|source| IncludeError::Read {
+    let source = read_source(path).map_err(|source| IncludeError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    let value = serde_saphyr::with_deserializer_from_str(&source, |deserializer| {
-        Deserialize::deserialize(deserializer)
-    })
-    .map_err(|yaml_error| IncludeError::Yaml {
+    let value = parse_document(&source).map_err(|yaml_error| IncludeError::Yaml {
         path: path.to_path_buf(),
-        source: Box::new(yaml_error),
+        source: yaml_error,
     })?;
     value_to_map(value, path)
 }

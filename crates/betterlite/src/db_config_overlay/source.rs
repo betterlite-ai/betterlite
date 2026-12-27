@@ -3,13 +3,14 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use betterlite_config::sections::includes::{ConfigMap, resolve_includes};
+use betterlite_config::sections::includes::{
+    ConfigMap, parse_document, read_source, resolve_includes,
+};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_pyhost::json_values::JsonObject;
 use betterlite_server_management::bucket_config::includes::load_config_from_bucket;
 use betterlite_server_management::bucket_config::object::BucketObjectReader;
 use betterlite_server_management::bucket_config::source::BucketConfigSource;
-use tokio::fs;
 
 use super::environ::{Workers, off_runtime};
 use super::error::OverlayError;
@@ -43,33 +44,29 @@ pub async fn read_config(
             ("litellm_settings".to_owned(), empty_section()),
         ]));
     };
-    let text = fs::read_to_string(path).await.map_err(|error| {
-        if error.kind() == ErrorKind::NotFound {
-            OverlayError::ConfigFileMissing { path: path.clone() }
+    let root = path.clone();
+    off_runtime(workers, move || read_file(&root)).await?
+}
+
+fn read_file(root: &Path) -> Result<ConfigMap, OverlayError> {
+    let text = read_source(root).map_err(|source| {
+        let path = root.to_path_buf();
+        if source.kind() == ErrorKind::NotFound {
+            OverlayError::ConfigFileMissing { path }
         } else {
-            OverlayError::ReadConfigFile {
-                path: path.clone(),
-                source: error,
-            }
+            OverlayError::ReadConfigFile { path, source }
         }
     })?;
-    let config = parse_config_file(path, &text)?;
-    // resolve_includes reads every included file synchronously, so it runs on a thread with no runtime
-    let root = path.clone();
-    Ok(off_runtime(workers, move || resolve_includes(config, &root)).await??)
+    let config = parse_config_file(root, &text)?;
+    resolve_includes(config, root).map_err(OverlayError::Includes)
 }
 
 // The YAML step on its own: the fuzz target and the corpus replay parse exactly what a reload parses.
 pub fn parse_config_file(path: &Path, text: &str) -> Result<ConfigMap, OverlayError> {
-    // A snippet keeps the source line next to the diagnosis, and a config file carries keys
-    let options = serde_saphyr::options! { with_snippet: false };
-    let parsed: JsonValue =
-        serde_saphyr::from_str_with_options(text, options).map_err(|source| {
-            OverlayError::ConfigYaml {
-                path: path.to_path_buf(),
-                source: Box::new(source),
-            }
-        })?;
+    let parsed = parse_document(text).map_err(|source| OverlayError::ConfigYaml {
+        path: path.to_path_buf(),
+        source,
+    })?;
     match parsed {
         JsonValue::Object(fields) => Ok(fields.into_iter().collect()),
         JsonValue::Null => Err(OverlayError::ConfigEmpty),

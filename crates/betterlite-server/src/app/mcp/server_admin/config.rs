@@ -1,14 +1,12 @@
 mod tests;
 
-use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::sections::includes::read_config;
+use betterlite_config::sections::includes::{IncludeError, read_config, resolve_includes};
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
-use betterlite_core::environment_validation::config_args::MAX_CONFIG_BYTES;
 use betterlite_server_mcp::mcp::server_admin::ports::{ConfigStore, StoredConfig};
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::save::save_config;
@@ -141,7 +139,7 @@ impl ConfigStore for ProxyConfig {
         let mut staged = self.stage().await;
         let before = staged.litellm_settings.clone();
         let database = self.database.as_ref().map(|backing| backing.store.as_ref());
-        // The live snapshot contains resolved secrets. Only the original document is safe to write to disk.
+        // Merge includes before editing, while environment references are still safe to persist.
         let values = if database.is_some() && staged.store_model_in_db_enabled() {
             staged.snapshot()
         } else {
@@ -162,22 +160,21 @@ impl ConfigStore for ProxyConfig {
     }
 }
 
-async fn file_values(path: &Path) -> Result<StoredConfig, ConfigStateError> {
-    let location = path.to_path_buf();
+async fn file_values(root: &Path) -> Result<StoredConfig, ConfigStateError> {
+    let location = root.to_path_buf();
     let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || {
-        if fs::metadata(&location)?.len() > MAX_CONFIG_BYTES {
-            return Err(io::Error::from(ErrorKind::FileTooLarge));
+    tasks.spawn_blocking(move || resolve_includes(read_config(&location)?, &location));
+    let source = match tasks.join_next().await {
+        Some(Ok(Ok(document))) => return Ok(document),
+        Some(Ok(Err(IncludeError::Read { path, source }))) => {
+            return Err(ConfigStateError::WriteConfigFile { path, source });
         }
-        read_config(&location).map_err(io::Error::other)
-    });
-    let result = match tasks.join_next().await {
-        Some(Ok(document)) => document,
-        Some(Err(source)) => Err(io::Error::other(source)),
-        None => Err(io::Error::from(ErrorKind::Interrupted)),
+        Some(Ok(Err(error))) => io::Error::other(error),
+        Some(Err(source)) => io::Error::other(source),
+        None => io::Error::from(ErrorKind::Interrupted),
     };
-    result.map_err(|source| ConfigStateError::WriteConfigFile {
-        path: path.to_path_buf(),
+    Err(ConfigStateError::WriteConfigFile {
+        path: root.to_path_buf(),
         source,
     })
 }
