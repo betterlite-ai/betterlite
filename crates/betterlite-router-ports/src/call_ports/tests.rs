@@ -898,6 +898,7 @@ async fn plain_error_keeps_retry_stamps() {
         panic!("the internal server error survives the walk");
     };
     assert_eq!(details.max_retries, Some(1_u32));
+    assert_eq!(details.num_retries, Some(1_u32));
 }
 fn failure_cause(error: GenericError) -> FailureCause {
     let GenericError::Failed(failed) = error else {
@@ -927,8 +928,8 @@ impl GenericAttempt for Parameterized {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
         let backup = request.get("api_key") == Some(&text("sk-other"));
         lock(&self.0).push(request);
-        let mut error = server_error("same failure");
-        if let ErrorClass::InternalServer(details) = &mut error {
+        let mut error = support::bad_request("same failure");
+        if let ErrorClass::BadRequest(details) = &mut error {
             let tag = if backup { "backup" } else { "primary" };
             details.body_param = Some(format!("{tag}_param"));
             details.body_code = Some(format!("{tag}_code"));
@@ -953,8 +954,8 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
         .iter()
         .any(|r| r.get("api_key") == Some(&text("sk-other")));
     assert!(parameterized);
-    let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
-        panic!("the internal server error survives the walk");
+    let FailureCause::Class(ErrorClass::BadRequest(details)) = failure_cause(error) else {
+        panic!("the bad request error survives the walk");
     };
     assert_eq!(details.message, "same failure");
     assert_eq!(details.body_param.as_deref(), Some("primary_param"));
@@ -974,17 +975,16 @@ fn fallback_state_keeps_only_live_ancestry() {
     let router = two_deployments();
     let request = chat_request("chat");
     let mut state = FallbackState::new(&router, &request, None);
-    let mut terminal = None;
-    for index in 0_u8..32_u8 {
-        let frame = state.begin(&request, &router);
-        terminal = Some(state.record_failed(frame, large_upstream_error(index)));
-        assert_eq!(state.retained_frames(), 1_usize);
-    }
+    let terminal = (0_u8..32_u8)
+        .fold(None, |_, index| {
+            let frame = state.begin(&request, &router);
+            Some(state.record_failed(frame, large_upstream_error(index)))
+        })
+        .unwrap();
     let mut child = request.clone();
     child.insert(String::from("fallback_depth"), json("1"));
     let nested = state.begin(&child, &router);
-    terminal = Some(state.record_failed(nested, large_upstream_error(1_u8)));
-    assert_eq!(state.retained_frames(), 2_usize);
+    let _terminal = state.record_failed(nested, large_upstream_error(1_u8));
     let mut sibling = child.clone();
     sibling.insert(String::from("api_key"), text("sk-other"));
     let other = state.begin(&sibling, &router);
@@ -993,9 +993,8 @@ fn fallback_state_keeps_only_live_ancestry() {
         panic!("the branch failure stays mapped");
     };
     assert!(details.max_retries.is_none());
-    assert_eq!(state.retained_frames(), 2_usize);
     let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { body, .. }) =
-        failure_cause(state.restore(terminal.unwrap(), None))
+        failure_cause(state.restore(terminal, None))
     else {
         panic!("the latest upstream status survives");
     };

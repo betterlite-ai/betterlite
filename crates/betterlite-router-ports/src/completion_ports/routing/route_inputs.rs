@@ -257,37 +257,3 @@ fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
             ))
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::completion_ports::tests::support::two_deployments;
-    use crate::completion_ports::tests::{
-        EXPECTED_MESSAGE, UNTAGGED_CONTENT, adapter, weighted_request,
-    };
-    use betterlite_models::decisions::Json;
-    use betterlite_sdk::router_completion::types::Selection;
-    use rstest::rstest;
-    #[rstest]
-    #[case::missing_role(r#"[{"content":"hi"}]"#, 0_usize, "missing field `role`")]
-    #[case::content_type(r#"[{"role":"user","content":17}]"#, 0_usize, UNTAGGED_CONTENT)]
-    #[case::untyped(r#"[{"role":"user","content":[{}]}]"#, 0_usize, UNTAGGED_CONTENT)]
-    #[case::only_non_objects("[7,8]", 0_usize, EXPECTED_MESSAGE)]
-    #[case::second(r#"[{"role":"user","content":"hi"},7]"#, 1_usize, EXPECTED_MESSAGE)]
-    #[tokio::test]
-    async fn malformed_messages_are_reported_with_their_field(
-        #[case] source: &str,
-        #[case] index: usize,
-        #[case] reason: &str,
-    ) {
-        let messages: Json = serde_json::from_str(source).unwrap();
-        let routing = adapter(two_deployments());
-        let request = weighted_request("chat", None);
-        let selection = Selection("chat", &messages, None, &request, None, None);
-        let error = routing.select(&selection).await.unwrap_err();
-        let shown = error.to_string();
-        assert!(shown.contains("request field messages"), "{shown}");
-        let needle = format!("index {index}");
-        assert!(shown.contains(needle.as_str()), "{shown}");
-        assert!(shown.contains(reason), "{shown}");
-    }
-}

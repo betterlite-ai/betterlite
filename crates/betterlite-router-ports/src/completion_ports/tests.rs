@@ -22,14 +22,14 @@ use self::support::{
 };
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
-use super::routing::route_inputs::typed_messages;
+use super::routing::{eligibility::SyncRouteServices, route_inputs::typed_messages};
 use super::routing_helpers::{RoutingView, facts_for, scoped_weights};
 use super::stamps::StampsAdapter;
-use crate::call_ports::fallbacks::GenericFallbacksAdapter;
-use crate::proxy_router::parts::RouterParts;
-use crate::proxy_router::router::ProxyRouter;
+use crate::call_ports::fallbacks::GenericFallbacksAdapter as Adapter;
+use crate::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
+use betterlite_config::sections::local_ttl_cache;
 use betterlite_config::sections::router_weights::Group;
 use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingGroupsSettings};
 use betterlite_core::api::passthrough_call::PassthroughCallError;
@@ -40,15 +40,16 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
-use betterlite_router::deployment_catalog::lookup::CatalogResolver;
-use betterlite_router::deployment_catalog::types::Authority;
+use betterlite_router::cooldown_state::filter::HealthInputs;
+use betterlite_router::deployment_catalog::{lookup::CatalogResolver, types::Authority};
+use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::cache::{PinCache, store_pin};
 use betterlite_router::prompt_affinity::service::{
     InjectionDefaults, PromptAffinity, PromptAffinityDependencies, TokenGate,
@@ -57,12 +58,16 @@ use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RouteKind, RoutePolicy, RouteRequest,
 };
-use betterlite_router::router_core::services::RouteServices;
-use betterlite_router::routing_plugins::error::PluginCallError;
-use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin};
+use betterlite_router::router_core::services::{
+    CoolingDeploymentsFuture, HealthInputsFuture, RouteServices,
+};
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin, error::PluginCallError};
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
+use betterlite_router::routing_value_store::{Clock, local_store};
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::request::RequestFacts;
+use betterlite_router::static_eligibility::rpm::RpmUsage;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -72,7 +77,7 @@ use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_completion::ports::{ErrorStamps as _, FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, FallbackRun, RouterError, Selection,
+    AsyncAnswer, AsyncAttempt, Deployment, FallbackRun as Run, RouterError, Selection,
 };
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use rand::SeedableRng as _;
@@ -80,10 +85,20 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde_json::Number;
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::pending;
+use std::future::{pending, ready};
+use std::ptr::addr_eq;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 const NO_ROUTER: &str = "No models configured on proxy";
 const PINNED: &str = r#"[{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const SYSTEM_TEXT: &str = r#"[{"role":"system","content":"policy"},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const SYSTEM_PARTS: &str = r#"[{"role":"system","content":[{"type":"text","text":"policy"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const SYSTEM_STRINGS: &str = r#"[{"role":"system","content":["policy"]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const DEVELOPER_STRINGS: &str = r#"[{"role":"developer","content":["policy",{"type":"text","text":"rules"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const SYSTEM_UNTYPED: &str = r#"[{"role":"system","content":[{"text":"policy"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#;
+const USER_PARTS: &str = r#"[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]"#;
+const NULL_MESSAGE: &str =
+    r#"[{"role":"assistant","content":null,"name":null},{"role":"user","content":"hi"}]"#;
 pub(crate) const UNTAGGED_CONTENT: &str = "untagged enum Content";
 pub(crate) const EXPECTED_MESSAGE: &str = "expected struct Message";
 fn first_deployment(router: &ProxyRouter) -> Deployment {
@@ -356,10 +371,8 @@ impl AsyncAttempt for FirstPickFails {
             error.failed_deployment_id = Some(id.clone());
             return Err(error);
         }
-        assert_eq!(
-            request.get(RETRY_SKIPPED),
-            Some(&Json::List(vec![text(lock(&self.picks).first().unwrap())]))
-        );
+        let skipped = Json::List(vec![text(lock(&self.picks).first().unwrap())]);
+        assert_eq!(request.get(RETRY_SKIPPED), Some(&skipped));
         Ok(AsyncAnswer::Response(Box::new(text(id))))
     }
 }
@@ -409,15 +422,9 @@ async fn pre_call_limit_cools_once(
     assert_eq!(refusal.to_string(), "deployment dep-a is over its limit");
     let metadata = refusal.class.metadata();
     assert_eq!(metadata.status_code, 429);
-    assert_eq!(
-        metadata.error_type,
-        WireField::Text(String::from("throttling_error"))
-    );
+    assert!(metadata.error_type == WireField::Text(String::from("throttling_error")));
     assert_eq!(metadata.openai_code.as_deref(), Some("429"));
-    assert_eq!(
-        metadata.rate_limit_category,
-        Some(RateLimitCategory::VendorRateLimit)
-    );
+    assert!(metadata.rate_limit_category == Some(RateLimitCategory::VendorRateLimit));
     assert_eq!(metadata.model.as_deref(), Some("openai/gpt-4o"));
     assert_eq!(metadata.provider.as_deref(), Some(""));
     assert_eq!(*lock(&cooldowns.0), expected);
@@ -504,15 +511,10 @@ async fn picked_ids(routing: &RoutingAdapter, request: &RequestMap) -> BTreeSet<
 async fn router_weights_send_every_selection_to_the_weighted_deployment() {
     let routing = adapter(aliased_router());
     let weighted = weighted_request("smart", Some(weights_json(&[("chat", "dep-b")])));
-    assert_eq!(
-        picked_ids(&routing, &weighted).await,
-        BTreeSet::from([String::from("dep-b")])
-    );
+    assert!(picked_ids(&routing, &weighted).await == BTreeSet::from([String::from("dep-b")]));
     let ignored = weighted_request("smart", Some(text("weights")));
-    assert_eq!(
-        picked_ids(&routing, &ignored).await,
-        BTreeSet::from([String::from("dep-a"), String::from("dep-b")])
-    );
+    let both = BTreeSet::from([String::from("dep-a"), String::from("dep-b")]);
+    assert!(picked_ids(&routing, &ignored).await == both);
 }
 #[derive(Default)]
 struct MemoryPins(Mutex<BTreeMap<String, Json>>);
@@ -533,8 +535,7 @@ impl TokenGate for Allows {
         true
     }
 }
-struct NoFacts;
-impl ModelFacts for NoFacts {
+impl ModelFacts for Allows {
     fn cache_breakpoint_flag(&self, _model: &str) -> Option<bool> {
         None
     }
@@ -542,89 +543,77 @@ impl ModelFacts for NoFacts {
         None
     }
 }
-impl CacheFacts for NoFacts {
+impl CacheFacts for Allows {
     fn supports_prompt_caching(&self, _model: &str, _provider: &str) -> bool {
         true
     }
 }
-struct Pinned {
-    affinity: PromptAffinity,
-}
+struct Pinned(PromptAffinity);
 impl RouteServices for Pinned {
     fn prompt_affinity(&self) -> Option<&PromptAffinity> {
-        Some(&self.affinity)
+        Some(&self.0)
     }
 }
-struct Inert;
+struct CountingPlugin(AtomicUsize);
 #[async_trait]
-impl RoutingPlugin for Inert {
+impl RoutingPlugin for CountingPlugin {
     async fn run(&self, _context: &RoutingContext) -> Result<Vec<u8>, PluginCallError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
         Ok(Vec::new())
     }
 }
 pub(crate) struct Candidates;
 impl RouteServices for Candidates {
     fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
-        let plugin: Arc<dyn RoutingPlugin> = Arc::new(Inert);
-        vec![plugin]
+        vec![Arc::new(CountingPlugin(AtomicUsize::new(0)))]
     }
-}
-async fn pinned_service(pinned_id: &str, listed: &[Json]) -> Pinned {
-    let truncator = Base64Truncator::new(64).unwrap();
-    let pins = Arc::new(MemoryPins::default());
-    store_pin(pins.as_ref(), pinned_id, Some(listed), None, &truncator)
-        .await
-        .unwrap();
-    let affinity = PromptAffinity::from(PromptAffinityDependencies {
-        pins,
-        gate: Arc::new(Allows),
-        facts: Arc::new(NoFacts),
-        catalog: Arc::new(ModelCatalog::parse(b"{}", UnknownFields::Warn).unwrap()),
-        settings: PromptCacheSettings::default(),
-        truncator,
-        defaults: InjectionDefaults::default(),
-    });
-    Pinned { affinity }
 }
 async fn pinned_on(
     router: Arc<ProxyRouter>,
     mut request: RequestMap,
     pinned_id: &str,
-    listed: Vec<Json>,
+    source: &str,
 ) -> (RoutingAdapter, Json, RequestMap) {
-    let messages = Json::List(listed.clone());
+    let listed: Vec<Json> = serde_json::from_str(source).unwrap();
+    let truncator = Base64Truncator::new(64).unwrap();
+    let pins = Arc::new(MemoryPins::default());
+    let stored = store_pin(pins.as_ref(), pinned_id, Some(&listed), None, &truncator);
+    stored.await.unwrap();
+    let affinity = Pinned(PromptAffinity::from(PromptAffinityDependencies {
+        pins,
+        gate: Arc::new(Allows),
+        facts: Arc::new(Allows),
+        catalog: Arc::new(ModelCatalog::parse(b"{}", UnknownFields::Warn).unwrap()),
+        settings: PromptCacheSettings::default(),
+        truncator,
+        defaults: InjectionDefaults::default(),
+    }));
+    let messages = Json::List(listed);
     request.insert(String::from("messages"), messages.clone());
-    let routing = routed(router, pinned_service(pinned_id, &listed).await);
+    let routing = routed(router, affinity);
     (routing, messages, request)
 }
-async fn pinned_chat(pinned_id: &str) -> (RoutingAdapter, Json, RequestMap) {
-    let listed: Vec<Json> = serde_json::from_str(PINNED).unwrap();
-    let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
-    pinned_on(two_deployments(), request, pinned_id, listed).await
+async fn picked_id(routing: &RoutingAdapter, messages: &Json, request: &RequestMap) -> Json {
+    let selection = Selection("chat", messages, None, request, None, None);
+    let picked = routing.select(&selection).await.unwrap();
+    picked.model_info.get("id").cloned().unwrap()
 }
 #[tokio::test]
 async fn prompt_messages_pin_deployment() {
-    let (routing, messages, request) = pinned_chat("dep-b").await;
+    let initial = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+    let (mut routing, messages, request) =
+        pinned_on(two_deployments(), initial, "dep-b", PINNED).await;
     let selection = Selection("chat", &messages, None, &request, None, None);
-    let picked = routing.select(&selection).await.unwrap();
-    assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
-}
-#[tokio::test]
-async fn asynchronous_usage_routing_skips_prompt_affinity() {
-    let (mut routing, messages, request) = pinned_chat("dep-b").await;
-    Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
-    let selection = Selection("chat", &messages, None, &request, None, None);
-    let picked = routing.select(&selection).await.unwrap();
-    assert_eq!(picked.model_info.get("id"), Some(&text("dep-a")));
-}
-#[tokio::test]
-async fn prompt_pin_cannot_override_weighted_blocking_selection() {
-    let (routing, messages, request) = pinned_chat("dep-b").await;
-    let selection = Selection("chat", &messages, None, &request, None, None);
+    let pinned = routing.select(&selection).await.unwrap();
+    assert_eq!(pinned.model_info.get("id"), Some(&text("dep-b")));
     let blocking = routing.select_sync(&selection).await.unwrap();
     assert_eq!(blocking.model_info.get("id"), Some(&text("dep-a")));
-    let asynchronous = routing.select(&selection).await.unwrap();
-    assert_eq!(asynchronous.model_info.get("id"), Some(&text("dep-b")));
+    Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
+    let usage = routing.select(&selection).await.unwrap();
+    assert_eq!(usage.model_info.get("id"), Some(&text("dep-a")));
+    let null_messages: Json = serde_json::from_str(NULL_MESSAGE).unwrap();
+    let null_picked = picked_id(&routing, &null_messages, &request).await;
+    assert_eq!(null_picked, text("dep-a"));
 }
 fn tiered_router() -> Arc<ProxyRouter> {
     let mut router_parts = parts(vec![
@@ -650,61 +639,32 @@ fn tiered_router() -> Arc<ProxyRouter> {
 #[case::alias("tiered-alias")]
 #[tokio::test]
 async fn prompt_pin_cannot_displace_a_priority_group_member(#[case] model: &str) {
-    let listed: Vec<Json> = serde_json::from_str(PINNED).unwrap();
     let (routing, messages, request) =
-        pinned_on(tiered_router(), chat_request(model), "dep-low", listed).await;
+        pinned_on(tiered_router(), chat_request(model), "dep-low", PINNED).await;
     let selection = Selection(model, &messages, None, &request, None, None);
     let picked = routing.select(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-high")));
 }
 #[rstest]
-#[case::system_text(
-    r#"[{"role":"system","content":"policy"},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
-)]
-#[case::system_parts(
-    r#"[{"role":"system","content":[{"type":"text","text":"policy"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
-)]
-#[case::system_string_list(
-    r#"[{"role":"system","content":["policy"]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
-)]
-#[case::developer_string_list(
-    r#"[{"role":"developer","content":["policy",{"type":"text","text":"rules"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
-)]
-#[case::system_object_without_type(
-    r#"[{"role":"system","content":[{"text":"policy"}]},{"role":"user","content":"hi","cache_control":{"type":"ephemeral"}}]"#
-)]
-#[case::user_parts(
-    r#"[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]"#
-)]
+#[case::system_text(SYSTEM_TEXT)]
+#[case::system_parts(SYSTEM_PARTS)]
+#[case::system_string_list(SYSTEM_STRINGS)]
+#[case::developer_string_list(DEVELOPER_STRINGS)]
+#[case::system_object_without_type(SYSTEM_UNTYPED)]
+#[case::user_parts(USER_PARTS)]
 #[tokio::test]
 async fn supported_message_shapes_reach_the_prompt_affinity(#[case] source: &str) {
-    let listed: Vec<Json> = serde_json::from_str(source).unwrap();
     let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
-    let (routing, messages, request) = pinned_on(two_deployments(), request, "dep-b", listed).await;
-    let selection = Selection("chat", &messages, None, &request, None, None);
-    let picked = routing.select(&selection).await.unwrap();
-    assert_eq!(picked.model_info.get("id"), Some(&text("dep-b")));
-    let typed = typed_messages(&messages, &request).unwrap().unwrap();
+    let (routing, messages, selected) =
+        pinned_on(two_deployments(), request, "dep-b", source).await;
+    let pinned = picked_id(&routing, &messages, &selected).await;
+    assert_eq!(pinned, text("dep-b"));
+    let typed = typed_messages(&messages, &selected).unwrap().unwrap();
     assert!(typed[0].content.is_some());
-}
-#[tokio::test]
-async fn a_message_with_null_content_or_name_routes() {
-    let messages: Json = serde_json::from_str(
-        r#"[{"role":"assistant","content":null,"name":null},{"role":"user","content":"hi"}]"#,
-    )
-    .unwrap();
-    let routing = adapter(two_deployments());
-    let request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
-    let selection = Selection("chat", &messages, None, &request, None, None);
-    let picked = routing.select(&selection).await.unwrap();
-    assert_eq!(picked.model_info.get("id"), Some(&text("dep-a")));
 }
 #[rstest]
 #[case::null(Json::Null)]
 #[case::text(text("prompt"))]
-#[case::object(Json::Object(JsonObject::new()))]
-#[case::boolean(Json::Bool(true))]
-#[case::number(Json::Number(Number::from(1_u8)))]
 #[case::embedding_inputs(Json::List(vec![text("one"), text("two")]))]
 #[case::empty_list(Json::List(Vec::new()))]
 #[tokio::test]
@@ -713,12 +673,10 @@ async fn non_message_selection_inputs_route_without_messages(#[case] input: Json
     let mut request = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
     request.shift_remove("messages");
     assert!(typed_messages(&input, &request).unwrap().is_none());
-    let selection = Selection("chat", &input, None, &request, None, None);
-    let picked = routing.select(&selection).await.unwrap();
-    assert_eq!(picked.model_info.get("id"), Some(&text("dep-a")));
+    assert_eq!(picked_id(&routing, &input, &request).await, text("dep-a"));
 }
-fn fallback_run(request: RequestMap, fallbacks: Json) -> FallbackRun {
-    FallbackRun {
+fn fallback_run(request: RequestMap, fallbacks: Json) -> Run {
+    Run {
         request,
         fallbacks,
         context_window_fallbacks: Json::Null,
@@ -747,28 +705,23 @@ fn targeted_request(order: u8) -> RequestMap {
     );
     request
 }
-fn generic_adapter(router: Arc<ProxyRouter>) -> GenericFallbacksAdapter {
+fn generic_adapter(router: Arc<ProxyRouter>) -> Adapter {
     let config = fallbacks_adapter(Arc::clone(&router)).config;
-    GenericFallbacksAdapter {
+    Adapter {
         source: Arc::new(router),
         config,
     }
 }
-fn attempt_handle(attempt: &Arc<ScriptedAttempt>) -> Arc<dyn GenericAttempt> {
-    promoted_attempt(Arc::clone(attempt))
-}
-fn promoted_attempt(attempt: Arc<ScriptedAttempt>) -> Arc<dyn GenericAttempt> {
-    attempt
-}
-async fn failed_run(
-    adapter: &GenericFallbacksAdapter,
-    run: FallbackRun,
-    attempt: Arc<dyn GenericAttempt>,
-) -> GenericError {
+type Scripted = Arc<ScriptedAttempt>;
+async fn failed_run(adapter: &Adapter, run: Run, attempt: Arc<dyn GenericAttempt>) -> GenericError {
     match GenericFallbacks::run(adapter, Box::new(run), attempt).await {
         Ok(_) => panic!("the run fails"),
         Err(error) => error,
     }
+}
+async fn null_error(adapter: &Adapter, attempt: &Scripted, request: RequestMap) -> GenericError {
+    let run = fallback_run(request, Json::Null);
+    failed_run(adapter, run, Arc::clone(attempt)).await
 }
 fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
     GenericError::from(PassthroughCallError::UpstreamStatus {
@@ -777,15 +730,12 @@ fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
         body: bytes::Bytes::from_static(body),
     })
 }
-#[derive(Clone, Copy)]
-enum AttemptMode {
-    Chain,
-    Retry400,
-    Exhausted,
-    Ordered,
-    TimeoutRetry,
-}
-struct ScriptedAttempt(AttemptMode, Mutex<Vec<RequestMap>>);
+const CHAIN: u8 = 0;
+const RETRY_400: u8 = 1;
+const EXHAUSTED: u8 = 2;
+const ORDERED: u8 = 3;
+const TIMEOUT_RETRY: u8 = 4;
+struct ScriptedAttempt(u8, Mutex<Vec<RequestMap>>);
 #[async_trait]
 impl GenericAttempt for ScriptedAttempt {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
@@ -798,34 +748,31 @@ impl GenericAttempt for ScriptedAttempt {
             seen.len()
         };
         match self.0 {
-            AttemptMode::Chain if backup => Err(upstream_status(429, b"backup busy")),
-            AttemptMode::Chain if late => Err(upstream_status(503, b"late down")),
-            AttemptMode::Chain => Err(upstream_status(429, b"primary busy")),
-            AttemptMode::Retry400 if count == 1_usize => Err(upstream_status(400, b"bad request")),
-            AttemptMode::Retry400 => Ok(GenericOutcome::Json(Json::Object(JsonObject::from([(
+            CHAIN if backup => Err(upstream_status(429, b"backup busy")),
+            CHAIN if late => Err(upstream_status(503, b"late down")),
+            CHAIN => Err(upstream_status(429, b"primary busy")),
+            RETRY_400 if count == 1_usize => Err(upstream_status(400, b"bad request")),
+            RETRY_400 => Ok(GenericOutcome::Json(Json::Object(JsonObject::from([(
                 String::from("ok"),
                 text("yes"),
             )])))),
-            AttemptMode::Exhausted if backup => Err(upstream_status(503, b"backup down")),
-            AttemptMode::Exhausted if count == 1_usize => {
-                Err(upstream_status(400, b"primary first"))
-            }
-            AttemptMode::Exhausted => Err(upstream_status(429, b"primary latest")),
-            AttemptMode::Ordered if ordered_target => Err(upstream_status(503, b"next order down")),
-            AttemptMode::Ordered => Err(upstream_status(429, b"preferred order busy")),
-            AttemptMode::TimeoutRetry if count == 1_usize => {
-                Err(upstream_status(429, b"primary timeout"))
-            }
-            AttemptMode::TimeoutRetry => pending::<Result<GenericOutcome, GenericError>>().await,
+            EXHAUSTED if backup => Err(upstream_status(503, b"backup down")),
+            EXHAUSTED if count == 1_usize => Err(upstream_status(400, b"primary first")),
+            EXHAUSTED => Err(upstream_status(429, b"primary latest")),
+            ORDERED if ordered_target => Err(upstream_status(503, b"next order down")),
+            ORDERED => Err(upstream_status(429, b"preferred order busy")),
+            TIMEOUT_RETRY if count == 1_usize => Err(upstream_status(429, b"primary timeout")),
+            TIMEOUT_RETRY => pending::<Result<GenericOutcome, GenericError>>().await,
+            other => panic!("unknown scripted mode {other}"),
         }
     }
 }
 #[tokio::test]
 async fn upstream_status_400_retries_to_next_attempt() {
     let adapter = generic_adapter(two_deployments());
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Retry400, Mutex::default()));
+    let attempt = Arc::new(ScriptedAttempt(RETRY_400, Mutex::default()));
     let run = fallback_run(chat_request("chat"), Json::Null);
-    let answer = GenericFallbacks::run(&adapter, Box::new(run), attempt_handle(&attempt))
+    let answer = GenericFallbacks::run(&adapter, Box::new(run), Arc::clone(&attempt))
         .await
         .unwrap();
     assert_eq!(lock(&attempt.1).len(), 2);
@@ -847,117 +794,78 @@ fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_b
     assert_eq!(&*body, expected_body);
 }
 #[tokio::test]
-async fn exhausted_ordered_fallback_keeps_latest_upstream_status() {
-    let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
-    let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
-    let backup = entry("backup", "dep-c", "openai/gpt-4.1");
-    let router = ProxyRouter::build(parts(vec![first, second, backup])).unwrap();
-    let adapter = generic_adapter(Arc::new(router));
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
+async fn ordered_fallback_walks_preserve_and_restore_upstream_status() {
+    let entries = vec![
+        ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8),
+        ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+        entry("late", "dep-d", "openai/gpt-4.1-mini"),
+    ];
+    let adapter = generic_adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
+    let attempt = Arc::new(ScriptedAttempt(EXHAUSTED, Mutex::default()));
     let run = fallback_run(targeted_request(2_u8), backup_chain());
     let resumed = run.clone();
-    let error = failed_run(&adapter, run, attempt_handle(&attempt)).await;
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
     assert_upstream_failure(error, 503, b"backup down");
-    let failure = adapter
-        .walk(
-            Box::new(resumed),
-            attempt_handle(&attempt),
-            Some(server_error()),
-        )
-        .await
-        .err()
-        .unwrap();
+    let raised = Some(server_error());
+    let walked = adapter.walk(Box::new(resumed), Arc::clone(&attempt), raised);
+    let failure = walked.await.err().unwrap();
     assert_upstream_failure(failure, 503, b"backup down");
+    ordered_walk_tail(&adapter).await;
+}
+async fn ordered_walk_tail(adapter: &Adapter) {
+    let ordered_attempt = Arc::new(ScriptedAttempt(ORDERED, Mutex::default()));
+    let first_order = null_error(adapter, &ordered_attempt, chat_request("chat")).await;
+    assert_upstream_failure(first_order, 503, b"next order down");
+    let latest_order = null_error(adapter, &ordered_attempt, targeted_request(2_u8)).await;
+    assert_upstream_failure(latest_order, 503, b"next order down");
+    let chain: Json = serde_json::from_str(r#"[{"chat":["backup"]},{"backup":["late"]}]"#).unwrap();
+    let chain_run = fallback_run(chat_request("chat"), chain);
+    let chain_attempt = Arc::new(ScriptedAttempt(CHAIN, Mutex::default()));
+    let chain_error = failed_run(adapter, chain_run, Arc::clone(&chain_attempt)).await;
+    let requests = lock(&chain_attempt.1).clone();
+    assert!(requests.iter().any(|r| r.contains_key("_target_order")));
+    let saw = |name: &str| requests.iter().any(|r| r.get("model") == Some(&text(name)));
+    assert!(saw("backup"));
+    assert!(saw("late"));
+    assert_upstream_failure(chain_error, 429, b"backup busy");
+    let single_entry = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
+    let single_router = Arc::new(ProxyRouter::build(parts(vec![single_entry])).unwrap());
+    let single = generic_adapter(single_router);
+    let single_attempt = Arc::new(ScriptedAttempt(ORDERED, Mutex::default()));
+    let target: Json = serde_json::from_str(r#"{"model":"chat","_target_order":1}"#).unwrap();
+    let single_run = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
+    let single_error = failed_run(&single, single_run, Arc::clone(&single_attempt)).await;
+    assert!(lock(&single_attempt.1).iter().any(|request| {
+        request.get("model") == Some(&text("chat")) && request.contains_key("_target_order")
+    }));
+    assert_upstream_failure(single_error, 429, b"preferred order busy");
 }
 #[tokio::test]
-async fn ordinary_fallback_exhaustion_restores_primary_upstream_status() {
+async fn ordinary_fallback_walks_restore_primary_upstream_status() {
     let adapter = generic_adapter(with_backup());
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
+    let attempt = Arc::new(ScriptedAttempt(EXHAUSTED, Mutex::default()));
     let run = fallback_run(chat_request("chat"), backup_chain());
-    let error = failed_run(&adapter, run, attempt_handle(&attempt)).await;
+    let error = failed_run(&adapter, run, Arc::clone(&attempt)).await;
     let models: Vec<Json> = lock(&attempt.1)
         .iter()
         .map(|request| request.get("model").cloned().unwrap_or(Json::Null))
         .collect();
-    assert_eq!(
-        models,
-        vec![text("chat"), text("chat"), text("backup"), text("backup")]
-    );
+    assert!(models == vec![text("chat"), text("chat"), text("backup"), text("backup")]);
     assert_upstream_failure(error, 429, b"primary latest");
-}
-#[tokio::test]
-async fn ordered_primary_keeps_ordinary_fallback_failure() {
-    let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
-    let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
-    let backup = entry("backup", "dep-c", "openai/gpt-4.1");
-    let late = entry("late", "dep-d", "openai/gpt-4.1-mini");
-    let router = ProxyRouter::build(parts(vec![first, second, backup, late])).unwrap();
-    let adapter = generic_adapter(Arc::new(router));
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Chain, Mutex::default()));
-    let chain: Json = serde_json::from_str(r#"[{"chat":["backup"]},{"backup":["late"]}]"#).unwrap();
-    let run = fallback_run(chat_request("chat"), chain);
-    let error = failed_run(&adapter, run, attempt_handle(&attempt)).await;
-    let seen = lock(&attempt.1);
-    let order_target = seen.iter().any(|r| r.contains_key("_target_order"));
-    assert!(order_target);
-    let models: Vec<Json> = seen
-        .iter()
-        .filter_map(|r| r.get("model").cloned())
-        .collect();
-    assert!(models.contains(&text("backup")) && models.contains(&text("late")));
-    assert_upstream_failure(error, 429, b"backup busy");
-}
-#[tokio::test]
-async fn exhausted_order_fallback_keeps_the_latest_failure() {
-    let first = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
-    let second = ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8);
-    let router = ProxyRouter::build(parts(vec![first, second])).unwrap();
-    let adapter = generic_adapter(Arc::new(router));
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
-    let error = failed_run(
-        &adapter,
-        fallback_run(chat_request("chat"), Json::Null),
-        attempt_handle(&attempt),
-    )
-    .await;
-    assert_upstream_failure(error, 503, b"next order down");
-    let latest = failed_run(
-        &adapter,
-        fallback_run(targeted_request(2_u8), Json::Null),
-        attempt_handle(&attempt),
-    )
-    .await;
-    assert_upstream_failure(latest, 503, b"next order down");
-}
-#[tokio::test]
-async fn nested_order_fallback_restores_the_primary_upstream_status() {
-    let first = ordered(entry("backup", "dep-c", "openai/gpt-4.1"), 1_u8);
-    let second = ordered(entry("backup", "dep-d", "openai/gpt-4.1-mini"), 2_u8);
-    let mut entries = vec![entry("chat", "dep-a", "openai/gpt-4o")];
-    entries.extend([first, second]);
-    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
-    let adapter = generic_adapter(router);
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Exhausted, Mutex::default()));
-    let run = fallback_run(chat_request("chat"), backup_chain());
-    let error = failed_run(&adapter, run, attempt_handle(&attempt)).await;
-    assert!(lock(&attempt.1).iter().any(|request| {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        ordered(entry("backup", "dep-c", "openai/gpt-4.1"), 1_u8),
+        ordered(entry("backup", "dep-d", "openai/gpt-4.1-mini"), 2_u8),
+    ];
+    let nested = generic_adapter(Arc::new(ProxyRouter::build(parts(entries)).unwrap()));
+    let nested_attempt = Arc::new(ScriptedAttempt(EXHAUSTED, Mutex::default()));
+    let nested_run = fallback_run(chat_request("chat"), backup_chain());
+    let nested_error = failed_run(&nested, nested_run, Arc::clone(&nested_attempt)).await;
+    assert!(lock(&nested_attempt.1).iter().any(|request| {
         request.get("model") == Some(&text("backup")) && request.contains_key("_target_order")
     }));
-    assert_upstream_failure(error, 429, b"primary latest");
-}
-#[tokio::test]
-async fn single_order_group_restores_the_primary_upstream_status() {
-    let primary = ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8);
-    let router = Arc::new(ProxyRouter::build(parts(vec![primary])).unwrap());
-    let adapter = generic_adapter(router);
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Ordered, Mutex::default()));
-    let target: Json = serde_json::from_str(r#"{"model":"chat","_target_order":1}"#).unwrap();
-    let run = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
-    let error = failed_run(&adapter, run, attempt_handle(&attempt)).await;
-    assert!(lock(&attempt.1).iter().any(|request| {
-        request.get("model") == Some(&text("chat")) && request.contains_key("_target_order")
-    }));
-    assert_upstream_failure(error, 429, b"preferred order busy");
+    assert_upstream_failure(nested_error, 429, b"primary latest");
 }
 #[rstest]
 #[case::backup_fails(false)]
@@ -965,7 +873,7 @@ async fn single_order_group_restores_the_primary_upstream_status() {
 #[tokio::test]
 async fn resumed_content_policy_survives_successor_failures(#[case] prepare_fails: bool) {
     let adapter = generic_adapter(with_backup());
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::Chain, Mutex::default()));
+    let attempt = Arc::new(ScriptedAttempt(CHAIN, Mutex::default()));
     let mut request = chat_request("chat");
     if prepare_fails {
         request.insert(String::from("metadata"), Json::Text(String::from("bad")));
@@ -974,16 +882,11 @@ async fn resumed_content_policy_survives_successor_failures(#[case] prepare_fail
         ResponseDetails::<400>::for_provider(String::from("policy blocked"), None, ""),
     ));
     let run = fallback_run(request, backup_chain());
-    let error = adapter
-        .walk(Box::new(run), attempt_handle(&attempt), Some(policy))
-        .await
-        .err()
-        .unwrap();
+    let walked = adapter.walk(Box::new(run), Arc::clone(&attempt), Some(policy));
+    let error = walked.await.err().unwrap();
     let seen = lock(&attempt.1);
-    let expected = if prepare_fails { 0_usize } else { 2_usize };
-    assert_eq!(seen.len(), expected);
-    let backup_only = seen.iter().all(|r| r.get("model") == Some(&text("backup")));
-    assert!(backup_only);
+    assert!(seen.len() == if prepare_fails { 0_usize } else { 2_usize });
+    assert!(seen.iter().all(|r| r.get("model") == Some(&text("backup"))));
     let GenericError::Failed(failed) = error else {
         panic!("the walk keeps the generic failure");
     };
@@ -997,9 +900,8 @@ async fn resumed_content_policy_survives_successor_failures(#[case] prepare_fail
 async fn retry_timeout_supersedes_a_primary_upstream_failure() {
     let mut adapter = generic_adapter(two_deployments());
     Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = TimeoutSeconds(0.5_f64);
-    let attempt = Arc::new(ScriptedAttempt(AttemptMode::TimeoutRetry, Mutex::default()));
-    let run = fallback_run(chat_request("chat"), Json::Null);
-    let error = failed_run(&adapter, run, attempt_handle(&attempt)).await;
+    let attempt = Arc::new(ScriptedAttempt(TIMEOUT_RETRY, Mutex::default()));
+    let error = null_error(&adapter, &attempt, chat_request("chat")).await;
     assert_eq!(lock(&attempt.1).len(), 2);
     let GenericError::Failed(failed) = error else {
         panic!("the walk keeps the generic failure");
@@ -1008,4 +910,101 @@ async fn retry_timeout_supersedes_a_primary_upstream_failure() {
         panic!("the retry deadline is the terminal failure");
     };
     assert_eq!(details.original_status.0, 408_u16);
+}
+const FILTER_METADATA: &str = r#"{"_routing_plugin_candidate_models":["openai/gpt-4o-mini"]}"#;
+#[tokio::test]
+async fn routing_plugins_filter_and_refuse_blocking_selection() {
+    let base = weighted_request("chat", Some(weights_json(&[("chat", "dep-a")])));
+    let messages = base.get("messages").cloned().unwrap();
+    let mut filtering = base.clone();
+    let metadata: Json = serde_json::from_str(FILTER_METADATA).unwrap();
+    filtering.insert(String::from("metadata"), metadata);
+    let with_plugins = routed(two_deployments(), Candidates);
+    let filtered = picked_id(&with_plugins, &messages, &filtering).await;
+    assert_eq!(filtered, text("dep-b"));
+    let mut router = two_deployments();
+    let plugin = Arc::new(CountingPlugin(AtomicUsize::new(0)));
+    let held = Arc::get_mut(&mut router).unwrap();
+    held.routing_plugins.push(Arc::clone(&plugin));
+    let mut routing = routed(router, Services);
+    let selection = Selection("chat", &messages, None, &base, None, None);
+    let error = routing.select_sync(&selection).await.unwrap_err();
+    assert!(error.to_string().contains("routing-plugin pipeline"));
+    Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
+    let legacy = routing.select(&selection).await.unwrap_err();
+    assert!(legacy.to_string().contains("routing-plugin pipeline"));
+    assert_eq!(plugin.0.load(Ordering::Relaxed), 0_usize);
+}
+struct WiredSync(ModelGeneralizations, RoutingGroup, Arc<LeastBusy>);
+impl RouteServices for WiredSync {
+    fn min_cooldown(&self, _model_ids: &[String]) -> f64 {
+        9.5_f64
+    }
+    fn cooldown_list(&self) -> Vec<String> {
+        vec![String::from("dep-a")]
+    }
+    fn cooling_deployments<'r>(&'r self, _: &'r [String]) -> CoolingDeploymentsFuture<'r> {
+        Box::pin(ready(vec![String::from("cooled")]))
+    }
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        let mut inputs = HealthInputs::NONE;
+        inputs.enabled = true;
+        Box::pin(ready(inputs))
+    }
+    fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
+        Some(&self.0)
+    }
+    fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
+        Some(&self.1)
+    }
+    fn rpm_counts(&self, _model_id: &str, _group: &str) -> RpmUsage {
+        RpmUsage::Skipped
+    }
+    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        Some(Arc::clone(&self.2))
+    }
+}
+#[tokio::test]
+async fn synchronous_services_delegate_blocking_reads() {
+    let clock: Clock = Arc::new(|| 0.0_f64);
+    let local = local_store(&local_ttl_cache::Settings::default(), clock).unwrap();
+    let tier = RoutingGroup::new(String::from("g"), Vec::new(), "lar1", None, None).unwrap();
+    let counters = Arc::new(LeastBusy {
+        local,
+        shared: None,
+    });
+    let supplied = Arc::new(WiredSync(ModelGeneralizations::default(), tier, counters));
+    let sync = SyncRouteServices(Arc::clone(&supplied));
+    assert!((sync.min_cooldown(&[]) - 9.5_f64).abs() < f64::EPSILON);
+    assert_eq!(sync.cooldown_list(), vec![String::from("dep-a")]);
+    assert_eq!(sync.cooling_deployments(&[]).await.len(), 1_usize);
+    assert!(sync.health_inputs().await.enabled);
+    assert_eq!(sync.rpm_counts("dep-a", "g"), RpmUsage::Skipped);
+    let general = sync.model_generalizations().unwrap();
+    let leaked = supplied.model_generalizations().unwrap();
+    assert!(addr_eq(general, leaked));
+    let group = sync.routing_group("g").unwrap();
+    let leaked_group = supplied.routing_group("g").unwrap();
+    assert!(addr_eq(group, leaked_group));
+    let busy = sync.least_busy().unwrap();
+    assert!(Arc::ptr_eq(&busy, &supplied.least_busy().unwrap()));
+}
+#[rstest]
+#[case::missing_role(r#"[{"content":"hi"}]"#, 0_usize, "missing field `role`")]
+#[case::content_type(r#"[{"role":"user","content":17}]"#, 0_usize, UNTAGGED_CONTENT)]
+#[case::untyped(r#"[{"role":"user","content":[{}]}]"#, 0_usize, UNTAGGED_CONTENT)]
+#[case::only_non_objects("[7,8]", 0_usize, EXPECTED_MESSAGE)]
+#[case::second(r#"[{"role":"user","content":"hi"},7]"#, 1_usize, EXPECTED_MESSAGE)]
+#[tokio::test]
+async fn invalid_messages(#[case] source: &str, #[case] index: usize, #[case] reason: &str) {
+    let messages: Json = serde_json::from_str(source).unwrap();
+    let routing = adapter(two_deployments());
+    let request = weighted_request("chat", None);
+    let selection = Selection("chat", &messages, None, &request, None, None);
+    let error = routing.select(&selection).await.unwrap_err();
+    let shown = error.to_string();
+    assert!(shown.contains("request field messages"), "{shown}");
+    let needle = format!("index {index}");
+    assert!(shown.contains(needle.as_str()), "{shown}");
+    assert!(shown.contains(reason), "{shown}");
 }

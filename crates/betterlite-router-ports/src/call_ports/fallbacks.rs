@@ -260,31 +260,3 @@ impl BlockingFallbacks for BlockingFallbacksAdapter {
         .await
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::stamp_retries;
-    use crate::completion_ports::tests::support::server_error;
-    use betterlite_error::error::ErrorClass;
-    use betterlite_error::error::details::ResponseDetails;
-    #[test]
-    fn retry_stamps_reach_response_and_context_fields() {
-        let mut response = ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::for_provider(
-            String::from("bad"),
-            None,
-            "",
-        )));
-        stamp_retries(&mut response, 1_u32);
-        let ErrorClass::BadRequest(details) = response else {
-            panic!("the bad request stays mapped");
-        };
-        assert_eq!(details.max_retries, Some(1_u32));
-        assert_eq!(details.num_retries, Some(1_u32));
-        let mut context = server_error();
-        stamp_retries(&mut context, 1_u32);
-        let ErrorClass::InternalServer(details) = context else {
-            panic!("the server error stays mapped");
-        };
-        assert_eq!(details.max_retries, Some(1_u32));
-        assert_eq!(details.num_retries, Some(1_u32));
-    }
-}

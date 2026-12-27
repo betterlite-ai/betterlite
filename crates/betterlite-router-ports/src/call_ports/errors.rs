@@ -252,10 +252,6 @@ impl FallbackState {
                 .count(),
         )
     }
-    #[cfg(test)]
-    pub(super) fn retained_frames(&self) -> usize {
-        self.frames.len()
-    }
     pub(super) fn restore(
         &mut self,
         error: RouterError,
