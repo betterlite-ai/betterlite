@@ -18,14 +18,6 @@ deviations:
       deployment as the only source of project_id and check the provider body.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4943-L4958
   - what: >-
-      ConfigLoader rejects model_list[].litellm_params.keepalive_seconds. LiteLLM
-      accepts that interval for a deployment's stream heartbeats.
-    why: >-
-      B002's typed deployment schema and B8611's RouterParts::from_config lack
-      keepalive_seconds. responses_quiet_upstream_gets_a_ping exercises the
-      interval on a live deployment. A file-only setup cannot set it per model.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9709
-  - what: >-
       ConfigLoader rejects model_list[].model_info.blocked. LiteLLM accepts
       the flag and refuses a request with HTTP 403 when all deployments are blocked.
     why: >-

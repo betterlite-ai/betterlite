@@ -15,7 +15,7 @@ use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
 use axum::serve as serve_http;
-use betterlite_config::loader::{ConfigError, ConfigLoader, parse_view};
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
@@ -27,8 +27,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::call_ports::call_types::vector::VectorContext;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
@@ -54,6 +52,7 @@ use crate::app::inference::router_calls::{calls_over, router_calls};
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::messages_call::plan::route_input;
 use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::routes::{rerank, responses};
@@ -86,11 +85,6 @@ fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState>
 
 // These are config loader gaps, separate from the live catalog behavior below (B8636 deviations).
 #[rstest]
-#[case::keepalive(
-    "openai/gpt-4o",
-    "      keepalive_seconds: 1",
-    "litellm_params.keepalive_seconds"
-)]
 #[case::blocked(
     "openai/text-embedding-3-small",
     "    model_info: {blocked: true}",
@@ -116,20 +110,9 @@ fn unsupported_deployment_keys(#[case] model: &str, #[case] field: &str, #[case]
 
 // A complete live catalog row, independent of the file-backed deployment used by the server.
 fn live_deployment(config: &Config, source: &str) -> Arc<ServerState> {
-    let (row, ignored) = parse_view::<ModelEntry>(source).unwrap();
-    assert!(ignored.is_empty());
+    let row = serde_json::from_str::<ModelEntry>(source).unwrap();
     let state = state_for(config);
-    let construction = RouterConstruction::default();
-    let parts = RouterParts {
-        entries: vec![row],
-        ..RouterParts::from_config(config, false, construction)
-    };
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
-    );
+    assert!(state.shared.router.install(router_over(config, vec![row])));
     state
 }
 
@@ -424,35 +407,6 @@ async fn quiet_response() -> Response {
         .unwrap()
 }
 
-fn responses_server(address: SocketAddr) -> Arc<ServerState> {
-    let endpoint = format!("http://{address}/v1");
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&format!(
-        "model_list:
-  - model_name: gpt-4o
-    model_info: {{id: quiet}}
-    litellm_params:
-      model: openai/gpt-4o
-      api_base: {endpoint}
-      api_key: sk-provider"
-    ))
-    .unwrap();
-    live_deployment(
-        &config,
-        &format!(
-            "model_name: gpt-4o
-model_info: {{id: quiet}}
-litellm_params:
-  model: openai/gpt-4o
-  api_base: {endpoint}
-  api_key: sk-provider
-  keepalive_seconds: 1"
-        ),
-    )
-}
-
 #[tokio::test]
 async fn responses_quiet_upstream_gets_a_ping() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -462,7 +416,18 @@ async fn responses_quiet_upstream_gets_a_ping() {
         let app = Router::new().route("/v1/responses", post(quiet_response));
         serve_http(listener, app).await.unwrap();
     });
-    let state = responses_server(address);
+    let state = installed(
+        &format!(
+            "model_list:
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: http://{address}/v1
+      api_key: sk-provider
+      keepalive_seconds: 1"
+        ),
+        BTreeMap::new(),
+    );
     let (head, bytes) = called(
         responses::routes(&state),
         "/v1/responses",
@@ -738,9 +703,11 @@ async fn vector_pins_deployment_name() {
 async fn rerank_blocked() {
     let state = live_deployment(
         &empty_config(),
-        "model_name: primary
-model_info: {id: first, blocked: true}
-litellm_params: {model: hosted_vllm/primary-rerank, api_base: 'http://127.0.0.1:9'}",
+        r#"{
+            "model_name": "primary",
+            "model_info": {"id": "first", "blocked": true},
+            "litellm_params": {"model": "hosted_vllm/primary-rerank", "api_base": "http://127.0.0.1:9"}
+        }"#,
     );
     let (status, bytes) = reranked(rerank::routes(&state), RERANK_BODY).await;
     assert_eq!(status, 403, "{bytes:?}");
@@ -753,12 +720,15 @@ litellm_params: {model: hosted_vllm/primary-rerank, api_base: 'http://127.0.0.1:
 async fn vector_blocked_group(#[case] path: &str, #[case] body: &str) {
     let state = live_deployment(
         &empty_config(),
-        "model_name: paused
-model_info: {id: paused-one, blocked: true}
-litellm_params:
-  model: openai/text-embedding-3-small
-  api_base: http://127.0.0.1:9
-  api_key: sk-deployment",
+        r#"{
+            "model_name": "paused",
+            "model_info": {"id": "paused-one", "blocked": true},
+            "litellm_params": {
+                "model": "openai/text-embedding-3-small",
+                "api_base": "http://127.0.0.1:9",
+                "api_key": "sk-deployment"
+            }
+        }"#,
     );
     let app = vector_search_routes::routes(&state, ProcessorSettings::default());
     let (head, bytes) = called(app, path, body).await;
@@ -792,15 +762,18 @@ fn watsonx_server(address: SocketAddr, project: Option<&str>) -> Arc<ServerState
         .api_base
         .as_deref()
         .unwrap();
-    let project_field = project.map_or_else(String::new, |id| format!("\n  project_id: {id}"));
+    let project_field = project.map_or_else(String::new, |id| format!(r#","project_id":"{id}""#));
     let state = live_deployment(
         &config,
         &format!(
-            "model_name: cloud-rerank
-litellm_params:
-  model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
-  api_base: {base}
-  api_key: sk-watsonx-fixture{project_field}"
+            r#"{{
+                "model_name": "cloud-rerank",
+                "litellm_params": {{
+                    "model": "watsonx/cross-encoder/ms-marco-minilm-l-12-v2",
+                    "api_base": "{base}",
+                    "api_key": "sk-watsonx-fixture"{project_field}
+                }}
+            }}"#
         ),
     );
     state
