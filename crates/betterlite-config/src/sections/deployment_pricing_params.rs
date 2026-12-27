@@ -51,7 +51,7 @@ struct OffPeakWindow {
 // The default cache rate applies only when the cache-read key is absent.
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct Schedule<Rate> {
+pub struct Schedule<Rate> {
     hours_utc: Option<HoursUtc>,
     windows: Option<Vec<OffPeakWindow>>,
     weekday_timezone: Option<String>,
@@ -129,7 +129,7 @@ pub type Raw = ModelList<String>;
 pub struct Settings {
     pub deployments: Vec<DeploymentPricing>,
     // Keep model_info rates separate so routing strategies still see only the declared parameter prices.
-    off_peak: Vec<Option<Schedule<Decimal>>>,
+    pub off_peak: Vec<Option<Schedule<Decimal>>>,
 }
 
 #[derive(Serialize)]
