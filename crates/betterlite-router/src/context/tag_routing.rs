@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::{Ready, ready};
 
+use crate::model_catalog_lookup::listing::get_all_deployments;
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
 use crate::router_core::route::{RouteContext, RouteKind};
@@ -17,14 +18,14 @@ pub(super) const CONFIGURED: bool = true;
 // Keep the policy and the request it filters together across the asynchronous selection stages.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TagInputs {
-    pub group: Vec<TagDeployment>,
+    model: String,
     router: TagRouter,
     kwargs: RequestKwargs,
 }
 
 impl TagInputs {
     pub fn from_request(
-        model: &str,
+        model: String,
         request: &JsonMap,
         startup: Option<&TagPolicy>,
         applied: &AppliedSettings,
@@ -48,10 +49,10 @@ impl TagInputs {
             RequestKwargs::default()
         } else {
             let object = serde_json::from_value(serde_json::to_value(fields)?)?;
-            RequestKwargs::from_object(&object, model)
+            RequestKwargs::from_object(&object, &model)
         };
         Ok(Self {
-            group: Vec::new(),
+            model,
             router: TagRouter { policy },
             kwargs,
         })
@@ -72,20 +73,27 @@ pub(super) fn apply(
         .request_kwargs
         .map(|object| RequestKwargs::from_object(object, route.request.model));
     let startup;
-    let (router, arguments) = match route.policy.tags {
-        Some(tags) => (&tags.router, Some(&tags.kwargs)),
+    let (model, router, arguments) = match route.policy.tags {
+        Some(tags) => (tags.model.as_str(), &tags.router, Some(&tags.kwargs)),
         None => {
             startup = TagRouter {
                 policy: route.services.tag_policy().cloned().unwrap_or_default(),
             };
-            (&startup, kwargs.as_ref())
+            (route.request.model, &startup, kwargs.as_ref())
         }
     };
     let deployments = candidates.deployments;
     let tagged: Vec<TagDeployment> = deployments.iter().map(TagDeployment::from_spec).collect();
+    // Overrides and known tags come from the name index, even when selection expanded a routing group.
+    let group = route.catalog.map(|catalog| {
+        get_all_deployments(catalog, model, None, None)
+            .iter()
+            .map(TagDeployment::from_spec)
+            .collect::<Vec<_>>()
+    });
     let request = TagRequest {
-        model: route.request.model,
-        group: route.policy.tags.map(|tags| tags.group.as_slice()),
+        model,
+        group: group.as_deref(),
         healthy: &tagged,
         kwargs: arguments,
     };

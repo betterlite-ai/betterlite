@@ -3,12 +3,15 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::deployment_catalog::GroupAlias;
+use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RoutingStrategy;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{BudgetExceededDetails, GuardrailDetails};
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
@@ -413,6 +416,71 @@ async fn applied_flags_cooling_deployment_keeps_group_override(
             Some(&text("dep-east"))
         );
     }
+}
+
+fn filtering_member() -> ModelEntry {
+    let mut member = entry("chat", "dep-east", "openai/gpt-4o");
+    member
+        .litellm_params
+        .insert(String::from("tags"), Json::List(vec![text("east")]));
+    member
+        .model_info
+        .insert(String::from("enable_tag_filtering"), Json::Bool(true));
+    member
+}
+
+#[tokio::test]
+async fn applied_flags_callable_group_uses_its_own_tag_policy() {
+    let mut settings = parts(vec![filtering_member()]);
+    settings.routing_groups = Some(Box::new(RoutingGroupsSettings {
+        groups: vec![super::routes::group("team", &["chat"], "simple-shuffle")],
+    }));
+    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    let routing = super::adapter(Arc::clone(&router));
+    install_applied(&router, &[("enable_tag_filtering", "false")]);
+    let mut request = chat_request("team");
+    request.insert(
+        String::from("metadata"),
+        serde_json::from_str(r#"{"tags":["west"]}"#).unwrap(),
+    );
+    let messages = request.get("messages").unwrap();
+    let team = Selection("team", messages, None, &request, None, None);
+    let picked = routing.select(&team).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-east")));
+    install_applied(&router, &[("enable_tag_filtering", "true")]);
+    let error = routing.select(&team).await.unwrap_err();
+    assert!(error.to_string().contains("model=team and tags=['west']"));
+}
+
+#[rstest]
+#[case::alias("short")]
+#[case::default_fallback("missing")]
+#[tokio::test]
+async fn applied_flags_tag_policy_uses_the_resolved_name(#[case] model: &str) {
+    let mut settings = parts(vec![filtering_member()]);
+    settings.model_group_alias.insert(
+        String::from("short"),
+        GroupAlias {
+            model: String::from("chat"),
+            hidden: false,
+        },
+    );
+    settings.settings.fallbacks = vec![BTreeMap::from([(
+        String::from("*"),
+        vec![FallbackTarget::Model(String::from("chat"))],
+    )])];
+    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    let routing = super::adapter(Arc::clone(&router));
+    install_applied(&router, &[("enable_tag_filtering", "false")]);
+    let mut request = chat_request(model);
+    request.insert(
+        String::from("metadata"),
+        serde_json::from_str(r#"{"tags":["east","west"],"_consumed_request_tags":{"model_group":"chat","tags":["east"]}}"#).unwrap(),
+    );
+    let messages = request.get("messages").unwrap();
+    let selection = Selection(model, messages, None, &request, None, None);
+    let error = routing.select(&selection).await.unwrap_err();
+    assert!(error.to_string().contains("model=chat and tags=['west']"));
 }
 
 #[tokio::test]

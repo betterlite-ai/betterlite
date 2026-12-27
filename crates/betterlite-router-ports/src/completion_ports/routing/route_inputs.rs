@@ -64,27 +64,18 @@ pub(super) async fn prepared_route<'route>(
 ) -> Result<(RouteInputs<'route>, StrategyDispatch, Resolved), RouterError> {
     let snapshot = router.catalog_snapshot();
     let indexes = router.indexes_snapshot();
-    let tags = match shape.kind {
-        RouteKind::Blocking => None,
-        RouteKind::Selection | RouteKind::HealthProbe => Some(TagInputs::from_request(
-            selection.0,
-            selection.3,
-            adapter.config.services.tag_policy(),
-            &router.applied_settings(),
-        )?),
-    };
     let facts = adapter.route_facts(&snapshot, selection).await;
     let mut inputs = RouteInputs {
         model: selection.0,
         snapshot,
         facts,
-        tags,
+        tags: None,
         excluded: routing_helpers::skipped_ids(selection.3, EXCLUDED_IDS),
         skipped: routing_helpers::skipped_ids(selection.3, RETRY_SKIPPED),
         scoped: routing_helpers::scoped_weights(&indexes, selection),
         shape,
     };
-    let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, &indexes)?;
+    let (dispatch, resolved) = adapter.prepare_route(router, &mut inputs, &indexes, selection.3)?;
     Ok((inputs, dispatch, resolved))
 }
 

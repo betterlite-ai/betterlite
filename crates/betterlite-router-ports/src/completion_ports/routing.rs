@@ -7,6 +7,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -82,6 +83,7 @@ impl RoutingAdapter {
         router: &ProxyRouter,
         inputs: &mut RouteInputs<'_>,
         indexes: &RouterIndexes,
+        kwargs: &RequestMap,
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
         let context = route_context(self, &request, inputs);
@@ -89,7 +91,12 @@ impl RoutingAdapter {
         let aliases = indexes.alias_targets();
         let model_alias = BTreeMap::new();
         let view = RoutingView {
-            tag_group: inputs.tags.as_ref().map(|_| Cell::default()),
+            tag_group: match inputs.shape.kind {
+                RouteKind::Blocking => None,
+                RouteKind::Selection | RouteKind::HealthProbe => {
+                    Some(Cell::new(inputs.model.to_owned()))
+                }
+            },
             router,
             snapshot,
             indexes,
@@ -114,8 +121,13 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
-        if let (Some(tags), Some(group)) = (&mut inputs.tags, view.tag_group) {
-            tags.group = group.into_inner();
+        if let Some(group) = view.tag_group {
+            inputs.tags = Some(TagInputs::from_request(
+                group.into_inner(),
+                kwargs,
+                self.config.services.tag_policy(),
+                &router.applied_settings(),
+            )?);
         }
         Ok((dispatch, resolved))
     }

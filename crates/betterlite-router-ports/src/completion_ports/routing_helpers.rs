@@ -19,7 +19,6 @@ use betterlite_router::static_eligibility::tokens::{
 };
 use betterlite_router::strategy_dispatch::groups::RoutingGroups;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
-use betterlite_router::tag_routing::deployment::TagDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
@@ -33,7 +32,7 @@ use crate::proxy_router::router::ProxyRouter;
 const ROUTER_WEIGHTS: &str = "_router_weights";
 
 pub(super) struct RoutingView<'router> {
-    pub(super) tag_group: Option<Cell<Vec<TagDeployment>>>,
+    pub(super) tag_group: Option<Cell<String>>,
     pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
@@ -41,6 +40,10 @@ pub(super) struct RoutingView<'router> {
 
 impl CandidateView for RoutingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
+        // The resolver has applied aliases here. A callable group keeps its own name for tag policy.
+        if let Some(name) = &self.tag_group {
+            name.set(model.to_owned());
+        }
         let group = self.indexes.routing_groups.callable_group(model)?;
         let members = group.models.iter();
         let rows =
@@ -65,16 +68,16 @@ impl CandidateView for RoutingView<'_> {
         deployments: Vec<DeploymentSpec>,
         _team_id: Option<&str>,
     ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        // The resolver supplies the full group here, after alias and group expansion but before cooldown.
-        if let Some(group) = &self.tag_group {
-            group.set(deployments.iter().map(TagDeployment::from_spec).collect());
-        }
         Ok(deployments)
     }
 
     fn default_fallback(&self) -> Option<String> {
         let first = first_default_fallback(&self.router.settings.fallbacks)?;
-        Some(target_model_group(first).to_owned())
+        let fallback = target_model_group(first);
+        if let Some(name) = &self.tag_group {
+            name.set(fallback.to_owned());
+        }
+        Some(fallback.to_owned())
     }
 
     fn inferred_provider(&self, model: &str) -> Option<String> {
