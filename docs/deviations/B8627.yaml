@@ -1,5 +1,8 @@
 task: B8627
 deviations:
+  - what: File-backed publication changes only public_mcp_servers in the unresolved YAML document. A missing, unreadable or oversized source fails the write.
+    why: Writing the runtime snapshot to disk can disclose credentials resolved from environment variables. The source must be readable within the gateway's 10 MiB configuration limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
   - what: PUT /v1/mcp/server returns 422 with the location of an unsupported field, including lifecycle fields and unknown names inside credentials or env_vars.
     why: Ignoring fields outside UpdateMCPServerRequest can clear approval metadata or give an environment variable the default global scope when the caller misspells scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1712-L1759

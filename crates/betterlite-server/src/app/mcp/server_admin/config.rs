@@ -1,10 +1,14 @@
 mod tests;
 
+use std::fs;
 use std::io::{self, ErrorKind};
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::includes::read_config;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
+use betterlite_core::environment_validation::config_args::MAX_CONFIG_BYTES;
 use betterlite_server_mcp::mcp::server_admin::ports::{ConfigStore, StoredConfig};
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::save::save_config;
@@ -16,6 +20,7 @@ use betterlite_server_ops::config_fields::ports::{
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use thiserror::Error;
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
 const SETTINGS: &str = Section::LitellmSettings.name();
 const PUBLIC: &str = "public_mcp_servers";
@@ -135,9 +140,15 @@ impl ConfigStore for ProxyConfig {
         // Only the list belongs to this edit. Another settings writer can run while the handler checks IDs.
         let mut staged = self.stage().await;
         let before = staged.litellm_settings.clone();
-        let mut next = ConfigWithBaseline::from_values(staged.snapshot());
-        set_list(&mut next.values, list.clone())?;
         let database = self.database.as_ref().map(|backing| backing.store.as_ref());
+        // The live snapshot contains resolved secrets. Only the original document is safe to write to disk.
+        let values = if database.is_some() && staged.store_model_in_db_enabled() {
+            staged.snapshot()
+        } else {
+            file_values(&staged.config_file_path).await?
+        };
+        let mut next = ConfigWithBaseline::from_values(values);
+        set_list(&mut next.values, list.clone())?;
         save_config(&mut staged, &mut next, false, database).await?;
         let mut live = self.live.lock().await;
         set_list(&mut live.snapshot, list.clone())?;
@@ -149,6 +160,26 @@ impl ConfigStore for ProxyConfig {
         live.litellm_settings.apply_runtime_values(settings);
         Ok(())
     }
+}
+
+async fn file_values(path: &Path) -> Result<StoredConfig, ConfigStateError> {
+    let location = path.to_path_buf();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || {
+        if fs::metadata(&location)?.len() > MAX_CONFIG_BYTES {
+            return Err(io::Error::from(ErrorKind::FileTooLarge));
+        }
+        read_config(&location).map_err(io::Error::other)
+    });
+    let result = match tasks.join_next().await {
+        Some(Ok(document)) => document,
+        Some(Err(source)) => Err(io::Error::other(source)),
+        None => Err(io::Error::from(ErrorKind::Interrupted)),
+    };
+    result.map_err(|source| ConfigStateError::WriteConfigFile {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn set_list(snapshot: &mut StoredConfig, list: JsonValue) -> Result<(), ConfigStateError> {

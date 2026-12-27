@@ -16,6 +16,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::settings::{JsonValue, Section};
+use betterlite_core::environment_validation::config_args::MAX_CONFIG_BYTES;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
@@ -36,7 +37,7 @@ use tokio::fs;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use super::ProxyConfig;
+use super::{ProxyConfig, file_values};
 use crate::app::mcp::server_admin::tests::{CREATE, PUBLIC, SERVER, config, send};
 use crate::routes::tests::{executor_and_shared, router, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -362,6 +363,24 @@ async fn assert_saved_rows(store: &PostgresStore) {
     let vars =
         decode_section_values(Section::EnvironmentVariables, &env.get::<_, String>(0)).unwrap();
     assert_eq!(vars["KEEP"].as_str(), Some("original"));
+}
+
+#[tokio::test]
+async fn publication_reads_the_config_at_the_byte_limit_only() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("proxy.yaml");
+    let mut source = b"model_list: []\n# ".to_vec();
+    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    fs::write(&path, &source).await.unwrap();
+    let values = file_values(&path).await.unwrap();
+    assert_eq!(values["model_list"], JsonValue::Array(Vec::new()));
+    source.push(b'x');
+    fs::write(&path, source).await.unwrap();
+    let error = file_values(&path).await.unwrap_err();
+    assert!(
+        matches!(error, ConfigStateError::WriteConfigFile { source, .. }
+        if source.kind() == ErrorKind::FileTooLarge)
+    );
 }
 
 #[tokio::test]
