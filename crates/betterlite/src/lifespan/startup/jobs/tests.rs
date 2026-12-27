@@ -52,13 +52,22 @@ async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
 #[tokio::test]
 async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting() {
     let handoff = start_handoff(HandoffSetup {
-        config: "general_settings:\n  master_key: sk-test\n  alerting: [slack]\n",
+        config: r#"general_settings:
+  master_key: sk-test
+  alerting: [slack]
+litellm_settings:
+  prometheus_initialize_budget_metrics: true
+environment_variables:
+  LITELLM_ENABLE_PTU_COST_ATTRIBUTION: "true"
+"#,
         environment: &[("APSCHEDULER_MAX_INSTANCES", "7")],
         extras: &[Extra::Database, Extra::Jobs],
     })
     .await;
     let inputs = handoff.take_job_inputs().unwrap();
     assert!(inputs.slack_alerting.is_some());
+    assert!(inputs.prometheus_budget.refresh.is_some());
+    assert!(inputs.ptu_rollup.registration().await.is_some());
     assert_eq!(inputs.defaults.max_instances, 7);
     let exports = &inputs.spend_exports;
     assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
