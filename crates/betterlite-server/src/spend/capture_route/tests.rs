@@ -19,20 +19,24 @@ use betterlite_provider::billing::{
 };
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use chrono::{Days, NaiveDate};
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::handler::CaptureRateHandle;
+use super::handler::{CaptureKey, CaptureRateHandle};
 use super::query::decode_capture_query;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials};
+use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_caller};
+use crate::spend::capture_rate::credentials::BillingCredentialError;
 use crate::spend::capture_rate::store::{
     CapturedSpendError, CapturedSpendRequest, CapturedSpendSource,
 };
 
 mod corpus;
+mod mount;
+#[cfg(debug_assertions)]
+mod recording;
 
 struct FakeSpend {
     days: BTreeMap<String, Decimal>,
@@ -121,8 +125,9 @@ impl FakeCredentials {
     }
 }
 
-impl BillingCredentials for FakeCredentials {
-    fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
+#[async_trait]
+impl CaptureKey for FakeCredentials {
+    async fn admin_key(&self) -> Result<Option<SecretString>, BillingCredentialError> {
         if self.failures {
             return Err(BillingCredentialError::Lookup(
                 SecretLookupError::UnsupportedOidcProvider,
@@ -168,8 +173,7 @@ fn handle(harness: &Harness) -> CaptureRateHandle {
         .as_ref()
         .map(|fake| -> Arc<dyn CapturedSpendSource> { Arc::<FakeSpend>::clone(fake) });
     let http_get: Arc<dyn BillingHttpGet> = Arc::<FakeBilling>::clone(&harness.billing);
-    let credentials: Arc<dyn BillingCredentials> =
-        Arc::<FakeCredentials>::clone(&harness.credentials);
+    let credentials: Arc<dyn CaptureKey> = Arc::<FakeCredentials>::clone(&harness.credentials);
     CaptureRateHandle {
         spend,
         http_get,
@@ -300,15 +304,109 @@ async fn every_invalid_parameter_is_reported_in_declaration_order() {
             issue(
                 "date_from_datetime_parsing",
                 "start_date",
-                "Input should be a valid date or datetime"
+                "Input should be a valid date or datetime, invalid character in year"
             ),
-            issue("enum", "provider", "Input should be 'openai'"),
+            issue("literal_error", "provider", "Input should be 'openai'"),
             issue(
                 "float_parsing",
                 "threshold",
                 "Input should be a valid number, unable to parse string as a number"
             )
         )
+    );
+}
+
+#[tokio::test]
+async fn invalid_calendar_dates_report_year_and_day_errors_before_billing() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let query = include_str!("tests/fixtures/calendar-limits.txt").trim_end();
+    let reply = call(&harness, Some(admin()), query).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let year = issue(
+        "date_parsing",
+        "start_date",
+        "Input should be a valid date in the format YYYY-MM-DD, year 0 is out of range",
+    );
+    let day = issue(
+        "date_from_datetime_parsing",
+        "end_date",
+        "Input should be a valid date or datetime, day value is outside expected range",
+    );
+    assert_eq!(reply.body, format!(r#"{{"detail":[{year},{day}]}}"#));
+    assert!(harness.billing.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn first_calendar_year_and_leap_day_are_valid() {
+    let parsed = decode_capture_query(b"start_date=0001-01-01&end_date=2024-02-29").unwrap();
+    assert_eq!(parsed.start_date, NaiveDate::from_ymd_opt(1, 1, 1).unwrap());
+    assert_eq!(
+        parsed.end_date,
+        NaiveDate::from_ymd_opt(2024, 2, 29).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn midnight_datetimes_keep_their_calendar_dates() {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let query = window(
+        "2026-09-17T00:00:00Z",
+        "2026-09-18T00:00:00.0000001%2B05:30",
+    );
+    let reply = call(&harness, Some(admin()), &query).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_spend_request(&harness);
+}
+
+#[rstest]
+#[case::both(
+    "start_date=2026-09-17T01:00:00Z&end_date=2026-09-18T00:00:00.000001Z",
+    &["start_date", "end_date"]
+)]
+#[case::end_only(
+    include_str!("tests/fixtures/midnight-and-fraction.txt"),
+    &["end_date"]
+)]
+#[tokio::test]
+async fn nonzero_hours_and_microseconds_are_inexact_dates(
+    #[case] query: &str,
+    #[case] fields: &[&str],
+) {
+    let harness = empty_harness(
+        FakeBilling::ok(String::from(r#"{"data":[]}"#)),
+        FakeCredentials::with_key("admin"),
+    );
+    let reply = call(&harness, Some(admin()), query).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let message = "Datetimes provided to dates should have zero time - e.g. be exact dates";
+    let issues: Vec<String> = fields
+        .iter()
+        .map(|field| issue("date_from_datetime_inexact", field, message))
+        .collect();
+    assert_eq!(
+        reply.body,
+        format!(r#"{{"detail":[{}]}}"#, issues.join(","))
+    );
+    assert!(harness.billing.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn malformed_datetimes_report_the_time_parser_reason() {
+    let errors =
+        decode_capture_query(b"start_date=2026-09-17T24:00:00Z&end_date=2026-09-18").unwrap_err();
+    assert_eq!(errors.issues.len(), 1);
+    let error = errors.issues.first().unwrap();
+    assert_eq!(error.kind, "date_from_datetime_parsing");
+    assert_eq!(error.loc, ["query", "start_date"]);
+    assert_eq!(
+        error.msg,
+        "Input should be a valid date or datetime, hour value is outside expected range of 0-23"
     );
 }
 
@@ -376,14 +474,17 @@ async fn a_non_admin_answers_403_before_the_database_check() {
     );
 }
 
+#[rstest]
+#[case::master(admin())]
+#[case::viewer(caller_through_key_stage(r#"{"user_id":"viewer","user_role":"proxy_admin_viewer"}"#).principal)]
 #[tokio::test]
-async fn an_admin_without_a_database_answers_500() {
+async fn an_admin_without_a_database_answers_500(#[case] caller: Principal) {
     let harness = Harness {
         spend: None,
         billing: Arc::new(FakeBilling::ok(String::from(r#"{"data":[]}"#))),
         credentials: Arc::new(FakeCredentials::with_key("admin")),
     };
-    let reply = call(&harness, Some(admin()), &window("2026-09-17", "2026-09-18")).await;
+    let reply = call(&harness, Some(caller), &window("2026-09-17", "2026-09-18")).await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         reply.body,
@@ -509,12 +610,13 @@ fn assert_billing_request(harness: &Harness) {
     let requests = harness.billing.requests.lock().unwrap();
     let request = requests.first().unwrap();
     assert_eq!(request.url, "https://api.openai.com/v1/organization/costs");
-    assert!(
-        request
-            .query
-            .iter()
-            .any(|(name, value)| name == "project_ids[]" && value == "p2")
-    );
+    let projects: Vec<_> = request
+        .query
+        .iter()
+        .filter(|(name, _)| name == "project_ids[]")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(projects, ["p1", "p2"]);
     let authorization = request.headers.get(AUTHORIZATION).unwrap();
     assert_eq!(authorization.to_str().unwrap(), "Bearer admin");
     drop(requests);
