@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,8 +16,10 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
+use rstest::rstest;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
@@ -32,7 +34,7 @@ use super::support::{
 };
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
-use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
+use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter, settings_changed};
 use crate::db_config_overlay::runtime_sink::rows::into_db_error;
 use crate::db_config_overlay::state::{OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS};
 use crate::lifespan::production::tests::config_admin::Gateway;
@@ -463,6 +465,30 @@ async fn port_keeps_allowlist_from_field_write_during_secret_resolution() {
     assert_eq!(general["allowed_ips"], json!(["10.0.0.2"]));
     assert_eq!(general["max_parallel_requests"], json!(5));
     app.stop().await;
+}
+
+#[rstest]
+#[case::storage(|current: &mut ProxyConfigState| {
+    current.store_model_in_db = true;
+})]
+#[case::config_file(|current: &mut ProxyConfigState| {
+    current.config_file_path = PathBuf::from("replacement.yaml");
+})]
+#[case::settings_row(|current: &mut ProxyConfigState| {
+    current.general_settings.load_yaml(BTreeMap::from([(
+        "allowed_ips".to_owned(),
+        json!(["10.0.0.2"]),
+    )]));
+})]
+#[case::snapshot(|current: &mut ProxyConfigState| {
+    current.snapshot.insert("general_settings".to_owned(), json!({}));
+})]
+fn reload_detects_each_live_config_change(#[case] change: fn(&mut ProxyConfigState)) {
+    let before = ProxyConfigState::new(PathBuf::new(), false);
+    let mut current = ProxyConfigState::new(PathBuf::new(), false);
+    assert!(!settings_changed(&current, &before));
+    change(&mut current);
+    assert!(settings_changed(&current, &before));
 }
 
 #[tokio::test]

@@ -111,7 +111,7 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
     Err(OverlayError::ConcurrentChange)
 }
 
-fn settings_changed(current: &ProxyConfigState, before: &ProxyConfigState) -> bool {
+pub(super) fn settings_changed(current: &ProxyConfigState, before: &ProxyConfigState) -> bool {
     current.store_model_in_db != before.store_model_in_db
         || current.config_file_path != before.config_file_path
         || STORE_SECTIONS
