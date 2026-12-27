@@ -46,6 +46,7 @@ const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
+    "groq",
     "hosted_vllm",
     "nvidia_riva",
     "soniox",

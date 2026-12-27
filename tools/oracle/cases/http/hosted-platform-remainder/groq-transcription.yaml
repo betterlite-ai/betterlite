@@ -27,8 +27,9 @@ steps:
         parts:
           - {name: model, text: groq-whisper}
           - {name: language, text: en}
+          - {name: "keywords[]", text: betterlite}
           - {name: response_format, text: verbose_json}
-          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: hosted-platform-remainder/sample.wav}
     upstream:
       - status: 200
         headers:
@@ -58,7 +59,7 @@ steps:
         parts:
           - {name: model, text: groq-whisper}
           - {name: response_format, text: srt}
-          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: hosted-platform-remainder/sample.wav}
     upstream: []
     compare:
       headers: [content-type]
@@ -77,7 +78,7 @@ steps:
         parts:
           - {name: model, text: groq-whisper}
           - {name: response_format, text: json}
-          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: hosted-platform-remainder/sample.wav}
     upstream: []
     compare:
       headers: [content-type]
