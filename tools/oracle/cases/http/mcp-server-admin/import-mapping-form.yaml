@@ -1,0 +1,27 @@
+name: mcp-server-admin-import-mapping-form
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-mapping-form}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        mcpServers:
+          Docs Search: {url: "https://mcp.example.test/mcp"}
+          Weather: {url: "https://mcp.example.test/sse"}
+    captures:
+      - {name: imported, source: {body: {pointer: /imported/0/server_id}}}
+      - {name: second, source: {body: {pointer: /imported/1/server_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /imported/0/server_id, why: each proxy generates its own server UUID}
+        - {pointer: /imported/1/server_id, why: each proxy generates its own server UUID}
