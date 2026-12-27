@@ -1,22 +1,24 @@
-use super::errors::{FallbackState, Frame, fallback_error, generic_from_router, retry_skip_id};
-use crate::completion_ports::errors::integer;
+use super::errors::{FallbackState, Frame, fallback_error, retry_skip_id};
+use crate::completion_ports::errors::{integer, text};
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
+pub(super) use crate::completion_ports::routing::eligibility::{healthy_count, set_retry_counts};
 use crate::completion_ports::routing::route_inputs::mock_fallback_seed;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
-use betterlite_error::error::details::ResponseDetails;
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_core::api::messages_context_clear::error::ContextManagementError;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::retry_policy::eligibility::{Availability, RetryDecision, decide};
 use betterlite_router::retry_policy::policy::{RetryCounts, RetryPolicies, plan};
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_retries::attempt::Observed;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::error::{GenericError, GenericFailure};
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, RouterStream, SyncAnswer, SyncAttempt,
@@ -44,6 +46,8 @@ struct BridgeAttempt {
     attempt: Arc<dyn GenericAttempt>,
     slot: Arc<Mutex<Option<GenericOutcome>>>,
     failures: Arc<Mutex<FallbackState>>,
+    router: Arc<ProxyRouter>,
+    services: Arc<dyn RouteServices>,
 }
 impl BridgeAttempt {
     fn stash(&self, outcome: GenericOutcome) -> AsyncAnswer {
@@ -67,38 +71,21 @@ pub(super) fn restore_original(
         GenericError::UnknownCallType(call_type) => GenericError::UnknownCallType(call_type),
     }
 }
-type Counts = (Option<u32>, Option<u32>);
-const fn assign_response<const LEVEL: u16>(target: &mut ResponseDetails<LEVEL>, counts: Counts) {
-    target.max_retries = counts.0;
-    target.num_retries = counts.1;
+pub(super) fn generic_from_router(error: RouterError, retry_skip: Option<String>) -> GenericError {
+    GenericError::Failed(Box::new(GenericFailure {
+        cause: walked_cause(error.class, error.context),
+        failed_deployment_id: error.failed_deployment_id,
+        retry_skip_deployment_id: retry_skip,
+        response_headers: error.response_headers,
+    }))
 }
-const fn assign_context(context: &mut ErrorContext, counts: Counts) {
-    context.max_retries = counts.0;
-    context.num_retries = counts.1;
-}
-pub(super) fn set_retry_counts(class: &mut ErrorClass, counts: Counts) {
-    match class {
-        ErrorClass::Authentication(details) => assign_response(details, counts),
-        ErrorClass::NotFound(details) => assign_response(details, counts),
-        ErrorClass::PermissionDenied(details) => assign_response(details, counts),
-        ErrorClass::BadRequest(details)
-        | ErrorClass::ContextWindowExceeded(details)
-        | ErrorClass::ContentPolicyViolation(details) => assign_response(details, counts),
-        ErrorClass::UnprocessableEntity(details) => assign_response(details, counts),
-        ErrorClass::Timeout(details) => assign_context(&mut details.context, counts),
-        ErrorClass::RateLimit(details) => assign_context(&mut details.context, counts),
-        ErrorClass::Api(details) => assign_context(&mut details.context, counts),
-        ErrorClass::ServiceUnavailable(context)
-        | ErrorClass::BadGateway(context)
-        | ErrorClass::InternalServer(context)
-        | ErrorClass::ApiConnection(context)
-        | ErrorClass::ApiResponseValidation(context)
-        | ErrorClass::UnsupportedParams(context) => assign_context(context, counts),
-        ErrorClass::JsonSchemaValidation(_)
-        | ErrorClass::BudgetExceeded(_)
-        | ErrorClass::GuardrailRaised(_)
-        | ErrorClass::MidStreamFallback(_)
-        | ErrorClass::Unclassified(_) => {}
+fn walked_cause(class: ErrorClass, context: Option<Box<ContextManagementError>>) -> FailureCause {
+    match context {
+        Some(raised) => FailureCause::Context {
+            class,
+            error: *raised,
+        },
+        None => FailureCause::Class(class),
     }
 }
 pub(super) struct RetryBudget {
@@ -155,7 +142,7 @@ impl RetryBudget {
             let entries = snapshot.name_index.get(&frame.model_group);
             let all = entries.map_or(0, Vec::len);
             let mut availability = self.chains;
-            availability.healthy_deployments = all;
+            availability.healthy_deployments = frame.healthy.unwrap_or(all);
             availability.all_deployments = all;
             if let RetryDecision::Stop(_) = decide(last.class, last.status, &availability) {
                 return;
@@ -168,6 +155,7 @@ impl RetryBudget {
 impl AsyncAttempt for BridgeAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let request_num_retries = request.get("num_retries").and_then(integer);
+        let group = text(&request, "model").unwrap_or_default().to_owned();
         for key in RETRY_POP_KEYS.split_ascii_whitespace() {
             request.shift_remove(key);
         }
@@ -179,8 +167,9 @@ impl AsyncAttempt for BridgeAttempt {
         let outcome = match called.await {
             Ok(answer) => answer,
             Err(error) => {
+                let healthy = healthy_count(&self.router, self.services.as_ref(), &group).await;
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                return Err(failures.record_failed(frame, error));
+                return Err(failures.record_failed(frame, error, Some(healthy)));
             }
         };
         match outcome {
@@ -230,6 +219,8 @@ impl GenericFallbacksAdapter {
             attempt,
             slot: Arc::new(Mutex::new(None)),
             failures: Arc::new(Mutex::new(state)),
+            router: Arc::clone(&router),
+            services: Arc::clone(&self.config.services),
         });
         let adapter = FallbacksAdapter {
             source: Arc::clone(&self.source),

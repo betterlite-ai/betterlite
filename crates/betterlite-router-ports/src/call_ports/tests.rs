@@ -42,7 +42,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_router::budget_windows::budget::{BudgetPeriod, ProviderBudget};
 use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::retry_policy::policy::RetryPolicies;
+use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
 use betterlite_router::routing_budgets::{BudgetPosition, BudgetStage, Filter, ProviderLookup};
@@ -891,9 +891,8 @@ impl GenericAttempt for Parameterized {
 #[tokio::test]
 async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
-    let policies: RetryPolicies =
-        serde_json::from_str(r#"{"global":{"BadRequestErrorRetries":1}}"#).unwrap();
-    Arc::get_mut(&mut adapter.config).unwrap().policies = policies;
+    let policy: RetryPolicy = serde_json::from_str(r#"{"BadRequestErrorRetries":1}"#).unwrap();
+    Arc::get_mut(&mut adapter.config).unwrap().policies.global = Some(policy);
     let attempt = Arc::new(Parameterized(Mutex::default()));
     let handed: Arc<dyn GenericAttempt> = Arc::<Parameterized>::clone(&attempt);
     let run = fallback_run(
@@ -906,10 +905,8 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
         .unwrap();
     let seen = lock(&attempt.0);
     assert_eq!(seen.len(), 4_usize);
-    let parameterized = seen
-        .iter()
-        .any(|r| r.get("api_key") == Some(&text("sk-other")));
-    assert!(parameterized);
+    let key = text("sk-other");
+    assert!(seen.iter().any(|r| r.get("api_key") == Some(&key)));
     let FailureCause::Class(ErrorClass::BadRequest(details)) = failure_cause(error) else {
         panic!("the bad request error survives the walk");
     };
@@ -962,23 +959,37 @@ fn fallback_state_keeps_only_live_ancestry() {
         .fold(None, |_, index| {
             let frame = state.begin(&request, None);
             assert_eq!(live.load(Ordering::SeqCst), 0_usize);
-            Some(state.record_failed(frame, tracked_upstream(index, &live)))
+            Some(state.record_failed(frame, tracked_upstream(index, &live), None))
         })
         .unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 1_usize);
     let child = fallback_request(&request, 1_u8);
     let nested = state.begin(&child, None);
-    let _nested = state.record_failed(nested, tracked_upstream(1_u8, &live));
+    let _nested = state.record_failed(nested, tracked_upstream(1_u8, &live), None);
     let retried = state.begin(&child, None);
     assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    let _retried = state.record_failed(retried, tracked_upstream(2_u8, &live));
+    let _retried = state.record_failed(retried, tracked_upstream(2_u8, &live), None);
     assert_eq!(live.load(Ordering::SeqCst), 2_usize);
     (2_u8..8_u8).fold((), |(), depth| {
         let sibling = fallback_request(&request, depth);
         let frame = state.begin(&sibling, None);
         assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-        let _held =
-            state.record_failed(frame, tracked_upstream(10_u8.saturating_add(depth), &live));
+        let byte = 10_u8.saturating_add(depth);
+        let _held = state.record_failed(frame, tracked_upstream(byte, &live), None);
+        assert_eq!(live.load(Ordering::SeqCst), 2_usize);
+    });
+    (0_u8..18_u8).fold((), |(), index| {
+        let mut sibling = fallback_request(&request, index.saturating_add(1_u8));
+        sibling.insert(String::from("model"), text("backup"));
+        sibling.insert(String::from("max_fallbacks"), json("1"));
+        let mut order = vec![text("chat"), text("backup")];
+        order.rotate_left(usize::from(index & 1_u8));
+        sibling.insert(String::from(ATTEMPTED_TARGETS), Json::List(order));
+        sibling.insert(String::from("metadata"), json(&format!("{index}")));
+        let frame = state.begin(&sibling, None);
+        assert_eq!(live.load(Ordering::SeqCst), 1_usize);
+        let byte = 40_u8.saturating_add(index);
+        let _held = state.record_failed(frame, tracked_upstream(byte, &live), None);
         assert_eq!(live.load(Ordering::SeqCst), 2_usize);
     });
     let restored = state.restore(terminal, None);

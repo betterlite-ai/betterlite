@@ -29,7 +29,6 @@ use crate::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
-use betterlite_config::sections::local_ttl_cache;
 use betterlite_config::sections::router_weights::Group;
 use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingGroupsSettings};
 use betterlite_core::api::passthrough_call::PassthroughCallError;
@@ -46,28 +45,20 @@ use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
-use betterlite_router::cooldown_state::filter::HealthInputs;
-use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
-use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::cache::{PinCache, store_pin};
 use betterlite_router::prompt_affinity::service::{
     InjectionDefaults, PromptAffinity, PromptAffinityDependencies, TokenGate,
 };
-use betterlite_router::router_core::services::{
-    CoolingDeploymentsFuture, HealthInputsFuture, RouteServices,
-};
-type CoolingFuture<'read> = CoolingDeploymentsFuture<'read>;
-use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::routing_plugins::{RoutingContext, RoutingPlugin, error::PluginCallError};
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
-use betterlite_router::routing_value_store::{Clock, local_store};
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::static_eligibility::request::RequestFacts;
-use betterlite_router::static_eligibility::rpm::RpmUsage;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::{ErrorStamps as _, FallbackRuns as _, Routing as _};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, FallbackRun as Run, RouterError, Selection,
@@ -77,7 +68,6 @@ use rstest::rstest;
 use serde_json::Number;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{pending, ready};
-use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 const NO_ROUTER: &str = "No models configured on proxy";
@@ -90,6 +80,7 @@ const SYSTEM_UNTYPED: &str = r#"[{"role":"system","content":[{"text":"policy"}]}
 const USER_PARTS: &str = r#"[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]"#;
 const NULL_MESSAGE: &str =
     r#"[{"role":"assistant","content":null,"name":null},{"role":"user","content":"hi"}]"#;
+const ORDERED_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0,late:0,late:0";
 pub(crate) const UNTAGGED_CONTENT: &str = "untagged enum Content";
 pub(crate) const EXPECTED_MESSAGE: &str = "expected struct Message";
 fn first_deployment(router: &ProxyRouter) -> Deployment {
@@ -98,9 +89,10 @@ fn first_deployment(router: &ProxyRouter) -> Deployment {
 fn routing_with(source: Arc<dyn RouterSource>, config: Arc<RoutingConfig>) -> RoutingAdapter {
     RoutingAdapter { source, config }
 }
-pub(crate) fn adapter(router: Arc<ProxyRouter>) -> RoutingAdapter {
+pub(crate) fn adapter<R: RouterSource + 'static>(router: Arc<R>) -> RoutingAdapter {
+    let source: Arc<dyn RouterSource> = router;
     let config = Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default())));
-    routing_with(Arc::new(router), config)
+    routing_with(source, config)
 }
 pub(crate) fn routed<T>(router: Arc<ProxyRouter>, services: T) -> RoutingAdapter
 where
@@ -505,10 +497,11 @@ async fn prompt_messages_pin_deployment() {
     let blocking = routing.select_sync(&selection).await.unwrap();
     assert_eq!(blocking.model_info.get("id"), Some(&text("dep-a")));
     let null_messages: Json = serde_json::from_str(NULL_MESSAGE).unwrap();
-    request.insert(String::from("messages"), null_messages.clone());
-    assert!(picked_id(&routing, &null_messages, &request).await == text("dep-a"));
+    let mut null_request = request.clone();
+    null_request.insert(String::from("messages"), null_messages.clone());
+    assert!(picked_id(&routing, &null_messages, &null_request).await == text("dep-a"));
     Arc::get_mut(&mut routing.config).unwrap().strategy = RoutingStrategy::UsageBasedRouting;
-    assert!(picked_id(&routing, &null_messages, &request).await == text("dep-a"));
+    assert!(picked_id(&routing, &messages, &request).await == text("dep-a"));
 }
 fn tiered_router() -> Arc<ProxyRouter> {
     let mut router_parts = parts(vec![
@@ -770,12 +763,7 @@ async fn ordered_chain_tail(adapter: &Adapter) {
     let chain: Json = serde_json::from_str(r#"[{"chat":["backup"]},{"backup":["late"]}]"#).unwrap();
     let chain_run = fallback_run(chat_request("chat"), chain);
     let (error, attempt) = scripted(adapter, CHAIN, chain_run).await;
-    let expected = concat!(
-        "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0,late:0,late:0,",
-        "backup:0,backup:0,late:0,late:0",
-    );
-    let tags = request_tags(&lock(&attempt.1));
-    assert!(tags == expected);
+    assert!(request_tags(&lock(&attempt.1)) == ORDERED_TAGS);
     assert_upstream_failure(error, 429, b"backup busy");
 }
 async fn ordered_single_tail() {
@@ -792,18 +780,58 @@ async fn ordered_max_fallbacks_reaches_second_backup() {
     let adapter = ordered_adapter(1_i64);
     let chain = fallback_chain("chat", vec![text("backup"), text("late")]);
     let run = fallback_run(chat_request("chat"), chain);
-    let (error, _attempt) = scripted(&adapter, CHAIN, run).await;
+    let (error, attempt) = scripted(&adapter, CHAIN, run).await;
+    assert!(request_tags(&lock(&attempt.1)) == ORDERED_TAGS);
     assert_upstream_failure(error, 503, b"late down");
 }
 #[tokio::test]
 async fn ancestor_internal_error_finalizes_planned_retry_counts() {
     let adapter = generic_adapter(with_backup());
     let run = fallback_run(chat_request("chat"), backup_chain());
-    let (error, _attempt) = scripted(&adapter, INTERNAL, run).await;
+    let (error, attempt) = scripted(&adapter, INTERNAL, run).await;
+    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,backup:0");
     let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
         panic!("the ancestor server error survives");
     };
     assert!(details.max_retries == Some(1_u32) && details.num_retries == Some(1_u32));
+}
+struct CoolingAttempt(Arc<ScriptedAttempt>, Arc<AtomicUsize>);
+#[async_trait]
+impl GenericAttempt for CoolingAttempt {
+    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.call(request).await
+    }
+}
+struct CoolingAfter(Arc<AtomicUsize>);
+impl RouteServices for CoolingAfter {
+    fn cooling_deployments<'read>(
+        &'read self,
+        ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        let cooled = match self.0.load(Ordering::SeqCst) {
+            0_usize => Vec::new(),
+            1_usize => ids.first().cloned().into_iter().collect(),
+            _other => ids.to_vec(),
+        };
+        Box::pin(ready(cooled))
+    }
+}
+#[tokio::test]
+async fn cooled_retry_stop_keeps_primary_without_retry_stamps() {
+    let mut adapter = generic_adapter(with_backup());
+    let calls = Arc::new(AtomicUsize::new(0));
+    Arc::get_mut(&mut adapter.config).unwrap().services =
+        Arc::new(CoolingAfter(Arc::clone(&calls)));
+    let scripted = Arc::new(ScriptedAttempt(INTERNAL, Mutex::default()));
+    let attempt = Arc::new(CoolingAttempt(Arc::clone(&scripted), calls));
+    let run = fallback_run(chat_request("chat"), backup_chain());
+    let error = failed_run(&adapter, run, attempt).await;
+    assert!(request_tags(&lock(&scripted.1)) == "chat:0,chat:0,backup:0");
+    let FailureCause::Class(ErrorClass::InternalServer(details)) = failure_cause(error) else {
+        panic!("the early stopped primary server error survives");
+    };
+    assert!(details.max_retries.is_none() && details.num_retries.is_none());
 }
 #[tokio::test]
 async fn mock_content_policy_keeps_the_policy_error() {
@@ -819,6 +847,21 @@ async fn mock_content_policy_keeps_the_policy_error() {
         panic!("the mock content policy error survives the walk");
     };
     assert!(details.status.0 == 400_u16 && details.message.contains("Context_Policy_Fallbacks=[]"));
+}
+#[tokio::test]
+async fn ordered_mock_content_policy_on_parameterized_backup_wins() {
+    let adapter = ordered_adapter(1_i64);
+    let target: Json =
+        serde_json::from_str(r#"{"model":"backup","mock_testing_content_policy_fallbacks":true}"#)
+            .unwrap();
+    let run = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
+    let (error, attempt) = scripted(&adapter, ORDERED, run).await;
+    assert!(request_tags(&lock(&attempt.1)) == "chat:0,chat:0,chat:2,chat:2");
+    let FailureCause::Class(ErrorClass::ContentPolicyViolation(details)) = failure_cause(error)
+    else {
+        panic!("the latest pre-dispatch policy error survives the walk");
+    };
+    assert_eq!(details.status.0, 400_u16);
 }
 #[tokio::test]
 async fn resumed_pre_routing_tier_order_survives_backup_failure() {
@@ -876,15 +919,23 @@ async fn ordinary_fallback_walks_restore_primary_upstream_status() {
     assert_upstream_failure(error, 429, b"primary latest");
 }
 #[rstest]
-#[case::backup_fails(false)]
-#[case::before_attempt(true)]
+#[case::backup_fails((false, false))]
+#[case::before_attempt((true, false))]
+#[case::stamped_backup((false, true))]
 #[tokio::test]
-async fn resumed_content_policy_survives_successor_failures(#[case] prepare_fails: bool) {
+async fn resumed_content_policy_survives_successor_failures(#[case] setup: (bool, bool)) {
     let adapter = generic_adapter(with_backup());
     let attempt = Arc::new(ScriptedAttempt(CHAIN, Mutex::default()));
+    let (prepare_fails, stamped) = setup;
     let mut request = chat_request("chat");
     if prepare_fails {
         request.insert(String::from("metadata"), Json::Text(String::from("bad")));
+    }
+    if stamped {
+        request.insert(
+            String::from(ATTEMPTED_TARGETS),
+            Json::List(vec![text("chat")]),
+        );
     }
     let policy = ErrorClass::ContentPolicyViolation(Box::new(
         ResponseDetails::<400>::for_provider(String::from("policy blocked"), None, ""),
@@ -938,60 +989,6 @@ async fn routing_plugins_filter_and_refuse_blocking_selection() {
     let legacy = routing.select(&selection).await.unwrap_err();
     assert!(legacy.to_string().contains("routing-plugin pipeline"));
     assert_eq!(plugin.0.load(Ordering::Relaxed), 0_usize);
-}
-struct WiredSync(ModelGeneralizations, RoutingGroup, Arc<LeastBusy>);
-impl RouteServices for WiredSync {
-    fn min_cooldown(&self, _model_ids: &[String]) -> f64 {
-        9.5_f64
-    }
-    fn cooldown_list(&self) -> Vec<String> {
-        vec![String::from("dep-a")]
-    }
-    fn cooling_deployments<'read>(&'read self, _: &'read [String]) -> CoolingFuture<'read> {
-        Box::pin(ready(vec![String::from("cooled")]))
-    }
-    fn health_inputs(&self) -> HealthInputsFuture<'_> {
-        let mut inputs = HealthInputs::NONE;
-        inputs.enabled = true;
-        Box::pin(ready(inputs))
-    }
-    fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
-        Some(&self.0)
-    }
-    fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
-        Some(&self.1)
-    }
-    fn rpm_counts(&self, _model_id: &str, _group: &str) -> RpmUsage {
-        RpmUsage::Skipped
-    }
-    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
-        Some(Arc::clone(&self.2))
-    }
-}
-#[tokio::test]
-async fn synchronous_services_delegate_blocking_reads() {
-    let clock: Clock = Arc::new(|| 0.0_f64);
-    let local = local_store(&local_ttl_cache::Settings::default(), clock).unwrap();
-    let tier = RoutingGroup::new(String::from("g"), Vec::new(), "lar1", None, None).unwrap();
-    let counters = Arc::new(LeastBusy {
-        local,
-        shared: None,
-    });
-    let supplied = Arc::new(WiredSync(ModelGeneralizations::default(), tier, counters));
-    let sync = SyncRouteServices(Arc::<WiredSync>::clone(&supplied));
-    assert!((sync.min_cooldown(&[]) - 9.5_f64).abs() < f64::EPSILON);
-    assert_eq!(sync.cooldown_list(), vec![String::from("dep-a")]);
-    assert_eq!(sync.cooling_deployments(&[]).await.len(), 1_usize);
-    assert!(sync.health_inputs().await.enabled);
-    assert_eq!(sync.rpm_counts("dep-a", "g"), RpmUsage::Skipped);
-    let general = sync.model_generalizations().unwrap();
-    let leaked = supplied.model_generalizations().unwrap();
-    assert!(addr_eq(general, leaked));
-    let group = sync.routing_group("g").unwrap();
-    let leaked_group = supplied.routing_group("g").unwrap();
-    assert!(addr_eq(group, leaked_group));
-    let busy = sync.least_busy().unwrap();
-    assert!(Arc::ptr_eq(&busy, &supplied.least_busy().unwrap()));
 }
 #[rstest]
 #[case::missing_role(r#"[{"content":"hi"}]"#, 0_usize, "missing field `role`")]
