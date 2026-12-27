@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
-use betterlite_config::tls::Verification;
-use betterlite_config::types::Config;
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_context::local_ttl_cache::CacheError;
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -19,6 +16,9 @@ use serde_json::value::RawValue;
 use super::TokenCountRequest;
 use super::decode;
 use super::local_count::LocalCountError;
+use crate::state::ServerState;
+
+mod tests;
 
 type PreparedContent = (Option<Vec<Message>>, Vec<Vec<Box<RawValue>>>);
 
@@ -92,15 +92,15 @@ fn raw_items(items: &[Json]) -> Result<Vec<Box<RawValue>>, serde_json::Error> {
 // the content lists B196 cannot count as text: images and text blocks, through B196's media counter
 pub(super) async fn media_total(
     texter: &Texter<'_>,
-    config: &Config,
-    client: &Arc<ProxiedClient>,
+    state: &ServerState,
     media: Vec<Vec<Box<RawValue>>>,
     mut total: usize,
 ) -> Result<usize, LocalCountError> {
     if media.iter().all(Vec::is_empty) {
         return Ok(total);
     }
-    let fetcher = image_fetcher(config, client)?;
+    let fetcher = image_fetcher(state, Arc::new(|| 0.0_f64))
+        .map_err(|source| LocalCountError::Fetch { source })?;
     let media_settings = MediaSettings::default();
     for items in media {
         if items.is_empty() {
@@ -120,25 +120,19 @@ pub(super) async fn media_total(
     Ok(total)
 }
 
-// B5083's fetcher: the resolved client, the user-URL policy and the image download size limit
-fn image_fetcher(
-    config: &Config,
-    client: &Arc<ProxiedClient>,
-) -> Result<Fetcher<SystemResolver>, LocalCountError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
+pub(super) fn image_fetcher(
+    state: &ServerState,
+    clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+) -> Result<Fetcher<SystemResolver>, CacheError> {
+    let sections = &state.config.sections;
     Fetcher::new(
-        client.as_ref().clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
-        config.sections.image_url_download.max_download_size_mb,
-        Arc::new(|| 0.0_f64),
+        state.shared.client.clone(),
+        state
+            .shared
+            .config_sync
+            .runtime_overrides
+            .user_urls(&sections.user_url_policy),
+        sections.image_url_download.max_download_size_mb,
+        clock,
     )
-    .map_err(|source| LocalCountError::Fetch { source })
 }

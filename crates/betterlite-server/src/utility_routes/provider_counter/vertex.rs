@@ -34,6 +34,7 @@ use super::count::list_json;
 use super::gemini::gemini_response;
 use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
+use crate::utility_routes::local_content::image_fetcher;
 
 // the vertex_ai arm of the provider counter: LiteLLM's VertexAITokenCounter over the deployment's pinned project, location and credentials
 pub(crate) struct VertexCounter {
@@ -226,23 +227,6 @@ fn route_runtime(
     });
     let cache = Arc::new(CredentialCache::new(clock, executor));
     let refresh = CredentialRefresh::new(Arc::clone(&cache), TaskTracker::new());
-    Ok((cache, refresh, media_fetcher(state)?))
-}
-
-fn media_fetcher(state: &ServerState) -> Result<Fetcher<SystemResolver>, UtilityRouteError> {
-    Fetcher::new(
-        state.shared.client.clone(),
-        state
-            .shared
-            .config_sync
-            .runtime_overrides
-            .user_urls(&state.config.sections.user_url_policy),
-        state
-            .config
-            .sections
-            .image_url_download
-            .max_download_size_mb,
-        media_clock(),
-    )
-    .map_err(|error| internal(&error))
+    let fetcher = image_fetcher(state, media_clock()).map_err(|error| internal(&error))?;
+    Ok((cache, refresh, fetcher))
 }

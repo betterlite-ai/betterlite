@@ -27,7 +27,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{VertexCounter, VertexPin, first_credential, first_text, media_fetcher};
+use super::{VertexCounter, VertexPin, first_credential, first_text, route_runtime};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -43,7 +43,7 @@ const SERVICE_ACCOUNT_KEY: &str = include_str!("fixtures/service_account_key.pem
 #[tokio::test]
 async fn db_override_user_url_validation_vertex_media() {
     let state = state_for(&empty_config());
-    let fetcher = media_fetcher(&state).unwrap();
+    let (_, _, fetcher) = route_runtime(&state).unwrap();
     let server = serve(
         reply("200 OK", &[("content-type", "image/png")], "abc"),
         Duration::ZERO,
