@@ -1,0 +1,76 @@
+name: ui-model-forms-unsaved-form-connection-test
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list: []
+  credential_list:
+    - credential_name: forms-openai
+      credential_info: {custom_llm_provider: openai}
+      credential_values: {api_key: sk-stored-forms-key}
+env:
+  STORE_MODEL_IN_DB: "true"
+  OPENAI_API_BASE: "{{upstream}}/v1"
+database:
+  seed:
+    users: [{user_id: forms-admin}]
+    keys: [{token: sk-forms-admin, user_id: forms-admin, role: proxy_admin}]
+upstream:
+  - &chat
+    status: 200
+    headers: {content-type: application/json, x-ratelimit-remaining-requests: "21"}
+    body:
+      id: chatcmpl-forms
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices: [{index: 0, message: {role: assistant, content: Connected}, finish_reason: stop}]
+      usage: {prompt_tokens: 6, completion_tokens: 1, total_tokens: 7}
+  - *chat
+steps:
+  - request: {method: GET, path: /public/providers/fields, headers: {}, body: null}
+    compare: &options {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /credentials
+      headers: &admin {authorization: Bearer sk-forms-admin, content-type: application/json}
+      body: null
+    captures: [{name: credential, source: {body: {pointer: /credentials/0/credential_name}}}]
+    compare: *options
+  - request:
+      method: POST
+      path: /health/test_connection
+      headers: *admin
+      body:
+        litellm_params: {model: gpt-4o-mini, custom_llm_provider: openai, api_key: sk-inline-forms-key}
+        model_info: {mode: chat, access_groups: [beta-group]}
+        mode: chat
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /upstream/0/body/messages/0/content, why: The health probe randomly chooses one of two prompts.}
+      expected_difference: &success
+        - pointer: /status
+          reference: success
+          rust: success
+          why: The dialog treats a provider error inside HTTP 200 as a failed test.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/model_connection_test.tsx#L56
+  # Selecting Existing Credentials unmounts the inline provider fields.
+  - request:
+      method: POST
+      path: /health/test_connection
+      headers: *admin
+      body:
+        litellm_params:
+          model: gpt-4o-mini
+          custom_llm_provider: openai
+          litellm_credential_name: "{{capture:credential:raw}}"
+        model_info: {mode: chat, access_groups: [beta-group]}
+        mode: chat
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /upstream/1/body/messages/0/content, why: The second probe draws its own random prompt.}
+      expected_difference: *success
