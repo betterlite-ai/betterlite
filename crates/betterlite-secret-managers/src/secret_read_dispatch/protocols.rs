@@ -63,15 +63,18 @@ pub trait GoogleSecretManagerClient: Send + Sync {
     ) -> Result<Option<SecretString>, GoogleSecretManagerError>;
 }
 
+pub type VaultProbe = Arc<HashicorpSecretManager<VaultHttpTransport>>;
+pub type CyberArkProbe = Arc<CyberArkSecretManager<ConjurHttpTransport>>;
+
 // Vault and CyberArk both swallow every read failure into None in LiteLLM
 pub trait SyncSecretReader: Send + Sync {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString>;
 
-    fn vault_client(self: Arc<Self>) -> Option<Arc<HashicorpSecretManager<VaultHttpTransport>>> {
+    fn vault_client(self: Arc<Self>) -> Option<VaultProbe> {
         None
     }
 
-    fn cyberark_client(self: Arc<Self>) -> Option<Arc<CyberArkSecretManager<ConjurHttpTransport>>> {
+    fn cyberark_client(self: Arc<Self>) -> Option<CyberArkProbe> {
         None
     }
 }
