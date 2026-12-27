@@ -427,6 +427,12 @@ async fn entity_daily_activity_passes_the_route_match_stage(#[case] path: &str) 
 }
 
 #[test]
+fn capture_rate_admits_only_the_registered_path() {
+    admit("/spend/capture_rate", "GET").unwrap();
+    admit("/spend/capture_rate/detail", "GET").unwrap_err();
+}
+
+#[test]
 fn organization_daily_activity_is_admitted() {
     admit("/organization/daily/activity", "GET").unwrap();
 }
