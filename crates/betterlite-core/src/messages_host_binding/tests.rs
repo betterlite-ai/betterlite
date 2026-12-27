@@ -21,8 +21,7 @@ use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use self::live::live_fixture;
@@ -134,7 +133,10 @@ impl Fixture {
     }
 }
 
-fn fixture<L: EnvironmentLookup + 'static>(environment: L) -> Fixture {
+fn fixture<Lookup>(environment: Lookup) -> Fixture
+where
+    Lookup: EnvironmentLookup + 'static,
+{
     Fixture {
         hosts: HostSettings::default(),
         host: HostEnvironment::default(),
@@ -398,11 +400,8 @@ async fn eden_resolves_the_key_explicit_then_global_then_environment(
     fixture.eden.global_api_key = global.map(secret_key);
     fixture.hosts.global_api_key = global.map(secret_key);
     let config = select_messages_host("edenai").unwrap();
-    let key = config.api_key(&fixture.call()).unwrap();
-    assert_eq!(
-        key.expect("every case sets a key").expose_secret(),
-        expected
-    );
+    let key = config.api_key(&fixture.call()).unwrap().unwrap();
+    assert_eq!(key.expose_secret(), expected);
     let prepared = config
         .validate_environment(&fixture.call(), Headers::new())
         .unwrap();
