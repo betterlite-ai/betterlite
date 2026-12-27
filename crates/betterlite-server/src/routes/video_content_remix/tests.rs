@@ -342,49 +342,37 @@ async fn download_and_remix_payloads() {
     assert_eq!(body, overlay);
 }
 
-mod openai_transforms {
-    use super::{
-        Headers, Json, Params, VideoHttpConfig as _, VideoRemixListConfig as _,
-        VideoRequestContext, caller, configured, remix,
+#[tokio::test]
+async fn openai_transforms() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    let params = Params::new();
+    let headers = Headers::new();
+    let video_context = VideoRequestContext {
+        api_base: "http://localhost",
+        litellm_params: &params,
+        headers: &headers,
     };
-
-    #[tokio::test]
-    async fn openai_create_returns_the_form_without_uploads() {
-        let runtime = caller(&configured("cinema")).unwrap();
-        let params = Params::new();
-        let context = VideoRequestContext {
-            api_base: "http://localhost",
-            litellm_params: &params,
-            headers: &Headers::new(),
-        };
-        let (fields, files, url) = runtime
-            .providers
-            .transform_video_create_request("m", "text", &params, context)
-            .unwrap();
-        let expected = Params::from([
-            ("model".to_owned(), Json::Text("m".to_owned())),
-            ("prompt".to_owned(), Json::Text("text".to_owned())),
-        ]);
-        assert_eq!(fields, expected);
-        assert!(files.is_empty());
-        assert_eq!(url, "http://localhost");
-    }
-
-    #[tokio::test]
-    async fn openai_list_defaults_to_an_empty_query() {
-        let runtime = caller(&configured("cinema")).unwrap();
-        let context = remix::VideoRequestContext {
-            api_base: "http://localhost",
-            litellm_params: &Params::new(),
-            headers: &Headers::new(),
-        };
-        let (url, query) = runtime
-            .providers
-            .transform_video_list_request(remix::VideoListQuery::default(), context)
-            .unwrap();
-        assert_eq!(url, "http://localhost");
-        assert!(query.is_empty());
-    }
+    let list_context = remix::VideoRequestContext {
+        api_base: "http://localhost",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let (fields, files, create_url) = provider
+        .transform_video_create_request("m", "text", &params, video_context)
+        .unwrap();
+    let expected = Params::from([
+        ("model".to_owned(), Json::Text("m".to_owned())),
+        ("prompt".to_owned(), Json::Text("text".to_owned())),
+    ]);
+    assert_eq!(fields, expected);
+    assert!(files.is_empty());
+    assert_eq!(create_url, "http://localhost");
+    let (list_url, query) = provider
+        .transform_video_list_request(remix::VideoListQuery::default(), list_context)
+        .unwrap();
+    assert_eq!(list_url, "http://localhost");
+    assert!(query.is_empty());
 }
 
 #[tokio::test]
