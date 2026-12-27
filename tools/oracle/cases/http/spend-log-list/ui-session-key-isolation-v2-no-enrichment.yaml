@@ -14,7 +14,7 @@ database:
       logs:
         - {request_id: visible, call_type: acompletion, start_time: "2026-07-14 10:00:00", end_time: "2026-07-14 10:00:03", request_duration_ms: 750, key_index: 0, user: owner, session_id: reused, model: small, spend: 0.125, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, messages: [{role: user, content: private}], response: {id: private}, proxy_server_request: {body: {model: small}}, metadata: {user_api_key_alias: notebook}, litellm_call_id: client-id}
         - {request_id: foreign, call_type: acompletion, start_time: "2026-07-14 11:00:00", end_time: "2026-07-14 11:00:08", key_index: 1, user: other, session_id: reused, model: foreign-model, spend: 3.5, total_tokens: 101}
-        - {request_id: no-session, call_type: acompletion, start_time: "2026-07-14 12:00:00", end_time: "2026-07-14 12:00:01", key_index: 0, user: owner, model: small, spend: 0.75}
+        - {request_id: no-session, call_type: acompletion, start_time: "2026-07-14 12:00:00.250", end_time: "2026-07-14 12:00:01.250", key_index: 0, user: owner, model: small, spend: 0.75}
         - {request_id: tool, call_type: call_mcp_tool, start_time: "2026-07-13 08:00:00", end_time: "2026-07-13 08:00:02", key_index: 0, user: owner, session_id: reused, model: tool, spend: 0.25, cache_hit: "TRUE"}
         - {request_id: list-tools, call_type: list_mcp_tools, start_time: "2026-07-13 09:00:00", end_time: "2026-07-13 09:00:01", key_index: 0, user: owner, session_id: reused, spend: 0.125}
         - {request_id: batch, call_type: aretrieve_batch, start_time: "2026-07-13 10:00:00", end_time: "2026-07-13 10:00:05", key_index: 0, user: owner, session_id: reused, model: batch, spend: 0.5, prompt_tokens: 8, completion_tokens: 3, total_tokens: 11}

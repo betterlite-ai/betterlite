@@ -2,11 +2,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_with::{As, SerializeAs};
 
 use super::session::{
     SessionAggregate, SessionAggregateError, SessionAggregateReader, SessionLookup,
 };
+
+// Prisma query_raw interprets timestamp columns as UTC and uses RFC 3339 with a numeric offset.
+pub(crate) struct LogTime;
+
+impl SerializeAs<Timestamp> for LogTime {
+    fn serialize_as<S>(source: &Timestamp, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&source.utc().to_rfc3339())
+    }
+}
 
 // _SPEND_LOG_LIST_COLUMNS plus the enrichment _build_ui_spend_logs_response writes; no Debug, api_key holds a key
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,11 +40,15 @@ pub struct SpendLogListRow {
     pub prompt_tokens: i64,
     #[serde(default)]
     pub completion_tokens: i64,
-    #[serde(rename = "startTime")]
+    #[serde(rename = "startTime", serialize_with = "As::<LogTime>::serialize")]
     pub start_time: Timestamp,
-    #[serde(rename = "endTime")]
+    #[serde(rename = "endTime", serialize_with = "As::<LogTime>::serialize")]
     pub end_time: Timestamp,
-    #[serde(rename = "completionStartTime", default)]
+    #[serde(
+        rename = "completionStartTime",
+        default,
+        serialize_with = "As::<Option<LogTime>>::serialize"
+    )]
     pub completion_start_time: Option<Timestamp>,
     #[serde(default)]
     pub model: String,

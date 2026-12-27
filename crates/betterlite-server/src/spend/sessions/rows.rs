@@ -1,8 +1,10 @@
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use serde_with::As;
 
 use super::params::{SessionParam, SessionQuery};
+use crate::spend::log_results::projection::LogTime;
 
 // ui_view_session_spend_logs' raw projection: no messages, response, proxy_server_request, request_duration_ms or litellm_call_id, and the two JSON columns as their text, the way Prisma's query_raw serialises them
 pub const EXPANSION_COLUMNS: &str = concat!(
@@ -34,11 +36,15 @@ pub struct SessionSpendRow {
     pub prompt_tokens: i64,
     #[serde(default)]
     pub completion_tokens: i64,
-    #[serde(rename = "startTime")]
+    #[serde(rename = "startTime", serialize_with = "As::<LogTime>::serialize")]
     pub start_time: Timestamp,
-    #[serde(rename = "endTime")]
+    #[serde(rename = "endTime", serialize_with = "As::<LogTime>::serialize")]
     pub end_time: Timestamp,
-    #[serde(rename = "completionStartTime", default)]
+    #[serde(
+        rename = "completionStartTime",
+        default,
+        serialize_with = "As::<Option<LogTime>>::serialize"
+    )]
     pub completion_start_time: Option<Timestamp>,
     #[serde(default)]
     pub model: String,
