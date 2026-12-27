@@ -1,0 +1,79 @@
+name: b8663-db-before-sort-and-date-errors
+config: |
+  general_settings:
+    master_key: oracle-b8663-db-order
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /spend/logs/ui?sort_by=bogus&start_date=bad
+      headers: &admin {authorization: Bearer oracle-b8663-db-order}
+      body: null
+    compare: &error
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: GET
+      path: /spend/logs/v2?sort_order=sideways
+      headers: *admin
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/ui?cache_hit_filter=true
+      headers: *admin
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/v2?span_type=chat
+      headers: *admin
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14&end_date=2026-07-15
+      headers: *admin
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=bad&end_date=2026-07-15
+      headers: *admin
+      body: null
+    compare: *error
+  - request:
+      method: GET
+      path: /spend/logs/ui?request_id=old-id
+      headers: *admin
+      body: null
+    compare: *error
+  # Framework validation still takes precedence over the missing database.
+  - request:
+      method: GET
+      path: /spend/logs/ui?page=0&sort_by=bogus
+      headers: *admin
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs/v2?page_size=1001
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui/absent
+      headers: *admin
+      body: null
+    compare: *exact
