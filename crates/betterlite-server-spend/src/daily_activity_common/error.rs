@@ -28,9 +28,7 @@ impl From<EntityScopeError> for DailyActivityScopeError {
             EntityScopeError::Customer(customer) => {
                 Self::Resolver(EntityScopeError::Customer(customer))
             }
-            EntityScopeError::NotBuilt { entity } => {
-                Self::Resolver(EntityScopeError::NotBuilt { entity })
-            }
+            EntityScopeError::Agent(agent) => Self::Resolver(EntityScopeError::Agent(agent)),
         }
     }
 }
