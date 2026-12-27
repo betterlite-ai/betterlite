@@ -7,9 +7,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_server_encoding::request::FieldsSet;
-use betterlite_db::mcp_stored_contracts::MAX_STORED_BYTES;
+use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::server_payload::request::{NewMCPServerRequest, UpdateMCPServerRequest};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_base::auth_context::testing::caller_through_key_stage;
@@ -346,6 +347,40 @@ async fn encrypted_settings_stay_readable_after_oversized_updates(
     let rows = store.get_all_servers().await.unwrap();
     assert_eq!(rows.len(), 1);
     assert!(serde_json::to_string(&rows[0]).unwrap().contains(&retained));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn fresh_registry_decrypts_stored_globals_once() {
+    let db = AgentDatabase::start().await;
+    let app = router(database_state(&db), Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let body = r#"{"server_id":"docs","env_vars":[
+        {"name":"FIRST","value":"implicit global"},
+        {"name":"SECOND","scope":"global","value":"explicit global"},
+        {"name":"THIRD","scope":"user","value":"user placeholder"}
+    ]}"#;
+    send(&app, "PUT", SERVER, body, StatusCode::ACCEPTED).await;
+    let stored = stored_variables(&db).await;
+    assert!(!stored.contains("implicit global"));
+    assert!(!stored.contains("explicit global"));
+    let fresh = database_state(&db);
+    let registry = &fresh.shared.mcp_registry;
+    assert!(registry.servers.read().await.get_registry().is_empty());
+    registry.reload_servers_from_database().await.unwrap();
+    {
+        let live = registry.servers.read().await;
+        let server = live.server_by_id("docs", None).unwrap();
+        let entries = server.fields.env_vars.as_ref().unwrap();
+        assert_eq!(entries.len(), 3);
+        for (entry, expected) in
+            entries
+                .iter()
+                .zip(["implicit global", "explicit global", "user placeholder"])
+        {
+            assert_eq!(entry["value"], JsonValue::String(expected.to_owned()));
+        }
+    }
     db.close().await;
 }
 
