@@ -1,19 +1,17 @@
-use std::sync::Arc;
-use std::time::{Duration, TryFromFloatSecsError};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::TryFromFloatSecsError;
 
 use async_trait::async_trait;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::call_helpers::token_limit::coerce_token_limit;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
-use betterlite_openai::compatible_embedding::{EmbeddingPlan, Mode, request_body, send_embedding};
-use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::qdrant_semantic_cache::ports::{
     QdrantEmbedError, QdrantEmbedder as QdrantPort,
 };
 use betterlite_prompts::redis_semantic_cache::ports::{SemanticEmbedError, SemanticEmbedder};
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_provider::azure_dispatch::error::AzureProviderError;
+use betterlite_provider::ollama_generate::error::OllamaGenerateError;
 use betterlite_router::semantic_embedding_inputs::{
     ConfiguredTokenLimits, MetadataMap, ModelListEntry,
 };
@@ -23,23 +21,25 @@ use betterlite_router::semantic_embeddings::{
     EmbeddedReply, EmbeddingCalls, EmbeddingFailure, EmbeddingMode, EmbeddingRequest,
     EmbeddingRoute, SemanticEmbeddingService, SemanticEmbeddingSettings,
 };
+use betterlite_sdk::router_completion::ports::Routing;
+use betterlite_sdk::router_completion::types::{RouterError, Selection};
 use betterlite_tokenizer::engine::selection::Selector;
 use rust_decimal::prelude::ToPrimitive as _;
-use secrecy::SecretString;
 use serde::Deserialize;
+use serde_json::json;
 use thiserror::Error;
 
 use super::EmbeddingRouter;
+use super::dispatch::Providers;
 
 pub(super) struct RouterEmbedder {
     pub(super) router: Arc<dyn EmbeddingRouter>,
     pub(super) model: String,
     pub(super) limit: Option<i64>,
     pub(super) timeout: f64,
-    pub(super) client: ProxiedClient,
+    pub(super) routing: Arc<OnceLock<Weak<dyn Routing>>>,
     pub(super) selector: Arc<Selector>,
-    pub(super) base: Option<String>,
-    pub(super) key: Option<SecretString>,
+    pub(super) providers: Providers,
 }
 
 pub(super) struct QdrantEmbedder(pub(super) RouterEmbedder);
@@ -52,13 +52,8 @@ impl ConfiguredTokenLimits for Limits {
     }
 }
 
-struct Calls<'call> {
-    settings: &'call RouterEmbedder,
-    deployment: Option<DeploymentSpec>,
-}
-
 impl RouterEmbedder {
-    fn service(&self) -> SemanticEmbeddingService<Limits, Calls<'_>> {
+    fn service(&self) -> SemanticEmbeddingService<Limits, &Self> {
         let deployment = self.router.deployment(&self.model);
         let router = deployment
             .as_ref()
@@ -74,16 +69,7 @@ impl RouterEmbedder {
             embedding_timeout: Some(self.timeout),
             default_timeout_seconds: self.timeout,
         };
-        SemanticEmbeddingService::new(
-            settings,
-            router,
-            list,
-            Calls {
-                settings: self,
-                deployment,
-            },
-            Arc::clone(&self.selector),
-        )
+        SemanticEmbeddingService::new(settings, router, list, self, Arc::clone(&self.selector))
     }
 }
 
@@ -91,6 +77,16 @@ impl RouterEmbedder {
 pub(super) enum CallError {
     #[error(transparent)]
     Provider(#[from] Box<EmbeddingError>),
+    #[error(transparent)]
+    Azure(#[from] Box<AzureProviderError>),
+    #[error(transparent)]
+    Ollama(#[from] Box<OllamaGenerateError>),
+    #[error(transparent)]
+    Router(#[from] Box<RouterError>),
+    #[error("the live embedding router is unavailable")]
+    Unavailable,
+    #[error("unsupported embedding provider {0}")]
+    Unsupported(String),
     #[error("invalid embedding timeout")]
     Timeout(#[from] TryFromFloatSecsError),
     #[error("invalid embedding reply")]
@@ -101,19 +97,25 @@ impl EmbeddingFailure for CallError {
     fn status_code(&self) -> Option<u16> {
         match self {
             Self::Provider(error) => error.status_code(),
-            Self::Timeout(_) | Self::Decode(_) => None,
+            Self::Azure(error) => error.status(),
+            Self::Ollama(error) => error.status(),
+            Self::Timeout(_)
+            | Self::Decode(_)
+            | Self::Router(_)
+            | Self::Unavailable
+            | Self::Unsupported(_) => None,
         }
     }
 }
 
 #[derive(Deserialize)]
-struct Reply {
-    data: Vec<Vector>,
+pub(super) struct Reply {
+    pub(super) data: Vec<Vector>,
 }
 
 #[derive(Deserialize)]
-struct Vector {
-    embedding: Vec<f64>,
+pub(super) struct Vector {
+    pub(super) embedding: Vec<f64>,
 }
 
 impl EmbeddedReply for Reply {
@@ -122,7 +124,7 @@ impl EmbeddedReply for Reply {
     }
 }
 
-impl EmbeddingCalls for Calls<'_> {
+impl EmbeddingCalls for &RouterEmbedder {
     type Response = Reply;
     type Error = CallError;
 
@@ -132,39 +134,24 @@ impl EmbeddingCalls for Calls<'_> {
 
     async fn aembedding(&self, request: &EmbeddingRequest) -> Result<Reply, CallError> {
         let params = match request.route {
-            EmbeddingRoute::Router => self.deployment.as_ref().map(|row| &row.litellm_params),
-            EmbeddingRoute::Direct => None,
+            EmbeddingRoute::Direct => Extra::new(),
+            EmbeddingRoute::Router => {
+                let router = self
+                    .routing
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .ok_or(CallError::Unavailable)?;
+                let fields = serde_json::from_value(json!({
+                    "cache":{"no-store":request.cache.no_store,"no-cache":request.cache.no_cache},
+                    "metadata":request.metadata,"timeout":request.timeout,"num_retries":request.num_retries,
+                }))?;
+                let input = Json::Text(request.input.clone());
+                let selection = Selection(&request.model, &input, None, &fields, None, None);
+                let selected = router.select(&selection).await.map_err(Box::new)?;
+                selected.litellm_params
+            }
         };
-        let text = |field: &str| match params?.get(field)? {
-            Json::Text(value) => Some(value.as_str()),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-        };
-        let name = text("model").unwrap_or(&request.model);
-        let model = name.strip_prefix("openai/").unwrap_or(name);
-        let base = text("api_base").or(self.settings.base.as_deref());
-        let key = text("api_key").map(SecretString::from);
-        let (url, headers) = validate_environment(
-            key.as_ref().or(self.settings.key.as_ref()),
-            embedding_base(model, base),
-            EndpointType::Embeddings,
-            None,
-            false,
-        )
-        .map_err(|error| Box::new(EmbeddingError::from(error)))?;
-        // The provider transport has neither retries nor a cache. Router metadata stays off the wire.
-        let input = Json::Text(request.input.clone());
-        let plan = EmbeddingPlan {
-            url,
-            headers,
-            data: request_body(model.to_owned(), &input, Extra::new()),
-            input,
-            timeout: Duration::try_from_secs_f64(request.timeout)?,
-            mode: Mode::Async,
-        };
-        let reply = send_embedding(&self.settings.client, &plan)
-            .await
-            .map_err(Box::new)?;
-        Ok(serde_json::from_value(serde_json::to_value(reply)?)?)
+        self.providers.embed(request, params).await
     }
 }
 
@@ -271,14 +258,5 @@ impl QdrantPort for QdrantEmbedder {
             .map_err(|error| QdrantEmbedError::Failed {
                 message: error.to_string(),
             })
-    }
-}
-
-// A named provider needs its own endpoint before any credentials can be sent.
-pub(super) fn embedding_base<'base>(model: &str, base: Option<&'base str>) -> Option<&'base str> {
-    match base {
-        Some(url) => Some(url.trim_end_matches('/')),
-        None if model.contains('/') => None,
-        None => Some("https://api.openai.com/v1"),
     }
 }

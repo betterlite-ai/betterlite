@@ -1,11 +1,12 @@
 pub mod backend;
 mod build;
+mod dispatch;
 mod embedder;
 mod tests;
 pub mod tokenizer;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
 use betterlite_cache::configuration::cache::Cache;
@@ -20,8 +21,10 @@ use betterlite_prompts::redis_semantic_cache::{RedisSemanticCache, error::RedisS
 use betterlite_prompts::valkey_semantic_cache::{ValkeySemanticCache, error::ValkeySemanticError};
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_tokenizer::engine::selection::Selector;
 use thiserror::Error;
+use url::Url;
 
 use self::backend::Prompt;
 use self::build::RedisKind;
@@ -32,11 +35,12 @@ pub trait EmbeddingRouter: Send + Sync {
 }
 
 pub struct SemanticDeps {
+    pub routing: Arc<OnceLock<Weak<dyn Routing>>>,
     pub selector: Arc<Selector>,
     pub sdk: Settings,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
-    pub cloud_target: Option<url::Url>,
+    pub cloud_target: Option<Url>,
     pub client: ProxiedClient,
     pub env: BTreeMap<String, String>,
 }

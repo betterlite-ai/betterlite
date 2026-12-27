@@ -178,6 +178,7 @@ impl CacheRuntimeEnv {
     #[must_use]
     pub fn semantic_deps(&self, client: ProxiedClient, config: Option<&Config>) -> SemanticDeps {
         SemanticDeps {
+            routing: Arc::default(),
             selector: selector(&client, config),
             sdk: config
                 .map(|c| c.sections.resource_sdk_settings.clone())

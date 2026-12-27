@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod backend_storage;
+mod embedder_dispatch;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -58,7 +59,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use super::embedder::{CallError, embedding_base, metadata_map};
+use super::embedder::{CallError, metadata_map};
 use super::tokenizer::{Worker, selector};
 use super::{
     EmbeddingRouter, QdrantSemanticCache, RedisSemanticCache, SemanticBackend, SemanticDeps,
@@ -98,6 +99,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SemanticDeps {
+        routing: Arc::default(),
         sdk: Default::default(),
         selector: selector(&client, None),
         router: Arc::new(Models::default()),
@@ -287,8 +289,14 @@ fn build_errors(#[case] text: &str, #[case] message: &str) {
 async fn provider() -> (String, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let route = post(|body: String| async move {
+    let route = post(|headers: HeaderMap, body: String| async move {
         let request: BTreeMap<String, String> = serde_json::from_str(&body).unwrap();
+        let key = if request["model"] == "actual" {
+            "Bearer routed"
+        } else {
+            "Bearer key"
+        };
+        assert_eq!(headers["authorization"], key);
         if request["input"] == "empty reply" {
             return Json(json!({"data":[]}));
         }
@@ -354,25 +362,6 @@ async fn embedder_missing_vector_keeps_each_error() {
         qdrant_error.to_string(),
         "the embedding response carries no vector"
     );
-}
-
-#[tokio::test]
-async fn embedder_live_router() {
-    let (base, _server) = provider().await;
-    let mut inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
-    let models = Arc::new(Models::default());
-    inputs.router = Arc::<Models>::clone(&models);
-    let (cache, qdrant) = redis_and_qdrant(&inputs);
-    let prompt = "hello there world";
-    let direct = cache.embedder.embed(prompt, None).await.unwrap();
-    let direct_qdrant = qdrant.embedder.embed(prompt, None).await.unwrap();
-    assert_eq!(direct, vec![2.0_f32]);
-    assert_eq!(direct_qdrant, vec![2.0_f64]);
-    install(&models, &base);
-    let routed = cache.embedder.embed(prompt, None).await.unwrap();
-    let routed_qdrant = qdrant.embedder.embed(prompt, None).await.unwrap();
-    assert_eq!(routed, vec![1.0_f32]);
-    assert_eq!(routed_qdrant, vec![1.0_f64]);
 }
 
 #[tokio::test]
@@ -698,7 +687,7 @@ async fn embedder_explicit_input_limit_overrides_deployment() {
     let models = Arc::new(Models::default());
     install(&models, &base);
     let mut inputs = deps(&[]);
-    inputs.router = models;
+    let _routing = embedder_dispatch::attach(&mut inputs, &models);
     let backend = build(
         r#"{"type":"valkey-semantic","redis_url":"redis://test","similarity_threshold":0,
         "semantic_cache_embedding_max_input_tokens":1}"#,
@@ -800,19 +789,6 @@ async fn response_cache_qdrant_initialization() {
     assert!(checked.load(Ordering::SeqCst));
     assert_eq!(cache.cache_type, LiteLlmCacheType::QdrantSemantic);
     assert!(backend.unwrap().upgrade().is_some());
-}
-
-#[test]
-fn embedder_endpoints_do_not_send_other_providers_to_openai() {
-    assert_eq!(
-        embedding_base(DEFAULT_MODEL, None),
-        Some("https://api.openai.com/v1")
-    );
-    assert_eq!(embedding_base("other/encoder", None), None);
-    assert_eq!(
-        embedding_base("other/encoder", Some("https://example.test/")),
-        Some("https://example.test")
-    );
 }
 
 struct CloudCredentials;

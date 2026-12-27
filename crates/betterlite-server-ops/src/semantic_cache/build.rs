@@ -19,6 +19,7 @@ use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use super::dispatch::Providers;
 use super::embedder::{QdrantEmbedder, RouterEmbedder};
 use super::{
     CacheParams, Prompt, QdrantSemanticCache, RedisSemanticCache, SemanticBackend,
@@ -50,7 +51,7 @@ impl Options<'_> {
             .map_err(|_error| SemanticBuildError::Invalid { field })
     }
 
-    fn env(&self, name: &str) -> Option<String> {
+    pub(super) fn env(&self, name: &str) -> Option<String> {
         self.deps
             .env
             .get(name)
@@ -80,11 +81,8 @@ impl Options<'_> {
             limit: self.option("semantic_cache_embedding_max_input_tokens")?,
             timeout: resolve_embedding_timeout(timeout, default),
             router: Arc::clone(&self.deps.router),
-            client: self.deps.client.clone(),
-            base: self
-                .env("OPENAI_BASE_URL")
-                .or_else(|| self.env("OPENAI_API_BASE")),
-            key: self.env("OPENAI_API_KEY").map(SecretString::from),
+            routing: Arc::clone(&self.deps.routing),
+            providers: Providers::new(self),
             selector: Arc::clone(&self.deps.selector),
         })
     }
@@ -125,13 +123,10 @@ impl Options<'_> {
             redis_port: self.env("REDIS_PORT"),
             redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
         };
+        let target = self.deps.cloud_target.clone();
         let factory = Arc::new(SharedIndexConnector {
             factory: Arc::clone(&self.deps.factory),
-            cloud_target: self
-                .deps
-                .cloud_target
-                .clone()
-                .or_else(|| self.redis_target()),
+            cloud_target: target.or_else(|| self.redis_target()),
         });
         let prompt = Prompt::default();
         Ok(match kind {

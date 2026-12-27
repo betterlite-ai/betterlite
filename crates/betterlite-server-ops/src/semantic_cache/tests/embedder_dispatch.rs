@@ -1,0 +1,269 @@
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::{
+    Json, Router,
+    http::{HeaderMap, Uri},
+    routing::post,
+    serve,
+};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json as ModelValue;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ports::Routing;
+use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use rstest::rstest;
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+use super::{
+    DEFAULT_MODEL, Models, REDIS, SemanticBackend, SemanticDeps, build, deps, install, provider,
+    redis_and_qdrant,
+};
+
+pub(super) struct Available {
+    models: Arc<Models>,
+    seen: Mutex<Vec<(String, ModelValue, RequestMap)>>,
+}
+
+#[async_trait]
+impl Routing for Available {
+    async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        self.seen.lock().unwrap().push((
+            selection.0.to_owned(),
+            selection.1.clone(),
+            selection.3.clone(),
+        ));
+        let mut row = self.models.0.lock().unwrap().clone().unwrap();
+        let healthy = row.litellm_params.shift_remove("sibling");
+        let params = match healthy {
+            Some(ModelValue::Object(fields)) => fields,
+            None => row.litellm_params,
+            Some(
+                ModelValue::Text(_)
+                | ModelValue::Bool(_)
+                | ModelValue::Number(_)
+                | ModelValue::List(_)
+                | ModelValue::Null,
+            ) => panic!("missing deployment"),
+        };
+        Ok(Deployment {
+            model_name: row.model_name,
+            litellm_params: params,
+            model_info: row.model_info,
+        })
+    }
+    async fn select_sync(&self, _: &Selection<'_>) -> Result<Deployment, RouterError> {
+        panic!("synchronous selection")
+    }
+    fn model_names_contains(&self, _: &str) -> bool {
+        panic!("unexpected model lookup")
+    }
+    fn has_model_id(&self, _: &str) -> bool {
+        panic!("unexpected id lookup")
+    }
+    async fn check(&self, _: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
+        Ok(())
+    }
+    async fn check_sync(&self, _: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
+        panic!("synchronous check")
+    }
+    fn blocks(&self, _: &str, _: &ModelValue, _: &RequestMap) -> bool {
+        panic!("unexpected chat check")
+    }
+}
+
+pub(super) fn attach(inputs: &mut SemanticDeps, models: &Arc<Models>) -> Arc<Available> {
+    inputs.router = Arc::<Models>::clone(models);
+    let available = Arc::new(Available {
+        models: Arc::clone(models),
+        seen: Mutex::default(),
+    });
+    let routing: Arc<dyn Routing> = Arc::<Available>::clone(&available);
+    inputs.routing.get_or_init(|| Arc::downgrade(&routing));
+    available
+}
+
+#[tokio::test]
+async fn embedder_live_router() {
+    let (base, _server) = provider().await;
+    let (target, _routed) = provider().await;
+    let mut inputs = deps(&[
+        ("OPENAI_BASE_URL", &base),
+        ("OPENAI_API_KEY", "key"),
+        ("SEMANTIC_CACHE_EMBEDDING_TIMEOUT_SECONDS", "2.5"),
+    ]);
+    let models = Arc::new(Models::default());
+    let router = attach(&mut inputs, &models);
+    let (redis, qdrant) = redis_and_qdrant(&inputs);
+    let prompt = "hello there world";
+    let metadata =
+        serde_json::from_str(r#"{"tenant":"alpha","semantic-cache-embedding":false}"#).unwrap();
+    let caller = Some(&metadata);
+    assert_eq!(
+        redis.embedder.embed(prompt, caller).await.unwrap(),
+        [2.0_f32]
+    );
+    assert_eq!(
+        qdrant.embedder.embed(prompt, caller).await.unwrap(),
+        [2.0_f64]
+    );
+    assert!(router.seen.lock().unwrap().is_empty());
+    install(&models, "http://127.0.0.1:1");
+    let sibling = serde_json::from_value(
+        json!({"model":"openai/actual","api_base":target,"api_key":"routed"}),
+    )
+    .unwrap();
+    models
+        .0
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .litellm_params
+        .insert("sibling".to_owned(), sibling);
+    assert_eq!(
+        redis.embedder.embed(prompt, caller).await.unwrap(),
+        [1.0_f32]
+    );
+    assert_eq!(
+        qdrant.embedder.embed(prompt, caller).await.unwrap(),
+        [1.0_f64]
+    );
+    let fields:RequestMap = serde_json::from_str(r#"{"cache":{"no-store":true,"no-cache":true},"metadata":{"tenant":"alpha","semantic-cache-embedding":true},"timeout":2.5,"num_retries":0}"#).unwrap();
+    let expected = (
+        DEFAULT_MODEL.to_owned(),
+        ModelValue::Text("hello there".to_owned()),
+        fields,
+    );
+    assert_eq!(*router.seen.lock().unwrap(), [expected.clone(), expected]);
+    assert_eq!(
+        serde_json::to_value(metadata).unwrap()["semantic-cache-embedding"],
+        false
+    );
+}
+
+async fn endpoint(path: &str) -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let route = post(
+        |uri: Uri, headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            match uri.path() {
+                "/api/embed" => {
+                    assert!(!headers.contains_key("authorization"));
+                    assert_eq!(body["model"], ModelValue::Text("nomic".to_owned()));
+                    assert_eq!(
+                        body["input"],
+                        ModelValue::List(vec![ModelValue::Text("hello".to_owned())])
+                    );
+                    return Json(json!({"embeddings":[[7.0]]}));
+                }
+                "/embeddings" => {
+                    assert_eq!(headers["authorization"], "Bearer private");
+                    assert_eq!(
+                        body["encoding_format"],
+                        ModelValue::Text("float".to_owned())
+                    );
+                }
+                _ => {
+                    assert_eq!(headers["api-key"], "azure-secret");
+                    assert!(!headers.contains_key("authorization"));
+                    assert_eq!(uri.query(), Some("api-version=2024-06-01"));
+                    assert_eq!(body["model"], ModelValue::Text("encoder".to_owned()));
+                }
+            }
+            Json(json!({"data":[{"embedding":[7.0]}]}))
+        },
+    );
+    let paths = Router::new().route(path, route);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        serve(listener, paths).await.unwrap();
+    });
+    (base, tasks)
+}
+
+#[rstest]
+#[case::base_url("OPENAI_BASE_URL", false)]
+#[case::api_base("OPENAI_API_BASE", false)]
+#[case::both("OPENAI_BASE_URL", true)]
+#[tokio::test]
+async fn openai_base_precedence(#[case] variable: &str, #[case] fallback: bool) {
+    let (base, _server) = endpoint("/embeddings").await;
+    let mut vars = vec![
+        ("OPENAI_API_KEY", "private"),
+        ("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT", "float"),
+    ];
+    vars.push((variable, &base));
+    if fallback {
+        vars.push(("OPENAI_API_BASE", "http://127.0.0.1:1"));
+    }
+    let (redis, _qdrant) = redis_and_qdrant(&deps(&vars));
+    assert_eq!(
+        redis.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f32]
+    );
+}
+
+#[tokio::test]
+async fn global_base_and_key_win() {
+    let (base, _server) = endpoint("/embeddings").await;
+    let mut inputs = deps(&[
+        ("OPENAI_API_KEY", "ignored"),
+        ("OPENAI_BASE_URL", "http://127.0.0.1:1"),
+        ("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT", "float"),
+    ]);
+    let loader = ConfigLoader {
+        lookup: inputs.env.clone(),
+    };
+    let config = loader
+        .load(&format!(
+            "litellm_settings: {{api_base: '{base}', api_key: private}}"
+        ))
+        .unwrap();
+    inputs.sdk = config.sections.resource_sdk_settings;
+    let (_redis, qdrant) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        qdrant.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f64]
+    );
+}
+
+#[tokio::test]
+async fn ollama_without_openai_key() {
+    let (base, _server) = endpoint("/api/embed").await;
+    let inputs = deps(&[("OLLAMA_API_BASE", &base)]);
+    let params = REDIS.replace(
+        "redis_url",
+        r#"redis_semantic_cache_embedding_model":"ollama/nomic","redis_url"#,
+    );
+    let SemanticBackend::Redis(cache, _) = build(&params, &inputs) else {
+        panic!("expected Redis")
+    };
+    assert_eq!(
+        cache.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f32]
+    );
+}
+
+#[tokio::test]
+async fn azure_deployment_credentials() {
+    let (base, _server) = endpoint("/openai/deployments/encoder/embeddings").await;
+    let mut inputs = deps(&[
+        ("OPENAI_API_KEY", "never-send"),
+        ("AZURE_API_VERSION", "ignored"),
+        ("AZURE_API_KEY", "wrong"),
+    ]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let _routing = attach(&mut inputs, &models);
+    let fields = json!({"model":"azure/encoder","api_base":base,"api_version":"2024-06-01","api_key":"azure-secret"});
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        serde_json::from_value(fields).unwrap();
+    let (redis, _) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        redis.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f32]
+    );
+}

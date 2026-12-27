@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use betterlite_cache::backend::CacheBackend as _;
 use betterlite_cache::cache_key::value::KeyValue;
-use betterlite_cache::envelope::backend::EnvelopeBackend;
+use betterlite_cache::envelope::backend;
 use betterlite_cache::envelope::lookup::CacheLookup;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -201,7 +201,7 @@ async fn reads_only_projected_inputs(#[case] text: &str) {
     let kwargs =
         serde_json::from_str(r#"{"input":["one","two"],"metadata":{"tenant":"batch"}}"#).unwrap();
     let bound = recording(text, &index).bind(&kwargs).unwrap();
-    let bridge: &dyn EnvelopeBackend = &bound;
+    let bridge: &dyn backend::EnvelopeBackend = &bound;
     let mut lookup = CacheLookup::default();
     assert_eq!(
         bridge.async_get_cache("key", &mut lookup).await.unwrap(),

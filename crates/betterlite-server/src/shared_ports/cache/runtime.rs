@@ -24,16 +24,11 @@ impl CacheRuntime {
             deps.cloud_target = if let Some(url) = &settings.url {
                 Url::parse(url.expose_secret()).ok()
             } else {
-                let scheme = if settings.ssl == Some(true) {
-                    "rediss"
-                } else {
-                    "redis"
-                };
+                let tls = settings.ssl.unwrap_or_default();
+                let scheme = if tls { "rediss" } else { "redis" };
                 let port = settings.port.unwrap_or(6379);
-                settings
-                    .host
-                    .as_ref()
-                    .and_then(|host| Url::parse(&format!("{scheme}://{host}:{port}")).ok())
+                let target = |host: &String| Url::parse(&format!("{scheme}://{host}:{port}")).ok();
+                settings.host.as_ref().and_then(target)
             };
         }
         let usage = Arc::new(Mutex::new(usage_redis));

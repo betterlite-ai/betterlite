@@ -1,0 +1,175 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, Uri},
+};
+use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::caching::lookup::json::cache_value_json;
+use betterlite_models::decisions::Json;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+use super::support::cache_params;
+use crate::app::inference::response_cache::step::{AttemptInput, CallTarget, ResponseCacheStep};
+use crate::app::inference::response_cache::tests::{chat_dict, deployment};
+use crate::app::inference::response_cache::{Found, stored_chat};
+use crate::app::inference::router_completion::router_completion;
+use crate::cache_settings_update::manager::CacheReinit as _;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+#[derive(Clone, Default)]
+struct Recording(Arc<Mutex<Vec<(String, String)>>>);
+
+async fn record(
+    State(seen): State<Recording>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: String,
+) -> &'static str {
+    let path = uri.path();
+    if path == "/embeddings" {
+        assert_eq!(headers["authorization"], "Bearer healthy");
+        assert!(body.contains("actual"));
+    }
+    seen.0.lock().unwrap().push((path.to_owned(), body));
+    match path {
+        "/embeddings" => r#"{"data":[{"embedding":[0.5]}]}"#,
+        "/collections/books/exists" => r#"{"result":{"exists":true}}"#,
+        "/collections/books/points/search" => r#"{"result":[]}"#,
+        _ => "{}",
+    }
+}
+
+struct Gateway {
+    state: Arc<ServerState>,
+    seen: Recording,
+    base: String,
+    _servers: JoinSet<()>,
+}
+
+async fn gateway() -> Gateway {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Recording::default();
+    let router = Router::new().fallback(record).with_state(seen.clone());
+    let mut servers = JoinSet::new();
+    servers.spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let source = format!(
+        "
+model_list:
+  - model_name: embed
+    model_info: {{id: unavailable}}
+    litellm_params: {{model: openai/first, api_key: unavailable, api_base: 'http://127.0.0.1:1', weight: 0}}
+  - model_name: embed
+    model_info: {{id: serving}}
+    litellm_params: {{model: openai/actual, api_key: healthy, api_base: '{base}', weight: 1}}
+router_settings:
+  routing_strategy: simple-shuffle
+"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&config, true, RouterConstruction::default())
+            .unwrap()
+    );
+    router_completion(&state).unwrap();
+    Gateway {
+        state,
+        seen,
+        base,
+        _servers: servers,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn step_routes_search_and_store_to_the_available_deployment() {
+    let gateway = gateway().await;
+    let shared = &gateway.state.shared;
+    let base = &gateway.base;
+    let params = cache_params(&format!(
+        r#"{{"type":"qdrant-semantic","qdrant_api_base":"{base}",
+        "qdrant_collection_name":"books","similarity_threshold":1,
+        "qdrant_semantic_cache_embedding_model":"embed"}}"#
+    ));
+    shared.cache_reinit.init_cache(&params).unwrap();
+    gateway.seen.0.lock().unwrap().clear();
+    let step = ResponseCacheStep::new(&gateway.state).unwrap();
+    let data = serde_json::from_str(
+        r#"{"messages":[{"role":"user","content":"read me"}],"caching":true}"#,
+    )
+    .unwrap();
+    let mut attempt = step
+        .begin(AttemptInput {
+            call_type: CachingSupportedCallType::Acompletion,
+            target: CallTarget::Routed(&deployment()),
+            data: &data,
+            logging: None,
+        })
+        .unwrap();
+    assert!(matches!(attempt.found().await, Found::Miss));
+    let Json::Object(body) = cache_value_json(&chat_dict("saved answer")) else {
+        panic!("expected chat body")
+    };
+    let answer = stored_chat(body);
+    attempt
+        .write(&answer, &attempt.handler.request_kwargs)
+        .unwrap();
+    shared.cache_writes.wait_idle().await;
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].0, "/embeddings");
+    assert!(seen[0].1.contains("read me"));
+    assert_eq!(seen[1].0, "/collections/books/points/search");
+    assert_eq!(seen[2], seen[0]);
+    assert_eq!(seen[3].0, "/collections/books/points");
+    assert!(seen[3].1.contains("saved answer"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn step_embedding_batch_reads_only_keys() {
+    let gateway = gateway().await;
+    let shared = &gateway.state.shared;
+    let params = cache_params(
+        r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
+        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"embed"}"#,
+    );
+    shared.cache_reinit.init_cache(&params).unwrap();
+    let step = ResponseCacheStep::new(&gateway.state).unwrap();
+    let data = serde_json::from_str(r#"{"input":["one","two"],"caching":true}"#).unwrap();
+    let mut attempt = step
+        .begin(AttemptInput {
+            call_type: CachingSupportedCallType::Aembedding,
+            target: CallTarget::Routed(&deployment()),
+            data: &data,
+            logging: None,
+        })
+        .unwrap();
+    assert!(matches!(attempt.found().await, Found::Miss));
+    assert!(gateway.seen.0.lock().unwrap().is_empty());
+    let single = serde_json::from_str(r#"{"input":"one","caching":true}"#).unwrap();
+    let mut control = step
+        .begin(AttemptInput {
+            call_type: CachingSupportedCallType::Embedding,
+            target: CallTarget::Routed(&deployment()),
+            data: &single,
+            logging: None,
+        })
+        .unwrap();
+    assert!(matches!(control.found().await, Found::Miss));
+    let seen = gateway.seen.0.lock().unwrap();
+    assert!(seen[0].1.contains("one"));
+}
