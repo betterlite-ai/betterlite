@@ -55,6 +55,7 @@ fn endpoint_batch_read_deadline() {
 #[case::read(r#"{"read":6,"connect":2}"#, "6.0")]
 #[case::default_read(r#"{"read":null,"connect":2}"#, "600.0")]
 #[case::all_phases(r#"{"read":5.5,"connect":2,"write":3,"pool":4}"#, "5.5")]
+#[case::fractional_other_phases(r#"{"read":6,"connect":0.5,"write":2.5,"pool":1.5}"#, "6.0")]
 #[case::zero(r#"{"read":0}"#, "0.0")]
 fn endpoint_batch_creation_timeout(
     #[case] phases: &str,
@@ -69,15 +70,17 @@ fn endpoint_batch_creation_timeout(
 }
 
 #[rstest]
-#[case::connect("connect")]
-#[case::write("write")]
-#[case::pool("pool")]
-#[case::read("read")]
+#[case::connect(r#"{"connect":-1}"#)]
+#[case::write(r#"{"write":-1}"#)]
+#[case::pool(r#"{"pool":-1}"#)]
+#[case::read(r#"{"read":-1}"#)]
+#[case::wrong_type(r#"{"read":"1.5"}"#)]
+#[case::unknown_phase(r#"{"total":5}"#)]
 fn endpoint_bad_upload_phase(
-    #[case] phase: &str,
+    #[case] phases: &str,
     #[values("acreate_file", "acancel_batch", "acreate_batch")] name: &str,
 ) {
-    let text = format!(r#"{{"model":"m","timeout":{{"{phase}":-1}}}}"#);
+    let text = format!(r#"{{"model":"m","timeout":{phases}}}"#);
     let error = Request::parse(name, &text).unwrap_err();
     assert!(matches!(
         error,

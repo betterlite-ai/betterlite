@@ -1,4 +1,7 @@
 use betterlite_http_fixture::server::serve_each;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
+
+use super::provider::RouteMetadata;
 
 fn model_free_call(replies: Vec<Vec<u8>>) -> (Result<GenericOutcome, GenericError>, usize) {
     let server = serve_each(replies).unwrap();
@@ -98,12 +101,12 @@ fn endpoint_embedding_resource_failure() {
     r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2]}"#,
     "https://api.openai.com"
 )]
-#[case::alias("aembedding", r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2],"base_url":"https://embedding.example/v1"}"#, "https://embedding.example/v1")]
-#[case::gemini(
+#[case::blocking(
     "embedding",
-    r#"{"model":"gemini/gemini-embedding-001","input":"hi","mock_response":[0.2]}"#,
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:generateContent"
+    r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2]}"#,
+    "https://api.openai.com"
 )]
+#[case::alias("aembedding", r#"{"model":"openai/text-embedding-3-small","input":"hi","mock_response":[0.2],"base_url":"https://embedding.example/v1"}"#, "https://embedding.example/v1")]
 fn endpoint_embedding_mock_base(#[case] name: &str, #[case] args: &str, #[case] expected: &str) {
     let GenericOutcome::Json(Json::Object(fields)) = dispatch(name, arguments(args)).unwrap()
     else {
@@ -130,6 +133,23 @@ fn endpoint_embedding_mock_base(#[case] name: &str, #[case] args: &str, #[case] 
             serde_json::from_str::<Json>("2e-7").unwrap()
         );
     }
+}
+#[test]
+fn endpoint_gemini_metadata() {
+    let args = arguments(r#"{"model":"gemini/gemini-embedding-001","model_info":{"id":"east"}}"#);
+    let metadata = RouteMetadata::from_args(&args, &RuntimeApiBase::bundled());
+    let mut outcome = GenericOutcome::Json(Json::Object(RequestMap::new()));
+    metadata.stamp(&mut outcome);
+    let GenericOutcome::Json(Json::Object(fields)) = outcome else {
+        panic!("expected a JSON response");
+    };
+    assert_eq!(
+        fields.get("_hidden_params"),
+        Some(&Json::Object(arguments(concat!(
+            r#"{"model_id":"east","additional_headers":{},"api_base":"https://"#,
+            r#"generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:generateContent"}"#,
+        ))))
+    );
 }
 #[test]
 fn endpoint_embedding_resource_hidden_params() {

@@ -295,7 +295,7 @@ def test_calls_mock_embedding() -> None:
 def test_calls_images() -> None:
     with closing(EndpointServer()) as server:
         generator = router_for(f"{server.url}/v1", "dall-e-3")
-        editor = router_for(f"{server.url}/v1", "dall-e-2")
+        editor = router_for(f"{server.url}/v1", "gpt-image-1")
         generated = generator.image_generation("a cat", "public")
         edited = asyncio.run(editor.aimage_edit(
             model="public", prompt="a cat",
@@ -311,6 +311,8 @@ def test_calls_images() -> None:
         assert creation["path"] == "/v1/images/generations"
         assert JSON_OBJECT.validate_json(creation["body"])["prompt"] == "a cat"
         assert change["path"] == "/v1/images/edits"
+        image_count = 2
+        assert change["body"].count(b'name="image[]"') == image_count
         for expected in (b"first-data", b"lake-data", b"lake.png", b"image/webp"):
             assert expected in change["body"]
 
@@ -984,3 +986,11 @@ def test_calls_batch_groups() -> None:
                 assert answer.choices[0].message.content == "first"
             case object():
                 pytest.fail("expected one successful group and one failed group")
+        flat = asyncio.run(router.abatch_completion(
+            ["public"], [{"role": "user", "content": "first"}],
+        ))
+        match flat:
+            case [ModelResponse() as answer]:
+                assert answer.choices[0].message.content == "first"
+            case object():
+                pytest.fail("expected one answer for a single message list")

@@ -1,7 +1,7 @@
 import json
 from typing import Final, TypeAlias
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeError, NativeRouterChatStream, NativeRouterMessagesStream
@@ -12,8 +12,8 @@ from betterlite.types.utils import ModelResponse
 
 Item: TypeAlias = calls.ItemFailure | calls.RouterReply
 Answers: TypeAlias = list[ModelResponse | Exception]
-Items: TypeAlias = list[Item] | list[list[Item]]
-BATCHES: Final[TypeAdapter[Items]] = TypeAdapter(Items)
+BATCH_ITEMS: Final[TypeAdapter[list[Item]]] = TypeAdapter(list[Item])
+BATCH_GROUPS: Final[TypeAdapter[list[list[Item]]]] = TypeAdapter(list[list[Item]])
 
 
 def batch_result(items: list[Item]) -> Answers:
@@ -212,19 +212,15 @@ class RouterEndpoints(table.EndpointTable):
         with calls.native_errors():
             raw = await self.native_endpoints.acall(
                 "abatch_completion", table.endpoint_request(kwargs))
-        flat: list[Item] = []
-        grouped: list[Answers] = []
         match raw:
             case str():
-                for item in BATCHES.validate_json(raw):
-                    match item:
-                        case list():
-                            grouped.append(batch_result(item))
-                        case dict():
-                            flat.append(item)
+                try:
+                    items = BATCH_ITEMS.validate_json(raw)
+                except ValidationError:
+                    return [batch_result(group) for group in BATCH_GROUPS.validate_json(raw)]
+                return batch_result(items)
             case bytes() | NativeRouterChatStream() | NativeRouterMessagesStream():
                 raise TypeError("abatch_completion requires a JSON list")
-        return grouped or batch_result(flat)
 
     async def acreate_file(self, model: str, **kwargs: CallValue) -> table.Answer:
         return await self._bound("acreate_file").acall(model=model, **kwargs)

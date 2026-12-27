@@ -613,7 +613,7 @@ fn resource(
 
 #[test]
 fn endpoint_edit() {
-    let args = r#"{"model":"openai/dall-e-2","image":["YQ==",{"filename":"lake.png","data_base64":"Yg==","content_type":"image/webp"}],"prompt":"cat"}"#;
+    let args = r#"{"model":"openai/gpt-image-1","image":["YQ==",{"filename":"lake.png","data_base64":"Yg==","content_type":"image/webp"}],"prompt":"cat"}"#;
     let (result, line, body) = resource("aimage_edit", args, IMAGE, "200 OK");
     let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
         panic!("expected an image edit")
@@ -627,6 +627,7 @@ fn endpoint_edit() {
         Some(&Json::Text("application/json".to_owned()))
     );
     assert!(line.starts_with("POST /v1/images/edits"));
+    assert_eq!(body.matches(r#"name="image[]""#).count(), 2);
     assert!(body.contains("lake.png"));
     assert!(body.contains("image/webp"));
     assert!(body.contains("image.png"));
@@ -708,11 +709,15 @@ fn endpoint_store(
 
 #[test]
 fn endpoint_native_text() {
-    let args = r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat"}"#;
+    let args = r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","allow_client_keepalive_override":false,"use_in_pass_through":false,"use_litellm_proxy":false,"use_xai_oauth":false,"merge_reasoning_content_in_choices":false}"#;
     let answer = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
     let (result, line, body) = resource("text_completion", args, answer, "200 OK");
     assert!(line.starts_with("POST /v1/completions"));
-    assert!(body.contains("cat"));
+    assert_eq!(
+        arguments(&body).get("prompt"),
+        Some(&Json::Text("cat".to_owned()))
+    );
+    assert!(!body.contains("allow_client_keepalive_override"));
     assert!(matches!(
         result.unwrap(),
         GenericOutcome::Json(Json::Object(_))

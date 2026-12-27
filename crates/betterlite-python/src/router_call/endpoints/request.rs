@@ -3,8 +3,9 @@ use self::Call::{
 };
 use super::{Error, destination::check_caller, provider::convert};
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
+use betterlite_core::api::batch_provider_create::timeout::HttpTimeout;
 use betterlite_models::decisions::Json;
-use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
+use betterlite_openai::batches::sdk::{Timeout, TimeoutError, TimeoutPhases};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_types::RouterCallType;
@@ -97,7 +98,14 @@ fn routing_timeout(phases: &RequestMap, field: &'static str) -> Result<Number, C
         field,
         expected: "a timeout with finite, non-negative phases",
     };
-    let timeout = convert(phases).map_err(|_decoding| invalid())?;
+    // A concrete phase struct keeps fractional JSON numbers out of Serde's untagged buffer.
+    let http: HttpTimeout = convert(phases).map_err(|_decoding| invalid())?;
+    let timeout = Timeout::Phases(TimeoutPhases {
+        connect: http.connect,
+        read: http.read,
+        write: http.write,
+        pool: http.pool,
+    });
     let deadline = pooled_deadline(&timeout).map_err(|_duration| invalid())?;
     Number::from_f64(deadline.as_secs_f64()).ok_or_else(invalid)
 }

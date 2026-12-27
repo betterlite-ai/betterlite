@@ -13,6 +13,7 @@ from betterlite._completion.arguments import (
     JSON_OBJECT,
     CallValue,
     TimeoutValues,
+    is_response_format_class,
     timeout_value,
 )
 from betterlite._completion.completion import MODEL
@@ -104,11 +105,13 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
 
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
-    match kwargs.get("request_timeout"):
-        case TimeoutValues() as phases:
-            kwargs["request_timeout"] = timeout_value(phases)
-        case object():
-            pass
+    request_timeout = kwargs.get("request_timeout")
+    if not is_response_format_class(request_timeout):
+        match request_timeout:
+            case TimeoutValues():
+                kwargs["request_timeout"] = timeout_value(request_timeout)
+            case object():
+                pass
     for key in ("file", "image", "mask", "input_reference", "video"):
         if (file := kwargs.get(key)) is None:
             continue
