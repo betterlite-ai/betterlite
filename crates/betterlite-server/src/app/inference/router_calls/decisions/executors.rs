@@ -3,12 +3,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_core::api::decisions_send::format::DecisionsOutput;
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
+use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::decisions::{DecisionsArgs, DecisionsEntryError};
 use betterlite_core::routes::CallType;
 use betterlite_core::systemone::SystemOneArgs;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::openai::DecisionResponse;
-use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::decisions::{HiddenParams, Json, TokenCount};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -79,25 +83,22 @@ impl DecisionsExecutor {
         logging: Option<&Mutex<LoggingState>>,
     ) -> Result<DecisionReply, GenericError> {
         let failed = |error: DecisionsEntryError| GenericError::from(error.class());
-        match self.kind {
+        let output = match self.kind {
             DecisionCall::Decisions => {
                 let input = decisions_args(args, INPUT)?;
-                let output = Box::pin(self.decisions.send(input, logging))
+                Box::pin(self.decisions.send(input, logging))
                     .await
-                    .map_err(failed)?;
-                output_reply(output)
+                    .map_err(failed)?
             }
             DecisionCall::SystemOne => {
                 let input = systemone_args(args)?;
                 let response = Box::pin(self.decisions.send(input, logging))
                     .await
                     .map_err(failed)?;
-                Ok(DecisionReply {
-                    body: response_json(&response)?,
-                    hidden: response.hidden_params,
-                })
+                DecisionsOutput::SystemOne(response)
             }
-        }
+        };
+        output_reply(output, &self.decisions.model_cost.load().catalog)
     }
 }
 
@@ -132,18 +133,75 @@ pub fn openai_decision(outcome: GenericOutcome) -> Result<DecisionResponse, Gene
     Ok(response)
 }
 
-// Either request format answers a response object the route hands on as it is, with the hidden params serde skips
-fn output_reply(output: DecisionsOutput) -> Result<DecisionReply, GenericError> {
-    match output {
-        DecisionsOutput::SystemOne(response) => Ok(DecisionReply {
-            body: response_json(&response)?,
-            hidden: response.hidden_params,
-        }),
-        DecisionsOutput::OpenAi(response) => Ok(DecisionReply {
-            body: response_json(&response)?,
-            hidden: response.hidden_params,
-        }),
+// Read the typed usage before serialization drops System One's cache counts.
+fn output_reply(
+    output: DecisionsOutput,
+    catalog: &ModelCatalog,
+) -> Result<DecisionReply, GenericError> {
+    let (body, hidden, counts) = match output {
+        DecisionsOutput::SystemOne(response) => (
+            response_json(&response)?,
+            response.hidden_params,
+            response.usage.map(|usage| {
+                [
+                    usage.input_tokens,
+                    usage.output_tokens,
+                    usage.cached_tokens,
+                    usage.cache_write_tokens,
+                ]
+            }),
+        ),
+        DecisionsOutput::OpenAi(response) => (
+            response_json(&response)?,
+            response.hidden_params,
+            Some([
+                response.usage.input_tokens,
+                response.usage.output_tokens,
+                response.usage.input_tokens_details.cached_tokens,
+                response.usage.input_tokens_details.cache_write_tokens,
+            ]),
+        ),
+    };
+    Ok(priced_reply(body, hidden, counts, catalog))
+}
+
+fn priced_reply(
+    body: Json,
+    mut hidden: HiddenParams,
+    counts: Option<[TokenCount; 4]>,
+    catalog: &ModelCatalog,
+) -> DecisionReply {
+    if matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
+        let cost = hidden_response_cost(Some(&hidden))
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let Json::Text(model) = hidden.get(MODEL)? else {
+                    return None;
+                };
+                let name = catalog.lookup.get(model)?;
+                let prices = &catalog.entries.get(name.as_ref())?.prices.values;
+                let rates = (
+                    prices.input.input_token?,
+                    prices.output.output_token?,
+                    prices.cache.cache_read_input_token,
+                    prices.cache.cache_write_input_token,
+                );
+                let [input, output, cached, write] = counts?;
+                let usage = CustomTokenUsage {
+                    prompt_tokens: input.0.as_i64()?,
+                    completion_tokens: output.0.as_i64()?,
+                    cached_tokens: cached.0.as_i64()?,
+                    cache_creation_tokens: write.0.as_i64()?,
+                };
+                let (prompt, completion) = custom_cost(usage, Some(rates), None, None).ok()??;
+                prompt.checked_add(completion)
+            });
+        if let Some(amount) = cost {
+            hidden.insert("response_cost".to_owned(), decimal_json(amount));
+        }
     }
+    DecisionReply { body, hidden }
 }
 
 // The response the way the decisions routes answer it; serde skips the hidden params, which those routes read apart

@@ -31,7 +31,7 @@ pub(super) fn success_headers(
     )
 }
 
-// LiteLLM reads the identity headers off the dispatch hidden params, the timing and extra headers off the post-call hook's refreshed ones, and the model name off the logging view dispatch recorded the deployment in
+// Dispatch supplies the identity and cost. A post-call hook can refresh timing and override extra headers.
 fn header_input(
     prepared: &PreparedDecision,
     request_data: &JsonMap,
@@ -61,7 +61,7 @@ fn header_input(
         timeout: None,
         logging: logging.cloned(),
         read_timing_from_logging: true,
-        extra: additional_headers(after),
+        extra: additional_headers(before, after),
     }
 }
 
@@ -91,12 +91,12 @@ fn request_map(data: &RequestData) -> JsonMap {
     fields
 }
 
-fn additional_headers(hidden: &JsonMap) -> Vec<(String, JsonValue)> {
-    let Some(JsonValue::Object(headers)) = hidden.get("additional_headers") else {
-        return Vec::new();
-    };
-    headers
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
+fn additional_headers(before: &JsonMap, after: &JsonMap) -> Vec<(String, JsonValue)> {
+    let mut merged = JsonMap::new();
+    for hidden in [before, after] {
+        if let Some(JsonValue::Object(headers)) = hidden.get("additional_headers") {
+            merged.extend(headers.clone());
+        }
+    }
+    merged.into_iter().collect()
 }
