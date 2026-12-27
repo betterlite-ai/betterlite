@@ -617,6 +617,15 @@ fn a_buffered_call_writes_the_stream_flag_only_where_the_handler_always_adds_it(
     Some(false)
 )]
 #[case::morph_experimental("morph", "https://api.openai.com/v1", "true", None, None)]
+// Morph only maps messages, model and stream. The SDK sees no stream_options after that filter.
+#[case::morph_filters_before_openai_default(
+    "morph",
+    "https://api.openai.com/v1",
+    "false",
+    Some(false),
+    Some(true)
+)]
+#[case::morph_filters_on_custom_base("morph", "https://morph.test/v1", "false", Some(false), None)]
 fn a_stream_gets_the_sdk_usage_default_only_on_an_openai_base(
     #[case] slug: &str,
     #[case] base: &str,
@@ -637,7 +646,12 @@ fn a_stream_gets_the_sdk_usage_default_only_on_an_openai_base(
     let request =
         format!(r#"{{"stream":true,"messages":[{{"role":"user","content":"hi"}}]{asked}}}"#);
     let selected = deployment(source, &environment, &params);
-    let sent = body(&chat(slug, &selected, &request, true));
+    let prepared = chat(slug, &selected, &request, true);
+    assert_eq!(
+        prepared.http.url.as_str(),
+        format!("{base}/chat/completions")
+    );
+    let sent = body(&prepared);
     let usage = sent
         .get("stream_options")
         .map(|options| object(options)["include_usage"].clone());

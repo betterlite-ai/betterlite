@@ -1,6 +1,5 @@
 use std::str::from_utf8;
-
-use super::PortResult;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -8,11 +7,14 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+
+use super::PortError;
 
 pub(super) struct HostSseStream {
     pub(super) inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
@@ -40,8 +42,9 @@ pub(super) async fn answer<F>(
     response: StreamResponse,
     limits: &TransportLimits,
     context: &FailureContext<'_>,
+    logging: Option<&Mutex<LoggingState>>,
     classify: F,
-) -> PortResult<MessagesEntryResult>
+) -> Result<MessagesEntryResult, PortError>
 where
     F: FnOnce(u16, &str) -> NativeMessagesFailure + Send,
 {
@@ -55,6 +58,17 @@ where
             status,
             from_utf8(&upstream.body).unwrap_or(""),
         )));
+    }
+    if let Some(state) = logging {
+        let head = UpstreamResponse {
+            status,
+            headers: response.response.headers().clone(),
+            body: Vec::new(),
+        };
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .httpx_response = Some(head);
     }
     Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
         inner: response.body_stream(),

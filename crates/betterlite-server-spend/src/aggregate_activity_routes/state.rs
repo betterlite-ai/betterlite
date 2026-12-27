@@ -115,7 +115,7 @@ pub(super) fn dependencies(
 ) -> Result<(ReportSource<'_>, &UserLookup), RouteError> {
     let reports = report_source(state)?;
     let Some(lookup) = state.lookup.as_deref() else {
-        return Err(RouteError {
+        return Err(RouteError::Http {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: CommonProxyErrors::DbNotConnectedError.as_str().to_owned(),
         });

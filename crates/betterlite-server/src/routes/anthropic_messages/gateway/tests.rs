@@ -46,10 +46,12 @@ use super::optional_params::drop_host_params;
 use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, gateway_selector};
 
+mod bridge_log;
 mod cache_tests;
 mod chat_bridge_tests;
 mod copilot;
 mod json_tail;
+mod logging;
 mod stream_cost_tests;
 mod vertex;
 mod xai_failure;
