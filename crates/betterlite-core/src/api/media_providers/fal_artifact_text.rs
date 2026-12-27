@@ -6,6 +6,10 @@ mod codecs;
 mod tables;
 use tables::{CODEC_ALIASES, CODEC_MODULES, SINGLE_BYTE_MODULES, SINGLE_BYTE_TABLES};
 const CODEC_LABELS: &str = "utf_16=utf-16 utf_16_le=utf-16le utf_16_be=utf-16be utf_32=utf-32 utf_32_le=utf-32le utf_32_be=utf-32be iso2022_jp=iso-2022-jp cp932=windows-31j cp949=windows-949 cp950=big5 big5hkscs=big5-hkscs euc_jis_2004=euc-jp euc_jisx0213=euc-jp shift_jis_2004=shift-jis shift_jisx0213=shift-jis";
+#[cfg(target_endian = "little")]
+const NATIVE: &str = "utf_32le";
+#[cfg(target_endian = "big")]
+const NATIVE: &str = "utf_32be";
 pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, DecodeError> {
     if body.is_empty() {
         return Ok(String::new());
@@ -18,18 +22,14 @@ pub(crate) fn decode_artifact(label: &str, body: &[u8]) -> Result<String, Decode
 pub(crate) fn decode_parameter(label: &str, body: &[u8]) -> Option<String> {
     let (divisor, fallback) = match resolve_codec(label) {
         Some("utf_16" | "utf_16_le" | "utf_16_be") => (2_usize, "utf_16le"),
-        #[cfg(target_endian = "little")]
-        Some("utf_32" | "utf_32_le" | "utf_32_be") => (4_usize, "utf_32le"),
-        #[cfg(target_endian = "big")]
-        Some("utf_32" | "utf_32_le" | "utf_32_be") => (4_usize, "utf_32be"),
+        Some("utf_32" | "utf_32_le" | "utf_32_be") => (4_usize, NATIVE),
         _ => (1_usize, label),
     };
-    if !body.len().is_multiple_of(divisor) {
-        return None;
-    }
-    decode_artifact(label, body)
-        .or_else(|_decode| decode_artifact(fallback, body))
-        .ok()
+    body.len().is_multiple_of(divisor).then(|| {
+        decode_artifact(label, body)
+            .or_else(|_decode| decode_artifact(fallback, body))
+            .ok()
+    })?
 }
 type DecodeFn = fn(&[u8]) -> Result<String, DecodeError>;
 const NON_TEXT_NAMES: &str =

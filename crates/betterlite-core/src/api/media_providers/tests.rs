@@ -274,6 +274,7 @@ use super::fal_artifact_text::{decode_artifact, decode_parameter};
     b"Request\\N{space}timed out",
     "Request timed out"
 )]
+#[case::unicode_escape_other_named("unicode_escape", b"a\\Ntimed", "a\\Ntimed")]
 #[case::unicode_escape_continuation(
     "unicode_escape",
     b"Request \\\ntimed out",
