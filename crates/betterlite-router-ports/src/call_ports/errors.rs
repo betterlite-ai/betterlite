@@ -81,9 +81,6 @@ pub(super) struct FallbackState {
     router: Arc<ProxyRouter>,
     budget: RetryBudget,
 }
-fn request_number(request: &RequestMap, key: &str, default: i64) -> i64 {
-    request.get(key).and_then(integer).unwrap_or(default)
-}
 fn ordinary_index(frames: &[Frame]) -> Option<usize> {
     frames
         .iter()
@@ -120,8 +117,14 @@ impl FallbackState {
         budget: RetryBudget,
     ) -> Self {
         let mut frames = Vec::new();
-        let depth = request_number(request, "fallback_depth", 0_i64);
-        let max_fallbacks = request_number(request, "max_fallbacks", i64::MAX);
+        let depth = request
+            .get("fallback_depth")
+            .and_then(integer)
+            .unwrap_or(0_i64);
+        let max_fallbacks = request
+            .get("max_fallbacks")
+            .and_then(integer)
+            .unwrap_or(i64::MAX);
         if let Some(class) = failure {
             let ordered = has_orders(router, request)
                 && !matches!(
@@ -164,8 +167,14 @@ impl FallbackState {
             frame.healthy = None;
             return last;
         }
-        let depth = request_number(&target, "fallback_depth", 0_i64);
-        let max_fallbacks = request_number(&target, "max_fallbacks", i64::MAX);
+        let depth = target
+            .get("fallback_depth")
+            .and_then(integer)
+            .unwrap_or(0_i64);
+        let max_fallbacks = target
+            .get("max_fallbacks")
+            .and_then(integer)
+            .unwrap_or(i64::MAX);
         let id = begin_parent(&mut self.frames, depth);
         let mode = if has_orders(&self.router, &target) {
             FrameMode::Ordered
