@@ -62,9 +62,14 @@ pub(super) fn iso_text(mut body: &[u8], name: &str, mode: Mode) -> Option<String
 
 impl Decoder<'_> {
     fn step(&mut self, byte: u8, body: &[u8]) -> Option<usize> {
+        if byte == 0x1b {
+            return self.escape(body);
+        }
+        if self.name == "iso2022_kr" && matches!(byte, 0x0e | 0x0f) {
+            self.shifted = byte == 0x0e_u8;
+            return Some(1_usize);
+        }
         match byte {
-            0x1b => return self.escape(body),
-            0x0e | 0x0f if self.name == "iso2022_kr" => self.shifted = byte == 0x0e_u8,
             b'\n' => {
                 self.shifted = false;
                 self.output.push('\n');
@@ -77,26 +82,34 @@ impl Decoder<'_> {
     }
 
     fn graphic(&mut self, byte: u8, body: &[u8]) -> Option<usize> {
-        let active = if self.shifted { self.g1 } else { self.g0 };
-        match active {
-            Charset::Single(mark) => {
-                let ch = single_char(mark, byte).or_else(|| self.mode.invalid())?;
-                self.output.push(ch);
-                Some(1_usize)
-            }
-            Charset::Double(mark) => {
-                let pair = body
-                    .get(1_usize)
-                    .and_then(|&trail| pair_chars(mark, byte, trail));
-                if let Some((first, second)) = pair {
-                    self.output.push(first);
-                    self.output.extend(second);
-                } else {
-                    self.output.push(self.mode.invalid()?);
-                }
-                Some(body.len().min(2_usize))
-            }
+        let register = if self.shifted { self.g1 } else { self.g0 };
+        match register {
+            Charset::Single(mark) => self.draw_single(mark, byte),
+            Charset::Double(mark) => self.draw_pair(mark, byte, body),
         }
+    }
+
+    fn draw_single(&mut self, mark: u8, byte: u8) -> Option<usize> {
+        let ch = match single_char(mark, byte) {
+            Some(ch) => ch,
+            None => self.mode.invalid()?,
+        };
+        self.output.push(ch);
+        Some(1_usize)
+    }
+
+    fn draw_pair(&mut self, mark: u8, byte: u8, body: &[u8]) -> Option<usize> {
+        let pair = body
+            .get(1_usize)
+            .copied()
+            .and_then(|trail| pair_chars(mark, byte, trail));
+        if let Some((first, second)) = pair {
+            self.output.push(first);
+            self.output.extend(second);
+        } else {
+            self.output.push(self.mode.invalid()?);
+        }
+        Some(body.len().min(2_usize))
     }
 
     fn escape(&mut self, body: &[u8]) -> Option<usize> {
@@ -137,22 +150,41 @@ impl Decoder<'_> {
     }
 
     fn designate(&mut self, sequence: &[u8]) -> bool {
-        match sequence {
-            [b'(', mark] if self.single.contains(mark) => self.g0 = Charset::Single(*mark),
-            [b')', mark] if self.single.contains(mark) => self.g1 = Charset::Single(*mark),
-            [b'.', mark] if self.name == "iso2022_jp_2" && self.single.contains(mark) => {
-                self.g2 = *mark;
-            }
-            [b'$', mark] | [b'$', b'(', mark] if self.double.contains(mark) => {
-                self.g0 = Charset::Double(*mark);
-            }
-            [b'$', b')', mark] if self.double.contains(mark) => self.g1 = Charset::Double(*mark),
-            [_, _, 0x1b, b'$', b'B'] if self.name != "iso2022_kr" => {
-                self.g0 = Charset::Double(b'B');
-            }
-            _ => return false,
+        let Some((&mark, prefix)) = sequence.split_last() else {
+            return false;
+        };
+        if prefix == b"(" && self.single.contains(&mark) {
+            self.g0 = Charset::Single(mark);
+            return true;
         }
-        true
+        if prefix == b")" && self.single.contains(&mark) {
+            self.g1 = Charset::Single(mark);
+            return true;
+        }
+        if prefix == b"." && self.name == "iso2022_jp_2" && self.single.contains(&mark) {
+            self.g2 = mark;
+            return true;
+        }
+        if self.double.contains(&mark) {
+            if prefix == b"$" || prefix == b"$(" {
+                self.g0 = Charset::Double(mark);
+                return true;
+            }
+            if prefix == b"$)" {
+                self.g1 = Charset::Double(mark);
+                return true;
+            }
+        }
+        if mark == b'B'
+            && prefix.get(2_usize) == Some(&0x1b_u8)
+            && prefix.get(3_usize) == Some(&b'$')
+            && prefix.len() == 4_usize
+            && self.name != "iso2022_kr"
+        {
+            self.g0 = Charset::Double(b'B');
+            return true;
+        }
+        false
     }
 }
 

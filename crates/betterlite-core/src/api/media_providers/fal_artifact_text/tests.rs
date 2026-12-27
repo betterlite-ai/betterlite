@@ -55,11 +55,7 @@ fn designation_finals(#[case] codec: &str, #[case] single: &[u8], #[case] double
     b"\x1b&@Request timed out",
     "\u{fffd}&@Request timed out"
 )]
-#[case::revision_nested(
-    "iso2022_jp",
-    b"\x1b&@\x1b0Request timed out",
-    "\u{fffd}equest timed out"
-)]
+#[case::revision_nested("iso2022_jp", b"\x1b&@\x1b0Done timed out", "\u{fffd}one timed out")]
 #[case::roman_g0("iso2022_jp", b"\x1b(J\x1b)B\\\n~", "\u{a5}\n\u{203e}")]
 #[case::rejected("iso2022_jp", b"\x1b(J\x1b(I\\", "\u{fffd}\u{a5}")]
 #[case::through("iso2022_jp", b"\x1b$B!!\x1b[\xff@!!", "\u{3000}\x1b[\u{ff}@\u{3000}")]
@@ -75,6 +71,8 @@ fn designation_finals(#[case] codec: &str, #[case] single: &[u8], #[case] double
 #[case::g0_kr("iso2022_kr", b"\x1b$C0!\x0e0!\x0f0!", "\u{ac00}0!\u{ac00}")]
 #[case::redesignate("iso2022_kr", b"\x1b$)C\x0e0!\x1b)B0!", "\u{ac00}0!")]
 #[case::kr_cr("iso2022_kr", b"\x1b$)C\x0e0!\r0!\n0!", "\u{ac00}\r\u{ac00}\n0!")]
+#[case::kr_revision_literal("iso2022_kr", b"\x1b($\x1b$B", "\u{fffd}")]
+#[case::jp_revision_literal("iso2022_jp", b"\x1b($\x1b$C", "\u{fffd}")]
 #[case::jp1("iso2022_jp_1", b"\x1b$(D0!\x1b$)D0!", "\u{4e02}\u{4e02}")]
 #[case::jp2(
     "iso2022_jp_2",
@@ -100,8 +98,8 @@ fn designation_finals(#[case] codec: &str, #[case] single: &[u8], #[case] double
 )]
 #[case::jp2004(
     "iso2022_jp_2004",
-    b"\x1b$(Q$w.!OT\x1b$(P!!",
-    "\u{304b}\u{309a}\u{4ff1}\u{20b9f}\u{20089}"
+    b"\x1b$(Q$w.!/~\x1b$(P!!",
+    "\u{304b}\u{309a}\u{4ff1}\u{525d}\u{20089}"
 )]
 #[case::ext("iso2022_jp_ext", b"\x1b)I!\x1b$D0!", "!\u{4e02}")]
 #[case::gb_punctuation("gb2312", b"\xa1\xa4\xa1\xaa", "\u{30fb}\u{2015}")]
