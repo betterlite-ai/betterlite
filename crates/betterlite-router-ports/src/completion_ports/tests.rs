@@ -85,7 +85,7 @@ const SYSTEM_UNTYPED: &str = r#"[{"role":"system","content":[{"text":"policy"}]}
 const USER_PARTS: &str = r#"[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]"#;
 const NULL_MESSAGE: &str =
     r#"[{"role":"assistant","content":null,"name":null},{"role":"user","content":"hi"}]"#;
-const ORDERED_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0,late:0,late:0";
+pub(crate) const ORDERED_TAGS: &str = "chat:0,chat:0,chat:2,chat:2,backup:0,backup:0,late:0,late:0";
 pub(crate) const UNTAGGED_CONTENT: &str = "untagged enum Content";
 pub(crate) const EXPECTED_MESSAGE: &str = "expected struct Message";
 fn first_deployment(router: &ProxyRouter) -> Deployment {
@@ -574,8 +574,8 @@ fn generic_adapter(router: Arc<ProxyRouter>) -> Adapter {
     let (source, config) = (walk.source, walk.config);
     Adapter { source, config }
 }
-type Scripted = Arc<ScriptedAttempt>;
-async fn scripted(adapter: &Adapter, mode: u8, run: Run) -> (GenericError, Scripted) {
+pub(crate) type Scripted = Arc<ScriptedAttempt>;
+pub(crate) async fn scripted(adapter: &Adapter, mode: u8, run: Run) -> (GenericError, Scripted) {
     let attempt = Arc::new(ScriptedAttempt(mode, Mutex::default()));
     let handed = Arc::<ScriptedAttempt>::clone(&attempt);
     let error = adapter.run(Box::new(run), handed).await.err().unwrap();
@@ -587,7 +587,7 @@ fn request_tag(request: &RequestMap) -> String {
     let order = raw.and_then(integer).unwrap_or(0_i64);
     format!("{model}:{order}")
 }
-fn request_tags(requests: &[RequestMap]) -> String {
+pub(crate) fn request_tags(requests: &[RequestMap]) -> String {
     let tags: Vec<String> = requests.iter().map(request_tag).collect();
     tags.join(",")
 }
@@ -598,10 +598,10 @@ fn upstream_status(status: u16, body: &'static [u8]) -> GenericError {
         body: bytes::Bytes::from_static(body),
     })
 }
-const CHAIN: u8 = 0;
+pub(crate) const CHAIN: u8 = 0;
 const RETRY_400: u8 = 1;
 const EXHAUSTED: u8 = 2;
-const ORDERED: u8 = 3;
+pub(crate) const ORDERED: u8 = 3;
 const TIMEOUT_RETRY: u8 = 4;
 const RETRY_STOP: u8 = 5;
 const INTERNAL: u8 = 6;
@@ -612,7 +612,7 @@ fn retry_stop_error() -> GenericError {
     let class = ErrorClass::BadRequest(Box::new(details));
     GenericError::from(FailureCause::Class(class))
 }
-struct ScriptedAttempt(u8, Mutex<Vec<RequestMap>>);
+pub(crate) struct ScriptedAttempt(pub(crate) u8, pub(crate) Mutex<Vec<RequestMap>>);
 #[async_trait]
 impl GenericAttempt for ScriptedAttempt {
     async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
@@ -660,7 +660,7 @@ pub(crate) fn failure_cause(error: GenericError) -> FailureCause {
     };
     failed.cause
 }
-fn policy_details(error: GenericError) -> Box<ResponseDetails<400>> {
+pub(crate) fn policy_details(error: GenericError) -> Box<ResponseDetails<400>> {
     let FailureCause::Class(ErrorClass::ContentPolicyViolation(info)) = failure_cause(error) else {
         panic!("the policy error survives the walk");
     };
@@ -680,7 +680,7 @@ fn assert_upstream_failure(error: GenericError, expected_status: u16, expected_b
     };
     assert!(status == expected_status && &*body == expected_body);
 }
-fn ordered_adapter(max_fallbacks: i64) -> Adapter {
+pub(crate) fn ordered_adapter(max_fallbacks: i64) -> Adapter {
     let entries = vec![
         ordered(entry("chat", "dep-a", "openai/gpt-4o"), 1_u8),
         ordered(entry("chat", "dep-b", "openai/gpt-4o-mini"), 2_u8),
@@ -802,6 +802,12 @@ async fn mock_content_policy_failures_survive_fallback_walks() {
     let (sibling_error, sibling_attempt) = scripted(&adapter, ORDERED, sibling_run).await;
     assert!(request_tags(&lock(&sibling_attempt.1)) == SIBLING_MOCK_TAGS);
     assert_eq!(policy_details(sibling_error).status.0, 400_u16);
+    let nested_source = r#"[{"chat":["backup"]},{"backup":[{"model":"late","mock_testing_content_policy_fallbacks":true}]}]"#;
+    let nested: Json = serde_json::from_str(nested_source).unwrap();
+    let nested_run = fallback_run(chat_request("chat"), nested);
+    let (nested_error, nested_attempt) = scripted(&ordered_adapter(5_i64), CHAIN, nested_run).await;
+    assert!(request_tags(&lock(&nested_attempt.1)) == SIBLING_MOCK_TAGS);
+    assert_upstream_failure(nested_error, 429, b"backup busy");
     let mut policy = fallback_run(chat_request("chat"), fallback_chain("chat", vec![target]));
     policy.content_policy_fallbacks = fallback_chain("backup", vec![text("late")]);
     let (policy_error, policy_attempt) = scripted(&ordered_adapter(5_i64), ORDERED, policy).await;
@@ -994,4 +1000,14 @@ async fn invalid_messages(#[case] source: &str, #[case] index: usize, #[case] re
     assert!(shown.contains("request field messages"), "{shown}");
     assert!(shown.contains(format!("index {index}").as_str()), "{shown}");
     assert!(shown.contains(reason), "{shown}");
+}
+#[tokio::test]
+async fn policy_mock_survives_ordinary_sibling_and_failing_policy_successor() {
+    let adapter = ordered_adapter(5_i64);
+    let source = r#"[{"chat":["backup",{"model":"backup","mock_testing_content_policy_fallbacks":true}]},{"backup":[]}]"#;
+    let mut run = fallback_run(chat_request("chat"), serde_json::from_str(source).unwrap());
+    run.content_policy_fallbacks = fallback_chain("backup", vec![text("late")]);
+    let (error, attempt) = scripted(&adapter, CHAIN, run).await;
+    assert!(request_tags(&lock(&attempt.1)) == ORDERED_TAGS);
+    assert_eq!(policy_details(error).status.0, 400_u16);
 }

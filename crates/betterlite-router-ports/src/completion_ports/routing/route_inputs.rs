@@ -33,16 +33,13 @@ pub(super) struct RouteShape<'route> {
     pub(super) specific_deployment: bool,
     pub(super) affinity: Option<&'route Mutex<AffinityRequest>>,
     pub(super) kind: RouteKind,
-    // get_available_deployment omits async_callback_filter_deployments, so a blocking pick reads no prompt inputs
     pub(super) synchronous: bool,
 }
-// What one route of a selection's group owns, so its RouteRequest can borrow it.
 pub(super) struct RouteInputs<'route> {
     pub(super) model: &'route str,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) facts: RequestFacts,
     pub(super) skipped: Vec<String>,
-    // the messages and request kwargs the prompt affinity and routing plugin stages read
     pub(super) prompt_messages: Option<Vec<Message>>,
     pub(super) prompt_kwargs: Option<Object>,
     pub(super) scoped: Option<Group>,
@@ -64,7 +61,6 @@ impl RouteInputs<'_> {
         }
     }
 }
-// the setup a pick and a health probe share: the catalog snapshot, the request facts and the pool prepare resolves
 pub(super) async fn prepared_route<'route>(
     adapter: &RoutingAdapter,
     router: &ProxyRouter,
@@ -101,7 +97,6 @@ pub(super) async fn prepared_route<'route>(
     let (dispatch, resolved) = adapter.prepare_route(router, &inputs)?;
     Ok((inputs, dispatch, resolved))
 }
-// a health probe's kind makes the health filter drop the all-unhealthy pool a route keeps as a last resort
 pub(super) fn route_context<'route>(
     adapter: &'route RoutingAdapter,
     request: &'route RouteRequest<'route>,
@@ -138,7 +133,6 @@ pub(crate) fn typed_messages(
     let Json::List(items) = messages else {
         return Ok(None);
     };
-    // chat requests carry a messages arg; synthetic prompts pass message objects alone, while embedding inputs are plain values
     let message_context = request.contains_key("messages")
         || (!items.is_empty()
             && items.iter().all(|item| {
@@ -182,7 +176,6 @@ fn typed_message(item: &Json, index: usize) -> Result<Message, RouterError> {
         shaped.insert(key.clone(), normalized);
     }
     let mut message = deserialize_message(&Json::Object(shaped), index)?;
-    // prompt affinity reads provider fields after content, so the raw list content survives its JSON conversion
     let preserved: PromptJson = serde_json::to_value(raw)
         .and_then(serde_json::from_value)
         .map_err(|error| invalid_message(index, &error))?;
@@ -212,7 +205,6 @@ fn system_list_content(item: &Json) -> Option<&[Json]> {
     };
     Some(items.as_slice())
 }
-// system and developer messages declare str | list content, whose string and untyped entries the typed Message parts cannot hold
 fn normalized_system_content(raw: &[Json]) -> Json {
     let untyped = raw.iter().any(|item| match item {
         Json::Text(_) => false,
@@ -234,14 +226,11 @@ fn normalized_system_content(raw: &[Json]) -> Json {
     }
     Json::List(converted)
 }
-
 fn invalid_message(index: usize, error: &serde_json::Error) -> RouterError {
     RouterError::from(format!(
         "the request field messages has an invalid message at index {index}: {error}"
     ))
 }
-
-// the request map in the prompt crate's JSON type, which the route stages read their kwargs in
 fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
     serde_json::to_value(request)
         .and_then(serde_json::from_value)
@@ -251,7 +240,15 @@ fn request_kwargs(request: &RequestMap) -> Result<Object, RouterError> {
             ))
         })
 }
-
+pub(crate) fn retry_skip_id(request: &RequestMap) -> Option<String> {
+    let Json::Object(info) = request.get("model_info")? else {
+        return None;
+    };
+    let Json::Text(id) = info.get("id")? else {
+        return None;
+    };
+    (!id.is_empty()).then(|| id.clone())
+}
 pub(crate) fn mock_fallback_seed(request: &RequestMap, run: &FallbackRun) -> Option<ErrorClass> {
     let Some(Json::Text(model)) = request.get("model") else {
         return None;

@@ -5,6 +5,7 @@ use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
 use super::fallback_support::NameTables;
+use super::retry_after::retry_after_seconds as retry_after;
 use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
@@ -42,6 +43,7 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 pub(crate) mod eligibility;
 mod pre_call;
 pub(crate) mod route_inputs;
@@ -76,6 +78,15 @@ pub(crate) fn generic_failure_router(failure: &GenericFailure) -> RouterError {
     router.response_headers = failure.response_headers.clone().or(router.response_headers);
     router
 }
+pub(crate) fn retry_error(mapped: &RouterError) -> RouterError {
+    let mut retry = RouterError::from(mapped.class.clone());
+    retry.failed_deployment_id = mapped.failed_deployment_id.clone();
+    if let Some(s) = retry_after(mapped.response_headers.as_deref(), SystemTime::now()) {
+        let delay = (String::from("retry-after"), s.to_string());
+        retry.response_headers = Some(Box::new([delay].into_iter().collect()));
+    }
+    retry
+}
 impl From<NoRouter> for GenericError {
     fn from(error: NoRouter) -> Self {
         Self::from(RouterError::from(error).class)
@@ -93,7 +104,6 @@ const fn has_async_selector(strategy: RoutingStrategy) -> bool {
         | RoutingStrategy::ProviderBudgetRouting => false,
     }
 }
-// Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
 pub struct RoutingConfig {
     pub services: Arc<dyn RouteServices>,
     pub limits: Arc<dyn TokenLimits + Send + Sync>,
@@ -109,7 +119,6 @@ pub struct RoutingConfig {
     pub tool_calls: Arc<dyn ToolCallViews>,
     pub tokens: Arc<dyn TokenCounter + Send + Sync>,
 }
-// The tool-call cache a caller may read; B10570 scopes the server's cache per caller.
 pub trait ToolCallViews: Send + Sync {
     fn view(&self, caller: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>;
 }
@@ -168,7 +177,6 @@ impl RoutingAdapter {
             .await
             .map_err(|error| selection_error(error, Some(inputs.model)))
     }
-    // One pick of the selection's group, with the request parts lent to the encrypted content affinity check when given
     async fn pick(
         &self,
         selection: &Selection<'_>,
@@ -212,13 +220,10 @@ impl Routing for RoutingAdapter {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         Ok(self.select_editing(selection).await?.deployment)
     }
-    // get_available_deployment never runs the callback filters, so the sync pick lends no request parts and reads no prompt inputs
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         self.pick(selection, None, true).await
     }
-    // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
         self.source.current()?;
         if !has_async_selector(self.config.strategy) {
             let deployment = self.pick(selection, None, true).await?;
@@ -260,7 +265,6 @@ impl Routing for RoutingAdapter {
     ) -> Result<(), RouterError> {
         pre_call::run_sync_check(self, deployment, request)
     }
-    // _has_content_policy_fallback over the chain the request or the router sets, keyed as common_utils keys it
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool {
         let Ok(router) = self.source.current() else {
             return false;

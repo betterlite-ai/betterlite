@@ -1,9 +1,8 @@
 use super::RoutingAdapter;
-use super::route_inputs::{RouteShape, mock_fallback_seed, prepared_route, route_context};
+use super::route_inputs::{RouteShape, prepared_route, route_context};
 use crate::completion_ports::error_classes::{context, selection_error};
+use crate::completion_ports::errors::RETRY_SKIPPED;
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -11,7 +10,6 @@ use betterlite_models::decisions::Json;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
-use betterlite_router::fallback_plans::attempts::attempt_key;
 use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
 use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::json::messages_json;
@@ -26,7 +24,8 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError, Selection};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hasher as _;
 use std::sync::{Arc, Mutex, PoisonError};
 pub(crate) struct SyncRouteServices(pub(crate) Arc<dyn RouteServices>);
 impl RouteServices for SyncRouteServices {
@@ -164,69 +163,70 @@ impl RouteServices for CoolingRecorder {
         })
     }
 }
-pub(crate) type Mocks = BTreeMap<String, ErrorClass>;
-const MOCK_SWITCHES: &str =
-    "mock_testing_fallbacks mock_testing_context_fallbacks mock_testing_content_policy_fallbacks";
-pub(crate) fn mock_targets(run: &FallbackRun) -> Mocks {
-    let mut found = Mocks::new();
-    for chain in [
-        &run.fallbacks,
-        &run.context_window_fallbacks,
-        &run.content_policy_fallbacks,
-    ] {
-        if let Ok(encoded) = serde_json::to_string(chain)
-            && let Ok(entries) = serde_json::from_str::<Vec<FallbackChainEntry>>(&encoded)
-        {
-            for entry in entries {
-                collect_entry(entry, run, &mut found);
+pub(crate) const MOCK_MARKER: &str = "_fallback_mock_handler";
+pub(crate) const MOCK_FALLBACKS: &str = "mock_testing_fallbacks";
+pub(crate) const MOCK_CONTEXT: &str = "mock_testing_context_fallbacks";
+pub(crate) const MOCK_POLICY: &str = "mock_testing_content_policy_fallbacks";
+pub(crate) fn mark_mock_targets(run: &mut FallbackRun) {
+    let mut next = 0_u32;
+    mark_json(&mut run.fallbacks, &mut next);
+    mark_json(&mut run.context_window_fallbacks, &mut next);
+    mark_json(&mut run.content_policy_fallbacks, &mut next);
+}
+fn mark_json(value: &mut Json, next: &mut u32) {
+    match value {
+        Json::List(items) => {
+            for item in items {
+                mark_json(item, next);
             }
         }
-    }
-    found
-}
-fn collect_entry(entry: FallbackChainEntry, run: &FallbackRun, found: &mut Mocks) {
-    match entry {
-        FallbackChainEntry::Group(groups) => {
-            for targets in groups.values() {
-                collect_mock_targets(targets, run, found);
+        Json::Object(object) => {
+            let Some(switch) = [MOCK_FALLBACKS, MOCK_CONTEXT, MOCK_POLICY]
+                .into_iter()
+                .find(|key| switch_on(object.get(*key)))
+            else {
+                for child in object.values_mut() {
+                    mark_json(child, next);
+                }
+                return;
+            };
+            for key in [MOCK_FALLBACKS, MOCK_CONTEXT, MOCK_POLICY] {
+                object.shift_remove(key);
             }
+            *next = next.saturating_add(1);
+            let marker = format!("{switch}:{next}");
+            object.insert(String::from(MOCK_MARKER), Json::Text(marker));
         }
-        FallbackChainEntry::Target(target) => collect_mock_targets(&[target], run, found),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {}
     }
 }
-fn collect_mock_targets(targets: &[FallbackTarget], run: &FallbackRun, found: &mut Mocks) {
-    for target in targets {
-        let FallbackTarget::Parameters(parameters) = target else {
-            continue;
-        };
-        let matched = MOCK_SWITCHES
-            .split_ascii_whitespace()
-            .find(|key| switch_on(parameters.parameters.get(*key)));
-        let Some(switch) = matched else {
-            continue;
-        };
-        let probe = RequestMap::from([
-            (String::from("model"), Json::Text(parameters.model.clone())),
-            (switch.to_owned(), Json::Bool(true)),
-        ]);
-        if let Some(class) = mock_fallback_seed(&probe, run) {
-            found.insert(attempt_key(target), class);
-        }
-    }
+fn switch_on(value: Option<&Json>) -> bool {
+    matches!(value, Some(Json::Bool(true)))
+        || matches!(value, Some(Json::Text(text)) if text.trim().eq_ignore_ascii_case("true"))
 }
-fn switch_on(value: Option<&JsonValue>) -> bool {
-    matches!(value, Some(JsonValue::Bool(true)))
-        || matches!(value, Some(JsonValue::String(text)) if text.trim().eq_ignore_ascii_case("true"))
-}
-pub(crate) fn stamp_of(request: &RequestMap) -> Option<BTreeSet<String>> {
-    let Some(Json::List(values)) = request.get(ATTEMPTED_TARGETS) else {
+pub(crate) fn stamp_len(request: &RequestMap) -> Option<usize> {
+    let Json::List(values) = request.get(ATTEMPTED_TARGETS)? else {
         return None;
     };
-    let keys = values.iter().filter_map(|value| match value {
-        Json::Text(text) => Some(text.clone()),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-    });
-    Some(keys.collect())
+    Some(values.len())
+}
+pub(crate) fn marker_of(request: &RequestMap) -> Option<(&'static str, String)> {
+    let Json::Text(value) = request.get(MOCK_MARKER)? else {
+        return None;
+    };
+    let (switch, id) = value.split_once(':')?;
+    let kind = [MOCK_FALLBACKS, MOCK_CONTEXT, MOCK_POLICY]
+        .into_iter()
+        .find(|candidate| *candidate == switch)?;
+    Some((kind, id.to_owned()))
+}
+pub(crate) fn request_key(request: &RequestMap) -> (u64, usize) {
+    let mut clean = request.clone();
+    clean.shift_remove(RETRY_SKIPPED);
+    let encoded = serde_json::to_vec(&clean).unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&encoded);
+    (hasher.finish(), encoded.len())
 }
 pub(crate) fn passthrough_router(error: &PassthroughCallError) -> RouterError {
     let message = error.to_string();

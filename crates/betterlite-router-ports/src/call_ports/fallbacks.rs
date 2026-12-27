@@ -1,7 +1,10 @@
-use super::errors::{FallbackState, Frame, fallback_error, retry_skip_id};
+use super::errors::{FallbackState, Frame, fallback_error};
 use crate::completion_ports::errors::integer;
 use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
-use crate::completion_ports::routing::eligibility::{CoolingRecorder, HealthLog, set_retry_counts};
+use crate::completion_ports::routing::eligibility::{
+    CoolingRecorder, HealthLog, MOCK_MARKER, mark_mock_targets, set_retry_counts,
+};
+use crate::completion_ports::routing::route_inputs::retry_skip_id;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
@@ -156,8 +159,9 @@ impl AsyncAttempt for BridgeAttempt {
         }
         let frame = {
             let mut state = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-            state.begin(&request, request_num_retries)
+            state.begin(&request, request_num_retries)?
         };
+        request.shift_remove(MOCK_MARKER);
         let outcome = match self.attempt.call(request).await {
             Ok(answer) => answer,
             Err(error) => {
@@ -212,13 +216,14 @@ fn recorded_config(config: &FallbacksConfig, health: HealthLog) -> Arc<Fallbacks
 impl GenericFallbacksAdapter {
     pub async fn walk(
         &self,
-        run: Box<FallbackRun>,
+        mut run: Box<FallbackRun>,
         attempt: Arc<dyn GenericAttempt>,
         failure: Option<ErrorClass>,
     ) -> Result<GenericOutcome, GenericError> {
         let router = self.source.current()?;
         let retry_skip = retry_skip_id(&run.request);
         let state = FallbackState::new(&router, &run, failure.clone(), &self.config);
+        mark_mock_targets(&mut run);
         let config = recorded_config(&self.config, Arc::clone(&state.health));
         let bridge = Arc::new(BridgeAttempt {
             attempt,

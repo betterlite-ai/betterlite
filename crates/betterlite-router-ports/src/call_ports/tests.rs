@@ -6,9 +6,9 @@ mod pure_cases;
 mod support;
 use self::support::{
     Absent, FakeDispatcher, NO_ROUTER, OverLimit, PlannedAttempt, Refusing, ScriptedSync,
-    StaticMessagesSource, chat_request, deployments_config, fallback_run, fallbacks_config,
+    StaticMessagesSource, chat_request, deployments_config, entry, fallback_run, fallbacks_config,
     first_deployment, forward_call, generic_fallbacks, json, lock, messages_attempt, mock_result,
-    native_input, server_error, stream_result, two_deployments, with_backup,
+    native_input, parts, server_error, stream_result, two_deployments, with_backup,
 };
 use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::controls::FallbackControlsAdapter;
@@ -23,7 +23,9 @@ use crate::call_ports::providers::GenericProvidersAdapter;
 use crate::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::tests::support::{Target, Walks, completion, text};
-use crate::completion_ports::tests::{failure_cause, routed, weighted_request, weights_json};
+use crate::completion_ports::tests::{
+    ORDERED, failure_cause, request_tags, routed, scripted, weighted_request, weights_json,
+};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 use async_trait::async_trait;
@@ -38,6 +40,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use betterlite_router::budget_windows::budget::{BudgetPeriod, ProviderBudget};
 use betterlite_router::budget_windows::service::BudgetWindows;
+use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::retry_policy::policy::RetryPolicy;
 use betterlite_router::router_core::services::RouteServices;
@@ -725,7 +728,7 @@ fn fallback_keeps_upstream_status() {
     let mapped = router_from_generic(upstream_error());
     let run = fallback_run(chat_request("chat"), "null");
     let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
-    let frame = state.begin(&run.request, None);
+    let frame = state.begin(&run.request, None).unwrap();
     let retry = state.record_failed(frame, upstream_error());
     assert_eq!(retry.response_headers, mapped.response_headers);
     assert_eq!(class_status(&mapped.class), None);
@@ -852,12 +855,12 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     Arc::get_mut(&mut adapter.config).unwrap().policies.global = Some(policy);
     let attempt = Arc::new(Parameterized(Mutex::default()));
     let handed: Arc<dyn GenericAttempt> = Arc::<Parameterized>::clone(&attempt);
-    let chain = r#"[{"model":"chat","api_key":"sk-other"}]"#;
+    let chain = r#"[{"model":"chat","api_key":"sk-other","num_retries":0}]"#;
     let run = fallback_run(chat_request("chat"), chain);
     let outcome = GenericFallbacks::run(&adapter, Box::new(run), handed).await;
     let error = outcome.err().unwrap();
     let seen = lock(&attempt.0);
-    assert_eq!(seen.len(), 4_usize);
+    assert_eq!(seen.len(), 3_usize);
     let key = text("sk-other");
     assert!(seen.iter().any(|row| row.get("api_key") == Some(&key)));
     let FailureCause::Class(ErrorClass::BadRequest(details)) = failure_cause(error) else {
@@ -869,7 +872,19 @@ async fn parameterized_fallback_keeps_primary_fields_and_retry_counters() {
     assert_eq!(details.max_retries, Some(1_u32));
     assert_eq!(details.num_retries, Some(1_u32));
 }
-struct TrackedBody(Vec<u8>, Arc<AtomicUsize>);
+#[derive(Default)]
+struct Live {
+    now: AtomicUsize,
+    peak: AtomicUsize,
+}
+struct TrackedBody(Vec<u8>, Arc<Live>);
+impl TrackedBody {
+    fn new(byte: u8, live: &Arc<Live>) -> Self {
+        let count = live.now.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        live.peak.fetch_max(count, Ordering::SeqCst);
+        Self(vec![byte; 0x0001_0000], Arc::clone(live))
+    }
+}
 impl AsRef<[u8]> for TrackedBody {
     fn as_ref(&self) -> &[u8] {
         &self.0
@@ -877,121 +892,111 @@ impl AsRef<[u8]> for TrackedBody {
 }
 impl Drop for TrackedBody {
     fn drop(&mut self) {
-        self.1.fetch_sub(1, Ordering::SeqCst);
+        self.1.now.fetch_sub(1, Ordering::SeqCst);
     }
 }
-fn tracked_upstream(byte: u8, live: &Arc<AtomicUsize>) -> GenericError {
-    live.fetch_add(1, Ordering::SeqCst);
-    let body = TrackedBody(vec![byte; 0x0001_0000], Arc::clone(live));
+fn tracked_upstream(byte: u8, live: &Arc<Live>) -> GenericError {
+    let body = TrackedBody::new(byte, live);
     GenericError::from(PassthroughCallError::UpstreamStatus {
         status: 429,
         headers: vec![(String::from("x-detail"), format!("{byte:08192}"))],
         body: bytes::Bytes::from_owner(body),
     })
 }
-fn fallback_request(request: &RequestMap, depth: u8) -> RequestMap {
-    let mut child = request.clone();
-    let value = Json::Number(Number::from(depth));
-    child.insert(String::from("fallback_depth"), value);
-    child.insert(ATTEMPTED_TARGETS.to_owned(), Json::List(vec![text("chat")]));
-    child
+fn distinct_targets(count: usize, switch: Option<&str>) -> Json {
+    let extra = switch.map_or_else(String::new, |key| format!(r#","{key}":true"#));
+    let entries: Vec<String> = (0_usize..count)
+        .map(|index| format!(r#"{{"model":"backup","metadata":{{"index":{index}}}{extra}}}"#))
+        .collect();
+    json(&format!("[{}]", entries.join(",")))
 }
-#[test]
-fn fallback_state_keeps_only_live_ancestry() {
-    let run = fallback_run(chat_request("chat"), "null");
-    let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
-    let request = run.request;
-    let live = Arc::new(AtomicUsize::new(0));
-    let mut equal = fallback_request(&request, 1_u8);
-    let first = state.begin(&equal, None);
-    let retry = state.record_failed(first, tracked_upstream(90_u8, &live));
-    assert!(retry.response_headers.is_none());
-    equal.insert(String::from("metadata"), json(r#"{"tag":"other"}"#));
-    assert_eq!(state.begin(&equal, None), 0_usize);
-    assert_eq!(live.load(Ordering::SeqCst), 0_usize);
-    let terminal = (0_u8..32_u8)
-        .fold(None, |_, index| {
-            let frame = state.begin(&request, None);
-            assert_eq!(live.load(Ordering::SeqCst), 0_usize);
-            Some(state.record_failed(frame, tracked_upstream(index, &live)))
-        })
-        .unwrap();
-    assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    let child = fallback_request(&request, 1_u8);
-    let nested = state.begin(&child, None);
-    let _nested = state.record_failed(nested, tracked_upstream(1_u8, &live));
-    let retried = state.begin(&child, None);
-    assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    let _retried = state.record_failed(retried, tracked_upstream(2_u8, &live));
-    assert_eq!(live.load(Ordering::SeqCst), 2_usize);
-    check_siblings(&mut state, &request, &live);
-    let restored = state.restore(terminal, None);
-    drop(state);
-    assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { body, .. }) =
-        failure_cause(restored)
-    else {
-        panic!("the latest upstream status survives");
-    };
-    assert_eq!(body.len(), 0x0001_0000_usize);
-    assert!(body.iter().all(|byte| *byte == 31_u8));
-}
-fn check_siblings(state: &mut FallbackState, request: &RequestMap, live: &Arc<AtomicUsize>) {
-    let siblings =
-        (2_u8..8).map(|depth| (fallback_request(request, depth), depth.saturating_add(10)));
-    let capped = (0_u8..18).map(|index| {
-        let mut sibling = fallback_request(request, index.saturating_add(1));
-        sibling.insert(String::from("model"), text("backup"));
-        sibling.insert(String::from("max_fallbacks"), json("1"));
-        let mut order = vec![text("chat"), text("backup")];
-        order.rotate_left(usize::from(index & 1_u8));
-        sibling.insert(String::from(ATTEMPTED_TARGETS), Json::List(order));
-        let metadata =
-            JsonObject::from([(String::from("index"), Json::Number(Number::from(index)))]);
-        sibling.insert(String::from("metadata"), Json::Object(metadata));
-        (sibling, index.saturating_add(40))
-    });
-    for (sibling, byte) in siblings.chain(capped) {
-        let frame = state.begin(&sibling, None);
-        assert_eq!(frame, 1_usize);
-        assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-        let retry = state.record_failed(frame, tracked_upstream(byte, live));
-        assert!(retry.response_headers.is_none());
-        assert_eq!(live.load(Ordering::SeqCst), 2_usize);
+struct TrackedWalk(Arc<Live>, AtomicUsize);
+#[async_trait]
+impl GenericAttempt for TrackedWalk {
+    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        let byte = if request.get("model") == Some(&text("chat")) {
+            0_u8
+        } else {
+            1_u8
+        };
+        Err(tracked_upstream(byte, &self.0))
     }
 }
-#[test]
-fn wide_chain_drops_completed_siblings() {
-    let run = fallback_run(chat_request("chat"), "null");
-    let mut state = FallbackState::new(&two_deployments(), &run, None, &fallbacks_config());
-    let live = Arc::new(AtomicUsize::new(0));
-    let latest = (0_u8..128)
-        .fold(None, |_, index| {
-            let depth = index.saturating_add(1);
-            let mut request = fallback_request(&chat_request("chat"), depth);
-            request.insert(String::from("model"), text("backup"));
-            request.insert(String::from("max_fallbacks"), json("10000"));
-            let metadata =
-                JsonObject::from([(String::from("index"), Json::Number(Number::from(index)))]);
-            request.insert(String::from("metadata"), Json::Object(metadata));
-            let frame = state.begin(&request, None);
-            let failure = state.record_failed(frame, tracked_upstream(index, &live));
-            assert_eq!(state.frames.len(), 1_usize);
-            assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-            Some(failure)
-        })
-        .unwrap();
-    let restored = state.restore(latest, None);
-    drop(state);
-    assert_eq!(live.load(Ordering::SeqCst), 1_usize);
-    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { headers, body, .. }) =
-        failure_cause(restored)
+#[tokio::test]
+async fn wide_chain_drops_completed_siblings() {
+    let mut adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let config = Arc::get_mut(&mut adapter.config).unwrap();
+    config.num_retries = 0_i64;
+    config.max_fallbacks = 10_000_i64;
+    let live = Arc::new(Live::default());
+    let handler = Arc::new(TrackedWalk(Arc::clone(&live), AtomicUsize::new(0)));
+    let attempt: Arc<dyn GenericAttempt> = Arc::clone(&handler);
+    let mut run = fallback_run(chat_request("chat"), "null");
+    run.fallbacks = distinct_targets(64_usize, None);
+    let outcome = GenericFallbacks::run(&adapter, Box::new(run), attempt).await;
+    let error = outcome.err().unwrap();
+    assert_eq!(handler.1.load(Ordering::SeqCst), 65_usize);
+    assert!(live.peak.load(Ordering::SeqCst) <= 2_usize);
+    assert_eq!(live.now.load(Ordering::SeqCst), 1_usize);
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
+        status,
+        headers,
+        body,
+    }) = failure_cause(error)
     else {
-        panic!("the last target failed");
+        panic!("the primary upstream failure survives the walk");
     };
-    let (_, detail) = headers.iter().find(|(name, _)| name == "x-detail").unwrap();
-    assert_eq!(detail.len(), 8192_usize);
-    assert!(detail.ends_with("127"));
-    assert_eq!(body.len(), 0x0001_0000_usize);
-    assert!(body.iter().all(|byte| *byte == 127_u8));
+    let detail = headers.iter().find(|pair| pair.0 == "x-detail").unwrap();
+    assert!(status == 429_u16 && body.iter().all(|byte| *byte == 0_u8));
+    assert!(detail.1.len() == 8192_usize && detail.1.ends_with('0'));
+}
+#[tokio::test]
+async fn successful_primary_skips_large_mock_fallback_list() {
+    let adapter = generic_fallbacks(Arc::new(two_deployments()));
+    let attempt = PlannedAttempt::new();
+    lock(&attempt.outcomes).push_back(Ok(GenericOutcome::Json(text("primary"))));
+    let handed: Arc<dyn GenericAttempt> = Arc::<PlannedAttempt>::clone(&attempt);
+    let mut run = fallback_run(chat_request("chat"), "null");
+    run.fallbacks = distinct_targets(512_usize, Some("mock_testing_fallbacks"));
+    let outcome = GenericFallbacks::run(&adapter, Box::new(run), handed).await;
+    let answer = outcome.unwrap();
+    assert!(matches!(answer, GenericOutcome::Json(body) if body == text("primary")));
+    let seen = lock(&attempt.seen);
+    let first = seen.first().and_then(|row| row.get("model"));
+    assert_eq!(seen.len(), 1_usize);
+    assert_eq!(first, Some(&text("chat")));
+}
+fn ordered_deployment(group: &str, id: &str, model: &str, order: u8) -> ModelEntry {
+    let mut deployment = entry(group, id, model);
+    let params = &mut deployment.litellm_params;
+    params.insert(String::from("order"), Json::Number(Number::from(order)));
+    deployment
+}
+fn ordered_backup_adapter(max_fallbacks: i64) -> GenericFallbacksAdapter {
+    let entries = vec![
+        ordered_deployment("chat", "dep-a", "openai/gpt-4o", 1_u8),
+        ordered_deployment("chat", "dep-b", "openai/gpt-4o-mini", 2_u8),
+        ordered_deployment("backup", "dep-c", "openai/gpt-4.1", 1_u8),
+        ordered_deployment("backup", "dep-d", "openai/gpt-4.1-mini", 2_u8),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let mut adapter = generic_fallbacks(Arc::new(router));
+    Arc::get_mut(&mut adapter.config).unwrap().max_fallbacks = max_fallbacks;
+    adapter
+}
+#[tokio::test]
+async fn mocked_ordered_backup_propagates_next_order_failure() {
+    let adapter = ordered_backup_adapter(5_i64);
+    let chain = r#"[{"chat":[{"model":"backup","mock_testing_fallbacks":true}]}]"#;
+    let run = fallback_run(chat_request("chat"), chain);
+    let (error, attempt) = scripted(&adapter, ORDERED, run).await;
+    let tags = "chat:0,chat:0,chat:2,chat:2,backup:2,backup:2";
+    assert!(request_tags(&lock(&attempt.1)) == tags);
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus { status, body, .. }) =
+        failure_cause(error)
+    else {
+        panic!("the backup order failure survives the walk");
+    };
+    assert!(status == 503_u16 && &*body == b"next order down");
 }
