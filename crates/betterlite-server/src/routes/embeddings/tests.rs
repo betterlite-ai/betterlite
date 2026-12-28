@@ -4,6 +4,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Router};
+use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::{UpstreamResponse, pool::PoolError};
@@ -28,7 +29,12 @@ use super::provider_route::embed;
 use super::read_through::resolve;
 use super::vertex::policies;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
+use crate::alerting::bindings::install;
+use crate::alerting::bindings::tests::support::{configure, queued};
 use crate::api::request_intake::IntakeCaller;
+use crate::proxy_logging::failure_ports::tests::record_failures;
+use crate::proxy_logging::hooks_service::install_hooks;
+use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
@@ -243,28 +249,40 @@ async fn only_eligible_embeddings_receive_weight(#[case] denied: &str, #[case] i
     let router = adapters::routes(Arc::new(state)).layer(Extension(key));
     assert_mock(router, adapters::TEXT, "kept", &[1.0]).await;
 }
-fn with_refresh(state: ServerState, port: Arc<dyn ModelReadThrough>) -> Router {
+fn with_refresh(state: Arc<ServerState>, port: Arc<dyn ModelReadThrough>) -> Router {
     let chat = Arc::clone(&state.executor);
-    embedding_routes(chat, None, Some(port), state.embedding_runtimes())
-        .layer(Extension(Arc::new(state)))
+    embedding_routes(chat, None, Some(port), state.embedding_runtimes()).layer(Extension(state))
 }
+#[rstest]
+#[case::exact("emb", "emb")]
+#[case::wildcard("huggingface/*", "huggingface/org/embed")]
 #[tokio::test]
-async fn blocked_model_skips_refresh() {
-    let state = adapters::paired([HUB; 2], ["blocked: true"; 2]);
-    let recorder = RecordingReadThrough::new(true);
-    let router = with_refresh(state, Arc::<RecordingReadThrough>::clone(&recorder));
-    let body = post(router, adapters::TEXT, StatusCode::FORBIDDEN).await;
+async fn blocked_model_skips_refresh(#[case] group: &str, #[case] model: &str) {
+    let list = format!(
+        "- model_name: '{group}'\n  model_info: {{blocked: true}}\n  litellm_params: {{{HUB}}}"
+    );
+    let state = installed(&list, &list);
+    let (port, asked) = recorder(true);
+    let request = format!(r#"{{"model":"{model}","input":"hello"}}"#);
+    let body = post(with_refresh(state, port), &request, StatusCode::FORBIDDEN).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
     assert_eq!(reply.error.error_type, "permission_error");
     assert_eq!(reply.error.code, "403");
-    assert!(recorder.asked().is_empty());
+    assert!(asked().is_empty());
 }
 #[tokio::test]
 async fn reserved_model_keeps_call_id() {
     let mut state = adapters::paired([HUB; 2], [RESERVED; 2]);
     let settings = &mut state.config.sections.error_body_call_id;
     settings.include_call_id_in_error_body = true;
-    let router = adapters::routes(Arc::new(state));
+    let server = Arc::new(state);
+    let logging = &server.shared.proxy_logging;
+    configure(logging, vec![AlertType::LlmExceptions]);
+    install(&server).unwrap();
+    install_translations(logging, translation_registry(&server).unwrap()).unwrap();
+    install_hooks(&server).await.unwrap();
+    let failures = record_failures(&server);
+    let router = adapters::routes(Arc::clone(&server));
     let (headers, body) = exchange(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
     let ErrorEnvelope { error } = serde_json::from_slice(&body).unwrap();
     let prefix = "Deployment emb is reserved for another team until ";
@@ -274,6 +292,15 @@ async fn reserved_model_keeps_call_id() {
     assert_eq!(error.param, None);
     assert!(error.provider_specific_fields.is_none());
     assert_eq!(headers["x-litellm-call-id"], error.litellm_call_id.unwrap());
+    let ports = &server.virtual_key_auth.central_ports;
+    let alerts = ports.installed_alerts().unwrap();
+    assert!(alerts.tasks.close());
+    alerts.tasks.wait().await;
+    let sent = queued(logging);
+    assert!(
+        matches!(sent.as_slice(), [(AlertType::LlmExceptions, text)] if text.contains(&error.message))
+    );
+    assert!(failures.call_ids().is_empty());
 }
 
 thread_local! {
@@ -298,7 +325,7 @@ async fn refresh_crosses_window_start() {
     Arc::get_mut(&mut state.executor).unwrap().clock = || SECONDS.get();
     let router = state.shared.router.get().unwrap();
     let rows = mem::take(&mut *router.catalog.write().unwrap());
-    let app = with_refresh(state, Arc::new(Refresh(router, rows)));
+    let app = with_refresh(Arc::new(state), Arc::new(Refresh(router, rows)));
     let body = post(app, adapters::TEXT, StatusCode::BAD_REQUEST).await;
     assert_eq!(SECONDS.get(), 43_200);
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
@@ -307,11 +334,11 @@ async fn refresh_crosses_window_start() {
 }
 #[tokio::test]
 async fn skipped_group_stays_absent_on_read_through() {
-    let state = adapters::paired([REJECTED_HUB; 2], [""; 2]);
-    let recorder = RecordingReadThrough::new(true);
-    let router = with_refresh(state, Arc::<RecordingReadThrough>::clone(&recorder));
+    let state = Arc::new(adapters::paired([REJECTED_HUB; 2], [""; 2]));
+    let (port, asked) = recorder(true);
+    let router = with_refresh(state, port);
     let answer = post(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
-    assert_eq!(recorder.asked(), ["emb"]);
+    assert_eq!(asked(), ["emb"]);
     let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
     assert_eq!(reply.error.message, litellm_text("emb"));
 }
@@ -817,28 +844,19 @@ async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
     assert_eq!(reply.model, "emb");
 }
 
-struct RecordingReadThrough {
-    answer: bool,
-    asked: Mutex<Vec<String>>,
-}
+struct RecordingReadThrough(bool, Mutex<Vec<String>>);
 
-impl RecordingReadThrough {
-    fn new(answer: bool) -> Arc<Self> {
-        Arc::new(Self {
-            answer,
-            asked: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
+fn recorder(answer: bool) -> (Arc<dyn ModelReadThrough>, impl Fn() -> Vec<String>) {
+    let log = Arc::new(RecordingReadThrough(answer, Mutex::default()));
+    (Arc::<RecordingReadThrough>::clone(&log), move || {
+        log.1.lock().unwrap().clone()
+    })
 }
 #[async_trait]
 impl ModelReadThrough for RecordingReadThrough {
     async fn attempt_model(&self, model: &str) -> bool {
-        self.asked.lock().unwrap().push(model.to_owned());
-        self.answer
+        self.1.lock().unwrap().push(model.to_owned());
+        self.0
     }
 }
 #[derive(serde::Deserialize)]
@@ -915,22 +933,20 @@ async fn unknown_model_answers_litellm_text_on_an_engines_path() {
 #[case::declined(false)]
 #[tokio::test]
 async fn unknown_model_asks_read_through_once(#[case] retry: bool) {
-    let recorder = RecordingReadThrough::new(retry);
-    let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
+    let (port, asked) = recorder(retry);
     let body = r#"{"model":"nope","input":"hi"}"#;
     let (status, reply) = ask("/v1/embeddings", body, Some(port)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error.message, litellm_text("nope"));
-    assert_eq!(recorder.asked(), ["nope"]);
+    assert_eq!(asked(), ["nope"]);
 }
 #[tokio::test]
 async fn unknown_model_without_a_model_never_asks_the_read_through() {
-    let recorder = RecordingReadThrough::new(true);
-    let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
+    let (port, asked) = recorder(true);
     let (status, reply) = ask("/v1/embeddings", r#"{"input":"hi"}"#, Some(port)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error.message, litellm_text("None"));
-    assert!(recorder.asked().is_empty());
+    assert!(asked().is_empty());
 }
 #[tokio::test]
 async fn unknown_model_redacts_a_key_like_model() {
