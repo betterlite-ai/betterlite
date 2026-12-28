@@ -78,13 +78,13 @@ async fn speech_proxy_read_reset() {
 async fn speech_httpx_connect_retry(#[case] failure: ConnectFailure) {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = proxy_routes(&proxy);
-    let serve_proxy = async {
+    let serve_proxy = Box::pin(async {
         fail_tunnel(&proxy, failure).await;
         let retry = speech_tunnel(&proxy, "speech.test", true).await;
         let mut tls = speech_tls(b"http/1.1").accept(retry).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
         tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
-    };
+    });
     let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, serve_proxy))
         .await
@@ -100,7 +100,7 @@ async fn speech_tls_alert_after_post() {
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://{address}', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let alert = async {
+    let alert = Box::pin(async {
         let (socket, _peer) = listener.accept().await.unwrap();
         let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
@@ -111,7 +111,7 @@ async fn speech_tls_alert_after_post() {
         session.process_new_packets().unwrap_err();
         assert!(session.wants_write());
         tls.flush().await.unwrap();
-    };
+    });
     let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, alert))
         .await
@@ -218,7 +218,7 @@ async fn speech_override_credentials(
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
-    let upstream = async {
+    let upstream = Box::pin(async {
         let socket = speech_tunnel(&proxy, host, true).await;
         let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
         let sent = receive(&mut tls).await;
@@ -232,7 +232,7 @@ async fn speech_override_credentials(
         tls.write_all(&reply("400 Bad Request", &[], "{}"))
             .await
             .unwrap();
-    };
+    });
     let request = post_json(state, "/v1/audio/speech", &body);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
         .await
@@ -250,7 +250,7 @@ async fn speech_override_default_poll() {
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_key: deployed, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, ssl_verify: false, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let upstream = async {
+    let upstream = Box::pin(async {
         let host = "api.dev.runwayml.com";
         let submit_socket = speech_tunnel(&proxy, host, true).await;
         let mut submit = speech_tls(b"http/1.1").accept(submit_socket).await.unwrap();
@@ -273,7 +273,7 @@ async fn speech_override_default_poll() {
         ))
         .await
         .unwrap();
-    };
+    });
     let request = post_json(state, "/v1/audio/speech", RUNWAY_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
         .await
@@ -293,7 +293,7 @@ async fn speech_override_poll_tls() {
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let request = post_json(state, "/v1/audio/speech", RUNWAY_BODY);
-    let upstream = reject_untrusted_poll(&listener, trusted);
+    let upstream = Box::pin(reject_untrusted_poll(&listener, trusted));
     let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
         .await
         .unwrap();
@@ -313,7 +313,8 @@ async fn speech_override_shared_poll() {
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let request = post_json(state, "/v1/audio/speech", RUNWAY_BODY);
-    let (response, ()) = join(request, serve_untrusted_artifact(&audio)).await;
+    let artifact = Box::pin(serve_untrusted_artifact(&audio));
+    let (response, ()) = join(request, artifact).await;
     assert_eq!(body_bytes(response).await, b"ID3");
     let calls = server.finish().unwrap();
     assert_eq!(
@@ -373,12 +374,12 @@ async fn speech_bare_model_uses_known_base() {
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: voice-v1, custom_llm_provider: minimax, api_base: 'https://api.mistral.ai/v1', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let upstream = async {
+    let upstream = Box::pin(async {
         let socket = speech_tunnel(&proxy, "api.mistral.ai", true).await;
         let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST "));
         tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
-    };
+    });
     let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
         .await
@@ -428,14 +429,14 @@ async fn speech_httpx_runway_versions(#[case] headers: &str, #[case] expected: &
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let request_body = format!(r#"{{"model":"tts","input":"hello","extra_headers":{headers}}}"#);
     let poll_version = expected.join(", ");
-    let poll = async {
+    let poll = Box::pin(async {
         let mut connection = runway_poll(&proxy, &poll_version).await;
         let body = r#"{"status":"FAILED","failure":"No deployments available"}"#;
         connection
             .write_all(&reply("200 OK", &[], body))
             .await
             .unwrap();
-    };
+    });
     let request = post_json(state, "/v1/audio/speech", &request_body);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, poll))
         .await

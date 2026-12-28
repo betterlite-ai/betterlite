@@ -727,7 +727,7 @@ async fn speech_http2_stream_reset() {
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://{address}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{ssl_verify: false}}\nenvironment_variables: {{LITELLM_HTTP2: 'true'}}"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let serve_posts = async {
+    let serve_posts = Box::pin(async {
         let (initial, _first) = listener.accept().await.unwrap();
         let tls = speech_tls(b"h2").accept(initial).await.unwrap();
         let mut connection = handshake(tls).await.unwrap();
@@ -749,7 +749,7 @@ async fn speech_http2_stream_reset() {
         {
             pending.await;
         }
-    };
+    });
     let request = post_json(state, SPEECH, SPEECH_BODY);
     let (response, ()) = timeout(Duration::from_secs(6), join(request, serve_posts))
         .await
@@ -785,15 +785,17 @@ enum TaskFailure {
 
 async fn runway_response(proxy: &TcpListener, stage: TaskFailure, version: &str) {
     let mut poll = runway_poll(proxy, version).await;
-    if matches!(stage, TaskFailure::Failed) {
-        let body = r#"{"status":"FAILED","failure":"No deployments available"}"#;
-        poll.write_all(&reply("200 OK", &[], body)).await.unwrap();
-        return;
+    match stage {
+        TaskFailure::Failed => {
+            let body = r#"{"status":"FAILED","failure":"No deployments available"}"#;
+            poll.write_all(&reply("200 OK", &[], body)).await.unwrap();
+        }
+        TaskFailure::Poll => sleep(Duration::from_secs(1)).await,
+        TaskFailure::Artifact => stall_runway_artifact(&mut poll).await,
     }
-    if matches!(stage, TaskFailure::Poll) {
-        sleep(Duration::from_secs(1)).await;
-        return;
-    }
+}
+
+async fn stall_runway_artifact(poll: &mut TlsStream<TcpStream>) {
     // A GET to the loopback artifact must bypass HTTPS_PROXY via NO_PROXY.
     let artifact = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = artifact.local_addr().unwrap();
@@ -844,12 +846,10 @@ async fn speech_tls_task_errors(
     state.hooks = Arc::<FakeHooks>::clone(&hooks);
     let body = format!(r#"{{"model":"tts","input":"hello","extra_headers":{headers}}}"#);
     let request = post_json(state, SPEECH, &body);
-    let (response, ()) = timeout(
-        Duration::from_secs(6),
-        join(request, runway_response(&proxy, stage, version)),
-    )
-    .await
-    .unwrap();
+    let upstream = Box::pin(runway_response(&proxy, stage, version));
+    let (response, ()) = timeout(Duration::from_secs(6), join(request, upstream))
+        .await
+        .unwrap();
     assert_envelope(response, status, &JsonValue::Null).await;
     let calls = server.finish().unwrap();
     assert!(
@@ -913,9 +913,11 @@ async fn speech_deployment_defaults(
 ) {
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
     let base = server.address;
-    let response_format = (model == MINIMAX)
-        .then_some("\n      response_format: wav")
-        .unwrap_or("");
+    let response_format = if model == MINIMAX {
+        "\n      response_format: wav"
+    } else {
+        ""
+    };
     let source = format!(
         "model_list:\n  - model_name: unrelated\n    litellm_params: {{model: '{MINIMAX}', voice: alloy}}\n  - model_name: tts\n    litellm_params:\n      model: '{model}'\n      api_base: 'http://{base}'\n      api_key: deployed\n      voice: {voice}\n      extra_headers: {{X-Provider: inherited, X-Deployment: present}}{response_format}"
     );

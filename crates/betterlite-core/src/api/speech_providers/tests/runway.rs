@@ -428,11 +428,8 @@ async fn speech_key_during_validation() {
     let reader = Arc::new(LateSecret {
         reads: Mutex::default(),
     });
-    {
-        let mut manager = secrets.lookup.manager.write().unwrap();
-        Arc::make_mut(manager.as_mut().unwrap()).client =
-            SecretManagerClient::Vault(Arc::<LateSecret>::clone(&reader));
-    }
+    let vault = SecretManagerClient::Vault(Arc::<LateSecret>::clone(&reader));
+    Arc::make_mut(secrets.lookup.manager.write().unwrap().as_mut().unwrap()).client = vault;
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
     call.api_base = Some(String::from("https://voice.test"));

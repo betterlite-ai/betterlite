@@ -54,9 +54,10 @@ pub(super) async fn speech(
     let names = providers.iter().map(|item| item.provider.clone()).collect();
     let mut context = routing.context(&snapshot.catalog);
     context.custom_providers = &names;
+    let env = context.environment;
     let target = route.submission;
     let (timeout, versions) = call.prepare_submission(state, deployment, index, target)?;
-    let submission = Submission::resolve(state, index, context.environment, timeout)?;
+    let submission = Submission::resolve(state, index, env, timeout)?;
     let request = request(call, &deployment.litellm_model, route, timeout.0)?;
     let selected = target.map(|_| deployment.model_id.as_str());
     let tls = &submission.tls;
@@ -69,14 +70,11 @@ pub(super) async fn speech(
             None => connect().await?,
         },
         tasks: &match versions {
-            Some(_) => task_client(state, context.environment, None).await?,
+            Some(_) => task_client(state, env, None).await?,
             None => state.shared.client.clone(),
         },
         shared_poll: match route.poll_base {
-            Some(base) => Some((
-                base,
-                task_client(state, context.environment, Some(tls)).await?,
-            )),
+            Some(base) => Some((base, task_client(state, env, Some(tls)).await?)),
             None => None,
         },
         deployment: selected,
@@ -128,7 +126,7 @@ where
     };
     let result = service.aspeech(request, &Mutex::new(logging)).await;
     match result.map_err(|error| provider_failure(&error, redactor))? {
-        SpeechReturn::Finished(content) => Ok(content),
+        SpeechReturn::Finished(audio) => Ok(audio),
         SpeechReturn::Coroutine(pending) => pending.await.map_err(client_failure),
     }
 }
