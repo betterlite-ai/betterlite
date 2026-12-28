@@ -19,7 +19,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router::routing_timeouts::seconds::Seconds;
@@ -28,47 +28,39 @@ use futures_util::stream;
 use indexmap::IndexMap;
 use tokio::sync::Mutex;
 
-use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
+use super::super::calls::{
+    AudioFailure, ServedSpeech, SpeechCallInput, SpeechRoute, generic_failure,
+};
 use super::build_client;
 use super::provider_error::{client_failure, provider_failure};
-use super::support::{Routing, call_logging, has_slug};
+use super::support::{Routing, call_logging};
 use crate::state::ServerState;
-
-pub(super) fn submission_model(deployment: &ChatDeployment) -> Option<&str> {
-    // The resolved model includes custom_llm_provider even when the configured name is bare.
-    match &deployment.provider {
-        Provider::Unsupported { model } if has_slug(model, &["minimax", "runwayml"]) => Some(model),
-        Provider::OpenAi { .. } | Provider::Unsupported { .. } => None,
-    }
-}
 
 pub(super) async fn speech(
     state: &ServerState,
     mut call: SpeechCallInput<'_>,
     deployment: &ChatDeployment,
     index: Option<usize>,
-    model: &str,
+    route: &SpeechRoute<'_>,
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let sections = &state.config.sections;
-    let custom_map = &sections.proxy_custom_dispatch.custom_provider_map;
-    let names = custom_map
-        .iter()
-        .map(|item| item.provider.clone())
-        .collect();
+    let providers = &sections.proxy_custom_dispatch.custom_provider_map;
+    let names = providers.iter().map(|item| item.provider.clone()).collect();
     let mut context = routing.context(&snapshot.catalog);
     context.custom_providers = &names;
     let env = context.environment;
-    let target = submission_model(deployment);
+    let target = route.submission;
     let (timeout, versions) = call.prepare_submission(state, deployment, index, target)?;
     let submission = Submission::resolve(state, index, env, timeout)?;
-    let tasks = task_client(state, versions.is_some(), env).await?;
-    let request = request(call, deployment, timeout.0)?;
+    let request = request(call, &deployment.litellm_model, route.connection, timeout.0)?;
+    let selected = target.map(|_| deployment);
     let clients = SpeechClients {
-        shared: &submission.initial(state, deployment).await?,
-        tasks: &tasks,
-        deployment: target.map(|_| deployment.model_id.as_str()),
+        shared: &submission.initial(state, selected).await?,
+        tasks: &task_client(state, versions.is_some(), env).await?,
+        poll_base: route.poll_base,
+        deployment: selected.map(|entry| entry.model_id.as_str()),
         httpx: submission.httpx,
         runway_versions: versions.as_deref().unwrap_or_default(),
         fresh: || async { submission.client(state).await.ok() },
@@ -79,13 +71,13 @@ pub(super) async fn speech(
         secrets: &state.shared.live_secrets,
         credentials: Some(&state.shared.aws_credentials),
     };
-    let audio = invoke(state, model, request, &context, &operations).await?;
+    let audio = invoke(state, target, request, &context, &operations).await?;
     Ok(served(audio, deployment))
 }
 
 async fn invoke<O: SpeechOperations + Sync>(
     state: &ServerState,
-    model: &str,
+    target: Option<&str>,
     request: SpeechCall,
     context: &ResolutionContext<'_>,
     operations: &O,
@@ -100,11 +92,12 @@ async fn invoke<O: SpeechOperations + Sync>(
         configs: &configs,
         operations,
     };
+    let model = target.unwrap_or(&request.model);
     let mut logging = call_logging(state, "speech", model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
     let redactor = &state.executor.redactor;
-    if !has_slug(model, &["minimax", "runwayml"]) {
+    if target.is_none() {
         return dispatch
             .speech(&request, &mut logging, redactor)
             .await
@@ -123,7 +116,8 @@ async fn invoke<O: SpeechOperations + Sync>(
 
 fn request(
     call: SpeechCallInput<'_>,
-    deployment: &ChatDeployment,
+    model: &str,
+    connection: Option<&ChatDeployment>,
     timeout: f64,
 ) -> Result<SpeechCall, AudioFailure> {
     let options = call.options;
@@ -135,13 +129,15 @@ fn request(
         kwargs.insert(String::from("extra_headers"), headers);
     }
     Ok(SpeechCall {
-        model: deployment.litellm_model.clone(),
+        model: model.to_owned(),
         input: call.input.to_owned(),
         voice: call.voice,
-        api_key: call.api_key.or_else(|| deployment.api_key.clone()),
-        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
+        api_key: call.api_key.or_else(|| connection?.api_key.clone()),
+        api_base: connection
+            .map(|entry| entry.api_base.clone())
+            .filter(|base| !base.is_empty()),
         api_version: None,
-        organization: deployment.organization.clone(),
+        organization: connection.and_then(|entry| entry.organization.clone()),
         project: None,
         custom_llm_provider: call.custom_llm_provider,
         base_url: None,
@@ -221,12 +217,12 @@ impl Submission {
     async fn initial(
         &self,
         state: &ServerState,
-        deployment: &ChatDeployment,
+        selected: Option<&ChatDeployment>,
     ) -> Result<ProxiedClient, AudioFailure> {
         let shared = &state.shared.client;
-        if shared.network_mock || submission_model(deployment).is_none() {
+        let Some(deployment) = selected.filter(|_| !shared.network_mock) else {
             return Ok(shared.clone());
-        }
+        };
         if !self.httpx
             && let Some(client) = shared.deployments.get(&deployment.model_id)
             && client.limits.connect_timeout == self.limits.connect_timeout

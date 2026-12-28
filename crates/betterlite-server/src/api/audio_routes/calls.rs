@@ -14,7 +14,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::speech::request::SpeechOptions;
 use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
 use betterlite_router::routing_timeouts::seconds::Seconds;
@@ -41,7 +41,54 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) options: SpeechOptions,
     pub(crate) timeouts: RequestTimeouts,
 }
+pub(super) struct SpeechRoute<'deployment> {
+    pub(super) submission: Option<&'deployment str>,
+    pub(super) connection: Option<&'deployment ChatDeployment>,
+    pub(super) poll_base: Option<&'deployment str>,
+}
+
 impl SpeechCallInput<'_> {
+    pub(super) fn route<'deployment>(
+        &mut self,
+        state: Option<&ServerState>,
+        deployment: &'deployment ChatDeployment,
+        index: Option<usize>,
+    ) -> Result<SpeechRoute<'deployment>, AudioFailure> {
+        // The resolved prefix includes the deployment's custom provider even for a bare model.
+        let (provider, model) = match &deployment.provider {
+            Provider::OpenAi { .. } => ("openai", deployment.litellm_model.as_str()),
+            Provider::Unsupported { model } => {
+                (model.split('/').next().unwrap_or_default(), model.as_str())
+            }
+        };
+        let requested = self
+            .custom_llm_provider
+            .as_deref()
+            .filter(|name| !name.is_empty());
+        let providers = ["minimax", "runwayml"];
+        let submit = providers.contains(&provider)
+            || requested.is_some_and(|name| providers.contains(&name));
+        let switched = submit && requested.is_some_and(|name| name != provider);
+        // A resolved deployment may contain an implicit base belonging to the original provider.
+        let shared = state
+            .and_then(|server| server.config.model_list.get(index?))
+            .and_then(|entry| entry.litellm_params.api_base.as_deref())
+            .is_some_and(|base| !base.is_empty() && !deployment.api_base.is_empty());
+        let inherit = !switched || shared;
+        let poll_base = (switched && shared && requested == Some("runwayml"))
+            .then_some(deployment.api_base.as_str());
+        if let Some(defaults) =
+            state.and_then(|server| server.config.sections.speech_call.deployments.get(index?))
+        {
+            self.inherit(defaults, inherit)?;
+        }
+        Ok(SpeechRoute {
+            submission: submit.then_some(model),
+            connection: inherit.then_some(deployment),
+            poll_base,
+        })
+    }
+
     pub(super) fn prepare_submission(
         &mut self,
         state: &ServerState,
@@ -55,7 +102,11 @@ impl SpeechCallInput<'_> {
             return Ok((Seconds(deployment.timeout_seconds), None));
         };
         let sections = &state.config.sections;
-        if self.custom_llm_provider.is_none() {
+        if self
+            .custom_llm_provider
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
             let providers = &sections.provider_resolution.deployments;
             self.custom_llm_provider = index.and_then(|position| providers.get(position)?.clone());
         }
@@ -74,7 +125,11 @@ impl SpeechCallInput<'_> {
         Ok((timeout, versions))
     }
 
-    pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {
+    fn inherit(
+        &mut self,
+        defaults: &DeploymentOptions,
+        headers_allowed: bool,
+    ) -> Result<(), AudioFailure> {
         self.options.speed = self.options.speed.or(defaults.speed);
         if self.response_format.is_none()
             && let Some(Json::Text(format)) = &defaults.response_format
@@ -88,7 +143,8 @@ impl SpeechCallInput<'_> {
                     AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
                 })?;
         }
-        if !self.headers_supplied
+        if headers_allowed
+            && !self.headers_supplied
             && let Some(headers) = &defaults.extra_headers
         {
             validate_speech_headers(headers)?;

@@ -155,6 +155,7 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
     let transport = SpeechClients {
         shared: &provider_at(refused.as_ref().map_or(address, |port| port.address)),
         tasks: &client(),
+        poll_base: None,
         // Single attempts also exercise timeouts while consuming a streaming speech reply.
         deployment: refused.as_ref().map(|_| "voice"),
         httpx: false,
@@ -167,10 +168,8 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
         credentials: None,
     };
-    let slow = stall_post(listener, partial);
-    let (result, ()) = timeout(Duration::from_secs(5), join(operations.execute(call), slow))
-        .await
-        .unwrap();
+    let exchange = join(operations.execute(call), stall_post(listener, partial));
+    let (result, ()) = timeout(Duration::from_secs(5), exchange).await.unwrap();
     if attempts == 2 {
         assert_submission_error(
             &result.unwrap_err(),

@@ -245,9 +245,15 @@ where
     Fresh: Sync,
 {
     async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
+        // A shared deployment credential must stay on the configured origin during polling too.
+        let target = match self.poll_base {
+            Some(base) => Url::parse(&format!("{}{}", base.trim_end_matches('/'), url.path()))
+                .map_err(|source| TransportError::RedirectUrl { source })?,
+            None => url,
+        };
         let request = OutboundRequest {
             method: Method::GET,
-            url,
+            url: target,
             query: Vec::new(),
             headers,
             body: RequestBody::Empty,

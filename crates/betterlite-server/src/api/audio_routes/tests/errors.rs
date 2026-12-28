@@ -44,12 +44,12 @@ pub(super) async fn run() {
     empty_filename().await;
 }
 
-async fn speech_tunnel(proxy: &TcpListener, establish: bool) -> TcpStream {
+async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {
     let (mut socket, _peer) = proxy.accept().await.unwrap();
     assert!(
         receive(&mut socket)
             .await
-            .starts_with("CONNECT speech.test:443 ")
+            .starts_with(&format!("CONNECT {host}:443 "))
     );
     if establish {
         socket
@@ -69,7 +69,7 @@ enum ConnectFailure {
 
 async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
     let establish = !matches!(failure, ConnectFailure::BeforeReply);
-    let initial = speech_tunnel(proxy, establish).await;
+    let initial = speech_tunnel(proxy, "speech.test", establish).await;
     if !establish {
         return;
     }
@@ -102,7 +102,7 @@ async fn speech_proxy_read_reset() {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let request = post_json(proxy_routes(&proxy), "/v1/audio/speech", SPEECH_BODY);
     let reset = async {
-        let socket = speech_tunnel(&proxy, false).await;
+        let socket = speech_tunnel(&proxy, "speech.test", false).await;
         socket.set_zero_linger().unwrap();
     };
     let (response, ()) = timeout(Duration::from_secs(5), join(request, reset))
@@ -125,7 +125,7 @@ async fn speech_httpx_connect_retry(#[case] failure: ConnectFailure) {
     let state = proxy_routes(&proxy);
     let serve_proxy = async {
         fail_tunnel(&proxy, failure).await;
-        let retry = speech_tunnel(&proxy, true).await;
+        let retry = speech_tunnel(&proxy, "speech.test", true).await;
         let mut tls = speech_tls(b"http/1.1").accept(retry).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
         tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
@@ -221,16 +221,93 @@ fn speech_routes(declaration: &str, base: SocketAddr) -> AudioState {
     configured_routes(config_with(&source, &[]), None, &Arc::default(), None)
 }
 
+#[rstest]
+#[case::configured("tts-1, custom_llm_provider: runwayml", r#""alloy""#)]
+#[case::plain("tts-1", "null")]
+#[case::elevenlabs("elevenlabs/eleven_multilingual_v2", r#"{"id":"echo"}"#)]
 #[tokio::test]
-async fn speech_provider_override() {
+async fn speech_provider_override(#[case] declaration: &str, #[case] voice: &str) {
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
-    let state = speech_routes("tts-1, custom_llm_provider: runwayml", server.address);
-    let body = r#"{"model":"tts","input":"hello","voice":"alloy","custom_llm_provider":"minimax"}"#;
-    let response = post_json(state, "/v1/audio/speech", body).await;
+    let state = speech_routes(declaration, server.address);
+    let body = format!(
+        r#"{{"model":"tts","input":"hello","voice":{voice},"custom_llm_provider":"minimax"}}"#
+    );
+    let response = post_json(state, "/v1/audio/speech", &body).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body_bytes(response).await, b"ID3");
     let requests = server.finish().unwrap();
-    assert_eq!(requests.first().unwrap().line, "POST /v1/t2a_v2 HTTP/1.1");
+    let submission = requests.first().unwrap();
+    assert_eq!(submission.line, "POST /v1/t2a_v2 HTTP/1.1");
+    assert!(submission.head.contains("authorization: Bearer deployed"));
+}
+
+#[rstest]
+#[case::to_runway(MINIMAX, "runwayml", "api.dev.runwayml.com", "fallback")]
+#[case::to_minimax(RUNWAY, "minimax", "api.minimax.io", "fallback")]
+#[case::openai_default("tts-1", "minimax", "api.minimax.io", "fallback")]
+#[case::plain_runway("tts-1", "runwayml", "api.dev.runwayml.com", "fallback")]
+#[case::same_provider(MINIMAX, "minimax", "api.minimax.io", "deployed")]
+#[tokio::test]
+async fn speech_override_credentials(
+    #[case] model: &str,
+    #[case] provider: &str,
+    #[case] host: &str,
+    #[case] expected: &str,
+) {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_key: deployed, extra_headers: {{X-Private: deployed}}, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
+    let upstream = async {
+        let socket = speech_tunnel(&proxy, host, true).await;
+        let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+        let sent = receive(&mut tls).await;
+        assert!(sent.starts_with("POST "));
+        assert!(sent.contains(&format!("authorization: Bearer {expected}\r\n")));
+        if expected == "deployed" {
+            assert!(sent.contains("x-private: deployed"));
+        } else {
+            assert!(!sent.contains("deployed"));
+        }
+        tls.write_all(&reply("400 Bad Request", &[], "{}"))
+            .await
+            .unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", &body);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
+        .await
+        .unwrap();
+    assert!(!response.status().is_success());
+}
+
+#[tokio::test]
+async fn speech_override_shared_poll() {
+    let created = reply("200 OK", &[], r#"{"id":"job"}"#);
+    let audio = serve_each(vec![reply("200 OK", &[], "ID3")]).unwrap();
+    let address = audio.address;
+    let done = format!(r#"{{"status":"SUCCEEDED","output":["http://{address}/audio"]}}"#);
+    let server = serve_each(vec![created, reply("200 OK", &[], &done)]).unwrap();
+    let base = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'http://{base}/shared', api_key: deployed, timeout: 2}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{base}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let body = r#"{"model":"tts","input":"hello","custom_llm_provider":"runwayml"}"#;
+    let response = post_json(state, "/v1/audio/speech", body).await;
+    assert_eq!(body_bytes(response).await, b"ID3");
+    let downloads = audio.finish().unwrap();
+    assert!(!downloads.first().unwrap().head.contains("authorization:"));
+    let calls = server.finish().unwrap();
+    assert_eq!(
+        calls.first().unwrap().line,
+        "POST /shared/v1/text_to_speech HTTP/1.1"
+    );
+    let poll = calls.last().unwrap();
+    assert_eq!(poll.line, "GET /shared/v1/tasks/job HTTP/1.1");
+    assert!(poll.head.contains("authorization: Bearer deployed"));
 }
 
 #[rstest]
@@ -282,16 +359,7 @@ async fn speech_bare_model_uses_known_base() {
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let upstream = async {
-        let (mut socket, _peer) = proxy.accept().await.unwrap();
-        assert!(
-            receive(&mut socket)
-                .await
-                .starts_with("CONNECT api.mistral.ai:443 ")
-        );
-        socket
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .await
-            .unwrap();
+        let socket = speech_tunnel(&proxy, "api.mistral.ai", true).await;
         let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST "));
         tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();

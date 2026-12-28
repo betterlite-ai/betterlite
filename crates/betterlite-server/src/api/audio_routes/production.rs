@@ -73,13 +73,10 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         let rows = &executor.deployments;
         let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
-        let options = state.map(|server| &server.config.sections.speech_call.deployments);
-        if let Some(defaults) = options.and_then(|entries| entries.get(index?)) {
-            call.inherit(defaults)?;
-        }
-        if let Some(model) = speech::submission_model(deployment) {
+        let route = call.route(state, deployment, index)?;
+        if route.submission.is_some() {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            return speech::speech(server, call, deployment, index, model).await;
+            return speech::speech(server, call, deployment, index, &route).await;
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
@@ -109,7 +106,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             });
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        speech::speech(server, call, deployment, index, &deployment.litellm_model).await
+        speech::speech(server, call, deployment, index, &route).await
     }
     async fn transcription(
         &self,

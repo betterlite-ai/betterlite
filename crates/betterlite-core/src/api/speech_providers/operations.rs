@@ -38,6 +38,7 @@ use crate::api::speech_call::service::SPEECH_BODY_LIMIT;
 pub struct SpeechClients<'call, Fresh> {
     pub shared: &'call ProxiedClient,
     pub tasks: &'call ProxiedClient,
+    pub poll_base: Option<&'call str>,
     pub deployment: Option<&'call str>,
     pub httpx: bool,
     pub runway_versions: &'call [String],

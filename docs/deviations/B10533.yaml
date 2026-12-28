@@ -18,4 +18,7 @@ deviations:
   - what: Speech returns a provider error after one POST when an HTTP/1.1 response exceeds Hyper's chunk extension or trailer metadata limits.
     why: The decoder bounds metadata buffering. A fresh POST could duplicate an accepted synthesis.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L831-L851
+  - what: Speech provider overrides use the target provider's credentials unless the deployment has an explicit shared api_base. Runway polls for a shared override stay on that base.
+    why: This security fix prevents a credential leak when a provider override would send a deployment's key or private headers to another provider's default origin.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4892-L4899
 kept_bugs: []
