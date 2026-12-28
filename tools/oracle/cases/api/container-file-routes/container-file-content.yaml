@@ -14,8 +14,8 @@ upstream:
   - *png
   - &csv
     status: 200
-    headers: {content-type: application/octet-stream}
-    body: "1,2,3"
+    headers: {}
+    body: {body_kind: bytes, content_type: application/octet-stream, fixture: container-file-routes/primes.csv}
   - *csv
   - &raw
     status: 200
