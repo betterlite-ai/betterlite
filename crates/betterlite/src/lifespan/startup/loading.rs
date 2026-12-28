@@ -8,9 +8,11 @@ use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
 use betterlite_server::routing::routing_value_store::apply_store_environment;
+use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::semantic_cache::dispatch::vertex::VertexRuntime;
 
 use super::Runner;
 use super::first::First;
@@ -218,7 +220,10 @@ fn caches(
     let cli_sso = Arc::clone(&first.cli_sso_cache);
     let config_cache = Arc::clone(&values.config_cache);
     let auth = Arc::clone(&shared.auth_cache.cache);
+    let (clock, credentials) = credential_parts(config, &resolved.chat.client, &resolved.aws);
+    let vertex = VertexRuntime::new(config, clock, credentials, first.tasks.clone());
     let cache = boot_cache(CacheBootInputs {
+        vertex: Some(Arc::new(vertex)),
         client: &resolved.chat.client,
         config,
         secrets: shared.secrets.as_ref(),

@@ -42,6 +42,8 @@ use super::{
     redis_and_qdrant,
 };
 
+mod vertex;
+
 pub(super) struct Available {
     models: Arc<Models>,
     executor: Arc<dyn GenericCallExecutor>,
@@ -749,4 +751,57 @@ async fn embedder_routes_provider_status_with_configured_credentials() {
         panic!("expected provider failure")
     };
     assert_eq!(class_status(&failure.class()), Some(429));
+}
+
+#[tokio::test]
+async fn embedder_routes_gemini_through_studio() {
+    let route = post(
+        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            assert_eq!(headers["x-goog-api-key"], "studio-secret");
+            let body = serde_json::to_string(&body).unwrap();
+            assert!(body.contains("hello"));
+            r#"{"embeddings":[{"values":[0.75]}]}"#
+        },
+    );
+    let app = Router::new().route("/models/gemini-embedding-001:batchEmbedContents", route);
+    let (base, _server) = serve_routes(app).await;
+    let mut inputs = deps(&[]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        deployment("gemini/gemini-embedding-001", &base, Some("studio-secret"));
+    let _routing = attach(&mut inputs, &models);
+    let (redis, _) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        redis.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
+}
+
+#[tokio::test]
+async fn embedder_calls_mistral_without_router() {
+    let route = post(
+        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            assert_eq!(headers["authorization"], "Bearer mistral-secret");
+            assert_eq!(body["model"].as_str(), Some("mistral-embed"));
+            assert_eq!(body["input"].as_str(), Some("hello"));
+            r#"{"object":"list","model":"mistral-embed","data":[{"object":"embedding","index":0,"embedding":[0.75]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#
+        },
+    );
+    let (base, _server) = serve_routes(Router::new().route("/v1/embeddings", route)).await;
+    let inputs = deps(&[
+        ("MISTRAL_AZURE_API_BASE", &base),
+        ("MISTRAL_API_KEY", "mistral-secret"),
+    ]);
+    let params = REDIS.replace(
+        "redis_url",
+        r#"redis_semantic_cache_embedding_model":"mistral/mistral-embed","redis_url"#,
+    );
+    let SemanticBackend::Redis(cache, _) = build(&params, &inputs) else {
+        panic!("expected Redis");
+    };
+    assert_eq!(
+        cache.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
 }

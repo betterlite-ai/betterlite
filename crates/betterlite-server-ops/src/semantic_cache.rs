@@ -13,6 +13,7 @@ use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 use tokio::sync::OnceCell;
 
+use self::dispatch::vertex::VertexRuntime;
 use self::routed::RoutedEmbeddings;
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
 use betterlite_cache::configuration::cache::Cache;
@@ -53,6 +54,7 @@ pub struct SemanticDeps {
     pub selector: Arc<Selector>,
     pub sdk: Settings,
     pub family: Option<FamilySettings>,
+    pub vertex: Option<Arc<VertexRuntime>>,
     pub drop_params: bool,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,

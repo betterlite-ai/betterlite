@@ -104,6 +104,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
         sdk: SdkSettings::default(),
         drop_params: false,
         family: None,
+        vertex: None,
         selector: selector(&client, None),
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),

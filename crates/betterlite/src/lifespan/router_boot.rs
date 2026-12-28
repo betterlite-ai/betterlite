@@ -31,6 +31,7 @@ use betterlite_server_inference::routing_plugins::PluginResolveError;
 use betterlite_server_ops::cache_settings_update::manager::CacheReinitError;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use betterlite_server_ops::semantic_cache::dispatch::vertex::VertexRuntime;
 use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -41,6 +42,7 @@ use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
 
 pub struct CacheBootInputs<'inputs> {
+    pub vertex: Option<Arc<VertexRuntime>>,
     pub client: &'inputs ProxiedClient,
     pub config: &'inputs Config,
     pub secrets: &'inputs SecretLookup,
@@ -111,7 +113,8 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
         enable_redis_auth_cache: cache::flag(settings, cache::AUTH_CACHE_KEY),
         clock: inputs.clock,
     };
-    let deps = env.semantic_deps(inputs.client.clone(), Some(inputs.config));
+    let mut deps = env.semantic_deps(inputs.client.clone(), Some(inputs.config));
+    deps.vertex = inputs.vertex;
     let runtime = CacheRuntime::new(inputs.usage_redis, inputs.attach, env, deps);
     if enabled {
         let params = cache::params(

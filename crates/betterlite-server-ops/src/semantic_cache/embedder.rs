@@ -33,14 +33,14 @@ use betterlite_router::semantic_embeddings::{
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
-use betterlite_tokenizer::engine::error::EngineError;
-use betterlite_tokenizer::engine::selection::Selector;
+use betterlite_tokenizer::engine::{error::EngineError, selection::Selector};
 use rust_decimal::prelude::ToPrimitive as _;
 use serde_json::Number;
 use thiserror::Error;
 
 use super::EmbeddingRouter;
 use super::dispatch::Providers;
+use super::dispatch::vertex::VertexError;
 use super::reply::Reply;
 use super::routed::RoutedEmbeddings;
 
@@ -123,6 +123,8 @@ pub(super) enum CallError {
     Tokenizer(#[from] Box<EngineError>),
     #[error("the embedding vocabulary is unavailable")]
     Vocabulary,
+    #[error(transparent)]
+    Vertex(#[from] Box<VertexError>),
 }
 
 impl EmbeddingFailure for CallError {
@@ -139,6 +141,7 @@ impl EmbeddingFailure for CallError {
                 None
             }
             Self::Bedrock(error) => error.status(),
+            Self::Vertex(error) => error.status(),
             Self::Config(_)
             | Self::Credentials(_)
             | Self::Resolve(_)

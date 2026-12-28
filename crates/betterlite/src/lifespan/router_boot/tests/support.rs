@@ -516,6 +516,7 @@ impl BootEnv {
 
     fn cache_inputs<'boot>(&'boot self, config: &'boot Config) -> CacheBootInputs<'boot> {
         CacheBootInputs {
+            vertex: None,
             client: &self.client,
             config,
             secrets: &self.secrets,

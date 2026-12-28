@@ -1,5 +1,6 @@
 mod bedrock;
 mod family;
+pub mod vertex;
 
 use std::slice;
 use std::sync::Arc;
@@ -30,6 +31,7 @@ use tokio::sync::OnceCell;
 
 use self::bedrock::Bedrock;
 use self::family::cohere_reply;
+use self::vertex::VertexRuntime;
 use super::reply::{Reply, Vector};
 use super::{SemanticDeps, embedder::CallError};
 
@@ -37,6 +39,7 @@ pub struct Providers {
     signing_clock: Arc<dyn Clock>,
     tables: CatalogTables,
     family: Option<FamilySettings>,
+    vertex: Option<Arc<VertexRuntime>>,
     bedrock: OnceCell<Bedrock>,
     client: ProxiedClient,
     base: String,
@@ -124,6 +127,7 @@ impl Providers {
             signing_clock: Arc::clone(&deps.signing_clock),
             tables,
             family: deps.family.clone(),
+            vertex: deps.vertex.as_ref().map(Arc::clone),
             bedrock: OnceCell::new(),
             client: deps.client.clone(),
             base,
@@ -165,7 +169,8 @@ impl Providers {
             "openai" => self.openai(&options, &input)?,
             "cohere" | "cohere_chat" => self.cohere(&options, &args)?,
             "bedrock" => return Box::pin(self.bedrock(&options, &args)).await,
-            _ => return self.family_embed(&options, &identity).await,
+            "vertex_ai" => return Box::pin(self.vertex_embed(&options, &args)).await,
+            _ => return self.family_embed(&options, &identity, &args).await,
         };
         headers.extend(options.headers.take().unwrap_or_default());
         headers.extend(options.extra_headers.take().unwrap_or_default());
