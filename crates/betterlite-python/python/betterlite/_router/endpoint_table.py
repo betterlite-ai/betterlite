@@ -247,19 +247,19 @@ class BoundCall:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
         try:
             raw = await self.native.acall(self.call_type, self.request(kwargs))
-        except _native.NativeError as error:
-            parsed = calls.FAILURE.validate_json(str(error))
+        except _native.NativeError as exc:
             direct = self.call_type == "moderation" and kwargs.get("model") is None
-            match direct and "response_headers" not in parsed, parsed["type"], parsed.get("body"):
-                case True, "AuthenticationError", object():
-                    raise OpenAIError("Missing credentials for moderation") from error
-                case True, str(), {"type": "TypeError"}:
-                    raise TypeError(parsed["message"]) from error
-                case True, ("Timeout" | "APIConnectionError") as kind, object():
-                    exception = APITimeoutError if kind == "Timeout" else APIConnectionError
-                    raise exception(request=Request("POST", parsed["message"])) from error
-                case bool(), str(), list() | dict() | bool() | float() | str() | int() | None:
-                    raise calls.router_error(error) from error
+            if direct and "response_headers" not in (data := calls.FAILURE.validate_json(str(exc))):
+                if (kind := data["type"]) == "AuthenticationError":
+                    raise OpenAIError("Missing credentials for moderation") from exc
+                match data.get("body"):
+                    case {"type": "TypeError"}:
+                        raise TypeError(data["message"]) from exc
+                    case list() | dict() | bool() | float() | str() | int() | None:
+                        if kind in {"Timeout", "APIConnectionError"}:
+                            exception = APITimeoutError if kind == "Timeout" else APIConnectionError
+                            raise exception(request=Request("POST", data["message"])) from exc
+            raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
 
 class Caller(Protocol[Reply_co]):
