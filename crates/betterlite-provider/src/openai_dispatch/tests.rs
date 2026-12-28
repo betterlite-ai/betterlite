@@ -25,8 +25,13 @@ use std::fs;
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
-use crate::stream_frames::reported_usage::Accumulator;
+use crate::stream_frames::reported_usage::{Accumulator, ClosingError};
+use async_trait::async_trait;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
+use betterlite_streaming::streamed_response_assembly::AssemblyError;
+use betterlite_tokenizer::count::error::CountError;
+use betterlite_tokenizer::count::request::Message;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
@@ -291,6 +296,61 @@ fn replacing_prompt_details_drops_earlier_modalities() {
     assert_eq!(details.get("cached_tokens").unwrap(), 3_i64);
     assert_eq!(details.get("web_search_requests").unwrap(), 1_i64);
     assert!(details.get("audio_tokens").is_none());
+}
+
+struct NoEstimates;
+
+#[async_trait]
+impl UsageTokenCounter for NoEstimates {
+    async fn count_text(&self, _: &str) -> Result<i64, CountError> {
+        panic!("unexpected reasoning count")
+    }
+
+    async fn count_response_text(&self, _: &str, _: &str) -> Result<i64, CountError> {
+        panic!("unexpected completion count")
+    }
+
+    async fn count_messages(&self, _: &str, _: Option<&[Message]>) -> Result<i64, CountError> {
+        panic!("unexpected prompt count")
+    }
+}
+
+#[tokio::test]
+async fn supplied_counts_skip_estimation() {
+    let mut usage = Accumulator::default();
+    let report = event(
+        "[]",
+        r#"{"prompt_tokens":4,"completion_tokens":3,"cost":0.2}"#,
+    );
+    assert!(
+        usage
+            .push(report.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
+    let frames = usage.finish_with(&NoEstimates).await.unwrap();
+    let billed = serde_json::to_value(&frames.last().unwrap().body).unwrap();
+    assert_eq!(billed.pointer("/usage/total_tokens").unwrap(), 7_i64);
+    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.2");
+}
+
+#[tokio::test]
+async fn malformed_tool_usage_retains_its_typed_cause() {
+    let mut usage = Accumulator::default();
+    let report = event("[]", r#"{"server_tool_use":"bad"}"#);
+    assert!(
+        usage
+            .push(report.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
+    let result = usage.finish_with(&NoEstimates).await;
+    assert!(matches!(
+        result,
+        Err(ClosingError::Assembly(AssemblyError::Usage(
+            UsageAssemblyError::ServerToolUse { .. }
+        )))
+    ));
 }
 
 #[test]
