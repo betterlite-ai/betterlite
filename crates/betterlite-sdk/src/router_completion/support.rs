@@ -7,7 +7,7 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::ports::{ApiBaseLookup, DeploymentClients};
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
-use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
+use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterSettings, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
@@ -43,7 +43,7 @@ pub(crate) fn finish_arguments(
     clients: &dyn DeploymentClients,
     context: &mut AttemptContext,
     kind: ClientKind,
-    cache_responses: bool,
+    settings: &RouterSettings,
 ) -> Result<RequestMap, RouterError> {
     context
         .request
@@ -57,14 +57,36 @@ pub(crate) fn finish_arguments(
     };
     let client = model_client(potential, &context.request);
     params.insert(String::from("messages"), context.messages.clone());
-    params.insert(String::from("caching"), Json::Bool(cache_responses));
+    params.insert(
+        String::from("caching"),
+        Json::Bool(settings.cache_responses),
+    );
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
+    if matches!(context.request.get("stream"), Some(Json::Bool(true)))
+        && let Some(timeout) = stream_deadline(context, settings)
+    {
+        params.insert(String::from("timeout"), timeout.clone());
+    }
     params.shift_remove(ATTEMPTED_TARGETS);
     // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
     let model_name = context.model_name.clone().unwrap_or_default();
     params.insert(String::from("model"), Json::Text(model_name));
     Ok(take(params))
+}
+
+fn stream_deadline<'settings>(
+    context: &'settings AttemptContext,
+    settings: &'settings RouterSettings,
+) -> Option<&'settings Json> {
+    [
+        context.request.get("stream_timeout"),
+        context.deployment.litellm_params.get("stream_timeout"),
+        settings.default_litellm_params.get("stream_timeout"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|timeout| !matches!(timeout, Json::Null))
 }
 
 pub(crate) fn text_field<'request>(
