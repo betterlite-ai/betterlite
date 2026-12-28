@@ -229,8 +229,8 @@ pub fn consolidate(body: BodyStream, request: &[u8], runtime: Option<Arc<Runtime
         };
         let mut input = events(body);
         while let Some(item) = input.next().await {
-            if let Err(InputError::Read(HttpError::Request(source))) = &item
-                && !source.is_timeout() && state.feed.decode.received_finish_reason.is_some() {
+            if state.feed.decode.received_finish_reason.is_some()
+                && matches!(&item, Err(InputError::Read(HttpError::Request(source))) if !source.is_timeout()) {
                 break;
             }
             match item.map_err(io::Error::other).and_then(|bytes| state.push(&bytes)) {
