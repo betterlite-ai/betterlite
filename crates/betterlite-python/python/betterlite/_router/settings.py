@@ -3,16 +3,31 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from typing import Final, Literal, Protocol, TypeAlias
+from typing import Annotated, Final, Literal, Protocol, TypeAlias
 
-from pydantic import ConfigDict, InstanceOf, JsonValue, TypeAdapter, with_config
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    InstanceOf,
+    JsonValue,
+    TypeAdapter,
+    with_config,
+)
 from typing_extensions import NotRequired, TypedDict
 
 import betterlite
 from betterlite import _router_types as models
-from betterlite._completion.arguments import JSON, CallValue, response_format_value, timeout_value
+from betterlite._completion.arguments import (
+    JSON,
+    CallValue,
+    is_response_format_class,
+    response_format_value,
+    timeout_value,
+)
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
+from betterlite._router.endpoint_table import logit_bias_value
 from betterlite._router_types import (
     AlertingConfig,
     AllowedFailsPolicy,
@@ -25,13 +40,17 @@ from betterlite.types.utils import ModelResponse
 from betterlite.types.utils.base import InitValue
 
 __all__ = [
-    "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "ArgumentNames", "RouterOptions",
+    "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT",
+    "FALLBACKS", "ArgumentNames", "RouterOptions",
     "Strategies", "fallback_list", "native_router", "normalize_strategy",
     "settings_text", "timeouts",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
 DEFAULT_TIMEOUT: Final = 6000.0
+FALLBACKS: Final[list[JsonValue]] = []
+CONTEXT_FALLBACKS: Final[list[JsonValue]] = []
+CONTENT_FALLBACKS: Final[list[JsonValue]] = []
 Strategies: TypeAlias = dict[str, list[models.TaggedPreRoutingStrategy[models.PreRoutingStrategy]]]
 native_router: Callable[[str, NativeToolCalls], NativeRouter] = NativeRouter
 _DEFAULT_ALLOWED_FAILS: Final = 3
@@ -40,11 +59,23 @@ _CALLBACKS: Final = frozenset({
 })
 
 
+def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, JsonValue]:
+    result = models.ModelInfo.model_validate(value).model_dump(
+        mode="json", exclude_none=True, exclude_unset=True,
+    )
+    # ModelInfo generates a UUID, but the router derives a missing ID from deployment parameters.
+    if value.get("id") is None:
+        result.pop("id", None)
+    return result
+
+
 @with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
-    litellm_params: dict[str, JsonValue | InstanceOf[ModelResponse] | InstanceOf[Exception]]
-    model_info: NotRequired[dict[str, JsonValue] | None]
+    litellm_params: dict[
+        str, JsonValue | type[BaseModel] | InstanceOf[ModelResponse] | InstanceOf[Exception]
+    ]
+    model_info: NotRequired[Annotated[dict[str, JsonValue], BeforeValidator(_metadata)] | None]
 
 
 _ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
@@ -90,24 +121,53 @@ class RouterOptions(TypedDict):
 
 
 def fallback_list(
-    parameter: _Parameter, supplied: list[JsonValue], configured: list[JsonValue] | None
+    default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
 ) -> list[JsonValue]:
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
-    if configured is not None and supplied is parameter.default:
+    if configured is not None and supplied is default:
         return deepcopy(configured)
     return deepcopy(supplied)
 
 
-def timeouts(timeout: float | None) -> tuple[float | None, float | None]:
+def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
     raw = env_str("REQUEST_TIMEOUT", "")
     if not betterlite.request_timeout_explicitly_set and configured == DEFAULT_TIMEOUT:
         configured = float(raw) if raw else None
     elif raw and float(raw) != configured:
         raise ValueError("betterlite.request_timeout conflicts with native REQUEST_TIMEOUT")
+    # Native routing treats the environment as a stream deadline only with a constructor timeout.
+    native = timeout if raw or configured is None else configured
     if timeout is None:
-        return configured, None
-    return timeout, configured
+        return DEFAULT_TIMEOUT if configured is None else configured, None, native
+    return timeout, configured, native
+
+
+def _deployment_param(
+    key: str, value: CallValue, latencies: dict[str, int] | None,
+) -> JsonValue:
+    if is_response_format_class(value):
+        if key != "response_format":
+            raise ValueError(f"Unsupported model_list.litellm_params.{key}")
+        return response_format_value(value)
+    match value:
+        case str():
+            if key == "model" and latencies is not None:
+                latencies[value] = 0
+            if not value.startswith("os.environ/"):
+                return value
+            name = value.removeprefix("os.environ/")
+            raw = os.environ.get(name)
+            flag = raw is not None and raw.strip().lower() in ("true", "false")
+            return env_bool(name) if flag else raw
+        case Exception():
+            raise ValueError(
+                f"model_list.litellm_params.{key} cannot store a Python exception"
+            ) from value
+        case ModelResponse():
+            return value.model_dump(exclude_none=True)
+        case object():
+            return JSON.validate_python(value)
 
 
 def _deployments(
@@ -117,23 +177,7 @@ def _deployments(
     for row in rows:
         params = row["litellm_params"]
         for key, value in params.items():
-            match value:
-                case str():
-                    if key == "model" and latencies is not None:
-                        latencies[value] = 0
-                    if value.startswith("os.environ/"):
-                        name = value.removeprefix("os.environ/")
-                        raw = os.environ.get(name)
-                        flag = raw is not None and raw.strip().lower() in ("true", "false")
-                        params[key] = env_bool(name) if flag else raw
-                case Exception():
-                    raise ValueError(
-                        f"model_list.litellm_params.{key} cannot store a Python exception"
-                    ) from value
-                case ModelResponse():
-                    params[key] = value.model_dump(exclude_none=True)
-                case object():
-                    pass
+            params[key] = _deployment_param(key, value, latencies)
     return rows
 
 
@@ -141,6 +185,8 @@ def _call_value(key: str, value: CallValue) -> JsonValue:
     try:
         if key == "response_format" and value is not None:
             return response_format_value(value)
+        if key == "logit_bias" and value is not None:
+            return logit_bias_value(value)
         if key in ("timeout", "request_timeout") and value is not None:
             return timeout_value(value)
         match value:

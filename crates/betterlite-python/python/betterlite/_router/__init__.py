@@ -11,8 +11,8 @@ from betterlite import _router_types as models
 from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
-from betterlite._router.calls import RouterCalls, native_errors
-from betterlite._router.chat import RouterChat
+from betterlite._router.calls import native_errors
+from betterlite._router.chat import RouterCalls
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -55,9 +55,9 @@ class Router(RouterCalls, RouterEndpoints):
         set_verbose: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L801
         debug_level: Literal["DEBUG", "INFO"] = "INFO",
         default_fallbacks: list[str] | None = None,
-        fallbacks: list[JsonValue] = [],  # noqa: B006  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L804
-        context_window_fallbacks: list[JsonValue] = [],  # noqa: B006  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L805
-        content_policy_fallbacks: list[JsonValue] = [],  # noqa: B006  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L806
+        fallbacks: list[JsonValue] = settings.FALLBACKS,
+        context_window_fallbacks: list[JsonValue] = settings.CONTEXT_FALLBACKS,
+        content_policy_fallbacks: list[JsonValue] = settings.CONTENT_FALLBACKS,
         model_group_alias: dict[str, str | RouterModelGroupAliasItem] | None = {},  # noqa: B006  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L807
         enable_pre_call_checks: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L808
         enable_tag_filtering: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L809
@@ -95,23 +95,18 @@ class Router(RouterCalls, RouterEndpoints):
         betterlite.suppress_debug_info = True
         retries = betterlite.num_retries if num_retries is None else num_retries
         self.routing_strategy = self._normalize_strategy(routing_strategy)
-        self.fallbacks = settings.fallback_list(
-            _SIGNATURE.parameters["fallbacks"], fallbacks, betterlite.fallbacks
-        )
+        self.fallbacks = settings.fallback_list(settings.FALLBACKS, fallbacks, betterlite.fallbacks)
         if betterlite.default_fallbacks is not None and default_fallbacks is None:
             self.fallbacks.append({"*": deepcopy(betterlite.default_fallbacks)})
         self.context_window_fallbacks = settings.fallback_list(
-            _SIGNATURE.parameters["context_window_fallbacks"],
-            context_window_fallbacks,
+            settings.CONTEXT_FALLBACKS, context_window_fallbacks,
             betterlite.context_window_fallbacks,
         )
         self.content_policy_fallbacks = settings.fallback_list(
-            _SIGNATURE.parameters["content_policy_fallbacks"],
-            content_policy_fallbacks,
+            settings.CONTENT_FALLBACKS, content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
         )
-        resolved, self.request_timeout = settings.timeouts(timeout)
-        self.timeout = settings.DEFAULT_TIMEOUT if resolved is None else resolved
+        self.timeout, self.request_timeout, native_timeout = settings.timeouts(timeout)
         options = settings.RouterOptions(
             set_verbose=set_verbose, debug_level=debug_level,
             ignore_invalid_deployments=ignore_invalid_deployments,
@@ -144,8 +139,7 @@ class Router(RouterCalls, RouterEndpoints):
             caching_groups=caching_groups, client_ttl=client_ttl, polling_interval=polling_interval,
             default_priority=default_priority, num_retries=retries,
             max_fallbacks=betterlite.max_fallbacks if max_fallbacks is None else max_fallbacks,
-            # Native selection reads one router timeout before it merges completion defaults.
-            timeout=resolved if self.request_timeout is None else self.request_timeout,
+            timeout=native_timeout,
             stream_timeout=stream_timeout, default_litellm_params=default_litellm_params,
             default_fallbacks=default_fallbacks, fallbacks=self.fallbacks,
             context_window_fallbacks=self.context_window_fallbacks,
@@ -165,7 +159,7 @@ class Router(RouterCalls, RouterEndpoints):
         )
         with native_errors():
             native = settings.native_router(text, TOOL_CALLS)
-            RouterCalls.__init__(self, native)
+            RouterCalls.__init__(self, native, default_litellm_params)
             RouterEndpoints.__init__(self, NativeRouterEndpoints(native))
 
         self._init_state(DeploymentCatalog(text))
@@ -200,10 +194,6 @@ class Router(RouterCalls, RouterEndpoints):
             RouterGeneralSettings() if router_general_settings is None
             else router_general_settings.model_copy(deep=True)
         )
-        self.default_litellm_params: dict[str, CallValue] = (
-            {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
-        )
-        self.chat = RouterChat(self, self.default_litellm_params)
         self.apply_default_settings()
 
     def _apply_options(self, options: settings.RouterOptions) -> None:
@@ -255,6 +245,11 @@ class Router(RouterCalls, RouterEndpoints):
         self.adaptive_routers: settings.Strategies = {}
         self.quality_routers: settings.Strategies = {}
         self.router_budget_logger = None
+        self.leastbusy_logger = None
+        self.lowesttpm_logger = None
+        self.lowesttpm_logger_v2 = None
+        self.lowestlatency_logger = None
+        self.lowestcost_logger = None
         self.default_deployment: CatalogRow | None = None
         self.access_groups: dict[str, list[str]] | None = None
         self.total_calls: defaultdict[str, int] = defaultdict(int)

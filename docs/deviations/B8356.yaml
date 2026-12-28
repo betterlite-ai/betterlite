@@ -9,14 +9,14 @@ deviations:
   - what: A deployment with an httpx.Timeout raises a ValueError that names timeout. A timeout in default_litellm_params retains its individual phases.
     why: The deployment model accepts scalar timeouts. Discarding the other phases or writing null would silently change the request deadline.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L575
-  - what: Python exposes timeout and request_timeout and sends the effective attempt timeout to Rust. Conflicting betterlite.request_timeout and REQUEST_TIMEOUT values raise ValueError.
-    why: Native routing gives the environment precedence over its single timeout setting. Accepting a conflict would silently change the deadline.
+  - what: Conflicting betterlite.request_timeout and REQUEST_TIMEOUT values raise ValueError. An environment default alone leaves the native constructor timeout unset.
+    why: Native routing reads REQUEST_TIMEOUT itself and treats it as a per-attempt timeout only when the constructor sets timeout. A conflicting package value could silently change the deadline.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1089-L1095
   - what: The Python catalog, counters and local cache describe initial state. They do not track later updates in the native router.
     why: Native routing owns live deployments, statistics, scheduling, health and cooldowns. Its Python interface exposes calls without accessors for those services or the service logger.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1121-L1135
-  - what: The Python router keeps the supplied default_litellm_params or an empty dictionary. Rust applies timeout, max_retries and metadata defaults to requests.
-    why: The native settings parser owns the request defaults. Adding them in Python would change the caller-facing dictionary and duplicate that logic.
+  - what: The Python router keeps a copy of the supplied default_litellm_params or an empty dictionary. Direct completions merge the supplied defaults into each request.
+    why: Rust adds its own timeout, max_retries and metadata defaults to the native settings. Adding them to the public dictionary would change the caller-facing parameters.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1130-L1133
   - what: Router.chat and its completions use router-specific classes with the same params and create interfaces.
     why: The standalone Chat class accepts only JSON values. Router chat parameters must retain httpx.Timeout objects and response format classes until native request encoding.

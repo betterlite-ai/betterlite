@@ -9,9 +9,12 @@ from typing import Final
 from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
 
+import betterlite
 from betterlite import _router_types
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._router_types import *  # noqa: F403  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L890
+from betterlite.exceptions import ModelNotMappedError
+from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
 __all__ = ["CustomRoutingStrategyBase"]
 __all__ += _router_types.__all__
@@ -33,6 +36,119 @@ _ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
 _TEXT: Final[TypeAdapter[str]] = TypeAdapter(str)
 _FIELDS: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 _ENVIRONMENTS: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
+_SHARED_FIELDS: Final = frozenset({
+    "supports_system_messages", "supports_response_schema", "supports_vision",
+    "supports_function_calling", "supports_tool_choice", "supports_assistant_prefill",
+    "supports_prompt_caching", "supports_prompt_cache_breakpoint",
+    "supports_thinking_cache_preservation", "supports_computer_use", "supports_audio_input",
+    "supports_embedding_image_input", "supports_audio_output", "supports_pdf_input",
+    "supports_native_streaming", "supports_native_structured_output",
+    "supports_parallel_function_calling", "supports_web_search", "supports_reasoning",
+    "supports_adaptive_thinking", "supports_legacy_thinking", "thinking_always_on",
+    "supports_tool_search", "supports_mid_conversation_system", "supports_url_context",
+    "supports_none_reasoning_effort", "supports_minimal_reasoning_effort",
+    "supports_low_reasoning_effort", "supports_xhigh_reasoning_effort",
+    "supports_max_reasoning_effort", "reasoning_effort_levels", "default_reasoning_effort",
+    "supports_output_config", "supports_image_size", "supports_anthropic_thinking_payload",
+    "supports_anthropic_compaction", "supported_audio_formats", "vertex_ai_audio_api",
+    "bedrock_output_config_effort_ceiling", "bedrock_converse_supports_strict_tools", "key",
+    "max_tokens", "max_input_tokens", "max_output_tokens", "prompt_cache_min_tokens",
+    "web_search_billing_unit", "litellm_provider", "mode", "supported_endpoints",
+    "use_openai_responses_path", "tpm", "rpm", "provider_specific_entry", "uses_embed_content",
+})
+_CACHE_RATES: Final = (
+    "cache_creation_input_token_cost", "cache_creation_input_token_cost_above_1hr",
+    "cache_creation_input_token_cost_above_200k_tokens", "cache_read_input_token_cost",
+    "cache_read_input_token_cost_above_200k_tokens",
+)
+_SERVICE_TIERS: Final = ("_flex", "_balanced", "_priority", "_ultrafast")
+
+
+def _lookup(model: str, provider: str | None = None) -> dict[str, JsonValue]:
+    try:
+        return betterlite.get_model_info(model, provider)
+    except ModelNotMappedError:
+        return {}
+
+
+def _raw_entry(key: JsonValue) -> dict[str, JsonValue]:
+    stored = None if key is None else betterlite.model_cost.get(_TEXT.validate_python(key))
+    return {} if stored is None else _FIELDS.validate_python(stored)
+
+
+def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]) -> None:
+    canonical = view.get("key")
+    if canonical is not None:
+        mapped = _TEXT.validate_python(canonical)
+        if mapped in betterlite.model_cost:
+            key = mapped
+    raw = _raw_entry(key)
+    # A lookup projects zero rates onto sparse entries. Only real rates belong in the catalog.
+    merged = {**raw, **view}
+    for rate in ("input_cost_per_token", "output_cost_per_token"):
+        if rate not in raw:
+            merged.pop(rate, None)
+    if merged.get("litellm_provider") is None:
+        merged.pop("litellm_provider", None)
+    merged.update(fields)
+    betterlite.model_cost[key] = merged
+
+
+def _inherit_rates(
+    payload: dict[str, JsonValue], view: dict[str, JsonValue],
+    base: JsonValue, provider: str | None,
+) -> None:
+    rates = ("input_cost_per_token", "input_cost_per_second", "cost_per_second", "tiered_pricing")
+    if payload.get("off_peak_pricing") and not any(field in payload for field in rates):
+        for field, value in _raw_entry(view.get("key")).items():
+            if value is not None:
+                payload.setdefault(field, value)
+    if "input_cost_per_token" in payload:
+        for field in _CACHE_RATES:
+            if (price := view.get(field)) is not None:
+                payload.setdefault(field, price)
+    _inherit_service_tiers(payload, view, base, provider)
+    match payload.get("tiered_pricing"):
+        case list() as tiers if view.get("output_cost_per_token"):
+            if any("output_cost_per_token" not in _FIELDS.validate_python(tier) for tier in tiers):
+                payload.setdefault("output_cost_per_token", view["output_cost_per_token"])
+        case str() | int() | float() | list() | dict() | None:
+            pass
+
+
+def _inherit_service_tiers(
+    payload: dict[str, JsonValue], view: dict[str, JsonValue],
+    base: JsonValue, provider: str | None,
+) -> None:
+    if "input_cost_per_token" not in payload and "output_cost_per_token" not in payload:
+        return
+    source = _lookup(_TEXT.validate_python(base), provider) if base else view
+    for field, value in _raw_entry(source.get("key")).items():
+        if value is not None and field.endswith(_SERVICE_TIERS):
+            payload.setdefault(field, value)
+
+
+def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> None:
+    model = _TEXT.validate_python(params["model"])
+    provider = params.get("custom_llm_provider")
+    prefix = _TEXT.validate_python(provider) if provider is not None else None
+    backend = model if prefix is None else f"{prefix}/{model}"
+    view = _lookup(model, prefix)
+    prices = CustomPricingLiteLLMParams.model_validate(params)
+    payload = {**info, **prices.model_dump(mode="json", exclude_none=True)}
+    base = info.get("base_model") or params.get("base_model")
+    _inherit_rates(payload, view, base, prefix)
+    if model.startswith("auto_router/"):
+        payload = CustomPricingLiteLLMParams.strip_custom_pricing_fields(payload)
+    model_id = _TEXT.validate_python(info["id"])
+    _register(model_id, payload, _lookup(model_id) if model_id in betterlite.model_cost else {})
+    shared = {key: value for key, value in payload.items() if key in _SHARED_FIELDS}
+    if _raw_entry(backend).get("mode") == "responses" and shared.get("mode") == "chat":
+        shared["mode"] = "responses"
+    _register(backend, shared, view)
+    if "responses/" in backend:
+        alias = backend.replace("responses/", "")
+        _register(alias, shared, _lookup(alias))
 
 
 def _deployment_id(group: str, params: dict[str, JsonValue]) -> str:
@@ -125,6 +241,7 @@ class DeploymentCatalog:
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         if "id" not in info:
             info["id"] = _deployment_id(group, params)
+        _register_pricing(info, params)
         if not _active(info):
             return
         for expanded in _organizations(params):

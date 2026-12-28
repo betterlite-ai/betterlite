@@ -1,8 +1,12 @@
 import asyncio
+import datetime as dt
 import importlib
 import inspect
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from copy import deepcopy
 from functools import partial
 from typing import Final, Protocol
 
@@ -13,6 +17,8 @@ from batch_server import parameter_rows
 from completion_server import BROKEN_MODEL, CONTENT, GOOD_KEY, GOOD_MODEL, CompletionServer
 from endpoint_server import EndpointServer
 from pydantic import JsonValue
+from responses_server import ResponsesServer
+from test_model_info import REFERENCE_COST
 from test_native_router_call import deployment
 from test_router_calls import Answer, reply
 from typing_extensions import override
@@ -33,6 +39,7 @@ from betterlite._router.endpoint_table import endpoint_request, text_arguments
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
+from betterlite.passthrough.timeout_utils import resolve_llm_passthrough_timeout
 from betterlite.types import router as router_types
 from betterlite.types.router import (
     AlertingConfig,
@@ -40,6 +47,7 @@ from betterlite.types.router import (
     CatalogRow,
     DeploymentTypedDict,
     LiteLLMParamsTypedDict,
+    ModelAccessWindow,
     RetryPolicy,
     RouterGeneralSettings,
     RouterModelGroupAliasItem,
@@ -109,6 +117,7 @@ EMPTY_PLUGINS: Final[list[RoutingPlugin]] = []
 
 @pytest.fixture(autouse=True)
 def _restore_router_globals() -> Iterator[None]:
+    costs = betterlite.model_cost.copy()
     original = (
         betterlite.suppress_debug_info, betterlite.redact_user_api_key_info,
         betterlite.allowed_fails, betterlite.num_retries,
@@ -120,6 +129,8 @@ def _restore_router_globals() -> Iterator[None]:
     try:
         yield
     finally:
+        betterlite.model_cost.clear()
+        betterlite.model_cost.update(costs)
         if betterlite.cache is not original[-1]:
             disable_cache()
         (
@@ -428,7 +439,8 @@ def test_build_public_settings() -> None:
         router.allowed_fails_policy, router.background_health_check_model_groups,
         router.model_group_affinity_config, router.provider_budget_config, router.alerting_config,
         router.default_max_parallel_requests, router.default_deployment, router.access_groups,
-        router.router_budget_logger,
+        router.router_budget_logger, router.leastbusy_logger, router.lowesttpm_logger,
+        router.lowesttpm_logger_v2, router.lowestlatency_logger, router.lowestcost_logger,
     ):
         assert optional is None
     assert router.debug_level == "INFO"
@@ -503,6 +515,47 @@ def test_build_package_timeout(
     assert "default_litellm_params" not in separate
     monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
     assert Router(timeout=5).request_timeout == configured
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [(None, "6000.0 False"), ("6000", "6000.0 True"), ("23.5", "23.5 True")]
+)
+def test_build_timeout_import(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: str,
+) -> None:
+    if raw is None:
+        monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("REQUEST_TIMEOUT", raw)
+    probe = (
+        "import betterlite as sdk\n"
+        "print(sdk.request_timeout, sdk.request_timeout_explicitly_set)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert done.stdout.strip() == expected
+
+
+@pytest.mark.parametrize(("timeout", "expected"), [(None, 7.0), (5.0, 23.5)])
+def test_build_stream_timeout(
+    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]],
+    timeout: float | None, expected: float,
+) -> None:
+    configured = 23.5
+    monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
+    betterlite.request_timeout = configured
+    betterlite.request_timeout_explicitly_set = True
+    router = Router(timeout=timeout)
+    (settings,) = recorded
+    expected_settings: dict[str, JsonValue] = {} if timeout is None else {"timeout": timeout}
+    assert settings == expected_settings
+    stream_timeout = configured if "timeout" in settings else None
+    assert router.request_timeout == stream_timeout
+    assert resolve_llm_passthrough_timeout(
+        kwargs={"stream": True, "timeout": 7}, router_timeout=router.timeout,
+        router_stream_timeout=stream_timeout,
+    ) == expected
 
 
 def test_build_timeouts(
@@ -645,6 +698,8 @@ def test_settings_unknown_values() -> None:
         Router(default_litellm_params={"unsupported": object()})
     with pytest.raises(ValueError, match="timeout"):
         Router(default_litellm_params={"timeout": Answer})
+    with pytest.raises(ValueError, match="timeout"):
+        Router([{"model_name": "demo", "litellm_params": {"model": "gpt-4o", "timeout": Answer}}])
     with pytest.raises(ValueError, match="model_list"):
         Router([{
             "model_name": "demo", "litellm_params": {"model": "openai/gpt-4o"},
@@ -663,25 +718,133 @@ def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
 
 
 def test_build_response_format(
-    provider: CompletionServer, recorded: list[dict[str, JsonValue]],
+    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]],
 ) -> None:
-    model = deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY)
-    router = Router([model], default_litellm_params={"response_format": Answer})
+    defaults: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
     messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "answer"}]
-    router.completion("structured", messages)
-    router.chat.params["model"] = "structured"
+    override_format: dict[str, JsonValue] = {"type": "json_object"}
     timeout = httpx.Timeout(9, read=4)
-    result = router.chat.completions.create(messages=messages, timeout=timeout)
-    asyncio.run(settle_outcome(result))
+    with ResponsesServer() as server:
+        monkeypatch.setenv("OPENAI_API_BASE", server.url)
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        model = deployment("structured", "openai/gpt-4o", server.url, GOOD_KEY)
+        router = Router([model], default_litellm_params=defaults)
+        router.completion("structured", messages)
+        asyncio.run(router.acompletion("structured", messages))
+        router.completion("structured", messages, response_format=override_format)
+        asyncio.run(router.acompletion("structured", messages, logit_bias={15: 1}))
+        router.chat.params["model"] = "structured"
+        result = router.chat.completions.create(messages=messages, timeout=timeout)
+        asyncio.run(settle_outcome(result))
     (settings,) = recorded
-    direct, chat = provider.calls
+    direct, asynchronous, override_sync, override_async, chat = server.calls
     schema = response_format_value(Answer)
-    assert settings["default_litellm_params"] == {"response_format": schema}
+    bias: dict[str, JsonValue] = {"12": -3}
+    assert settings["default_litellm_params"] == {"response_format": schema, "logit_bias": bias}
     assert direct["body"].get("response_format") == schema
+    assert asynchronous["body"].get("response_format") == schema
+    assert override_sync["body"].get("response_format") == override_format
+    assert override_async["body"].get("logit_bias") == {"15": 1}
+    assert direct["body"].get("logit_bias") == bias
+    assert asynchronous["body"].get("logit_bias") == bias
+    assert chat["body"].get("logit_bias") == bias
     assert chat["body"].get("response_format") == schema
     assert router.chat.params["timeout"] == timeout
     assert router.chat.params["response_format"] is Answer
     assert router.default_litellm_params["response_format"] is Answer
+
+
+def test_build_deployment_schema(provider: CompletionServer) -> None:
+    params: dict[str, CallValue] = {
+        "model": "openai/gpt-4o", "api_key": GOOD_KEY, "api_base": provider.url,
+        "response_format": Answer,
+    }
+    router = Router([{"model_name": "schema", "litellm_params": params}])
+    router.completion("schema", [{"role": "user", "content": "answer"}])
+    (sent,) = provider.calls
+    assert sent["body"].get("response_format") == response_format_value(Answer)
+    assert params["response_format"] is Answer
+
+
+def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
+    window = ModelAccessWindow.model_validate({
+        "start": dt.time(9), "end": dt.time(17, 30), "team_ids": ("trial",), "timezone": "UTC",
+    })
+    updated = dt.datetime(2025, 6, 1, tzinfo=dt.UTC)
+    entry: dict[str, CallValue] = {
+        "model_name": "team", "litellm_params": {"model": "openai/gpt-4o"},
+        "model_info": {"updated_at": updated, "access_windows": (window,)},
+    }
+    router = Router([entry])
+    (settings,) = recorded
+    expected: dict[str, JsonValue] = {
+        "updated_at": "2025-06-01T00:00:00Z",
+        "access_windows": [{
+            "start": "09:00:00", "end": "17:30:00", "timezone": "UTC", "team_ids": ["trial"],
+        }],
+    }
+    row: dict[str, JsonValue] = {
+        "model_name": "team", "litellm_params": {"model": "openai/gpt-4o"}, "model_info": expected,
+    }
+    assert settings["model_list"] == [row]
+    info = router.model_list[0]["model_info"]
+    assert info["id"]
+    assert info["access_windows"] == expected["access_windows"]
+    assert info["updated_at"] == expected["updated_at"]
+
+
+def test_build_pricing() -> None:
+    entries: list[dict[str, JsonValue]] = [
+        {
+            "model_name": name,
+            "litellm_params": {"model": "gpt-4o", "input_cost_per_token": price},
+            "model_info": {"id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode},
+        }
+        for name, price, mode in (("custom", 0.007, "responses"), ("other-price", 0.003, "chat"))
+    ]
+    original = deepcopy(REFERENCE_COST.model_cost)
+    backend = "gpt-4o"
+    before = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
+    reference = REFERENCE.Router(entries)
+    try:
+        Router(entries)
+        for key, price in (("custom", 0.007), ("other-price", 0.003)):
+            entry = JSON_OBJECT.validate_python(betterlite.model_cost[key])
+            assert entry == REFERENCE_COST.model_cost[key]
+            assert entry["input_cost_per_token"] == price
+            assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
+        shared = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
+        theirs = JSON_OBJECT.validate_python(REFERENCE_COST.model_cost[backend])
+        assert shared["input_cost_per_token"] == before["input_cost_per_token"]
+        assert shared["input_cost_per_token"] == theirs["input_cost_per_token"]
+        assert shared["mode"] == theirs["mode"] == "responses"
+        assert "tenant" not in shared
+        assert "id" not in shared
+    finally:
+        reference.discard()
+        REFERENCE_COST.model_cost.clear()
+        REFERENCE_COST.model_cost.update(original)
+
+
+def test_build_rate_inheritance() -> None:
+    before = JSON_OBJECT.validate_python(betterlite.model_cost["gpt-4o"])
+    Router([
+        {
+            "model_name": "metered", "litellm_params": {"model": "gpt-4o"},
+            "model_info": {"id": "tiered", "tiered_pricing": [{"input_cost_per_token": 0.01}]},
+        },
+        {
+            "model_name": "night", "litellm_params": {"model": "gpt-4o"},
+            "model_info": {"id": "discount", "off_peak_pricing": {"window": "night"}},
+        },
+    ])
+    tiers = JSON_OBJECT.validate_python(betterlite.model_cost["tiered"])
+    discount = JSON_OBJECT.validate_python(betterlite.model_cost["discount"])
+    assert tiers["output_cost_per_token"] == before["output_cost_per_token"]
+    assert "input_cost_per_token_priority" not in tiers
+    assert discount["input_cost_per_token"] == before["input_cost_per_token"]
+    shared = JSON_OBJECT.validate_python(betterlite.model_cost["gpt-4o"])
+    assert shared.get("off_peak_pricing") is None
 
 
 def test_settings_text_format() -> None:
