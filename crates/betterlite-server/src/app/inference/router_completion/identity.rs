@@ -52,6 +52,7 @@ fn loaded_reference(config: &Config, index: usize, field: &str) -> Option<String
     let aws = sections.bedrock_settings.deployments.get(index);
     let request = sections.deployment_request_params.deployments.get(index);
     let limits = sections.deployment_clients.deployments.get(index);
+    let tokens = sections.io_token_reservations.deployments.get(index);
     let timeouts = sections.routing_timeouts.deployments.get(index);
     let oauth = sections.xai_oauth_settings.deployments.get(index);
     let secret = |value: &SecretString| value.expose_secret().to_owned();
@@ -66,6 +67,8 @@ fn loaded_reference(config: &Config, index: usize, field: &str) -> Option<String
         "max_retries" => params.max_retries?.to_string(),
         "rpm" => params.rpm?.to_string(),
         "tpm" => params.tpm?.to_string(),
+        "itpm" => tokens?.itpm?.to_string(),
+        "otpm" => tokens?.otpm?.to_string(),
         "weight" => params.weight?.to_string(),
         "request_timeout" => timeouts?.request_timeout?.to_string(),
         "max_parallel_requests" => limits?.max_parallel_requests?.to_string(),

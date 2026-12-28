@@ -261,6 +261,36 @@ model_list:
 }
 
 #[rstest]
+#[case::input("itpm")]
+#[case::output("otpm")]
+fn bedrock_token_limits_distinguish_runtime_indices_before_exports(#[case] field: &str) {
+    let yaml = format!(
+        "environment_variables: {{LIMIT: '900'}}
+model_list:
+  - model_name: aws
+    litellm_params: {{model: bedrock/m, {field}: os.environ/LIMIT}}
+  - model_name: aws
+    litellm_params: {{model: bedrock/m, {field}: 900}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("LIMIT".to_owned(), "1200".to_owned())]),
+    }
+    .load(&yaml)
+    .unwrap();
+    let exported = BTreeMap::from([("LIMIT".to_owned(), "900".to_owned())]);
+    let state = loaded_state(&config, &exported);
+    let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
+    let ids = &runtime.bedrock.as_ref().unwrap().ids;
+    let deployments = &state.executor.deployments;
+    assert_eq!(identity(ids, Some(&deployments[0].model_id)), Some(0));
+    assert_eq!(identity(ids, Some(&deployments[1].model_id)), Some(1));
+    let original =
+        serde_json::from_str(&format!(r#"{{"model":"bedrock/m","{field}":"1200"}}"#)).unwrap();
+    let id = generate_model_id("aws", &original);
+    assert_eq!(startup_ids(&config, &exported).get(&id), Some(&0));
+}
+
+#[rstest]
 #[case::regional_second(1)]
 #[case::regional_first(0)]
 #[tokio::test]
