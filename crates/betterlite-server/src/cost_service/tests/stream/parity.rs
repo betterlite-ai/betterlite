@@ -138,6 +138,10 @@ async fn deployment_tier(
     r#"data: {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#
 )]
 #[case::different_timestamp(r#"data: {"id":"c3","object":"chat.completion.chunk","created":8,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#)]
+#[case::tier_without_envelope(concat!(
+    "data: {\"service_tier\":\"default\"}\n\n",
+    r#"data: {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#,
+))]
 #[tokio::test]
 async fn usage_inherits_missing_metadata(#[case] report: &str) {
     let frames = format!("{FIRST}{LAST}{report}\n\n{DONE}");
