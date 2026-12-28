@@ -68,7 +68,7 @@ where
         };
         // A redirect can change the proxy route. LiteLLM never retries a refused proxy.
         let target = source.url().unwrap_or(&request.url);
-        if client.policy.route(target).is_some() {
+        if !source.is_dns() && client.policy.route(target).is_some() {
             return result;
         }
         let Some(fresh) = (self.fresh)().await else {

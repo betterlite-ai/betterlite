@@ -530,16 +530,56 @@ async fn speech_post_timeout(#[case] partial: bool, #[case] attempts: usize) {
     submission_timeout(RunwayML, partial, attempts).await;
 }
 
-fn with_proxy(proxy: &RefusedPort) -> ProxiedClient {
+fn with_proxy(address: &str) -> ProxiedClient {
     let environment = BTreeMap::from([
-        (
-            String::from("ALL_PROXY"),
-            format!("http://{}", proxy.address),
-        ),
+        (String::from("ALL_PROXY"), format!("http://{address}")),
         (String::from("NO_PROXY"), String::from("127.0.0.1")),
     ]);
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+async fn submit_speech<T: SpeechTransport>(
+    transport: &T,
+    url: Url,
+) -> Result<StreamReply, TransportError> {
+    let request = OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Json(b"{}".to_vec()),
+        deadline: Duration::from_secs(2),
+    };
+    transport.send(request).await
+}
+
+#[tokio::test]
+async fn speech_retries_proxy_dns() {
+    let proxy = serve(reply("200 OK", &[], CREATE), Duration::ZERO).unwrap();
+    // A label over 63 bytes fails locally without relying on an external DNS server.
+    let host = format!("{}.invalid", "p".repeat(64));
+    let shared = with_proxy(&format!("{host}:{}", proxy.address.port()));
+    let transport = SpeechClients {
+        shared: &shared,
+        tasks: &shared,
+        deployment: Some("voice"),
+        fresh: || {
+            let builder = base_builder().resolve(&host, proxy.address);
+            ready(Some(
+                ProxiedClient::build(builder, &shared.policy, shared.limits).unwrap(),
+            ))
+        },
+    };
+    let url = Url::parse("http://speech.test/v1/text_to_speech").unwrap();
+    let response = submit_speech(&transport, url).await.unwrap();
+    assert_eq!(response.status, 200);
+    let sent = proxy.finish().unwrap();
+    assert_eq!(
+        sent.line,
+        "POST http://speech.test/v1/text_to_speech HTTP/1.1"
+    );
+    assert_eq!(sent.body, "{}");
 }
 
 #[rstest]
@@ -561,7 +601,7 @@ async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
     let mut shared = client();
     shared.deployments = Arc::new(BTreeMap::from([(
         String::from("voice"),
-        with_proxy(&proxy),
+        with_proxy(&proxy.address.to_string()),
     )]));
     let transport = SpeechClients {
         shared: &shared,
@@ -571,15 +611,7 @@ async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
             panic!("a refused proxy connection must not trigger a retry")
         },
     };
-    let request = OutboundRequest {
-        method: Method::POST,
-        url,
-        query: Vec::new(),
-        headers: HeaderMap::new(),
-        body: RequestBody::Json(b"{}".to_vec()),
-        deadline: Duration::from_secs(2),
-    };
-    let result = transport.send(request).await;
+    let result = submit_speech(&transport, url).await;
     assert!(matches!(result, Err(TransportError::Connect(_))));
     if let Some(server) = first {
         assert_eq!(server.finish().unwrap().line, "POST /submit HTTP/1.1");
@@ -596,7 +628,7 @@ async fn speech_retry_exhausted() {
     call.api_base = Some(format!("http://{}", refused.address));
     let transport = SpeechClients {
         // The provider matches NO_PROXY, so the direct connection still permits one retry.
-        shared: &with_proxy(&proxy),
+        shared: &with_proxy(&proxy.address.to_string()),
         tasks: &client(),
         deployment: Some("voice"),
         fresh: || ready(Some(retry.lock().unwrap().take().expect("only one retry"))),
