@@ -4,7 +4,7 @@ use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentR
 use betterlite_core::api::video_generation_call::call::VideoGenerationCaller;
 use betterlite_core::api::video_generation_call::handler::TransportGenerationHandler;
 use betterlite_core::api::video_list_call::{ListRequest, VideoListCall, avideo_list};
-use betterlite_core::api::video_remix_call::error::VideoCallError;
+use betterlite_core::api::video_remix_call::error::{VideoCallError, VideoCallFailure};
 use betterlite_core::api::video_remix_call::shared::VideoCallDeps;
 use betterlite_core::api::video_remix_call::{RemixRequest, VideoRemixCall, avideo_remix};
 use betterlite_core::api::video_remix_list_transport::VideoRemixListTransport;
@@ -86,11 +86,10 @@ impl Session<'_> {
 
     pub(super) async fn retrieve(mut self, download: bool) -> Answer {
         if download {
-            let content = retrieve!(self, VideoContentRequest, VideoContentCaller,
+            return match retrieve!(self, VideoContentRequest, VideoContentCaller,
                 ContentTransportHandler, avideo_content,
                 variant: self.fields.take("variant")?,
-            );
-            return match content {
+            ) {
                 Ok(bytes) => Ok(VideoReply::Bytes(bytes)),
                 Err(Content::Mapped { class, .. } | Content::MappedWithHeaders { class, .. }) => {
                     Err(class)
@@ -103,8 +102,7 @@ impl Session<'_> {
             logging: &self.env,
             converter: &StatusConverter,
         };
-        let status = retrieve!(self, VideoStatusRequest, Lookup, handler, avideo_status);
-        match status {
+        match retrieve!(self, VideoStatusRequest, Lookup, handler, avideo_status) {
             Ok(object) => json(&object),
             Err(VideoStatusCallError::Mapped { class, .. }) => Err(class),
             Err(error) => Err(plain_error(&error.to_string())),
@@ -124,25 +122,11 @@ impl Session<'_> {
             limit: self.fields.take("limit")?,
             order: self.fields.take("order")?,
         );
-        // Python returns the original list envelope even when the SDK classified its HTTP status.
-        let mut reply = result.map_or_else(
-            |failure| {
-                if self.sdk.python_router
-                    && let VideoCallError::Transport(WireError::Provider(error)) = failure.error
-                    && !error.status_code_is_synthesized
-                    && let Ok(body) = serde_json::from_str::<VideoOptions>(&error.message)
-                {
-                    if body.contains_key("data") {
-                        let page = list_response(error.message.as_bytes(), Some("openai"))
-                            .map_err(|_invalid| failure.class)?;
-                        return json(&page);
-                    }
-                    return Ok(VideoReply::Json(JsonValue::Object(body)));
-                }
-                Err(failure.class)
-            },
-            |page| json(&page),
-        )?;
+        let mut reply = match result {
+            Ok(page) => json(&page)?,
+            Err(failure) if self.sdk.python_router => recover_page(failure)?,
+            Err(failure) => return Err(failure.class),
+        };
         if let (Some(hidden), VideoReply::Json(JsonValue::Object(output))) = (route, &mut reply) {
             output.insert("_hidden_params".to_owned(), hidden);
         }
@@ -156,4 +140,20 @@ impl Session<'_> {
         );
         json(&result.map_err(|failure| failure.class)?)
     }
+}
+
+// Python decodes the provider's page even when its HTTP status indicates failure.
+fn recover_page(failure: VideoCallFailure) -> Answer {
+    if let VideoCallError::Transport(WireError::Provider(error)) = failure.error
+        && !error.status_code_is_synthesized
+        && let Ok(body) = serde_json::from_str::<VideoOptions>(&error.message)
+    {
+        if !body.contains_key("data") {
+            return Ok(VideoReply::Json(JsonValue::Object(body)));
+        }
+        let page = list_response(error.message.as_bytes(), Some("openai"))
+            .map_err(|_invalid| failure.class)?;
+        return json(&page);
+    }
+    Err(failure.class)
 }

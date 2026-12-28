@@ -137,8 +137,9 @@ impl VideoLoggingHandle for EditLog<'_, '_> {
                 api_base: Some(call.api_base.to_owned()),
                 headers: Some(headers),
                 complete_input_dict: Some(RawBody::Object(call.complete_input_dict.clone())),
+                request_str: None,
+                openai_sdk: None,
                 passthrough: RequestMap::from([("video_id".to_owned(), id)]),
-                ..AdditionalArgs::default()
             },
         };
         let mut logging = self.state.lock().unwrap_or_else(PoisonError::into_inner);
