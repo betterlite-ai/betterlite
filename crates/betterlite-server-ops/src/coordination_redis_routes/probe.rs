@@ -26,7 +26,7 @@ pub trait DisposableRedis: Send + Sync {
 #[async_trait]
 pub trait DisposableRedisFactory: Send + Sync {
     // With the oracle feature enabled the route state carries a case map, so mounted servers borrow the probe's live lookup.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     fn fixture_secrets(&self) -> Option<&LiveSecrets> {
         None
     }
@@ -45,7 +45,7 @@ pub struct UsageRedisProbe {
 
 #[async_trait]
 impl DisposableRedisFactory for UsageRedisProbe {
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     fn fixture_secrets(&self) -> Option<&LiveSecrets> {
         Some(&self.secrets)
     }

@@ -420,6 +420,12 @@ async fn live_probe_uses_manager_reads_for_the_throwaway_client() {
         wiring: Arc::new(wiring()),
         secrets,
     };
+    let mounted = probe.fixture_secrets().unwrap();
+    assert!(Arc::ptr_eq(&mounted.lookup, &probe.secrets.lookup));
+    assert!(Arc::ptr_eq(
+        &mounted.environment,
+        &probe.secrets.environment
+    ));
     let result = probe.build(&params(r#"{"host":"cache"}"#)).await;
     let failure = result
         .err()
