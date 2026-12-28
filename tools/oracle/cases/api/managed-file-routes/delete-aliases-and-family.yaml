@@ -124,11 +124,12 @@ steps:
       path: "/files/f"
       headers: {}
     upstream: []
-    compare:
+    compare: &auth_rejected
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
       body: whole
   - name: malformed-authorization
     request:
@@ -136,9 +137,4 @@ steps:
       path: "/files/f"
       headers: {"authorization":"sk-wrong"}
     upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-      body: whole
+    compare: *auth_rejected
