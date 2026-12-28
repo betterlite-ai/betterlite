@@ -1,12 +1,22 @@
 #![cfg(test)]
 
-use super::{Access, Denied, ModelAccessRejection, StageFailure, denial, rejection};
-use axum::{body::Body, response::Response};
+use super::{Access, denial, route::rejection};
+use crate::app::mcp::state::McpState;
+use crate::auth::{
+    auth_model_patterns::ModelAccessRejection,
+    failures::{StageFailure, stage_failure_response},
+};
+use crate::routes::tests::{empty_config, state_for};
+use crate::virtual_key_auth::Denied;
+use axum::body::Body;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_mcp::idp_token_exchange::DenialSource;
-use betterlite_server_mcp::mcp::oauth_routes::ports::RequestParts;
-use http::{HeaderMap, header};
+use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth as _};
+use http::{HeaderMap, HeaderValue, header};
+use rstest::rstest;
+use secrecy::SecretString;
 use std::sync::Arc;
 
 #[test]
@@ -49,18 +59,21 @@ fn only_browser_requests_can_borrow_a_bearer_from_the_cookie() {
         client_ip: None,
     };
     let key = "Bearer sk-session";
-    let direct = access.request(&request, key, Body::empty()).unwrap();
+    let direct = access.request(&request, key, Body::empty(), None).unwrap();
     assert!(!direct.headers().contains_key(header::AUTHORIZATION));
     request.uri = "/docs/token".parse().unwrap();
-    let anonymous = access.request(&request, "", Body::empty()).unwrap();
+    let anonymous = access.request(&request, "", Body::empty(), None).unwrap();
     assert!(!anonymous.headers().contains_key(header::AUTHORIZATION));
-    let cookie = access.request(&request, key, Body::empty()).unwrap();
+    let cookie = access.request(&request, key, Body::empty(), None).unwrap();
     assert_eq!(cookie.headers()[header::AUTHORIZATION], key);
     assert!(cookie.headers()[header::AUTHORIZATION].is_sensitive());
 }
 
-#[test]
-fn route_auth_preserves_the_model_denial_exception() {
+#[rstest]
+#[case::stage(true)]
+#[case::response_only(false)]
+#[tokio::test]
+async fn route_auth_preserves_the_model_denial_exception(#[case] with_stage: bool) {
     let source = AuthFailure::ModelAccessDenied {
         detail: "access refused".to_owned(),
         internal_message: "private details".to_owned(),
@@ -70,10 +83,111 @@ fn route_auth_preserves_the_model_denial_exception() {
         panic!("expected a model denial");
     };
     let failed = StageFailure::ModelAccess(Box::new(ModelAccessRejection::Denied(Box::new(model))));
-    let result = rejection(&Denied {
-        response: Box::new(Response::new(Body::empty())),
-        failure: Some(Box::new(failed)),
-    });
+    let result = rejection(Denied {
+        response: Box::new(stage_failure_response(&failed)),
+        failure: with_stage.then(|| Box::new(failed)),
+    })
+    .await;
     let public = as_proxy_exception(&result);
     assert_eq!(public.exception(), as_proxy_exception(&source).exception());
+}
+
+fn browser(endpoint: &str) -> RequestParts {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    RequestParts {
+        method: "POST".to_owned(),
+        uri: format!("/v1/mcp/server/oauth/docs/{endpoint}")
+            .parse()
+            .unwrap(),
+        headers,
+        client_ip: None,
+    }
+}
+
+#[tokio::test]
+async fn registration_keeps_the_scheme_when_given_an_extracted_key() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let mut request = browser("register");
+    request.headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk-master"),
+    );
+    area.oauth
+        .route_auth
+        .authenticate(&request, "sk-master", &RequestData::new())
+        .await
+        .unwrap();
+}
+
+#[rstest]
+#[case::session("token", false, None, "Bearer sk-master", "Bearer sk-other")]
+#[case::original("authorize", true, None, "Bearer sk-master", "Bearer sk-other")]
+#[case::configured(
+    "token",
+    false,
+    Some("X-LiteLLM-Api-Key"),
+    "Bearer sk-other",
+    "Bearer sk-master"
+)]
+#[tokio::test]
+async fn browser_uses_the_selected_credential(
+    #[case] endpoint: &str,
+    #[case] original: bool,
+    #[case] custom: Option<&str>,
+    #[case] selected: &'static str,
+    #[case] alternate: &'static str,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    config.sections.auth_headers.custom_key_header_name = custom.map(str::to_owned);
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let mut request = browser(endpoint);
+    if original {
+        request.method = "GET".to_owned();
+        request
+            .headers
+            .insert(header::AUTHORIZATION, HeaderValue::from_static(selected));
+    }
+    request
+        .headers
+        .insert("x-litellm-api-key", HeaderValue::from_static(alternate));
+    area.oauth
+        .route_auth
+        .authenticate(&request, selected, &RequestData::new())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn browser_rejects_an_alternate_key_alone_and_a_forbidden_form_field() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let auth = &area.oauth.route_auth;
+    let mut request = browser("token");
+    request.headers.insert(
+        "x-litellm-api-key",
+        HeaderValue::from_static("Bearer sk-master"),
+    );
+    auth.authenticate(&request, "", &RequestData::new())
+        .await
+        .unwrap_err();
+    request.headers.remove("x-litellm-api-key");
+    let data = serde_json::from_str(r#"{"model_list":"foo"}"#).unwrap();
+    let failure = auth
+        .authenticate(&request, "Bearer sk-master", &data)
+        .await
+        .unwrap_err();
+    let public = as_proxy_exception(&failure);
+    assert_eq!(public.exception().code, "401");
+    assert!(public.exception().message.contains("model_list"));
 }

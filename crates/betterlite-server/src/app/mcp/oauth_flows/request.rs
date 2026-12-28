@@ -3,8 +3,13 @@ mod tests;
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
+use crate::auth::{
+    body_buffering::{BufferError, max_body_bytes, read_body},
+    failures::{body_too_large_response, unreadable_body_response},
+};
 use axum::{
     Router,
+    body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
     middleware::{Next, from_fn_with_state},
     response::Response,
@@ -38,6 +43,7 @@ impl Root {
 
 pub struct Facts {
     pub(super) parts: Parts,
+    pub(super) form: Option<Bytes>,
     pub(super) base_url: String,
 }
 
@@ -95,9 +101,23 @@ pub async fn with_request_context(
     next: Next,
 ) -> Response {
     let base_url = base.resolve(&request);
-    let (parts, body) = request.into_parts();
+    let limit = max_body_bytes(&request);
+    let (parts, stream) = request.into_parts();
+    // B7321 authenticates before reading the form. Both consumers need the same bounded bytes.
+    let (form, body) = if parts.uri.path() == "/introspect" {
+        match read_body(stream, limit).await {
+            Ok(bytes) => (Some(bytes.clone()), Body::from(bytes)),
+            Err(BufferError::TooLarge { observed }) => {
+                return body_too_large_response(observed, limit);
+            }
+            Err(BufferError::Unreadable(_)) => return unreadable_body_response(),
+        }
+    } else {
+        (None, stream)
+    };
     let facts = Arc::new(Facts {
         parts: parts.clone(),
+        form,
         base_url,
     });
     // Context copies retained by tracing must never extend the life of credentials.

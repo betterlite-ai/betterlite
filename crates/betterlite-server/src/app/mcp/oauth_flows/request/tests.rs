@@ -4,11 +4,17 @@ use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
 use crate::state::ServerState;
+use crate::state::auth_errors::AuthFailureHook;
+use async_trait::async_trait;
 use axum::{
     Router,
     body::{Body, to_bytes},
     extract::ConnectInfo,
     response::Response,
+};
+use betterlite_auth::auth_errors::{
+    conversion::AuthFailure,
+    ports::{FailureHookCall, HookError},
 };
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
@@ -299,4 +305,91 @@ async fn introspection_keeps_the_no_database_exception(#[case] custom: bool) {
     assert_eq!(body.error.kind, "no_db_connection");
     assert_eq!(body.error.code, "400");
     assert_eq!(body.error.param, None);
+}
+
+#[tokio::test]
+async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
+    let db = AgentDatabase::start().await;
+    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES
+        ('red',chr(195)||chr(169)),('other',chr(233));
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red}')"#).await;
+    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
+    let body = format!(r#"{{"keys":[{key}]}}"#);
+    let jwks = serve(
+        reply("200 OK", &[("content-type", "application/json")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address));
+    let resource = "https://public.test:4443";
+    // The UTF-8 bytes C3 A9 name two Latin-1 characters in a request header.
+    let allowed = exchange(&router, &id, "é", resource).await;
+    assert_eq!(issued_team(allowed).await, "red");
+    let denied = exchange(&router, &id, "other", resource).await;
+    assert_refusal(denied, "invalid_request").await;
+    db.store().pool.unwrap().close();
+    let outage = exchange(&router, &id, "unseen", resource).await;
+    assert_eq!(outage.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = to_bytes(outage.into_body(), 8192).await.unwrap();
+    let refused: Refused = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(refused.error, "temporarily_unavailable");
+    assert!(!refused.error_description.contains("unseen"));
+    jwks.finish().unwrap();
+    drop(router);
+    drop(state);
+    db.close().await;
+}
+
+struct Refuse;
+
+#[async_trait]
+impl AuthFailureHook for Refuse {
+    async fn transform(
+        &self,
+        _call: FailureHookCall<'_>,
+    ) -> Result<Option<AuthFailure>, HookError> {
+        Ok(Some(AuthFailure::Http {
+            detail: "access forbidden".to_owned(),
+            param: Some("credential".to_owned()),
+            status_code: 403,
+            invalid_virtual_key: false,
+        }))
+    }
+}
+
+#[tokio::test]
+async fn introspection_uses_the_failure_hook_replacement() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let state = state_for(&config);
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse));
+    let request = Request::post("/introspect")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("token=opaque"))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error.param.as_deref(), Some("credential"));
+    assert_eq!(body.error.code, "403");
+}
+
+#[tokio::test]
+async fn introspection_checks_the_submitted_form_before_parsing_the_token() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let state = state_for(&config);
+    let request = Request::post("/introspect")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("token=opaque&model_list=foo"))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error.kind, "auth_error");
+    assert_eq!(body.error.param.as_deref(), Some("None"));
+    assert_eq!(body.error.code, "401");
 }
