@@ -834,7 +834,10 @@ fn grant_post_schedule(#[case] delay: Option<&'static str>, #[case] expected: [u
                 body: token_body().into_bytes(),
             })
         },
-        &|wait| *elapsed.lock().unwrap() += wait,
+        &|wait| {
+            let mut current = elapsed.lock().unwrap();
+            *current = current.checked_add(wait).unwrap();
+        },
     )
     .unwrap();
     assert_eq!(sent, expected.map(Duration::from_millis));

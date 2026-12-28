@@ -410,13 +410,13 @@ fn retry_after_transport_failure(#[case] steps: &[Attempt], #[case] expected: &[
         |_| None,
         Duration::from_secs(600),
         &mut |_| {
-            count += 1;
+            count = count.checked_add(1).unwrap();
             attempt(replies.next())
         },
         &|delay| waits.lock().unwrap().push(delay.as_millis()),
     )
     .unwrap();
-    assert_eq!(count, steps.len() + 1);
+    assert_eq!(count, steps.len().checked_add(1).unwrap());
     assert_eq!(waits.into_inner().unwrap(), expected);
     assert_eq!(reply.status, 200);
     assert_eq!(
@@ -444,7 +444,7 @@ fn transport_retry_limit(#[case] step: Attempt, #[case] expected: usize) {
         |_| None,
         Duration::from_secs(30),
         &mut |_| {
-            attempts += 1;
+            attempts = attempts.checked_add(1).unwrap();
             attempt((attempts <= expected).then_some(step))
         },
         &|_| {},
@@ -452,7 +452,7 @@ fn transport_retry_limit(#[case] step: Attempt, #[case] expected: usize) {
     .unwrap_err();
     assert_eq!(attempts, expected);
     assert!(matches!(error, UsernamePasswordError::Transport { source }
-        if source.get_ref().is_some_and(|inner| inner.is::<TransportError>())));
+        if source.get_ref().unwrap().is::<TransportError>()));
 }
 
 struct ThrottledEndpoint {
@@ -528,14 +528,15 @@ fn terminal_throttle(#[case] delay: &'static str, #[case] seconds: i64) {
     assert!(first.to_string().contains("last_reply"));
     let sent = fixture.transport.requests();
     assert_eq!(fixture.transport.posts().len(), 4);
+    let expiry = fixture::NOW.checked_add(seconds).unwrap();
     if seconds > 0 {
-        fixture.clock.set(fixture::NOW + seconds - 1);
+        fixture.clock.set(expiry.checked_sub(1).unwrap());
         let cached = credential.token().unwrap_err();
         assert_eq!(cached.to_string(), first.to_string());
         assert_eq!(cached.wire_status(), Some(429));
         assert_eq!(fixture.transport.requests(), sent);
     }
-    fixture.clock.set(fixture::NOW + seconds);
+    fixture.clock.set(expiry);
     assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
     assert_eq!(fixture.transport.posts().len(), 5);
 }
@@ -556,11 +557,12 @@ fn default_throttle(#[case] status: u16, #[case] seconds: i64) {
         .provider(&input_for(USERNAME, "password", None))
         .unwrap();
     assert_eq!(credential.token().unwrap_err().wire_status(), Some(status));
+    let expiry = fixture::NOW.checked_add(seconds).unwrap();
     if seconds > 0 {
-        fixture.clock.set(fixture::NOW + seconds - 1);
+        fixture.clock.set(expiry.checked_sub(1).unwrap());
         assert_eq!(credential.token().unwrap_err().wire_status(), Some(status));
     }
-    fixture.clock.set(fixture::NOW + seconds);
+    fixture.clock.set(expiry);
     assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
     assert_eq!(fixture.transport.posts().len(), 2);
 }
@@ -681,6 +683,13 @@ fn throttle_scope_and_rollback() {
 
 struct RetryClock(Mutex<Instant>);
 
+impl RetryClock {
+    fn advance(&self, delta: Duration) {
+        let mut current = self.0.lock().unwrap();
+        *current = current.checked_add(delta).unwrap();
+    }
+}
+
 impl Clock for RetryClock {
     fn now_unix_seconds(&self) -> i64 {
         fixture::NOW
@@ -704,12 +713,12 @@ fn transport_retry_deadline(#[case] timeout: u64, #[case] expected: [u128; 3]) {
         Duration::from_millis(timeout),
         &mut |left| {
             remaining.push(left.as_millis());
-            *clock.0.lock().unwrap() += Duration::from_millis(100);
+            clock.advance(Duration::from_millis(100));
             attempt(Some(Attempt::Connect))
         },
         &|delay| {
             waits.lock().unwrap().push(delay);
-            *clock.0.lock().unwrap() += delay;
+            clock.advance(delay);
         },
     )
     .unwrap_err();
@@ -766,7 +775,7 @@ async fn incomplete_grant_budget(
         |_| None,
         Duration::from_secs(30),
         &mut |_| {
-            posts += 1;
+            posts = posts.checked_add(1).unwrap();
             if posts <= throttles {
                 attempt(Some(Attempt::Throttled))
             } else if let Some(failure) = incomplete.take() {
@@ -777,7 +786,7 @@ async fn incomplete_grant_budget(
         },
         &|delay| waits.lock().unwrap().push(delay.as_millis()),
     );
-    assert_eq!(posts, expected.len() + 1);
+    assert_eq!(posts, expected.len().checked_add(1).unwrap());
     assert_eq!(waits.into_inner().unwrap(), expected);
     if success {
         assert_eq!(result.unwrap().status, 200);

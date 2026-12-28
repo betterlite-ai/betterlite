@@ -87,7 +87,7 @@ impl GrantReply {
             let throttle = matches!(self.status, 400 | 429 | 500..);
             return Ok(if throttle { 60 } else { 0 });
         };
-        let integer = Regex::new(r"^[+-]?[0-9](_?[0-9])*$")
+        let integer = Regex::new("^[+-]?[0-9](_?[0-9])*$")
             .map_err(ReplyError::Pattern)
             .map_err(|error| rejected(self.status, self.content_type.clone(), error))?;
         let raw = header.trim();
