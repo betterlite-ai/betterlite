@@ -34,7 +34,6 @@ use betterlite_server_mcp::mcp::auth_flows::Random;
 use secrecy::SecretString;
 use std::sync::{Arc, PoisonError, Weak};
 use tokio::sync::OnceCell;
-
 impl Random for OsEntropy {
     fn url_safe_token(&self, bytes: usize) -> String {
         let mut random = vec![0_u8; bytes];
@@ -45,7 +44,6 @@ impl Random for OsEntropy {
         URL_SAFE_NO_PAD.encode(random)
     }
 }
-
 impl FlowTokenSource for OsEntropy {
     fn fresh_token(&self) -> String {
         self.url_safe_token(24)
@@ -53,7 +51,6 @@ impl FlowTokenSource for OsEntropy {
 }
 
 pub struct Consent(pub i64);
-
 impl RenderConsentPage for Consent {
     fn render(&self, page: ConsentPage<'_>) -> String {
         render_consent_page(NativePage {
@@ -66,7 +63,6 @@ impl RenderConsentPage for Consent {
         })
     }
 }
-
 impl ReloadUser for Users {
     async fn reload_user(&self, user_id: &str) -> Option<ReloadUserFailure> {
         let Some(callers) = &self.0 else {
@@ -75,7 +71,6 @@ impl ReloadUser for Users {
         callers.bridge.subjects.reload_user(user_id).await
     }
 }
-
 impl MintProxyCredential for Users {
     async fn mint(
         &self,
@@ -89,7 +84,6 @@ impl MintProxyCredential for Users {
 }
 
 pub struct Exchange(pub TokenExchangePrerequisites);
-
 impl TokenExchangeInputs for Exchange {
     fn prerequisites(&self) -> TokenExchangePrerequisites {
         self.0
@@ -101,10 +95,8 @@ pub struct Access {
     pub state: Arc<OnceCell<Weak<ServerState>>>,
     pub current: Current,
 }
-
 impl AuthorizeSubjectToken for Access {
     type Context = Current;
-
     async fn authorize(
         &self,
         subject_token: &str,

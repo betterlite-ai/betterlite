@@ -27,7 +27,6 @@ pub struct Root {
     pub(super) server: ServerRoot,
     pub(super) base: Arc<Base>,
 }
-
 impl Root {
     pub fn router(self) -> Router {
         let context = from_fn_with_state(self.base, with_request_context);
@@ -55,7 +54,6 @@ pub struct Base {
     pub(super) scalar_root: String,
     pub(super) current: Current,
 }
-
 impl Base {
     fn resolve(&self, request: &Request) -> String {
         let headers = request.headers();
@@ -115,7 +113,6 @@ pub async fn with_request_context(
     let handler = next.run(Request::from_parts(parts, body));
     handler.with_context(context).await
 }
-
 impl RequestBase for Base {
     fn request_base_url(&self, request: &RequestParts) -> String {
         if let Some(facts) = (self.current)() {

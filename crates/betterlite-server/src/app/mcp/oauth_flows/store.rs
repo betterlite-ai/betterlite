@@ -41,7 +41,6 @@ use http::StatusCode;
 use secrecy::ExposeSecret as _;
 
 pub struct Discovery(pub Arc<McpSlots>);
-
 impl DiscoveryJoin for Discovery {
     async fn ensure_endpoints(&self, server: &MCPServer) -> Result<MCPServer, FlowError> {
         let endpoints = self.0.ensure_discovered(server);
@@ -56,7 +55,6 @@ pub struct Clients {
     pub registry: Arc<McpRegistry>,
     pub publish: PublishChange<TableError>,
 }
-
 impl Clients {
     fn database(&self) -> Result<&RoutedStores, StoreFailure> {
         let database = &self.registry.parts.database;
@@ -95,7 +93,6 @@ fn update_request(data: DcrUpdate) -> Result<(McpServerRequest, FieldsSet), Stor
     }
     Ok((request, fields))
 }
-
 impl ClientStore for Clients {
     async fn server_row(&self, server_id: &str) -> Result<Option<ServerRow>, StoreFailure> {
         let table = McpTableStore::new(Some(self.database()?.client()), Arc::clone(&self.publish))
@@ -104,14 +101,12 @@ impl ClientStore for Clients {
         let row = read.await.map_err(failure)?;
         row.map(server_row).transpose()
     }
-
     async fn store_client(&self, server_id: &str) -> Result<Option<JsonValue>, StoreFailure> {
         let database = self.database()?.read_target();
         db_find_dcr_client_blob(database, server_id)
             .await
             .map_err(failure)
     }
-
     async fn update_server_credentials(
         &self,
         data: DcrUpdate,
@@ -132,7 +127,6 @@ impl ClientStore for Clients {
             UpdatedServer::Conflict(_) => DcrUpdateOutcome::IdentifierConflict,
         })
     }
-
     async fn upsert_store_client(
         &self,
         server_id: &str,
@@ -150,12 +144,10 @@ impl ClientStore for Clients {
         drop(stored.map_err(failure)?);
         Ok(())
     }
-
     async fn refresh_registry(&self, row: ServerRow) -> Result<(), StoreFailure> {
         self.database()?;
         self.registry.update(&row.row).await.map_err(failure)
     }
-
     fn is_config_declared(&self, server_id: &str) -> bool {
         let servers = &self.registry.config_servers;
         let configured = servers.read().unwrap_or_else(PoisonError::into_inner);
@@ -169,7 +161,6 @@ pub struct Tokens {
     pub clock: Arc<dyn Clock>,
     pub publish: PublishChange<TableError>,
 }
-
 impl UserTokenStore for Tokens {
     async fn store(&self, write: &TokenWrite<'_>) -> Result<(), StoreFailure> {
         let client = self.credentials.stores.as_ref().map(RoutedStores::client);
@@ -189,7 +180,6 @@ impl UserTokenStore for Tokens {
             store_user_oauth_credential(&table, &self.credentials.cipher, &record, now);
         write_grant.await.map_err(failure)
     }
-
     fn warm_cache(
         &self,
         write: &TokenWrite<'_>,

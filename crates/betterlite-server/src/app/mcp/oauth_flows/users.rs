@@ -47,7 +47,6 @@ async fn admitted(callers: &Callers, user_id: &str) -> Result<UserAPIKeyAuth, Ad
     };
     reload.reload(user_id, false).await
 }
-
 impl UserAccess for Users {
     async fn session_user_id(&self, request: &RequestParts) -> Option<String> {
         let subjects = &self.0.as_ref()?.bridge.subjects;
@@ -71,7 +70,6 @@ impl UserAccess for Users {
             .ok()?;
         source_identity(&auth).user_id.map(str::to_owned)
     }
-
     async fn authorize_credential_user(
         &self,
         request: &RequestParts,
@@ -83,7 +81,6 @@ impl UserAccess for Users {
             .authorize_oauth_credential_request(&request.headers, &method, server_id)
             .await
     }
-
     async fn uses_gateway_credential(&self, request: &RequestParts) -> bool {
         let Some(callers) = &self.0 else {
             // An unavailable credential check must never fall back to a browser cookie.
@@ -92,13 +89,11 @@ impl UserAccess for Users {
         let active = &callers.writes.subjects;
         active.uses_gateway_credential(&request.headers).await
     }
-
     async fn extract_user_id(&self, request: &RequestParts) -> Option<String> {
         let method = request.method.parse::<Method>().ok()?;
         let writes = &self.0.as_ref()?.writes;
         writes.extract_user_id(&request.headers, &method).await
     }
-
     async fn can_store_credential(
         &self,
         request: &RequestParts,
@@ -116,7 +111,6 @@ impl UserAccess for Users {
         let writes = &callers.writes;
         writes.can_store_oauth_credential(&auth, server_id).await
     }
-
     async fn user_can_reach(&self, user_id: &str, server_id: &str) -> Result<bool, FlowError> {
         let unavailable = || FlowError {
             status: StatusCode::SERVICE_UNAVAILABLE,
@@ -144,7 +138,6 @@ pub struct Bridge<N> {
     pub users: Users,
     pub nonces: N,
 }
-
 impl<N: NonceSource + Send + Sync> BridgeMint for Bridge<N> {
     async fn prepare_mint(
         &self,
@@ -162,7 +155,6 @@ impl<N: NonceSource + Send + Sync> BridgeMint for Bridge<N> {
             .prepare_bridge_mint(&request.headers, id, user);
         mint.await.map_err(BridgeMintError::to_oauth_error)
     }
-
     async fn prepare_refresh(
         &self,
         server: &MCPServer,
@@ -176,7 +168,6 @@ impl<N: NonceSource + Send + Sync> BridgeMint for Bridge<N> {
         let refresh = bridge.prepare_bridge_refresh(&server.fields.server_id, refresh_token, now);
         refresh.await.map_err(BridgeMintError::to_oauth_error)
     }
-
     fn finish_mint(
         &self,
         ready: &BridgeMintReady,
@@ -200,7 +191,6 @@ struct Keys<'call> {
     policy: &'call MCPOAuthIdentityBinding,
     binding: &'call Binding,
 }
-
 impl JsonGet for Keys<'_> {
     async fn get_json(&self, url: &str) -> Result<JsonValue, JsonGetError> {
         let policy = self.policy;
@@ -217,7 +207,6 @@ impl JsonGet for Keys<'_> {
         Ok(JsonValue::Object(BTreeMap::from([(key.to_owned(), value)])))
     }
 }
-
 impl IdentityBinding for Proof {
     async fn enforce_oauth_identity_binding(
         &self,
