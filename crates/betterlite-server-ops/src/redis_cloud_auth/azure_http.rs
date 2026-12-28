@@ -1,5 +1,5 @@
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use betterlite_azure::azure_arc_identity::{ArcTransport, MetadataRequest, MetadataResponse};
 use betterlite_azure::azure_client_secret::transport::{
@@ -11,8 +11,7 @@ use betterlite_azure::azure_hosted_identity::request::{
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
 use betterlite_azure::azure_username_password::UsernamePasswordError as GrantError;
 use betterlite_azure::azure_username_password::transport::{
-    GRANT_BACKOFF_MS, GrantReply, HttpRequest as GrantPost, Transport as PasswordTransport,
-    combined_header, retry_delay,
+    GrantReply, HttpRequest as GrantPost, Transport as PasswordTransport, retry_post,
 };
 use betterlite_core::email_date::{mktime_tz, parsedate_tz};
 use betterlite_http::proxy::ProxiedClient;
@@ -21,7 +20,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use chrono::NaiveDate;
 use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::time::sleep;
 use url::Url;
@@ -40,6 +39,8 @@ pub trait AzureIo:
     + ImdsTransport
     + HostedTransport
     + ArcTransport
+    + Send
+    + Sync
     + 'static
 {
 }
@@ -51,6 +52,8 @@ impl<T> AzureIo for T where
         + ImdsTransport
         + HostedTransport
         + ArcTransport
+        + Send
+        + Sync
         + 'static
 {
 }
@@ -178,14 +181,16 @@ impl ClientSecretTransport for AzureHttp {
             HttpMethod::Get => (Method::GET, RequestBody::Empty),
             HttpMethod::Post => (Method::POST, form_body(&request.form)),
         };
-        self.form_exchange(Exchange {
+        let reply = self.exchange(Exchange {
             method,
             url: &request.url,
             query: request.query.clone(),
             headers,
             body: request_body,
             deadline: TOKEN_TIMEOUT,
-        })
+        })?;
+        let (status, body) = text_reply(reply.status, reply.body)?;
+        Ok(HttpReply { status, body })
     }
 }
 
@@ -201,60 +206,46 @@ pub fn retry_date(raw: &str) -> Option<i64> {
 }
 
 impl<'url> Exchange<'url> {
-    fn password(request: &'url GrantPost) -> io::Result<Self> {
+    fn password(request: &'url GrantPost, deadline: Duration) -> io::Result<Self> {
         Ok(Self {
             method: request_method(request.method),
             url: &request.url,
             query: request.query.clone(),
             headers: header_map(request.headers.clone())?,
             body: form_body(&request.form),
-            deadline: TOKEN_TIMEOUT,
+            deadline,
         })
     }
 }
 
 impl PasswordTransport for AzureHttp {
     fn send(&self, request: &GrantPost) -> io::Result<HttpReply> {
-        self.form_exchange(Exchange::password(request)?)
+        self.form_exchange(Exchange::password(request, TOKEN_TIMEOUT)?)
     }
 
     fn send_grant(&self, post: &GrantPost, clock: &dyn Clock) -> Result<GrantReply, GrantError> {
-        let timeout = io::ErrorKind::TimedOut;
-        let start = Instant::now();
-        let send = || {
-            let mut exchange = Exchange::password(post)?;
-            exchange.deadline = TOKEN_TIMEOUT.checked_sub(start.elapsed()).ok_or(timeout)?;
-            self.exchange(exchange)
-        };
-        let mut reply = send()?;
-        for base in GRANT_BACKOFF_MS.map(Duration::from_millis) {
-            let now = clock.now_unix_seconds();
-            let Some(delay) = retry_delay(reply.status, &reply.headers, now, base, retry_date)?
-            else {
-                break;
-            };
-            if delay >= TOKEN_TIMEOUT.saturating_sub(start.elapsed()) {
-                return Err(GrantError::from(io::Error::from(timeout)));
-            }
-            self.runtime.block_on(async { sleep(delay).await });
-            reply = send()?;
-        }
-        Ok(GrantReply {
-            status: reply.status,
-            content_type: combined_header(&reply.headers, CONTENT_TYPE.as_str()),
-            body: SecretSlice::from(reply.body),
-        })
+        retry_post(
+            clock,
+            retry_date,
+            TOKEN_TIMEOUT,
+            &mut |deadline| self.exchange(Exchange::password(post, deadline)?),
+            &|delay| self.runtime.block_on(async { sleep(delay).await }),
+        )
     }
 }
 
 impl OidcTransport for AzureHttp {
     fn post_form(&self, url: &str, form: &[(String, SecretString)]) -> io::Result<OidcReply> {
+        let fields: Vec<(String, String)> = form
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .collect();
         let reply = self.form_exchange(Exchange {
             method: Method::POST,
             url,
             query: Vec::new(),
             headers: HeaderMap::new(),
-            body: form_body(&secret_headers(form)),
+            body: form_body(&fields),
             deadline: TOKEN_TIMEOUT,
         })?;
         Ok(OidcReply {
@@ -292,7 +283,10 @@ impl HostedTransport for AzureHttp {
                 "the managed identity endpoint returned HTTP status {status}"
             )));
         }
-        let content_type = combined_header(&response.headers, CONTENT_TYPE.as_str());
+        let content_type = response
+            .headers
+            .get(CONTENT_TYPE)
+            .map(|value| value.as_bytes().iter().copied().map(char::from).collect());
         let (_status, body) = text_reply(status, response.body)?;
         Ok(HostedResponse { content_type, body })
     }

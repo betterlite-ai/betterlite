@@ -3,20 +3,26 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{UpstreamResponse, base_builder};
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 
-use crate::azure_client_secret::transport::HttpReply;
+use crate::azure_client_secret::transport::{Clock, HttpReply};
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::token::PasswordTokenError;
-use crate::azure_username_password::transport::{GrantReply, HttpRequest, ReplyError, retry_delay};
+use crate::azure_username_password::transport::{
+    GrantReply, HttpRequest, ReplyError, Transport, retry_delay, retry_post,
+};
 
 use fixture::{
-    CLIENT, Fixture, HOST, Reply, USERNAME, form_map, input, input_for, openid, scope_set, token,
+    CLIENT, Fixture, FixtureTransport, HOST, Reply, USERNAME, form_map, input, input_for, openid,
+    scope_set, token,
 };
 use scenarios::token_body;
 
@@ -176,6 +182,7 @@ fn replays_the_azure_username_password_corpus() {
             let bytes = fs::read(&path)?;
             let name = path.file_name().unwrap().to_str().unwrap();
             let reply = GrantReply {
+                retry_after: None,
                 status: 200,
                 content_type: None,
                 body: SecretSlice::from(bytes),
@@ -219,6 +226,7 @@ fn replay_header(name: &str, bytes: &[u8]) {
     let media = name.strip_prefix("media_").unwrap();
     let header = str::from_utf8(bytes).unwrap();
     let reply = GrantReply {
+        retry_after: None,
         status: 403,
         content_type: Some(header.to_owned()),
         body: SecretSlice::from(br#"{"error":"invalid_grant"}"#.to_vec()),
@@ -319,4 +327,266 @@ fn fractional_retry_milliseconds(#[case] raw: &'static str, #[case] expected: Du
     headers.insert("retry-after-ms", HeaderValue::from_static(raw));
     let delay = retry_delay(429, &headers, fixture::NOW, BACKOFF, |_| None).unwrap();
     assert_eq!(delay, Some(expected));
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Attempt {
+    Throttled,
+    Connect,
+    ConnectTimeout,
+    Deadline,
+    Request,
+    Read,
+    Closed,
+}
+
+fn attempt(step: Option<Attempt>) -> io::Result<UpstreamResponse> {
+    let cause = || {
+        base_builder()
+            .build()
+            .unwrap()
+            .get("invalid url")
+            .build()
+            .unwrap_err()
+    };
+    let failure = match step {
+        Some(Attempt::Connect) => TransportError::Connect(cause()),
+        Some(Attempt::ConnectTimeout) => TransportError::ConnectTimeout(cause()),
+        Some(Attempt::Deadline) => TransportError::Deadline(cause()),
+        Some(Attempt::Request) => TransportError::Request(cause()),
+        Some(Attempt::Read) => TransportError::Body(cause()),
+        Some(Attempt::Closed) => TransportError::Closed,
+        Some(Attempt::Throttled) | None => {
+            return Ok(UpstreamResponse {
+                status: if step.is_some() { 429 } else { 200 },
+                headers: HeaderMap::new(),
+                body: token_body().into_bytes(),
+            });
+        }
+    };
+    Err(io::Error::other(failure))
+}
+
+#[rstest]
+#[case::throttle_then_connect(&[Attempt::Throttled, Attempt::Connect], &[0, 1600])]
+#[case::separate_budgets(
+    &[
+        Attempt::Throttled,
+        Attempt::Connect,
+        Attempt::Read,
+        Attempt::ConnectTimeout,
+        Attempt::Request,
+        Attempt::Connect,
+        Attempt::Deadline,
+        Attempt::Throttled,
+        Attempt::Throttled,
+    ],
+    &[0, 1600, 3200, 6400, 12_800, 25_600, 51_200, 102_400, 120_000]
+)]
+fn retry_after_transport_failure(#[case] steps: &[Attempt], #[case] expected: &[u128]) {
+    let fixture = Fixture::new(Vec::new());
+    let mut replies = steps.iter().copied();
+    let waits = Mutex::new(Vec::new());
+    let mut count = 0_usize;
+    let reply = retry_post(
+        &*fixture.clock,
+        |_| None,
+        Duration::from_secs(600),
+        &mut |_| {
+            count += 1;
+            attempt(replies.next())
+        },
+        &|delay| waits.lock().unwrap().push(delay.as_millis()),
+    )
+    .unwrap();
+    assert_eq!(count, steps.len() + 1);
+    assert_eq!(waits.into_inner().unwrap(), expected);
+    assert_eq!(reply.status, 200);
+    assert_eq!(
+        reply
+            .decode(CLIENT, fixture::NOW)
+            .unwrap()
+            .access_token
+            .expose_secret(),
+        "tok-1"
+    );
+}
+
+#[rstest]
+#[case::connection(Attempt::Connect, 4)]
+#[case::connect_timeout(Attempt::ConnectTimeout, 4)]
+#[case::request(Attempt::Request, 4)]
+#[case::deadline(Attempt::Deadline, 4)]
+#[case::read(Attempt::Read, 4)]
+#[case::closed(Attempt::Closed, 1)]
+fn transport_retry_limit(#[case] step: Attempt, #[case] expected: usize) {
+    let fixture = Fixture::new(Vec::new());
+    let mut attempts = 0_usize;
+    let error = retry_post(
+        &*fixture.clock,
+        |_| None,
+        Duration::from_secs(30),
+        &mut |_| {
+            attempts += 1;
+            attempt((attempts <= expected).then_some(step))
+        },
+        &|_| {},
+    )
+    .unwrap_err();
+    assert_eq!(attempts, expected);
+    assert!(matches!(error, UsernamePasswordError::Transport { source }
+        if source.get_ref().is_some_and(|inner| inner.is::<TransportError>())));
+}
+
+struct ThrottledEndpoint {
+    transport: Arc<FixtureTransport>,
+    delay: &'static str,
+}
+
+impl Transport for ThrottledEndpoint {
+    fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
+        self.transport.send(request)
+    }
+
+    fn send_grant(
+        &self,
+        post: &HttpRequest,
+        clock: &dyn Clock,
+    ) -> Result<GrantReply, UsernamePasswordError> {
+        retry_post(
+            clock,
+            |_| None,
+            Duration::from_secs(20_000),
+            &mut |_| {
+                let response = self.send(post)?;
+                let mut headers = HeaderMap::new();
+                if response.status == 429 {
+                    headers.insert("retry-after", HeaderValue::from_static(self.delay));
+                }
+                Ok(UpstreamResponse {
+                    status: response.status,
+                    headers,
+                    body: response.body.expose_secret().as_bytes().to_vec(),
+                })
+            },
+            &|_| {},
+        )
+    }
+}
+
+#[rstest]
+#[case::integer("2", 2)]
+#[case::negative("-1", 0)]
+#[case::clamped("3601", 3600)]
+#[case::fraction(".5", 60)]
+#[case::zero("0", 0)]
+fn terminal_throttle(#[case] delay: &'static str, #[case] seconds: i64) {
+    let denial = Reply::status(429, "/oauth2/v2.0/token", r#"{"error":"slow_down"}"#);
+    let mut replies = vec![openid(HOST)];
+    replies.extend([denial.clone(), denial.clone(), denial]);
+    replies.push(Reply::status(
+        429,
+        "/oauth2/v2.0/token",
+        r#"{"error":"last_reply"}"#,
+    ));
+    replies.push(token(&token_body()));
+    let fixture = Fixture::new(replies);
+    let endpoint = ThrottledEndpoint {
+        transport: Arc::clone(&fixture.transport),
+        delay,
+    };
+    let clock = Arc::clone(&fixture.clock);
+    let credential = UsernamePasswordProvider::new(
+        &input_for(USERNAME, "password", None),
+        None,
+        Arc::new(endpoint),
+        clock,
+    )
+    .unwrap();
+    let first = credential.token().unwrap_err();
+    assert_eq!(first.wire_status(), Some(429));
+    assert!(first.to_string().contains("last_reply"));
+    assert_eq!(fixture.transport.posts().len(), 4);
+    if seconds > 0 {
+        fixture.clock.set(fixture::NOW + seconds - 1);
+        let cached = credential.token().unwrap_err();
+        assert_eq!(cached.to_string(), first.to_string());
+        assert_eq!(cached.wire_status(), Some(429));
+        assert_eq!(fixture.transport.posts().len(), 4);
+    }
+    fixture.clock.set(fixture::NOW + seconds);
+    assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 5);
+}
+
+#[rstest]
+#[case::throttled(429, 60)]
+#[case::service(500, 60)]
+#[case::client(499, 0)]
+#[case::bad_request(400, 60)]
+#[case::forbidden(403, 0)]
+fn default_throttle(#[case] status: u16, #[case] seconds: i64) {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(status, "/oauth2/v2.0/token", "{}"),
+        token(&token_body()),
+    ]);
+    let credential = fixture
+        .provider(&input_for(USERNAME, "password", None))
+        .unwrap();
+    assert_eq!(credential.token().unwrap_err().wire_status(), Some(status));
+    if seconds > 0 {
+        fixture.clock.set(fixture::NOW + seconds - 1);
+        assert_eq!(credential.token().unwrap_err().wire_status(), Some(status));
+    }
+    fixture.clock.set(fixture::NOW + seconds);
+    assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 2);
+}
+
+#[test]
+fn throttle_is_per_credential_and_expires_on_rollback() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        openid(HOST),
+        Reply::status(429, "/oauth2/v2.0/token", "{}"),
+        token(&token_body()),
+        token(&scenarios::second_token_body()),
+    ]);
+    let first = fixture
+        .provider(&input_for(USERNAME, "password", None))
+        .unwrap();
+    let second = fixture
+        .provider(&input_for("another", "password", None))
+        .unwrap();
+    assert_eq!(first.token().unwrap_err().wire_status(), Some(429));
+    assert_eq!(second.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(first.token().unwrap_err().wire_status(), Some(429));
+    assert_eq!(fixture.transport.posts().len(), 2);
+    fixture.clock.set(fixture::NOW - 1);
+    assert_eq!(first.token().unwrap().token.expose_secret(), "tok-2");
+    assert_eq!(fixture.transport.posts().len(), 3);
+}
+
+#[test]
+fn transport_retry_cannot_outlive_deadline() {
+    let fixture = Fixture::new(Vec::new());
+    let mut attempts = 0_usize;
+    let waits = Mutex::new(Vec::new());
+    let error = retry_post(
+        &*fixture.clock,
+        |_| None,
+        Duration::from_millis(1500),
+        &mut |_| {
+            attempts += 1;
+            attempt(Some(Attempt::Connect))
+        },
+        &|delay| waits.lock().unwrap().push(delay),
+    )
+    .unwrap_err();
+    assert_eq!(attempts, 2);
+    assert_eq!(waits.into_inner().unwrap(), [Duration::ZERO]);
+    assert!(
+        matches!(error,UsernamePasswordError::Transport {source} if source.kind() == io::ErrorKind::TimedOut)
+    );
 }

@@ -6,6 +6,7 @@ use secrecy::SecretSlice;
 
 fuzz_target!(|bytes: &[u8]| {
     let mut reply = GrantReply {
+        retry_after: None,
         status: 403,
         content_type: None,
         body: SecretSlice::from(bytes.to_vec()),

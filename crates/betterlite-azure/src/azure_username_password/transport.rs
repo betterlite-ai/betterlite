@@ -1,8 +1,10 @@
 use std::fmt;
 use std::io;
 use std::str::Utf8Error;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::transport_error::TransportError as Wire;
 use betterlite_models::savings_evidence::numeric::round_decimal_lexeme as parse;
 use http::HeaderMap;
 use regex::Regex;
@@ -49,6 +51,7 @@ impl fmt::Debug for HttpRequest {
 #[derive(Debug)]
 pub struct GrantReply {
     pub status: u16,
+    pub retry_after: Option<String>,
     pub content_type: Option<String>,
     pub body: SecretSlice<u8>,
 }
@@ -67,32 +70,6 @@ pub enum ReplyError {
     Json(#[from] serde_json::Error),
 }
 
-fn validate_media(header: &str) -> Result<(), ReplyError> {
-    if header.is_empty() {
-        return Ok(());
-    }
-    let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
-    let json = Regex::new(r"^(application|text)/([0-9a-z+.-]+\+)?json$")?;
-    if !json.is_match(&essence.trim().to_ascii_lowercase()) {
-        return Err(ReplyError::UnsupportedMediaType);
-    }
-    // Commas outside quoted parameters separate combined Content-Type values.
-    let params =
-        Regex::new(r#"(?i)"(?:\\.|[^"\\])*"|(?P<comma>,)|;\s*charset\s*=\s*(?P<charset>[^;,]*)"#)?;
-    for part in params.captures_iter(header) {
-        if part.name("comma").is_some() {
-            return Err(ReplyError::UnsupportedMediaType);
-        }
-        if let Some(label) = part.name("charset") {
-            let value = label.as_str().trim();
-            if !value.eq_ignore_ascii_case("utf-8") && !value.eq_ignore_ascii_case("\"utf-8\"") {
-                return Err(ReplyError::UnsupportedMediaType);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> GrantError {
     GrantError::Authentication {
         status,
@@ -103,7 +80,20 @@ fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> Gran
 
 impl GrantReply {
     fn json_body(&self) -> Result<&str, ReplyError> {
-        validate_media(self.content_type.as_deref().unwrap_or_default().trim())?;
+        let header = self.content_type.as_deref().unwrap_or_default();
+        let lower = header.trim().to_ascii_lowercase();
+        let json = Regex::new(r"(?-u)^(application|text)/([0-9a-z+.-]+\+)?json\s*(;|$)")?;
+        if !lower.is_empty() && !json.is_match(&lower) {
+            return Err(ReplyError::UnsupportedMediaType);
+        }
+        // Commas outside quoted parameters separate combined Content-Type values.
+        let params = Regex::new(r#""(?:\\.|[^"\\])*"|(,)|;\s*charset\s*=\s*(?P<charset>[^;,]*)"#)?;
+        for part in params.captures_iter(&lower) {
+            let label = part.name("charset").map(|value| value.as_str().trim());
+            if part.get(1).is_some() || !matches!(label, None | Some("utf-8" | "\"utf-8\"")) {
+                return Err(ReplyError::UnsupportedMediaType);
+            }
+        }
         let utf8 = str::from_utf8(self.body.expose_secret()).map_err(ReplyError::Utf8)?;
         let text = utf8.strip_prefix('\u{feff}').unwrap_or(utf8);
         serde_json::from_str::<IgnoredAny>(text)?;
@@ -125,27 +115,26 @@ impl GrantReply {
             if status == 200 && matches!(source, TokenError::Record(_) | TokenError::Shared(_)) {
                 return GrantError::Token(source);
             }
-            let sdk_status =
-                (attached && matches!(source, TokenError::OAuth { .. })).then_some(status);
+            let oauth = matches!(source, TokenError::OAuth { .. });
             GrantError::Authentication {
                 status,
-                sdk_status,
+                sdk_status: (attached && oauth).then_some(status),
                 source,
             }
         })
     }
 }
 
-pub const GRANT_BACKOFF_MS: [u64; 3] = [0, 1600, 3200];
+pub const GRANT_BACKOFF_MS: [u64; 9] = [
+    0, 1600, 3200, 6400, 12_800, 25_600, 51_200, 102_400, 120_000,
+];
 
-#[must_use]
-pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
-    let values: Vec<String> = headers
-        .get_all(name)
-        .iter()
-        .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
-        .collect();
-    (!values.is_empty()).then(|| values.join(", "))
+fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let mut parts = Vec::<String>::new();
+    for value in headers.get_all(name) {
+        parts.push(value.as_bytes().iter().copied().map(char::from).collect());
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn delay(header: &str, shift: i32, date: &dyn Fn() -> Option<i64>) -> Result<Decimal, ReplyError> {
@@ -202,6 +191,52 @@ pub fn retry_delay(
     }))
 }
 
+pub fn retry_post(
+    clock: &dyn Clock,
+    date: fn(&str) -> Option<i64>,
+    timeout: Duration,
+    send: &mut dyn FnMut(Duration) -> io::Result<UpstreamResponse>,
+    sleep: &dyn Fn(Duration),
+) -> Result<GrantReply, GrantError> {
+    let start = Instant::now();
+    let expired = || io::Error::from(io::ErrorKind::TimedOut);
+    let [mut statuses, mut connections, mut reads] = [0_u8..3, 0..3, 0..3];
+    let mut backoff = GRANT_BACKOFF_MS.into_iter().map(Duration::from_millis);
+    let reply = loop {
+        let base = backoff.next().unwrap_or_default();
+        let remaining = timeout.checked_sub(start.elapsed()).ok_or_else(expired)?;
+        let delay = match send(remaining) {
+            Ok(reply) if statuses.next().is_none() => break reply,
+            Ok(reply) => {
+                let now = clock.now_unix_seconds();
+                let Some(wait) = retry_delay(reply.status, &reply.headers, now, base, date)? else {
+                    break reply;
+                };
+                wait
+            }
+            Err(error) => {
+                let budget = match error.get_ref().and_then(|inner| inner.downcast_ref()) {
+                    Some(Wire::Connect(_) | Wire::ConnectTimeout(_)) => &mut connections,
+                    Some(Wire::Deadline(_) | Wire::Request(_) | Wire::Body(_)) => &mut reads,
+                    Some(_) | None => return Err(GrantError::from(error)),
+                };
+                budget.next().ok_or(error)?;
+                base
+            }
+        };
+        if delay >= timeout.saturating_sub(start.elapsed()) {
+            return Err(GrantError::from(expired()));
+        }
+        sleep(delay);
+    };
+    Ok(GrantReply {
+        status: reply.status,
+        retry_after: combined_header(&reply.headers, "retry-after"),
+        content_type: combined_header(&reply.headers, "content-type"),
+        body: SecretSlice::from(reply.body),
+    })
+}
+
 pub trait Transport: Send + Sync {
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply>;
 
@@ -209,6 +244,7 @@ pub trait Transport: Send + Sync {
         let reply = self.send(post)?;
         Ok(GrantReply {
             status: reply.status,
+            retry_after: None,
             content_type: None,
             body: SecretSlice::from(reply.body.expose_secret().as_bytes().to_vec()),
         })

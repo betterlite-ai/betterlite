@@ -1,17 +1,21 @@
+use std::ops::Range;
+
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde_with::rust::unwrap_or_skip;
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
+use crate::azure_client_secret::ClientSecretError::TokenExpiryOverflow;
 use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::token::decode_client_secret_token;
 use crate::azure_client_secret::transport::{Clock, HttpMethod};
 
 use super::decode_identity;
 use super::record::{self, AuthenticationRecord, RecordError};
-use super::transport::{HttpRequest, ReplyError, Transport};
+use super::transport::{GrantReply, HttpRequest, ReplyError, Transport};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -30,7 +34,6 @@ pub struct PasswordToken {
     pub expires_in: i64,
     pub token_type: String,
     pub refresh_on: Option<i64>,
-    pub refresh_in: Option<i64>,
     pub record: AuthenticationRecord,
 }
 
@@ -50,8 +53,10 @@ pub enum PasswordTokenError {
         description: Option<String>,
         code: Option<String>,
     },
-    #[error("{message}")]
-    AccessTokenMissing { message: String },
+    #[error("{}", message.as_deref().unwrap_or("the token response is missing access_token"))]
+    AccessTokenMissing { message: Option<String> },
+    #[error("the identity timestamp exceeds the supported range")]
+    Timestamp(#[from] rust_decimal::Error),
     #[error("the identity token has no payload")]
     MissingPayload,
     #[error("the identity token payload is not base64")]
@@ -61,53 +66,41 @@ pub enum PasswordTokenError {
     #[error("the token response field {field} has the wrong type")]
     FieldType { field: &'static str },
     #[error("Failed to build AuthenticationRecord from unexpected identity token")]
-    Record(#[from] RecordError),
+    Record(#[source] RecordError),
     #[error(transparent)]
     Shared(#[from] ClientSecretError),
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
 struct AccessEnvelope {
-    access_token: TextField,
-    error: TextField,
-    error_description: TextField,
-    id_token: TextField,
-    client_info: TextField,
+    access_token: Option<TextField>,
+    #[serde(default, with = "unwrap_or_skip")]
+    error: Option<TextField>,
+    error_description: Option<TextField>,
+    #[serde(default, with = "unwrap_or_skip")]
+    id_token: Option<SecretString>,
 }
 
 #[derive(Deserialize)]
-struct ClaimsEnvelope<Claims> {
+struct ClaimsEnvelope<Claims = IdentityClaims> {
     id_token_claims: Option<Claims>,
+    client_info: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum TextField {
-    Text(SecretString),
-    Service {
-        code: String,
-    },
+    Text(String),
+    Service { code: String },
     Other(IgnoredAny),
-    #[default]
-    #[serde(skip)]
-    Missing,
 }
 
 impl TextField {
-    fn value(&self, field: &'static str) -> Result<Option<&str>, PasswordTokenError> {
+    fn into_text(self, attached: bool) -> Option<String> {
         match self {
-            Self::Text(text) => Ok(Some(text.expose_secret())),
-            Self::Missing => Ok(None),
-            Self::Other(_) | Self::Service { .. } => Err(PasswordTokenError::FieldType { field }),
-        }
-    }
-
-    fn into_text(self, service_code: bool) -> Option<String> {
-        match self {
-            Self::Text(text) => Some(text.expose_secret().to_owned()),
-            Self::Service { code } => service_code.then_some(code),
-            Self::Other(_) | Self::Missing => None,
+            Self::Text(text) => Some(text),
+            Self::Other(_ignored) => None,
+            Self::Service { code } => attached.then_some(code),
         }
     }
 }
@@ -120,17 +113,14 @@ struct RealmEnvelope {
 fn missing_token(envelope: AccessEnvelope, attached: bool) -> PasswordTokenError {
     let detail = envelope
         .error_description
-        .into_text(false)
+        .and_then(|field| field.into_text(false))
         .filter(|text| !text.is_empty());
-    if matches!(envelope.error, TextField::Missing) {
-        return PasswordTokenError::AccessTokenMissing {
-            message: detail
-                .unwrap_or_else(|| "the token response is missing access_token".to_owned()),
-        };
-    }
+    let Some(error) = envelope.error else {
+        return PasswordTokenError::AccessTokenMissing { message: detail };
+    };
     PasswordTokenError::OAuth {
         description: detail,
-        code: envelope.error.into_text(attached),
+        code: error.into_text(attached),
     }
 }
 
@@ -139,29 +129,27 @@ fn identity_claims(
     envelope: &AccessEnvelope,
     client_id: &str,
     now: i64,
-) -> Result<Option<IdentityClaims>, PasswordTokenError> {
-    let Some(raw) = envelope.id_token.value("id_token")? else {
-        if matches!(envelope.access_token, TextField::Missing) {
-            return Ok(None);
-        }
-        let supplied: ClaimsEnvelope<IdentityClaims> = serde_json::from_slice(bytes)?;
-        return Ok(supplied.id_token_claims);
+) -> Result<ClaimsEnvelope, PasswordTokenError> {
+    let Some(raw) = &envelope.id_token else {
+        return Ok(serde_json::from_slice(bytes)?);
     };
-    // MSAL caches the broker account before OIDC replaces the supplied claims with the ID token.
-    if matches!(envelope.error, TextField::Missing)
-        && matches!(envelope.client_info, TextField::Missing)
-    {
-        let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> = serde_json::from_slice(bytes)?;
-        if let Some(claims) = supplied.id_token_claims
-            && !claims.is_empty()
-            && !claims.contains_key("sub")
-        {
-            return Err(PasswordTokenError::from(RecordError::ClaimMissing {
-                claim: "sub",
-            }));
+    let decode = || decode_identity(raw.expose_secret(), client_id, now);
+    let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> = serde_json::from_slice(bytes)?;
+    // The account cache only validates the raw identity when broker claims are unavailable.
+    if envelope.error.is_none() {
+        let subject = match supplied.id_token_claims {
+            Some(claims) if !claims.is_empty() => claims.contains_key("sub"),
+            Some(_) | None => decode()?.sub.is_some(),
+        };
+        if !subject && supplied.client_info.is_none() {
+            let missing = RecordError::ClaimMissing { claim: "sub" };
+            return Err(PasswordTokenError::Record(missing));
         }
     }
-    decode_identity(raw, client_id, now).map(Some)
+    Ok(ClaimsEnvelope {
+        id_token_claims: Some(decode()?),
+        client_info: supplied.client_info,
+    })
 }
 
 pub(super) fn decode_password_token(
@@ -171,19 +159,35 @@ pub(super) fn decode_password_token(
     attached: bool,
 ) -> Result<PasswordToken, PasswordTokenError> {
     let envelope: AccessEnvelope = serde_json::from_slice(bytes)?;
-    let claims = identity_claims(bytes, &envelope, client_id, now)?;
-    if envelope.access_token.value("access_token")?.is_none() {
+    if envelope.id_token.is_none() && envelope.access_token.is_none() {
         return Err(missing_token(envelope, attached));
     }
+    let claims = identity_claims(bytes, &envelope, client_id, now)?;
+    let access_token = match envelope.access_token {
+        Some(TextField::Text(token)) => SecretString::from(token),
+        Some(TextField::Other(_) | TextField::Service { .. }) => {
+            return Err(PasswordTokenError::FieldType {
+                field: "access_token",
+            });
+        }
+        None => return Err(missing_token(envelope, attached)),
+    };
     // the SDK builds the authentication record before it reads the expiry, so a bare access token fails here
-    let record = record::build(claims.as_ref(), envelope.client_info.value("client_info")?)?;
+    let record = record::build(
+        claims.id_token_claims.as_ref(),
+        claims.client_info.as_deref(),
+    )
+    .map_err(PasswordTokenError::Record)?;
     let token = decode_client_secret_token(bytes).map_err(PasswordTokenError::Shared)?;
+    let refresh_on = match token.refresh_in {
+        Some(delay) => Some(now.checked_add(delay).ok_or(TokenExpiryOverflow)?),
+        None => token.refresh_on,
+    };
     Ok(PasswordToken {
-        access_token: token.access_token,
+        access_token,
         expires_in: token.expires_in,
         token_type: token.token_type,
-        refresh_on: token.refresh_on,
-        refresh_in: token.refresh_in,
+        refresh_on,
         record,
     })
 }
@@ -238,14 +242,21 @@ fn reject_federated(
     Ok(())
 }
 
+pub type Throttle = Option<(Range<i64>, GrantReply)>;
+
 pub fn request_token(
     transport: &dyn Transport,
     clock: &dyn Clock,
     authority: &Authority,
     input: &UsernamePasswordInput,
+    throttle: &mut Throttle,
 ) -> Result<PasswordToken, UsernamePasswordError> {
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
     reject_federated(transport, &authority.instance, &input.username)?;
+    let now = clock.now_unix_seconds();
+    if let Some((_, reply)) = throttle.as_ref().filter(|(valid, _)| valid.contains(&now)) {
+        return reply.decode(&input.client_id, now);
+    }
     let request = HttpRequest {
         method: HttpMethod::Post,
         url: authority.token_endpoint.clone(),
@@ -254,6 +265,13 @@ pub fn request_token(
         form: password_form(input, &decorated),
     };
     let reply = transport.send_grant(&request, clock)?;
-    // A retry can move the identity across a skew boundary after the access-token lifetime starts.
-    reply.decode(&input.client_id, clock.now_unix_seconds())
+    let received = clock.now_unix_seconds();
+    let result = reply.decode(&input.client_id, received);
+    let ttl = match &reply.retry_after {
+        Some(value) => value.trim().parse::<i64>().unwrap_or(60).min(3600),
+        None if matches!(reply.status, 400 | 429 | 500..) => 60,
+        None => 0,
+    };
+    *throttle = (ttl > 0).then(|| (received..received.saturating_add(ttl), reply));
+    result
 }

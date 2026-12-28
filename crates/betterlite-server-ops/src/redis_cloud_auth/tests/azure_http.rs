@@ -250,12 +250,23 @@ async fn throttled_then_successful(delay: Option<&'static str>) {
             .headers_mut()
             .insert("retry-after", HeaderValue::from_static(value));
     }
+    let minimum = retry_delay(
+        429,
+        throttled.headers(),
+        GrantClock.now_unix_seconds(),
+        Duration::ZERO,
+        retry_date,
+    )
+    .unwrap()
+    .unwrap();
     let server = serve_replies(vec![
         throttled,
         http_response(200, GRANT, Some("application/json")),
     ])
     .await;
+    let start = Instant::now();
     let reply = post_password(&server).await.unwrap();
+    assert!(start.elapsed() >= minimum);
     assert_eq!(reply.status, 200);
     let token = reply.decode("client", 0).unwrap();
     assert_eq!(token.access_token.expose_secret(), "access");

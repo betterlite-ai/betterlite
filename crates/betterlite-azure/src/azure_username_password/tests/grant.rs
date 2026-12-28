@@ -1,9 +1,11 @@
 use std::io;
+use std::mem;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use betterlite_http::proxy::UpstreamResponse;
 use chrono::DateTime;
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
@@ -14,14 +16,14 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use crate::azure_client_secret::ClientSecretError;
 use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
-use crate::azure_default_chain::grant::Grant as _;
+use crate::azure_default_chain::grant::{Grant as _, LinkError};
 use crate::azure_default_chain::native::password::{EnvironmentPasswordGrant, State};
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordToken, PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
-    GRANT_BACKOFF_MS, GrantReply, HttpRequest, ReplyError, Transport, retry_delay,
+    GRANT_BACKOFF_MS, GrantReply, HttpRequest, ReplyError, Transport, retry_delay, retry_post,
 };
 
 use super::fixture::{
@@ -85,6 +87,7 @@ fn grant(
         &*fixture.clock,
         &authority(),
         &input_for(USERNAME, PASSWORD, None),
+        &mut None,
     )
 }
 
@@ -280,6 +283,7 @@ fn utf8_json_grant(#[case] header: &str) {
 #[test]
 fn invalid_utf8_in_extra_field() {
     let reply = GrantReply {
+        retry_after: None,
         status: 403,
         content_type: Some("application/json".to_owned()),
         body: SecretSlice::from(b"{\"error\":\"invalid_grant\",\"extra\":\"\xff\"}".to_vec()),
@@ -613,6 +617,7 @@ fn direct_clock_warns_for_expired_identity(#[case] now: i64, #[case] expired: bo
             &*fixture.clock,
             &authority(),
             &credentials,
+            &mut None,
         )
     })
     .unwrap();
@@ -659,6 +664,7 @@ impl Transport for RetriedPost {
         self.clock.set(NOW + 2);
         let reply = self.send(post)?;
         Ok(GrantReply {
+            retry_after: None,
             status: reply.status,
             content_type: None,
             body: SecretSlice::from(reply.body.expose_secret().as_bytes().to_vec()),
@@ -669,7 +675,7 @@ impl Transport for RetriedPost {
 fn delayed_grant() -> (Fixture, RetriedPost) {
     let body = with_identity(
         r#"{"aud":"client","exp":1699999881,"nbf":1700000121,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
-    );
+    ).replace(r#""expires_in":900"#, r#""expires_in":900,"refresh_in":120,"refresh_on":1"#);
     let fixture = Fixture::new(vec![
         openid(HOST),
         Reply::status(429, "/oauth2/v2.0/token", "{}"),
@@ -707,6 +713,7 @@ fn environment_retry_uses_credential_clock() {
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     let access = with_default(subscriber, || credential.token()).unwrap();
     assert_eq!(access.expires_on, Some(NOW + 900));
+    assert_eq!(access.refresh_on, Some(NOW + 122));
     assert_eq!(access.token.expose_secret(), "access");
     assert_eq!(fixture.transport.posts().len(), 2);
     assert_expired_only(&capture);
@@ -722,18 +729,116 @@ fn retry_crosses_skew_boundary(#[case] direct: bool) {
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     if direct {
         let result = with_default(subscriber, || {
-            request_token(&transport, &*fixture.clock, &authority(), &credentials)
+            request_token(
+                &transport,
+                &*fixture.clock,
+                &authority(),
+                &credentials,
+                &mut None,
+            )
         });
-        assert_eq!(result.unwrap().expires_in, 900);
+        let response = result.unwrap();
+        assert_eq!(response.expires_in, 900);
+        assert_eq!(response.refresh_on, Some(NOW + 122));
     } else {
         let provider =
             UsernamePasswordProvider::new(&credentials, None, Arc::new(transport), fixture.clock)
                 .unwrap();
         let access = with_default(subscriber, || provider.token()).unwrap();
         assert_eq!(access.expires_on, NOW + 900);
+        assert_eq!(access.refresh_on, Some(NOW + 122));
     }
     assert_eq!(fixture.transport.posts().len(), 2);
     assert_expired_only(&capture);
+}
+
+#[rstest]
+#[case::matching("client", true)]
+#[case::mismatch("other", false)]
+fn missing_exp_after_start_warning(#[case] aud: &str, #[case] matching: bool) {
+    let body = with_identity(&format!(r#"{{"aud":"{aud}","nbf":1700000121}}"#));
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let error = with_default(subscriber, || grant(200, None, &body)).unwrap_err();
+    let UsernamePasswordError::Authentication { source, .. } = error else {
+        panic!("expected an identity rejection");
+    };
+    if matching {
+        assert!(matches!(source, PasswordTokenError::Shape(_)));
+    } else {
+        assert!(matches!(source, PasswordTokenError::Audience));
+    }
+    let events = capture.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].level, tracing::Level::WARN);
+    assert_eq!(events[0].message, "Azure ID token is not yet valid");
+}
+
+#[rstest]
+#[case::absent("", 2)]
+#[case::empty(r#","id_token_claims":{}"#, 2)]
+#[case::supplied(r#","id_token_claims":{"sub":"broker"}"#, 1)]
+#[case::client_info(r#","client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9""#, 2)]
+#[case::oauth(r#","error":"invalid_grant""#, 1)]
+fn identity_warning_stages(#[case] extra: &str, #[case] expected: usize) {
+    let payload = URL_SAFE_NO_PAD.encode(
+        r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+    );
+    let body = format!(
+        r#"{{"id_token":"header.{payload}.sig","access_token":"access","expires_in":900{extra}}}"#
+    );
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let access = with_default(subscriber, || grant(200, None, &body)).unwrap();
+    assert_eq!(access.record.username, "user");
+    let events = capture.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.message == "Azure ID token has expired")
+            .count(),
+        expected
+    );
+}
+
+#[test]
+fn refresh_preserves_absolute_time() {
+    let body = token_body().replace(
+        r#""expires_in":3600"#,
+        r#""expires_in":3600,"refresh_on":1700000200"#,
+    );
+    assert_eq!(grant(200, None, &body).unwrap().refresh_on, Some(NOW + 200));
+}
+
+#[rstest]
+#[case::explicit(Some(".5"), [0, 500, 2100, 5300])]
+#[case::exponential(None, [0, 0, 1600, 4800])]
+fn grant_post_schedule(#[case] delay: Option<&'static str>, #[case] expected: [u64; 4]) {
+    let fixture = Fixture::new(Vec::new());
+    let elapsed = Mutex::new(Duration::ZERO);
+    let mut sent = Vec::new();
+    let mut headers = HeaderMap::new();
+    if let Some(raw) = delay {
+        headers.insert("retry-after", HeaderValue::from_static(raw));
+    }
+    let reply = retry_post(
+        &*fixture.clock,
+        |_| None,
+        Duration::from_secs(30),
+        &mut |_remaining| {
+            sent.push(*elapsed.lock().unwrap());
+            Ok(UpstreamResponse {
+                headers: mem::take(&mut headers),
+                status: if sent.len() == 4 { 200 } else { 429 },
+                body: token_body().into_bytes(),
+            })
+        },
+        &|wait| *elapsed.lock().unwrap() += wait,
+    )
+    .unwrap();
+    assert_eq!(sent, expected.map(Duration::from_millis));
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.decode("client", NOW).unwrap().expires_in, 3600);
 }
 
 #[rstest]
@@ -807,7 +912,12 @@ fn grant_retry_policy(
 ) {
     let mut headers = HeaderMap::new();
     headers.insert(name, HeaderValue::from_str(value).unwrap());
-    assert_eq!(GRANT_BACKOFF_MS, [0_u64, 1600, 3200]);
+    assert_eq!(
+        GRANT_BACKOFF_MS,
+        [
+            0_u64, 1600, 3200, 6400, 12_800, 25_600, 51_200, 102_400, 120_000
+        ]
+    );
     assert_eq!(
         retry_delay(
             status,
@@ -844,4 +954,34 @@ fn retry_header_precedence(
     headers.insert("x-ms-retry-after-ms", HeaderValue::from_static("75"));
     let delay = retry_delay(429, &headers, NOW, Duration::ZERO, |_| None).unwrap();
     assert_eq!(delay, Some(Duration::from_millis(expected)));
+}
+
+#[test]
+fn environment_throttle_reuses_terminal_reply() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(429, "/oauth2/v2.0/token", r#"{"error":"slow_down"}"#),
+        token(&token_body()),
+    ]);
+    let clock = Arc::clone(&fixture.clock);
+    let credential = EnvironmentPasswordGrant {
+        input: input_for(USERNAME, PASSWORD, None),
+        tenant: TENANT.to_owned(),
+        authority_host: HOST.to_owned(),
+        transport: &*fixture.transport,
+        clock,
+        state: Mutex::new(State::default()),
+    };
+    let LinkError::Authentication(first) = credential.token().unwrap_err() else {
+        panic!("expected a terminal grant rejection");
+    };
+    assert!(first.contains("slow_down"));
+    fixture.clock.set(NOW + 59);
+    assert!(
+        matches!(credential.token(), Err(LinkError::Authentication(message)) if message == first)
+    );
+    assert_eq!(fixture.transport.posts().len(), 1);
+    fixture.clock.set(NOW + 60);
+    assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 2);
 }
