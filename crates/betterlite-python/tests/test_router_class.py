@@ -2,18 +2,21 @@ import asyncio
 import importlib
 import inspect
 from collections.abc import Awaitable
+from contextlib import closing
 from typing import Final, Protocol
 
 import pytest
+from batch_server import parameter_rows
 from completion_server import GOOD_KEY
+from endpoint_server import EndpointServer
 from pydantic import JsonValue
-from test_fine_tuning import parameter_rows
 from test_native_router_call import RouterServer, deployment
 from test_router_calls import reply
 from typing_extensions import override
 
 import betterlite
-from betterlite import _router_types
+import betterlite._router_types as router_models
+from betterlite import Router
 from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._completion.completion import settle_outcome
@@ -21,7 +24,6 @@ from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
 from betterlite._router.settings import normalize_strategy, settings_text
-from betterlite.router import Router
 from betterlite.types import router as router_types
 from betterlite.types.router import (
     AlertingConfig,
@@ -31,7 +33,7 @@ from betterlite.types.router import (
     RouterGeneralSettings,
     RoutingStrategy,
 )
-from betterlite.types.utils import ModelResponse
+from betterlite.types.utils import EmbeddingResponse, ModelResponse
 
 
 class ReferenceRouter(Protocol):
@@ -56,12 +58,12 @@ def test_signature_parameters() -> None:
 
 
 def test_exports() -> None:
-    assert betterlite.Router is Router
+    assert public_router.Router is Router
     assert public_router.CustomRoutingStrategyBase is CustomRoutingStrategyBase
     assert router_types.CustomRoutingStrategyBase is CustomRoutingStrategyBase
-    assert set(router_types.__all__) == {*_router_types.__all__, "CustomRoutingStrategyBase"}
-    assert router_types.Deployment is _router_types.Deployment
-    assert router_types.RetryPolicy is _router_types.RetryPolicy
+    assert set(router_types.__all__) == {*router_models.__all__, "CustomRoutingStrategyBase"}
+    assert router_types.Deployment is router_models.Deployment
+    assert router_types.RetryPolicy is router_models.RetryPolicy
 
 
 def test_build_completion(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,6 +86,22 @@ def test_build_completion(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.num_retries == 0
     assert router.routing_strategy == "simple-shuffle"
     assert router.cache_responses is False
+
+
+def test_build_endpoint() -> None:
+    with closing(EndpointServer()) as server:
+        entry = deployment(
+            "vectors", "openai/text-embedding-3-small", f"{server.url}/v1", GOOD_KEY
+        )
+        router = Router([entry], num_retries=0)
+        match asyncio.run(router.aembedding("vectors", ["hello"])):
+            case EmbeddingResponse() as answer:
+                assert answer.model == "text-embedding-3-small"
+            case object():
+                pytest.fail("expected an embedding response")
+        (sent,) = server.calls
+    assert sent["path"] == "/v1/embeddings"
+    assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
 
 
 def test_build_chat(monkeypatch: pytest.MonkeyPatch) -> None:

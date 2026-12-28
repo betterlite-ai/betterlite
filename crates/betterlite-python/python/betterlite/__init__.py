@@ -26,6 +26,7 @@ from betterlite._model_info import *
 from betterlite._provider import *
 from betterlite._rerank import arerank as arerank
 from betterlite._rerank import rerank as rerank
+from betterlite._router import *
 from betterlite._settings.callbacks import *
 from betterlite._settings.constant_sets import *
 from betterlite._settings.cost import *
