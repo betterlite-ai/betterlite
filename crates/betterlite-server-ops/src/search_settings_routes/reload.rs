@@ -10,6 +10,10 @@ use tokio::sync::Mutex;
 #[async_trait]
 pub trait SearchReload: Send + Sync {
     async fn reload(&self, kind: SearchKind) -> Result<(), SettingsReloadError>;
+
+    async fn websearch_active(&self) -> bool {
+        false
+    }
 }
 
 pub struct Reloads<Router>

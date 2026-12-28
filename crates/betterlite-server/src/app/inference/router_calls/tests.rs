@@ -4,6 +4,7 @@ mod batch;
 mod call_types_vector;
 mod compaction;
 mod containers;
+mod video;
 
 use std::collections::BTreeMap;
 use std::future::ready;
@@ -362,28 +363,6 @@ async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
     assert!(Arc::ptr_eq(&first.single, &second.single));
     let calls = chat_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
-}
-
-#[rstest]
-#[case::video("avideo_generation")]
-#[case::video_status("avideo_status")]
-#[tokio::test]
-async fn video_call_types_are_unknown(#[case] call_type: &str) {
-    let state = installed(EMBED_CONFIG);
-    let calls = router_calls(&state).unwrap();
-    let answer = calls
-        .generic
-        .generic_call(GenericRequest {
-            call_type: String::from(call_type),
-            args: RequestMap::new(),
-            logging: None,
-            caller: None,
-        })
-        .await;
-    let Err(GenericError::UnknownCallType(name)) = answer else {
-        panic!("the {call_type} call found an executor");
-    };
-    assert_eq!(name, call_type);
 }
 
 #[rstest]
