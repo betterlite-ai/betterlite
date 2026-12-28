@@ -80,7 +80,7 @@ fn matches_url(pattern: &Url, target: &Url) -> bool {
     }
 }
 
-pub(super) fn bypasses(no_proxy: &str, host: &str) -> bool {
+fn bypasses(no_proxy: &str, host: &str) -> bool {
     if no_proxy == "*" {
         return true;
     }
@@ -108,4 +108,10 @@ pub(super) fn bypasses_http(no_proxy: &str, url: &Url) -> bool {
         let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
         bypasses(no_proxy, host)
     }
+}
+
+pub(super) fn bypasses_websocket(no_proxy: &str, url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    url.port_or_known_default()
+        .is_some_and(|port| bypasses(no_proxy, &format!("{host}:{port}")))
 }

@@ -13,7 +13,7 @@ use url::Url;
 use crate::types::ProxyTrust;
 
 mod bypass;
-use bypass::{bypasses, bypasses_http};
+use bypass::{bypasses_http, bypasses_websocket};
 
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
@@ -97,31 +97,36 @@ impl ProxyPolicy {
 
     #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
-        if bypasses_http(&self.no_proxy, url) {
-            return None;
-        }
         let scheme = url.scheme();
-        self.primary
-            .get(scheme)
-            .or_else(|| self.primary.get("all"))
-            .or_else(|| self.fallback.get(scheme))
+        let excluded = bypasses_http(&self.no_proxy, url);
+        self.lookup(excluded, &[scheme, "all"], Some(scheme))
     }
 
     // websockets' get_proxy: NO_PROXY on "host:port", then one scheme order, and never ALL_PROXY or the netrc fallback
     #[must_use]
     pub fn websocket_route(&self, url: &Url) -> Option<&ProxyRoute> {
-        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-        if let Some(port) = url.port_or_known_default()
-            && bypasses(&self.no_proxy, &format!("{host}:{port}"))
-        {
-            return None;
-        }
         let schemes: &[&str] = if url.scheme() == "wss" {
             &["wss", "socks", "https"]
         } else {
             &["ws", "socks", "https", "http"]
         };
-        schemes.iter().find_map(|scheme| self.primary.get(*scheme))
+        let excluded = bypasses_websocket(&self.no_proxy, url);
+        self.lookup(excluded, schemes, None)
+    }
+
+    fn lookup(
+        &self,
+        excluded: bool,
+        primary_schemes: &[&str],
+        fallback_scheme: Option<&str>,
+    ) -> Option<&ProxyRoute> {
+        if excluded {
+            return None;
+        }
+        primary_schemes
+            .iter()
+            .find_map(|scheme| self.primary.get(*scheme))
+            .or_else(|| fallback_scheme.and_then(|scheme| self.fallback.get(scheme)))
     }
 }
 
