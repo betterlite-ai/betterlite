@@ -12,7 +12,4 @@ deviations:
   - what: Only UTF-8 JSON token replies are parsed. A non-UTF-8 charset, text/plain, XML, conflicting media types or malformed body produces a typed rejection with the HTTP status and Content-Type.
     why: Entra returns UTF-8 JSON. This avoids guessing between conflicting declarations or interpreting an unsupported reply as an OAuth grant.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L186
-  - what: Password grant retries accept unsigned decimal delays with an optional fraction or an IMF-fixdate without leap seconds. Signs, separators within digits, exponents, numbers outside the Decimal range and other date formats stop the retry.
-    why: Azure Core also accepts Python number syntax and legacy mail dates. Restricting the accepted formats prevents an ambiguous delay from triggering another password POST.
-    link: https://github.com/Azure/azure-sdk-for-python/blob/azure-core_1.41.0/sdk/core/azure-core/azure/core/pipeline/policies/_utils.py#L62-L76
 kept_bugs: []

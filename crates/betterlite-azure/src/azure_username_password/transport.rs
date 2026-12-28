@@ -1,13 +1,13 @@
 use std::fmt;
 use std::io;
+use std::ops::Div as _;
 use std::str::Utf8Error;
 use std::time::Duration;
 
-use chrono::DateTime;
+use chrono::NaiveDate;
 use http::HeaderMap;
 use num_traits::ToPrimitive as _;
 use regex::Regex;
-use rust_decimal::{Decimal, Error as DecimalError};
 use secrecy::{ExposeSecret as _, SecretSlice};
 use serde::de::IgnoredAny;
 use thiserror::Error;
@@ -16,6 +16,13 @@ use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
 
 use super::UsernamePasswordError as GrantError;
 use super::token::{PasswordToken, PasswordTokenError, decode_password_token};
+use shared::email_date::{mktime_tz, parsedate_tz};
+
+// Core depends on Azure, so share its standalone email parser without a crate cycle.
+#[path = "../../../betterlite-core/src"]
+pub mod shared {
+    pub mod email_date;
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
@@ -59,9 +66,7 @@ pub enum ReplyError {
     #[error("unsupported token response media type")]
     UnsupportedMediaType,
     #[error("invalid retry delay")]
-    RetryAfter(#[source] Option<chrono::ParseError>),
-    #[error("retry delay outside the decimal range")]
-    RetryNumber(#[source] DecimalError),
+    RetryAfter,
     #[error("invalid grant header pattern")]
     Pattern(#[from] regex::Error),
     #[error("the token response is not UTF-8")]
@@ -154,20 +159,30 @@ pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-fn retry_seconds(raw: &str, now: i64) -> Result<Decimal, ReplyError> {
-    if raw
-        .splitn(2, '.')
-        .all(|part| !part.is_empty() && part.as_bytes().iter().all(u8::is_ascii_digit))
-    {
-        return raw.parse().map_err(ReplyError::RetryNumber);
+pub(super) fn retry_seconds(header: &str, now: i64) -> Result<f64, ReplyError> {
+    let raw = header.trim();
+    let number = if raw.contains('_') && !Regex::new("(^|[^0-9])_|_([^0-9]|$)")?.is_match(raw) {
+        raw.replace('_', "").parse::<f64>()
+    } else {
+        raw.parse()
+    };
+    if let Ok(delay) = number {
+        return Ok(delay.max(0.0));
     }
-    let date =
-        DateTime::parse_from_rfc2822(raw).map_err(|source| ReplyError::RetryAfter(Some(source)))?;
-    // Chrono stores leap seconds as extra nanoseconds and accepts more date forms than IMF-fixdate.
-    if date.timestamp_subsec_nanos() != 0 || date.format("%a, %d %b %Y %T GMT").to_string() != raw {
-        return Err(ReplyError::RetryAfter(None));
+    let date = parsedate_tz(raw).ok_or(ReplyError::RetryAfter)?;
+    // Azure constructs a datetime, while mktime_tz alone would roll invalid fields forward.
+    let field = |value| u32::try_from(value).map_err(|_error| ReplyError::RetryAfter);
+    let year = i32::try_from(date.year).map_err(|_error| ReplyError::RetryAfter)?;
+    let day = NaiveDate::from_ymd_opt(year, date.month, field(date.day)?)
+        .ok_or(ReplyError::RetryAfter)?;
+    day.and_hms_opt(field(date.hour)?, field(date.minute)?, field(date.second)?)
+        .ok_or(ReplyError::RetryAfter)?;
+    if date.zone_offset.unwrap_or(0).unsigned_abs() >= 86_400 {
+        return Err(ReplyError::RetryAfter);
     }
-    Ok(Decimal::from(date.timestamp().saturating_sub(now)))
+    mktime_tz(&date)
+        .and_then(|stamp| stamp.saturating_sub(now).max(0).to_f64())
+        .ok_or(ReplyError::RetryAfter)
 }
 
 pub fn retry_delay(
@@ -183,14 +198,14 @@ pub fn retry_delay(
     {
         return Ok(None);
     }
-    let scale = seconds.as_ref().map_or(1_000_000_u64, |_| 1_000_000_000);
+    let scale = seconds.as_ref().map_or(1000.0_f64, |_| 1.0);
     let Some(value) = seconds
         .or_else(|| header("retry-after-ms"))
         .or_else(|| header("x-ms-retry-after-ms"))
     else {
         return Ok(Some(backoff));
     };
-    let delay = retry_seconds(value.trim(), now).map_err(|source| GrantError::Authentication {
+    let delay = retry_seconds(&value, now).map_err(|source| GrantError::Authentication {
         status,
         sdk_status: None,
         source: PasswordTokenError::RejectedReply {
@@ -198,12 +213,9 @@ pub fn retry_delay(
             source,
         },
     })?;
-    let wait = delay
-        .max(Decimal::ZERO)
-        .checked_mul(Decimal::from(scale))
-        .and_then(|nanos| nanos.to_u64())
-        .map_or(Duration::MAX, Duration::from_nanos);
-    Ok(Some(if wait.is_zero() { backoff } else { wait }))
+    let wait = delay.div(scale);
+    let duration = Duration::try_from_secs_f64(wait).unwrap_or(Duration::MAX);
+    Ok(Some(if wait > 0.0 { duration } else { backoff }))
 }
 
 pub trait Transport: Send + Sync {

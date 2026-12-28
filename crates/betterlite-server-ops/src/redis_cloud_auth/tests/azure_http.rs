@@ -240,9 +240,15 @@ async fn conflicting_content_types(first: &'static str) {
     ));
 }
 
-async fn throttled_then_successful() {
+async fn throttled_then_successful(delay: Option<&'static str>) {
+    let mut throttled = http_response(429, "{}", Some("application/json"));
+    if let Some(value) = delay {
+        throttled
+            .headers_mut()
+            .insert("retry-after", HeaderValue::from_static(value));
+    }
     let server = serve_replies(vec![
-        http_response(429, "{}", Some("application/json")),
+        throttled,
         http_response(200, GRANT, Some("application/json")),
     ])
     .await;
@@ -344,7 +350,7 @@ async fn malformed_delay_stops_post(
             sdk_status: None,
             source: PasswordTokenError::RejectedReply {
                 media_type: Some(media),
-                source: ReplyError::RetryAfter(_),
+                source: ReplyError::RetryAfter,
             },
         } if media == "application/json"
     ));
@@ -373,30 +379,28 @@ async fn password_grant_reply(status: u16, media: Option<&'static str>) {
 
 #[rstest]
 #[case::conflicting_content_types(conflicting_content_types("application/json"))]
-#[case::throttled_then_successful(throttled_then_successful())]
+#[case::throttled_then_successful(throttled_then_successful(None))]
 #[case::retry_stops_on_oauth_rejection(retry_stops_on_oauth_rejection())]
 #[case::retry_exhaustion_preserves_last_reply(retry_exhaustion_preserves_last_reply())]
 #[case::deadline_seconds(retry_respects_deadline("31"))]
+#[case::infinity(retry_respects_deadline("inf"))]
 #[case::deadline_absolute(retry_respects_deadline("Tue, 14 Nov 2023 22:13:51 GMT"))]
 #[case::invalid(malformed_delay_stops_post("retry-after", "abc", None))]
-#[case::negative(malformed_delay_stops_post("retry-after", "-2", None))]
+#[case::negative(throttled_then_successful(Some("-2")))]
+#[case::nan(throttled_then_successful(Some("nan")))]
 #[case::trailing_underscore(malformed_delay_stops_post("retry-after", "1_", None))]
 #[case::double_underscore(malformed_delay_stops_post("retry-after", "0__1", None))]
 #[case::mixed_signs(malformed_delay_stops_post("retry-after", "1e-+1", None))]
-#[case::exponent(malformed_delay_stops_post("retry-after", "1e1", None))]
-#[case::missing_integer(malformed_delay_stops_post("retry-after", ".5", None))]
-#[case::missing_fraction(malformed_delay_stops_post("retry-after", "1.", None))]
+#[case::exponent(throttled_then_successful(Some("1e-1")))]
+#[case::missing_integer(throttled_then_successful(Some(".5")))]
+#[case::missing_fraction(throttled_then_successful(Some("1.")))]
 #[case::extra_point(malformed_delay_stops_post("retry-after", "1.2.3", None))]
 #[case::leap_second(malformed_delay_stops_post(
     "retry-after",
     "Sat, 31 Dec 2016 23:59:60 GMT",
     None
 ))]
-#[case::numeric_zone(malformed_delay_stops_post(
-    "retry-after",
-    "Sat, 31 Dec 2016 23:59:59 +0000",
-    None
-))]
+#[case::numeric_zone(throttled_then_successful(Some("Sat, 31 Dec 2016 23:59:59 +0000")))]
 #[case::seconds(malformed_delay_stops_post("retry-after", "1", Some("2")))]
 #[case::milliseconds(malformed_delay_stops_post("retry-after-ms", "1", Some("2")))]
 #[case::azure(malformed_delay_stops_post("x-ms-retry-after-ms", "1", Some("2")))]

@@ -13,7 +13,9 @@ use crate::azure_client_secret::transport::HttpReply;
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::token::PasswordTokenError;
-use crate::azure_username_password::transport::{GrantReply, HttpRequest, ReplyError, retry_delay};
+use crate::azure_username_password::transport::{
+    GrantReply, HttpRequest, ReplyError, retry_delay, retry_seconds,
+};
 
 use fixture::{
     CLIENT, Fixture, HOST, Reply, USERNAME, form_map, input, input_for, openid, scope_set, token,
@@ -224,10 +226,9 @@ fn replay_header(name: &str, bytes: &[u8]) {
         match case {
             "date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
             "decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
-            "maximum" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
-            "overflow" => assert!(matches!(delay, Err(ReplyError::RetryNumber(_)))),
+            "maximum" | "overflow" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
             "joined" | "invalid" | "trailing_separator" | "double_separator" | "exponent_signs"
-            | "leap_second" => assert!(matches!(delay, Err(ReplyError::RetryAfter(_)))),
+            | "leap_second" => assert!(matches!(delay, Err(ReplyError::RetryAfter))),
             other => panic!("unexpected retry header {other}"),
         }
         return;
@@ -252,5 +253,42 @@ fn replay_header(name: &str, bytes: &[u8]) {
     } else {
         let cause = rejection_cause(rejection, 403, Some(header));
         assert!(matches!(cause, ReplyError::UnsupportedMediaType));
+    }
+}
+
+#[rstest]
+#[case::trailing_separator("1_", None)]
+#[case::double_separator("0__1", None)]
+#[case::exponent_signs("1e-+1", None)]
+#[case::leading_separator("_1", None)]
+#[case::fraction_separator("1._5", None)]
+#[case::exponent_separator("1_e2", None)]
+#[case::leading_point(".5", Some(0.5))]
+#[case::trailing_point("1.", Some(1.0))]
+#[case::exponent("1e-1", Some(0.1))]
+#[case::positive_exponent("1e1", Some(10.0))]
+#[case::separator("1_0", Some(10.0))]
+#[case::signed_fraction(" +.1_5E+0_1 ", Some(1.5))]
+#[case::seconds("5", Some(5.0))]
+#[case::fraction("1.5", Some(1.5))]
+#[case::negative("-1", Some(0.0))]
+#[case::infinity("inf", Some(f64::INFINITY))]
+#[case::signed_infinity("+InFiNiTy", Some(f64::INFINITY))]
+#[case::negative_infinity("-Infinity", Some(0.0))]
+#[case::nan("nan", Some(0.0))]
+#[case::signed_nan("-NaN", Some(0.0))]
+#[case::leap_second("Sat, 31 Dec 2016 23:59:60 GMT", None)]
+#[case::invalid_day("31 Feb 2024 22:13:23 GMT", None)]
+#[case::invalid_zone("14 Nov 2023 22:13:23 +2400", None)]
+#[case::imf_fixdate("Tue, 14 Nov 2023 22:13:23 GMT", Some(3.0))]
+#[case::offset("14 Nov 2023 23:13:23 +0100", Some(3.0))]
+#[case::rfc850("Tuesday, 14-Nov-23 22:13:23 GMT", Some(3.0))]
+#[case::asctime("Tue Nov 14 22:13:23 2023", Some(3.0))]
+fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<f64>) {
+    let result = retry_seconds(raw, fixture::NOW);
+    if let Some(wait) = expected {
+        assert_eq!(result.unwrap().to_bits(), wait.to_bits());
+    } else {
+        assert!(matches!(result, Err(ReplyError::RetryAfter)));
     }
 }
