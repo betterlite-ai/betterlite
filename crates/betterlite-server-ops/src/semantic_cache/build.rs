@@ -9,20 +9,22 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::live::LiveQdrantTransport;
 use betterlite_prompts::qdrant_semantic_cache::options::{QdrantEnv, QdrantSemanticOptions};
 use betterlite_prompts::qdrant_semantic_cache::ports::SystemUuid;
-use betterlite_prompts::redis_semantic_cache::live::{SharedIndexConnector, redis_origin};
+use betterlite_prompts::redis_semantic_cache::live::SharedIndexConnector;
 use betterlite_prompts::redis_semantic_cache::options::{
     DEFAULT_EMBEDDING_MODEL, RedisEnv, RedisSemanticOptions,
 };
 use betterlite_prompts::valkey_semantic_cache::options::{ValkeyEnv, ValkeySemanticOptions};
+use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
+use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_router::semantic_embedding_inputs::resolve_embedding_timeout;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
-use url::{Origin, Url};
+use url::Origin;
 
 use super::embedder::{QdrantEmbedder, RouterEmbedder};
 use super::{
     CacheParams, Prompt, QdrantSemanticCache, RedisSemanticCache, SemanticBackend,
-    SemanticBuildError, SemanticDeps, ValkeySemanticCache,
+    SemanticBuildError, SemanticDeps, ValkeySemanticCache, redis_settings_origin,
 };
 
 pub(super) struct Options<'input> {
@@ -123,10 +125,10 @@ impl Options<'_> {
             redis_port: self.deps.env("REDIS_PORT"),
             redis_password: self.deps.env("REDIS_PASSWORD").map(SecretString::from),
         };
-        let target = self.deps.cloud_target.clone();
         let factory = Arc::new(SharedIndexConnector {
             factory: Arc::clone(&self.deps.factory),
-            cloud_target: target.or_else(|| self.redis_target()),
+            cloud_target: Arc::clone(&self.deps.cloud_target),
+            fallback_target: self.redis_target(),
         });
         let prompt = Prompt::default();
         Ok(match kind {
@@ -142,16 +144,11 @@ impl Options<'_> {
         })
     }
 
-    fn redis_target(&self) -> Option<Origin> {
-        if let Some(raw) = self.deps.env.get("REDIS_URL").filter(|url| !url.is_empty()) {
-            return redis_origin(&Url::parse(raw).ok()?);
-        }
-        let host = self.deps.env("REDIS_HOST")?;
-        let port = self
-            .deps
-            .env("REDIS_PORT")
-            .unwrap_or_else(|| "6379".to_owned());
-        redis_origin(&Url::parse(&format!("redis://{host}:{port}")).ok()?)
+    pub(super) fn redis_target(&self) -> Option<Origin> {
+        let env = &self.deps.env;
+        let settings =
+            resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Async, env).ok()?;
+        redis_settings_origin(&settings)
     }
 
     fn startup_nodes(&self) -> Result<Vec<String>, SemanticBuildError> {

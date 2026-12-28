@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use redis::Value;
@@ -106,7 +106,25 @@ impl SemanticIndexConnector for SharedIndexConnector {
 
 pub struct SharedIndexConnector {
     pub factory: Arc<LiveClientFactory>,
-    pub cloud_target: Option<Origin>,
+    pub cloud_target: Arc<RwLock<CloudTarget>>,
+    pub fallback_target: Option<Origin>,
+}
+
+#[derive(Default)]
+pub enum CloudTarget {
+    #[default]
+    Environment,
+    Coordination(Option<Origin>),
+}
+
+impl CloudTarget {
+    #[must_use]
+    pub fn origin<'a>(&'a self, fallback: Option<&'a Origin>) -> Option<&'a Origin> {
+        match self {
+            Self::Environment => fallback,
+            Self::Coordination(origin) => origin.as_ref(),
+        }
+    }
 }
 
 #[must_use]
@@ -116,11 +134,26 @@ pub fn redis_origin(url: &Url) -> Option<Origin> {
     Some(Origin::Tuple(url.scheme().to_owned(), host, port))
 }
 
+impl SharedIndexConnector {
+    #[must_use]
+    pub fn uses_cloud(&self, store: &Url) -> bool {
+        store.username().is_empty()
+            && store.password().is_none()
+            && self
+                .cloud_target
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .origin(self.fallback_target.as_ref())
+                .is_some_and(|target| redis_origin(store).as_ref() == Some(target))
+    }
+}
+
 impl Default for SharedIndexConnector {
     fn default() -> Self {
         Self {
             factory: Arc::new(LiveClientFactory::new(None)),
-            cloud_target: None,
+            cloud_target: Arc::default(),
+            fallback_target: None,
         }
     }
 }
@@ -130,13 +163,7 @@ pub(crate) async fn open_index_client(
     url: &SecretString,
 ) -> Result<LiveAsyncClient, LiveClientError> {
     let factory = &connector.factory;
-    let use_cloud = connector.cloud_target.as_ref().is_some_and(|target| {
-        Url::parse(url.expose_secret()).is_ok_and(|store| {
-            store.username().is_empty()
-                && store.password().is_none()
-                && redis_origin(&store).as_ref() == Some(target)
-        })
-    });
+    let use_cloud = Url::parse(url.expose_secret()).is_ok_and(|store| connector.uses_cloud(&store));
     let target = |credential_provider| {
         RedisClient::Url(UrlClient {
             url: url.clone(),

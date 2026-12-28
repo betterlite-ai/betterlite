@@ -1,3 +1,5 @@
+mod direct;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -174,6 +176,9 @@ model_list:
   - model_name: backup
     model_info: {{id: spare}}
     litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup', default_headers: {{X-ApiKey: distinctive-cache-test-default-key}}}}
+  - model_name: unrelated
+    model_info: {{id: text-embedding-3-small}}
+    litellm_params: {{model: openai/other, mock_response: [9.5]}}
 {azure}
   - model_name: nim-embed
     model_info: {{id: nim-embedding}}

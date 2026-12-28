@@ -105,7 +105,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
         selector: selector(&client, None),
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),
-        cloud_target: None,
+        cloud_target: Arc::default(),
         client,
         env: vars
             .iter()
@@ -397,7 +397,7 @@ async fn exercise(backend: &SemanticBackend) -> Option<CacheValue> {
     .unwrap();
     let bound = backend.bind(&kwargs).unwrap();
     bound
-        .async_set_cache("key", CacheValue::Boolean(true), Some(8.0_f64))
+        .async_set_cache("key", CacheValue::Boolean(true), Some(8.5_f64))
         .await
         .unwrap();
     bound
@@ -406,7 +406,7 @@ async fn exercise(backend: &SemanticBackend) -> Option<CacheValue> {
                 ("a".to_owned(), CacheValue::Integer(3)),
                 ("b".to_owned(), CacheValue::Null),
             ],
-            Some(2.0_f64),
+            Some(8.5_f64),
         )
         .await
         .unwrap();

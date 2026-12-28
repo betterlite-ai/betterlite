@@ -9,7 +9,7 @@ use betterlite_cache::envelope::lookup::CacheLookup;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::redis_semantic_cache::index::SemanticIndex;
-use betterlite_prompts::redis_semantic_cache::live::redis_origin;
+use betterlite_prompts::redis_semantic_cache::live::{SharedIndexConnector, redis_origin};
 use betterlite_prompts::redis_semantic_cache::{error::RedisSemanticError, ports as redis};
 use betterlite_prompts::valkey_semantic_cache::{error::ValkeySemanticError, ports as valkey};
 use rstest::rstest;
@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use super::super::backend::index::IndexError;
+use super::super::build::Options;
 use super::{REDIS, SemanticBackend, VALKEY, build, deps, exercise};
 
 const INDEX: &str = "litellm_semantic_cache_index";
@@ -220,8 +221,8 @@ async fn forwards_scoped_operations(#[case] text: &str) {
     assert_eq!(exercise(&backend).await, Some(CacheValue::Integer(42)));
     let expected = [
         ("key", "true", Some(8)),
-        ("a", "3", Some(2)),
-        ("b", "null", Some(2)),
+        ("a", "3", Some(8)),
+        ("b", "null", Some(8)),
         ("batch", "42", None),
         ("request", "null", None),
         ("batch-request", "null", None),
@@ -265,7 +266,6 @@ async fn reads_only_projected_inputs(#[case] text: &str) {
 
 #[rstest]
 #[case::overflow(REDIS, 1.0e20_f64)]
-#[case::fraction(VALKEY, 0.5_f64)]
 #[case::nonfinite(REDIS, f64::NAN)]
 #[tokio::test]
 async fn rejects_unrepresentable_ttl(#[case] text: &str, #[case] seconds: f64) {
@@ -294,4 +294,28 @@ fn build_redis_target_excludes_userinfo_and_database() {
     assert!(!format!("{target:?}").contains("private"));
     let alternate = Url::parse("redis://cache:6379").unwrap();
     assert_ne!(target, redis_origin(&alternate).unwrap());
+}
+
+#[test]
+fn build_redis_tls_target_requires_the_matching_rediss_url() {
+    let deps = deps(&[
+        ("REDIS_HOST", "cache.example"),
+        ("REDIS_PORT", "6380"),
+        ("REDIS_SSL", "true"),
+    ]);
+    let params = serde_json::from_str("{}").unwrap();
+    let options = Options {
+        params: &params,
+        deps: &deps,
+    };
+    let connector = SharedIndexConnector {
+        factory: Arc::clone(&deps.factory),
+        cloud_target: Arc::clone(&deps.cloud_target),
+        fallback_target: options.redis_target(),
+    };
+    assert!(connector.uses_cloud(&Url::parse("rediss://cache.example:6380/2").unwrap()));
+    assert!(!connector.uses_cloud(&Url::parse("redis://cache.example:6380/2").unwrap()));
+    assert!(!connector.uses_cloud(&Url::parse("rediss://other.example:6380/2").unwrap()));
+    assert!(!connector.uses_cloud(&Url::parse("rediss://user@cache.example:6380").unwrap()));
+    assert!(!connector.uses_cloud(&Url::parse("rediss://:password@cache.example:6380").unwrap()));
 }

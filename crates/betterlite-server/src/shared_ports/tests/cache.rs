@@ -169,7 +169,8 @@ async fn semantic_cloud_target_drops_coordination_credentials() {
         router_handle(false),
         false,
     );
-    let target = runtime.reinit.deps.cloud_target.as_ref().unwrap();
+    let selected = runtime.reinit.deps.cloud_target.read().unwrap();
+    let target = selected.origin(None).unwrap();
     assert_eq!(target.ascii_serialization(), format!("redis://{address}"));
     assert!(!format!("{target:?}").contains("private"));
 }

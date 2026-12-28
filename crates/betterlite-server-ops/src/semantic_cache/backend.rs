@@ -26,13 +26,10 @@ use super::SemanticBackend;
 struct InvalidTtl(f64);
 
 fn seconds(value: f64) -> Result<i64, Error> {
-    value
-        .to_i64()
-        .filter(|_| value.fract() == 0.0_f64)
-        .ok_or_else(|| Error::Adapter {
-            operation: "convert semantic cache ttl to whole seconds",
-            source: Box::new(InvalidTtl(value)),
-        })
+    value.trunc().to_i64().ok_or_else(|| Error::Adapter {
+        operation: "convert semantic cache ttl to whole seconds",
+        source: Box::new(InvalidTtl(value)),
+    })
 }
 
 #[derive(Default)]

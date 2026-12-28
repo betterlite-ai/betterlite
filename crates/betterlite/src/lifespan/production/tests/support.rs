@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{Result as IoResult, Write};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use crate::lifespan::router_boot::tests::support::test_client;
@@ -36,6 +36,7 @@ use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::savings_pricing::context::ModelIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_prompts::redis_semantic_cache::live::CloudTarget;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -171,6 +172,52 @@ pub(super) fn detached_startup() -> ProductionStartup {
     let (layer, handle) = reload::Layer::new(Targets::new());
     drop(layer);
     ProductionStartup::new(handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn coordination_selection_rebinds_the_semantic_redis_origin() {
+    use crate::lifespan::ports::{StartupSteps as _, UsageRedisInputs};
+    use crate::lifespan::router_boot::tests::support::{BootEnv, config_with_lookup, environment};
+
+    let configured = refused_port();
+    let fallback = refused_port();
+    let expected = format!("redis://{}", configured.address);
+    let url = format!("redis://{}", fallback.address);
+    let variables = [("REDIS_URL", url.as_str())];
+    let source = format!(
+        "general_settings:\n  coordination_redis: {{url: '{expected}'}}\n\
+        litellm_settings:\n  cache: true\n  cache_params: {{type: redis-semantic, redis_url: '{url}', similarity_threshold: 1}}\n"
+    );
+    let config = config_with_lookup(&source, &variables);
+    let env = BootEnv::new(environment(&variables));
+    let cache = env.boot(&config).unwrap();
+    let usage = detached_startup()
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &config,
+            env: &env.environment,
+            lookup: &env.secrets,
+            previous: cache.usage_redis.as_ref(),
+            targets: Some(&cache.runtime.reinit.attach),
+            factory: &env.wiring.factory,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let target = &cache.runtime.reinit.deps.cloud_target;
+    assert_eq!(coordination_origin(target), expected);
+    let params = serde_json::from_str(&format!(
+        r#"{{"type":"redis-semantic","redis_url":"{url}","similarity_threshold":1}}"#
+    ))
+    .unwrap();
+    let retained = cache.runtime.init_cache(&params).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&usage, &retained));
+    assert_eq!(coordination_origin(target), expected);
+}
+
+fn coordination_origin(target: &RwLock<CloudTarget>) -> String {
+    let selected = target.read().unwrap();
+    selected.origin(None).unwrap().ascii_serialization()
 }
 
 pub(super) fn empty_resources() -> StartupResources {

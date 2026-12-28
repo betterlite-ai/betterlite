@@ -7,7 +7,7 @@ mod tests;
 pub mod tokenizer;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::OnceCell;
 
 use self::routed::RoutedEmbeddings;
@@ -20,14 +20,20 @@ use betterlite_env::EnvError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::{QdrantSemanticCache, error::QdrantSemanticError};
+use betterlite_prompts::redis_semantic_cache::live::{CloudTarget, redis_origin};
 use betterlite_prompts::redis_semantic_cache::{RedisSemanticCache, error::RedisSemanticError};
 use betterlite_prompts::valkey_semantic_cache::{ValkeySemanticCache, error::ValkeySemanticError};
+use betterlite_redis::redis_connection_settings::model::settings::{
+    RedisConnectionSettings, Target,
+};
+use betterlite_redis::redis_connection_settings::target::resolve_target;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_tokenizer::engine::selection::Selector;
+use secrecy::ExposeSecret as _;
 use thiserror::Error;
-use url::Origin;
+use url::{Origin, Url};
 
 use self::backend::Prompt;
 use self::build::RedisKind;
@@ -44,9 +50,36 @@ pub struct SemanticDeps {
     pub vertex: Option<Arc<dyn EmbeddingCall>>,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
-    pub cloud_target: Option<Origin>,
+    pub cloud_target: Arc<RwLock<CloudTarget>>,
     pub client: ProxiedClient,
     pub env: BTreeMap<String, String>,
+}
+
+#[must_use]
+pub fn redis_settings_origin(settings: &RedisConnectionSettings) -> Option<Origin> {
+    let url = settings.url.as_ref().map(ExposeSecret::expose_secret);
+    let host = settings.host.as_deref();
+    let target = resolve_target(
+        settings.startup_nodes.as_deref(),
+        settings.sentinel_nodes.as_deref(),
+        url,
+        host,
+    )
+    .ok()?;
+    let endpoint = match target {
+        Target::Url => Url::parse(url?).ok()?,
+        Target::Direct => {
+            let scheme = if settings.ssl == Some(true) {
+                "rediss"
+            } else {
+                "redis"
+            };
+            let port = settings.port.unwrap_or(6379);
+            Url::parse(&format!("{scheme}://{}:{port}", host?)).ok()?
+        }
+        Target::Cluster | Target::Sentinel => return None,
+    };
+    redis_origin(&endpoint)
 }
 
 // A request owns its prompt, while the index and its initialization cell belong to the cache.

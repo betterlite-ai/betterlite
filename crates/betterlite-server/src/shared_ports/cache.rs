@@ -185,7 +185,7 @@ impl CacheRuntimeEnv {
             vertex: None,
             router: Arc::<RouterHandle>::clone(&self.router),
             factory: Arc::clone(&self.wiring.factory),
-            cloud_target: None,
+            cloud_target: Arc::default(),
             env: self.environment.clone(),
             client,
         }

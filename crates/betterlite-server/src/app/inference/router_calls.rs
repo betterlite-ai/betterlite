@@ -57,6 +57,7 @@ use crate::app::inference::router_completion::{
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::CacheEmbedding;
+use crate::shared_ports::cache::embedding::direct::DirectEmbedding;
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
@@ -170,15 +171,16 @@ fn assemble(
 fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn GenericCallExecutor> {
     let executor = &seam.calls.executor;
     let runtimes = state.embedding_runtimes();
-    let rows = RowInputs::new(
+    let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
         Arc::clone(&executor.model_cost),
         Arc::clone(runtimes.azure),
-    );
+    ));
+    let direct = DirectEmbedding::new(state, Arc::clone(&rows));
     let deployments = Arc::new(ChatTarget {
         client: Arc::new(Client::over_calls(state, Arc::clone(&seam.calls))),
-        rows: Arc::new(rows),
+        rows,
         leg: Leg::Async,
     });
     let calls = embedding_calls(
@@ -189,6 +191,7 @@ fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn Generic
     Arc::new(CacheEmbedding {
         gateway: calls,
         deployments,
+        direct,
         redactor: Arc::clone(&state.redactor),
     })
 }

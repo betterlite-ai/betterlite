@@ -25,6 +25,10 @@ use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
 use crate::routes::embeddings::{dispatch_embedding, failed_route, parse_request};
 
+pub(crate) mod direct;
+
+use self::direct::DirectEmbedding;
+
 #[derive(Serialize)]
 struct ClientBody<'request> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,16 +40,14 @@ struct ClientBody<'request> {
 pub(crate) struct CacheEmbedding {
     pub(crate) gateway: Arc<dyn EmbeddingCall>,
     pub(crate) deployments: Arc<dyn DeploymentPick>,
+    pub(crate) direct: DirectEmbedding,
     pub(crate) redactor: Arc<Redactor>,
 }
 
 #[async_trait]
 impl GenericCallExecutor for CacheEmbedding {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let mut deployment = self
-            .deployments
-            .pick(&request.args)
-            .map_err(|error| GenericError::from(error.class))?;
+        let (mut deployment, calls) = self.target(&request.args)?;
         set_cache_timeout(&mut deployment, &request.args);
         let body = client_request(&request.args).map_err(|error| {
             embedding_failure(route_error(&error, &self.redactor), &self.redactor)
@@ -54,7 +56,7 @@ impl GenericCallExecutor for CacheEmbedding {
             call_id: resolve_call_id(None),
             model_id: deployment.model_id.clone(),
             request: Box::new(body),
-            calls: Arc::clone(&self.gateway),
+            calls,
         };
         let dispatch = Dispatch::new(
             vec![deployment],
@@ -68,6 +70,22 @@ impl GenericCallExecutor for CacheEmbedding {
             .and_then(serde_json::from_value)
             .map_err(|_error| GenericError::from(plain_error("invalid gateway embedding reply")))?;
         Ok(GenericOutcome::Json(reply))
+    }
+}
+
+impl CacheEmbedding {
+    fn target(
+        &self,
+        args: &RequestMap,
+    ) -> Result<(ChatDeployment, Arc<dyn EmbeddingCall>), GenericError> {
+        if !matches!(args.get("model_info"), Some(Json::Object(_))) {
+            return self.direct.pick(args, self.deployments.client());
+        }
+        let deployment = self
+            .deployments
+            .pick(args)
+            .map_err(|error| GenericError::from(error.class))?;
+        Ok((deployment, Arc::clone(&self.gateway)))
     }
 }
 
