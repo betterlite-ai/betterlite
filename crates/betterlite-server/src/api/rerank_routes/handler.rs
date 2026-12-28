@@ -18,7 +18,7 @@ use crate::api::vector_file_routes::failure::exception_response;
 use crate::app::inference::user_router::take_user_config;
 use crate::failure_hook::ports::RequestStatus;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::messages_call::steps::mock_params_disallowed;
+use crate::messages_call::steps::{GATED_MOCK_PARAM_NAMES, mock_params_disallowed};
 use crate::pre_call::rewrites::resolve_call_id;
 
 use super::cached::direct_rerank;
@@ -100,9 +100,10 @@ async fn dispatch(
     data: &mut RequestData,
 ) -> Result<RerankResponse, RerankFailure> {
     // The mock gate reads only names, so keep credentials and the router document out of its input.
-    let keys = data
-        .keys()
-        .map(|name| (name.clone(), JsonValue::Null))
+    let keys = GATED_MOCK_PARAM_NAMES
+        .into_iter()
+        .filter(|name| data.contains_key(*name))
+        .map(|name| (name.to_owned(), JsonValue::Null))
         .collect();
     mock_params_disallowed(&keys, state.mock_allowed).map_err(|error| {
         let detail = BTreeMap::from([("error", error.to_string())]);

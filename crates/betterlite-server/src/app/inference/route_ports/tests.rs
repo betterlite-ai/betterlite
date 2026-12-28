@@ -180,6 +180,37 @@ async fn rerank_retries_the_next_deployment() {
 }
 
 #[tokio::test]
+async fn rerank_follows_the_users_fallbacks() {
+    let primary = serve(
+        reply("500 fixture", &JSON_HEADERS, r#"{"error":"unavailable"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let success = reply("200 fixture", &JSON_HEADERS, RERANKED);
+    let backup = serve(success.clone(), Duration::ZERO).unwrap();
+    let proxy = serve(success, Duration::ZERO).unwrap();
+    let state = single_server("", &format!("http://{}", proxy.address));
+    let body = format!(
+        r#"{{
+            "model":"primary", "query":"q", "documents":["a","b"],
+            "user_config":{{
+                "num_retries":0, "fallbacks":[{{"primary":["secondary"]}}],
+                "model_list":[
+                    {{"model_name":"primary","litellm_params":{{"model":"hosted_vllm/first","api_base":"http://{}"}}}},
+                    {{"model_name":"secondary","litellm_params":{{"model":"hosted_vllm/second","api_base":"http://{}"}}}}
+                ]
+            }}
+        }}"#,
+        primary.address, backup.address
+    );
+    let (status, bytes) = reranked(rerank::routes(&state), &body).await;
+    assert_eq!(status, 200, "{bytes:?}");
+    assert!(primary.finish().unwrap().body.contains("first"));
+    assert!(backup.finish().unwrap().body.contains("second"));
+    assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn rerank_uses_fallback_group() {
     let failing = reply(
         "500 fixture",

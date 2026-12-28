@@ -7,7 +7,6 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
-
 use betterlite_logging::analytics::python::repr;
 use serde::Serialize;
 
