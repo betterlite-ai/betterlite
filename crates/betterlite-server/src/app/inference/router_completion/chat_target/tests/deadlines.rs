@@ -378,21 +378,30 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[
     assert_bearer(upstream, "file-key");
 }
 
+#[rstest]
+#[case::deployment("0.75", "", "0.75")]
+#[case::caller("0.75", r#","stream_timeout":0.25"#, "0.25")]
+#[case::invalid_deployment("-1", r#","stream_timeout":0.25"#, "0.25")]
 #[tokio::test]
-async fn routed_stream_keeps_the_selected_clients_slot_and_stream_deadline() {
+async fn routed_stream_keeps_the_selected_clients_slot_and_stream_deadline(
+    #[case] configured: &str,
+    #[case] caller: &str,
+    #[case] seconds: &str,
+) {
     let state = installed("127.0.0.1:1".parse().unwrap());
     let router = router_completion(&state).unwrap().completion;
     let clients = &router.parts.clients;
     let deployment = Deployment {
         model_name: "chat".to_owned(),
         model_info: serde_json::from_str(r#"{"id":"dep-one"}"#).unwrap(),
-        litellm_params: serde_json::from_str(
-            r#"{"model":"openai/gpt-4o","timeout":-1,"stream_timeout":0.75,"max_parallel_requests":1}"#
-        ).unwrap(),
+        litellm_params: serde_json::from_str(&format!(
+            r#"{{"model":"openai/gpt-4o","timeout":-1,"stream_timeout":{configured},"max_parallel_requests":1}}"#
+        )).unwrap(),
     };
-    let mut request = serde_json::from_str(r#"{"stream":true,"request_timeout":-1}"#).unwrap();
+    let body = format!(r#"{{"stream":true,"request_timeout":-1{caller}}}"#);
+    let mut request = serde_json::from_str(&body).unwrap();
     clients.update(&deployment, &mut request).unwrap();
-    let expected = serde_json::from_str::<Json>("0.75").unwrap();
+    let expected = serde_json::from_str::<Json>(seconds).unwrap();
     assert_eq!(request.get("timeout"), Some(&expected));
     assert_eq!(request.get("stream_timeout"), Some(&expected));
     let Json::Object(blocking) = clients.sync_client(&deployment, &request) else {

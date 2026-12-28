@@ -159,12 +159,7 @@ pub(crate) fn assemble_completion(
         Arc::clone(&state.azure_runtime.composition),
     );
     if let Some(router) = seam.router.get() {
-        inputs.startup = installed_rows(
-            seam.config,
-            &router.catalog_snapshot(),
-            &inputs.startup,
-            &inputs.environment,
-        );
+        inputs.startup = installed_rows(seam.config, &router.catalog_snapshot(), &inputs.startup);
     }
     let rows = Arc::new(inputs);
     let target = |leg| -> Arc<dyn CallTarget> {

@@ -19,7 +19,7 @@ use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
-use crate::app::inference::router_completion::tests::{chat_request, state_from};
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 
 #[rstest]
 #[case::explicit("model_info: {id: staging}, ", "model_info: {id: production}, ")]
@@ -480,21 +480,41 @@ fn mock_setup_keeps_the_complete_router_identity(#[case] setting: &str) {
     assert!(chat.mock.responses.contains_key(&second.model_id));
 }
 
-#[test]
-fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
-    let params = serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap();
-    let id = generate_model_id("chat", &params);
+#[tokio::test]
+async fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
+    let upstream = answering();
+    let params = r#"{"model":"openai/gpt-4o","ssl_verify":false,"mock_response":"mock"}"#;
+    let id = generate_model_id("other", &serde_json::from_str(params).unwrap());
+    let mock = format!("  - model_name: other\n    litellm_params: {params}");
     let source = format!(
-        "model_list:\n  - {{model_name: chat, litellm_params: {{model: openai/gpt-4o}}}}\n  - {{model_name: other, model_info: {{id: '{id}'}}, litellm_params: {{model: openai/gpt-4o-mini}}}}\n  - {{model_name: chat, litellm_params: {{model: openai/gpt-4o}}}}"
+        "model_list:
+{mock}
+  - model_name: chat
+    model_info: {{id: '{id}'}}
+    litellm_params: {{model: openai/gpt-4o-mini, api_key: real-key, api_base: 'http://{}/v1'}}
+{mock}",
+        upstream.address
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .unwrap();
+    let state = state_from(&source, &BTreeMap::new());
     assert_eq!(
-        generated_ids(&config),
+        generated_ids(&state.config),
         [Some(id.clone()), None, Some(id.clone())]
     );
-    assert_eq!(startup_ids(&config), BTreeMap::from([(id, 1)]));
+    let chat = &state.executor;
+    let [first, real, last] = chat.deployments.as_slice() else {
+        panic!("the real deployment must load between the mocks");
+    };
+    assert_eq!(real.model_id, id);
+    assert_ne!(first.model_id, last.model_id);
+    assert!(!chat.mock.responses.contains_key(&id));
+    assert!(chat.mock.responses.contains_key(&first.model_id));
+    assert!(chat.mock.responses.contains_key(&last.model_id));
+    assert_eq!(startup_ids(&state.config), BTreeMap::from([(id, 1)]));
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_bearer(upstream, "real-key");
 }

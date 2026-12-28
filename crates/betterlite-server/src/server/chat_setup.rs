@@ -108,8 +108,18 @@ fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSet
     if !mocks.deployments.iter().any(Option::is_some) && !mocks.mock_timeouts.contains(&true) {
         return mock_settings(config, deployments);
     }
+    let declared = config
+        .model_list
+        .iter()
+        .filter_map(|row| row.model_info.id.as_deref())
+        .collect::<BTreeSet<_>>();
     let mut indexed = config.clone();
-    for (row, deployment) in indexed.model_list.iter_mut().zip(deployments.iter()) {
+    let rows = indexed.model_list.iter_mut().zip(deployments.iter_mut());
+    for (index, (row, deployment)) in rows.enumerate() {
+        // A declared ID must keep its own executor and TLS client regardless of file order.
+        while row.model_info.id.is_none() && declared.contains(deployment.model_id.as_str()) {
+            deployment.model_id = format!("mock:{index}:{}", deployment.model_id);
+        }
         row.model_info.id = Some(deployment.model_id.clone());
     }
     mock_settings(&indexed, deployments)
