@@ -155,6 +155,25 @@ async fn live_usage_reads_explicit_nodes_and_skips_overridden_names() {
 }
 
 #[tokio::test]
+async fn live_usage_empty_startup_nodes_skip_the_family_lookup() {
+    let nodes = r#"[{"host":"cluster.test","port":6379}]"#;
+    let reader = manager(&[("REDIS_CLUSTER_NODES", nodes)]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
+        Arc::default(),
+    );
+    let config = params(r#"{"host":"cache","startup_nodes":[]}"#);
+    let (copy, family) = usage_reads(&config, &secrets).await.unwrap();
+    assert_eq!(family, RedisCacheFamily::Standalone);
+    assert_eq!(copy["REDIS_CLUSTER_NODES"], nodes);
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        ["REDIS_CLUSTER_NODES"]
+    );
+}
+
+#[tokio::test]
 async fn live_usage_stops_at_malformed_cluster_nodes() {
     let reader = manager(&[("REDIS_CLUSTER_NODES", "broken")]);
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());

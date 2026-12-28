@@ -34,17 +34,10 @@ pub fn usage_family<E>(
 where
     E: EnvironmentLookup + ?Sized,
 {
-    match explicit_family(params) {
-        Some(family) => Ok(family),
+    match params.startup_nodes.as_ref() {
+        Some(nodes) if nodes.is_empty() => Ok(RedisCacheFamily::Standalone),
+        Some(_) => Ok(RedisCacheFamily::Cluster),
         None => env_family(env),
-    }
-}
-
-fn explicit_family(params: &CoordinationRedisParams) -> Option<RedisCacheFamily> {
-    match params.startup_nodes.as_deref() {
-        Some([]) => Some(RedisCacheFamily::Standalone),
-        Some(_) => Some(RedisCacheFamily::Cluster),
-        None => None,
     }
 }
 
@@ -52,14 +45,11 @@ pub fn env_family<E>(env: &E) -> Result<RedisCacheFamily, CoordRedisError>
 where
     E: EnvironmentLookup + ?Sized,
 {
-    node_list(env, REDIS_CLUSTER_NODES)
-        .as_deref()
-        .map_or(Ok(RedisCacheFamily::Standalone), cluster_family)
-}
-
-fn cluster_family(text: &str) -> Result<RedisCacheFamily, CoordRedisError> {
+    let Some(text) = node_list(env, REDIS_CLUSTER_NODES) else {
+        return Ok(RedisCacheFamily::Standalone);
+    };
     let parsed: JsonValue =
-        serde_json::from_str(text).map_err(|source| CoordRedisError::ClusterNodes { source })?;
+        serde_json::from_str(&text).map_err(|source| CoordRedisError::ClusterNodes { source })?;
     Ok(if selects_cluster(&parsed) {
         RedisCacheFamily::Cluster
     } else {
@@ -92,20 +82,24 @@ pub async fn usage_reads(
     secrets: &LiveSecrets,
 ) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
     // The proxy selects a cache class before RedisCache reads any client kwargs.
-    let family = if let Some(configured) = explicit_family(params) {
-        configured
-    } else {
-        let nodes = secrets
-            .secret_str(REDIS_CLUSTER_NODES)
-            .await
-            .map_err(|source| RedisSettingsError::SecretRead {
-                name: REDIS_CLUSTER_NODES.to_owned(),
-                source,
-            })?;
-        match nodes {
-            Some(text) => cluster_family(text.expose_secret())?,
-            None => RedisCacheFamily::Standalone,
+    let family = {
+        let mut selection = BTreeMap::new();
+        if params.startup_nodes.is_none()
+            && let Some(nodes) =
+                secrets
+                    .secret_str(REDIS_CLUSTER_NODES)
+                    .await
+                    .map_err(|source| RedisSettingsError::SecretRead {
+                        name: REDIS_CLUSTER_NODES.to_owned(),
+                        source,
+                    })?
+        {
+            selection.insert(
+                REDIS_CLUSTER_NODES.to_owned(),
+                nodes.expose_secret().to_owned(),
+            );
         }
+        usage_family(params, &selection)?
     };
     let overrides = usage_overrides(params)?;
     let (environment, resolved) =
