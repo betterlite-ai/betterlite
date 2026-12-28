@@ -116,8 +116,8 @@ where
 }
 
 // Ordered native uploads share the regular transcription timeout and provider error handling.
-pub async fn send_request(
-    client: &impl TranscriptionTransport,
+pub async fn send_request<Client: TranscriptionTransport>(
+    client: &Client,
     request: TranscriptionRequest,
     mode: ClientKind,
 ) -> Result<UpstreamResponse, TranscriptionHttpError> {
