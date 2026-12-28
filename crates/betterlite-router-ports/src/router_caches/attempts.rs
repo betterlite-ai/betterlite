@@ -1,5 +1,4 @@
-use super::generic_attempts::provider_class;
-use super::{callback_params, total_tokens};
+use super::{callback_params, generic_attempts::provider_class, total_tokens};
 use crate::completion_ports::routing::generic_failure_router;
 use betterlite_core::api::passthrough_call::PassthroughCallError as Passthrough;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -7,6 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::failed_call::{FailedCall, retry_after_delay};
 use betterlite_router::cooldown_policy::service::{
     CooldownAttempt, CooldownPolicyService, CooldownSource,
@@ -92,24 +92,24 @@ impl CallTarget for DeploymentCallbacks {
     }
 }
 
-impl<T: ?Sized> Callbacks<T> {
-    pub(super) fn generic(&self, name: &str, request: &RequestMap) -> Attempt {
-        let mut attempt = self.begin(name, request);
+impl Attempt {
+    pub(super) fn stamped(mut self) -> Self {
         // Keep both channels for token credits and cost polls, but route by the group's internal stamp.
-        if let Some(Json::Object(internal)) = attempt.params.get("litellm_metadata")
+        if let Some(Json::Object(internal)) = self.params.get("litellm_metadata")
             && internal.contains_key("model_group")
         {
             let stamp = internal.clone();
-            let bucket = attempt
-                .params
-                .entry("metadata".to_owned())
-                .or_insert_with(|| Json::Object(RequestMap::new()));
+            let metadata = self.params.entry("metadata".to_owned());
+            let bucket = metadata.or_insert_with(|| Json::Object(RequestMap::new()));
             if let Json::Object(fields) = bucket {
                 fields.extend(stamp);
             }
         }
-        attempt
+        self
     }
+}
+
+impl<T: ?Sized> Callbacks<T> {
     pub(super) fn begin(&self, call_type: &str, request: &RequestMap) -> Attempt {
         let params = callback_params(request);
         Attempt {

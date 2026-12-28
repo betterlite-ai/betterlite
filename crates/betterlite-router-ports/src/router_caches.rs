@@ -261,7 +261,7 @@ fn response_terminal(event: &Json) -> Result<bool, ErrorClass> {
 impl<T: ?Sized> Callbacks<T> {
     #[must_use]
     pub fn observe_passthrough(&self, params: &RequestMap, result: SuccessResult) -> SuccessResult {
-        let attempt = self.generic(ALLM_PASSTHROUGH_ROUTE, params);
+        let attempt = self.begin(ALLM_PASSTHROUGH_ROUTE, params).stamped();
         attempt.success(total_tokens(result.response()));
         result
     }

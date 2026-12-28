@@ -20,6 +20,7 @@ use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_router::router_observations::counter::CounterSink as _;
+use betterlite_router::router_observations::logged::request_facts;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -886,22 +887,26 @@ async fn generic_attempts_text_handoff(#[case] name: &str, #[case] expected: i64
     );
 }
 
-#[test]
-fn generic_attempts_metadata() {
+#[rstest]
+#[case::info("model_info")]
+#[case::caller("metadata")]
+#[case::router("litellm_metadata")]
+fn generic_attempts_metadata(#[case] name: &str) {
     let target = target_for(Ok(GenericOutcome::Bytes(Vec::new())));
     let mut args = call(SECOND, "aresponses").args;
     let data = Json::List(vec![Json::Text("x".repeat(1024)); 64]);
-    for name in ["model_info", "metadata", "litellm_metadata"] {
-        let Json::Object(bucket) = args
-            .entry(name.to_owned())
-            .or_insert_with(|| Json::Object(RequestMap::new()))
-        else {
-            panic!("missing bucket")
-        };
-        bucket.insert("private".to_owned(), data.clone());
-        bucket.insert("deployment".to_owned(), data.clone());
-    }
-    let attempt = target.begin("aresponses", &args);
+    let Json::Object(bucket) = args
+        .entry(name.to_owned())
+        .or_insert_with(|| Json::Object(RequestMap::new()))
+    else {
+        panic!("missing bucket")
+    };
+    bucket.insert("private".to_owned(), data.clone());
+    bucket.insert("deployment".to_owned(), data);
+    let attempt = target.begin("aresponses", &args).stamped();
+    let facts = request_facts(&attempt.params);
+    assert_eq!(facts.deployment_id, Some(SECOND));
+    assert_eq!(facts.model_group, Some("g"));
     assert!(serde_json::to_vec(&attempt.params).unwrap().len() < 256);
 }
 

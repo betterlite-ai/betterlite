@@ -42,7 +42,7 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
         &self,
         input: MessagesNativeCallInput,
     ) -> Result<MessagesCallAnswer, GenericError> {
-        let attempt = self.generic(ANTHROPIC_MESSAGES, &input.forwarded);
+        let attempt = self.begin(ANTHROPIC_MESSAGES, &input.forwarded).stamped();
         let mut result = match self.inner.call(input).await {
             Ok(answer) => answer,
             Err(error) => {
@@ -73,7 +73,7 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
 #[async_trait]
 impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let attempt = self.generic(&request.call_type, &request.args);
+        let attempt = self.begin(&request.call_type, &request.args).stamped();
         match self.inner.call(request).await {
             Ok(GenericOutcome::Stream(inner)) => {
                 Ok(GenericOutcome::Stream(Box::new(ExecutorStream {
@@ -206,13 +206,13 @@ impl Monitor {
             let class = ErrorClass::ApiConnection(Box::new(context(message, None, None)));
             attempt.failure(&class, None).await;
         } else {
-            self.finish(&attempt, chunks);
+            self.finish(&attempt, self.usage.is_empty().then(chunks).flatten());
         }
     }
 
-    fn finish(&mut self, attempt: &Attempt, chunks: impl FnOnce() -> Option<Vec<Json>>) {
-        if self.usage.is_empty() {
-            for chunk in chunks().iter().flatten() {
+    fn finish(&mut self, attempt: &Attempt, chunks: Option<Vec<Json>>) {
+        if let Some(history) = chunks {
+            for chunk in &history {
                 self.record(chunk, attempt);
             }
         }
