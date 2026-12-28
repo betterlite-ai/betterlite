@@ -56,7 +56,7 @@ upstream:
         prompt_tokens: 9
         completion_tokens: 3
         total_tokens: 12
-        cost: 0.00250000000000000001
+        cost: 0.0025
         completion_tokens_details: {reasoning_tokens: 0}
   # The same search result can accompany a quoted price or an itemized price.
   - status: 200
@@ -104,11 +104,9 @@ upstream:
       object: chat.completion
       created: 1700000005
       model: playground-upstream
-      choices: &plain-answer
-        - index: 0
-          message: {role: assistant, content: A fig.}
-          finish_reason: stop
-      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: 0}
+      service_tier: default
+      choices: *search-answer
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: 0.0}
   - status: 200
     headers: *json
     body:
@@ -116,7 +114,10 @@ upstream:
       object: chat.completion
       created: 1700000006
       model: playground-upstream
-      choices: *plain-answer
+      choices:
+        - index: 0
+          message: {role: assistant, content: A fig.}
+          finish_reason: stop
       usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: 0.001}
 steps:
   # a cache miss reaches the provider and answers without the cache key header
@@ -142,6 +143,7 @@ steps:
       - name: fresh-file
         source: &search-result
           body: {pointer: /choices/0/message/provider_specific_fields/search_results/0/data/0/file_id}
+      - {name: fresh-cost, source: &reported-cost {body: {pointer: /usage/cost}}}
     compare: &fresh
       headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id]
@@ -151,8 +153,10 @@ steps:
         - {pointer: /created, why: the page never reads the completion timestamp}
   # the same body again never reaches the provider, and the hit carries the key the page reads
   - request: {method: POST, path: /chat/completions, headers: *playground, body: *plain}
-    captures: [{name: cached-file, source: *search-result}]
-    compare:
+    captures:
+      - {name: cached-file, source: *search-result}
+      - {name: cached-cost, source: *reported-cost}
+    compare: &cached
       headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id, x-litellm-cache-key]
       upstream_headers: []
@@ -172,7 +176,7 @@ steps:
         stream: false
     captures:
       - {name: quoted-file, source: *search-result}
-      - {name: quoted-cost, source: {body: {pointer: /usage/cost}}}
+      - {name: quoted-cost, source: *reported-cost}
       - {name: quoted-tier, source: {body: {pointer: /service_tier}}}
     compare: *fresh
   - request:
@@ -215,13 +219,21 @@ steps:
       method: POST
       path: /chat/completions
       headers: *playground
-      body:
+      body: &zero
         model: playground-model
         litellm_trace_id: playground-trace-zero
         messages: [{role: user, content: Name a fruit.}]
+        vector_store_ids: [vs_fruit]
         stream: false
-    captures: [{name: zero-cost, source: &reported-cost {body: {pointer: /usage/cost}}}]
+    captures:
+      - {name: zero-file, source: *search-result}
+      - {name: zero-cost, source: *reported-cost}
     compare: *fresh
+  - request: {method: POST, path: /chat/completions, headers: *playground, body: *zero}
+    captures:
+      - {name: cached-zero-file, source: *search-result}
+      - {name: cached-zero-cost, source: *reported-cost}
+    compare: *cached
   - request:
       method: POST
       path: /chat/completions

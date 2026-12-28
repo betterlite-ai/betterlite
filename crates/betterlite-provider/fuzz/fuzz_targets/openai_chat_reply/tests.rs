@@ -16,7 +16,7 @@ fn replays_the_openai_chat_corpus() {
 #[rstest]
 #[case::zero("0")]
 #[case::fractional("0.001")]
-fn buffered_reply_keeps_cost(#[case] cost: &str) {
+fn replays_the_buffered_cost(#[case] cost: &str) {
     let body = format!(
         r#"{{
             "id":"chat-one","object":"chat.completion","created":1,"model":"up",
