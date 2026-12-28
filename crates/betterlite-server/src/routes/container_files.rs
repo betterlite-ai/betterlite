@@ -24,8 +24,8 @@ use self::processing::FileProcessing;
 use super::with_request_timeout;
 use crate::api::container_file_requests::ports::OwnershipAccess;
 use crate::api::container_file_requests::requests::ContainerFileRequests;
-use crate::api::container_file_routes::ContainerFileRoutes;
-use crate::api::container_routes::{ContainerRoutes, router};
+use crate::api::container_file_routes::{self, ContainerFileRoutes};
+use crate::api::container_routes::{self, ContainerRoutes};
 use crate::app::inference::containers::{ContainerRequests, FailedPage};
 use crate::state::ServerState;
 
@@ -80,7 +80,7 @@ fn mount(state: &Arc<ServerState>) -> Result<Router, SetupError> {
             processing: Arc::clone(&containers.processing),
         },
     };
-    Ok(router(containers).merge(files.router()?))
+    Ok(container_routes::router(containers).merge(container_file_routes::router(files)?))
 }
 
 // Ownership must see the writer immediately after a container is created. Prisma borrows it per query.
@@ -102,14 +102,14 @@ impl ContainerObjectTable for Objects {
 
     async fn find_row(
         &self,
-        id: &str,
-        purpose: Option<&str>,
+        model_object_id: &str,
+        file_purpose: Option<&str>,
     ) -> Result<Option<ContainerOwnerRow>, TableError> {
-        self.table().find_row(id, purpose).await
+        self.table().find_row(model_object_id, file_purpose).await
     }
 
-    async fn find_owned(&self, scopes: Vec<String>) -> Result<Vec<String>, TableError> {
-        self.table().find_owned(scopes).await
+    async fn find_owned(&self, owner_scopes: Vec<String>) -> Result<Vec<String>, TableError> {
+        self.table().find_owned(owner_scopes).await
     }
 
     async fn create(&self, write: ContainerOwnerWrite) -> Result<(), TableError> {

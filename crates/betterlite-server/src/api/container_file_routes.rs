@@ -62,53 +62,51 @@ fn handler_kind(entry: &ContainerEndpoint) -> HandlerKind {
     }
 }
 
-impl ContainerFileRoutes {
-    pub(crate) fn router(self) -> Result<Router, ContainerFileHttpError> {
-        let mut router = Router::new();
-        for entry in self.catalog {
-            let method = match parse_method(&entry.method)? {
-                ContainerMethod::Get => MethodFilter::GET,
-                ContainerMethod::Delete => MethodFilter::DELETE,
-                ContainerMethod::Post => MethodFilter::POST,
-            };
-            let handlers = match handler_kind(&entry) {
-                HandlerKind::Binary => on(method, download),
-                HandlerKind::Multipart => on(method, upload),
-                HandlerKind::ContainerId | HandlerKind::ContainerFile => on(method, json::handle),
-                HandlerKind::NoParams => on(method, |state, parts| {
-                    json::handle(state, Path(IndexMap::new()), parts)
-                }),
-            };
-            let endpoint = Arc::new(Endpoint {
-                requests: self.requests.clone(),
-                route_type: entry.async_name,
-                query_names: entry.query_params,
-            });
-            let routes = handlers.with_state(endpoint);
-            router = router
-                .route(&format!("/v1{}", entry.path), routes.clone())
-                .route(&entry.path, routes);
-        }
-        Ok(router)
-    }
-
-    // Merge only the 405 handlers after key authentication has wrapped the supported methods.
-    pub(crate) fn reject_methods(mut router: Router) -> Router {
-        let Ok(entries) = container_endpoints() else {
-            // The authenticated mount already logged the invalid catalog.
-            return router;
+pub(crate) fn router(files: ContainerFileRoutes) -> Result<Router, ContainerFileHttpError> {
+    let mut app = Router::new();
+    for entry in files.catalog {
+        let method = match parse_method(&entry.method)? {
+            ContainerMethod::Get => MethodFilter::GET,
+            ContainerMethod::Delete => MethodFilter::DELETE,
+            ContainerMethod::Post => MethodFilter::POST,
         };
-        let reject = || async { ([(ALLOW, "GET")], detail_response(405, "Method Not Allowed")) };
-        for entry in entries {
-            if entry.method.eq_ignore_ascii_case("GET") {
-                let methods = head(reject).fallback(reject);
-                router = router
-                    .route(&format!("/v1{}", entry.path), methods.clone())
-                    .route(&entry.path, methods);
-            }
-        }
-        router
+        let handlers = match handler_kind(&entry) {
+            HandlerKind::Binary => on(method, download),
+            HandlerKind::Multipart => on(method, upload),
+            HandlerKind::ContainerId | HandlerKind::ContainerFile => on(method, json::handle),
+            HandlerKind::NoParams => on(method, |state, parts| {
+                json::handle(state, Path(IndexMap::new()), parts)
+            }),
+        };
+        let endpoint = Arc::new(Endpoint {
+            requests: files.requests.clone(),
+            route_type: entry.async_name,
+            query_names: entry.query_params,
+        });
+        let operation = handlers.with_state(endpoint);
+        app = app
+            .route(&format!("/v1{}", entry.path), operation.clone())
+            .route(&entry.path, operation);
     }
+    Ok(app)
+}
+
+// Merge only the 405 handlers after key authentication has wrapped the supported methods.
+pub(crate) fn reject_methods(mut app: Router) -> Router {
+    let Ok(entries) = container_endpoints() else {
+        // The authenticated mount already logged the invalid catalog.
+        return app;
+    };
+    let reject = || async { ([(ALLOW, "GET")], detail_response(405, "Method Not Allowed")) };
+    for entry in entries {
+        if entry.method.eq_ignore_ascii_case("GET") {
+            let methods = head(reject).fallback(reject);
+            app = app
+                .route(&format!("/v1{}", entry.path), methods.clone())
+                .route(&entry.path, methods);
+        }
+    }
+    app
 }
 
 async fn download(

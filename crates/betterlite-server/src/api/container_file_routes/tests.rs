@@ -19,7 +19,7 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{ContainerFileRoutes, HandlerKind, handler_kind as select_handler};
+use super::{ContainerFileRoutes, HandlerKind, handler_kind as select_handler, router};
 use crate::api::batch_create_route::tests::answer_of;
 use crate::api::container_file_requests::tests::support::{
     FakeAccess, FakeProcessing, bytes_reply, caller, container_requests, json_reply,
@@ -55,7 +55,7 @@ impl Fixture {
             catalog: self.catalog.clone(),
             requests: container_requests(Arc::clone(&self.access), Arc::clone(&self.processing)),
         };
-        routes.router().unwrap().oneshot(request).await.unwrap()
+        router(routes).unwrap().oneshot(request).await.unwrap()
     }
 }
 

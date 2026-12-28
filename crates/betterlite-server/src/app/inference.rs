@@ -47,7 +47,7 @@ use std::sync::Arc;
 
 use axum::{Extension, Router};
 
-use crate::api::container_file_routes::ContainerFileRoutes;
+use crate::api::container_file_routes::{self, ContainerFileRoutes};
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
 use crate::app::inference::router_calls::RouterCalls;
@@ -79,7 +79,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         .with_state(Arc::clone(state))
         .layer(Extension(Arc::clone(state)));
     let public = router.merge(with_request_timeout(utilities));
-    ContainerFileRoutes::reject_methods(public)
+    container_file_routes::reject_methods(public)
 }
 
 #[cfg_attr(test, mutants::skip)]

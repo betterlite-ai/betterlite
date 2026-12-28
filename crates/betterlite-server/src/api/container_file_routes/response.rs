@@ -25,7 +25,10 @@ use crate::api::llm_api_exception::response::failure_response;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::state::ServerState;
 
-pub(super) fn render<T: IntoResponse>(parts: &Parts, result: Result<T, Failure>) -> Response {
+pub(super) fn render<T>(parts: &Parts, result: Result<T, Failure>) -> Response
+where
+    T: IntoResponse,
+{
     match result {
         Ok(reply) => reply.into_response(),
         Err(Failure::Processing(exception)) => {

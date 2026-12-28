@@ -23,6 +23,7 @@ use crate::api::container_file_requests::requests::ContainerFileRequests;
 use crate::api::container_file_requests::tests::support::{
     FakeObjects, FakeProcessing, caller, proxy_failure,
 };
+use crate::api::container_file_routes::router as file_router;
 use crate::app::tests::master_key_config;
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{ReplicaPair, router, state_for, state_over};
@@ -170,7 +171,7 @@ async fn cache_failure() {
         },
     };
     let call = request(Method::GET, CONTENT, "");
-    let (status, body) = answer_of(routes.router().unwrap().oneshot(call).await.unwrap()).await;
+    let (status, body) = answer_of(file_router(routes).unwrap().oneshot(call).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["error"]["type"], "internal_server_error");
 }
