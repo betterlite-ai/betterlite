@@ -32,17 +32,6 @@ impl OpenAiSpeech {
         ProviderIdentity::Known(ProviderId::LitellmProxy),
     ];
 
-    // A proxy can use the OpenAI chain, but its own key belongs only to a configured destination.
-    pub(crate) fn provider_key<'key>(
-        bases: [Option<&str>; 2],
-        resolved: Option<&'key SecretString>,
-    ) -> Option<&'key SecretString> {
-        if bases.into_iter().flatten().all(str::is_empty) {
-            return None;
-        }
-        resolved
-    }
-
     // A compatible transport must never send a provider's credentials or audio to an OpenAI fallback.
     pub(crate) async fn provider_connection<const N: usize>(
         secrets: &LiveSecrets,
@@ -73,19 +62,14 @@ impl OpenAiSpeech {
 
     pub async fn openai_config(
         base: Option<&str>,
-        [key, provider_key]: [Option<&SecretString>; 2],
+        key: Option<&SecretString>,
         [organization, project]: [Option<&str>; 2],
         settings: &Settings,
         secrets: &LiveSecrets,
     ) -> Result<Self, SpeechCallError> {
         let read = ReadAs::Secret;
         let api_base = Self::base(secrets, [base, settings.api_base.as_deref()]).await?;
-        let keys = [
-            key,
-            settings.api_key.as_ref(),
-            provider_key,
-            settings.openai_key.as_ref(),
-        ];
+        let keys = [key, settings.api_key.as_ref(), settings.openai_key.as_ref()];
         let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
         let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], read).await?;
         let org = [organization, settings.organization.as_deref()];
@@ -108,16 +92,17 @@ impl OpenAiSpeech {
         let call = branch.call;
         let base = branch.resolved.api_base.as_deref();
         let key = call.api_key.as_ref();
-        let global = settings.api_base.as_deref();
-        let resolved = branch.resolved.api_key.as_ref();
         if Self::CREDENTIAL_PROVIDERS.contains(&branch.resolved.provider) {
             let scopes = [call.organization.as_deref(), call.project.as_deref()];
-            let keys = [key, Self::provider_key([base, global], resolved)];
-            return Self::openai_config(base, keys, scopes, settings, secrets).await;
+            return Self::openai_config(base, key, scopes, settings, secrets).await;
         }
         let client_base = call.client.as_ref().map(|client| client.base_url.as_str());
-        let bases = [client_base.or(base), global];
-        let keys = [key, settings.api_key.as_ref(), resolved];
+        let bases = [client_base.or(base), settings.api_base.as_deref()];
+        let keys = [
+            key,
+            settings.api_key.as_ref(),
+            branch.resolved.api_key.as_ref(),
+        ];
         let (api_base, api_key) = Self::provider_connection(secrets, bases, keys).await?;
         let provider = branch.resolved.provider.slug();
         Ok(Self {

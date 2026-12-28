@@ -80,7 +80,7 @@ async fn connection(
     let (api_base, api_key, organization, project) = match endpoint {
         Endpoint::Speech(scopes) => {
             let settings = &sections.speech_call;
-            let config = OpenAiSpeech::openai_config(url, [key, None], scopes, settings, secrets)
+            let config = OpenAiSpeech::openai_config(url, key, scopes, settings, secrets)
                 .await
                 .map_err(|error| failure(error.to_string()))?;
             (

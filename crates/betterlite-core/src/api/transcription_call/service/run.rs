@@ -30,6 +30,7 @@ struct BranchCall<'call> {
     plan: &'call Plan,
     processed: &'call ProcessedAudioFile,
     input: &'call str,
+    atranscription: bool,
     timeout: Duration,
     max_retries: u32,
 }
@@ -113,6 +114,7 @@ where
         plan,
         processed,
         input,
+        atranscription: matches!(call.atranscription, Some(Json::Bool(true))),
         timeout,
         max_retries: retry_count(call.max_retries),
     };
@@ -173,7 +175,18 @@ where
             route(service, branch, Destination::Azure(&secrets)).await
         }
         BranchCredentials::OpenAi(secrets) => {
-            if secrets.api_base.is_none() {
+            // Azure's SDK clients subclass the corresponding OpenAI clients.
+            let client_has_endpoint = match branch.call.client {
+                Some(SuppliedClientKind::OpenAi | SuppliedClientKind::AzureOpenAi) => {
+                    !branch.atranscription
+                }
+                Some(SuppliedClientKind::AsyncOpenAi | SuppliedClientKind::AsyncAzureOpenAi) => {
+                    branch.atranscription
+                }
+                Some(SuppliedClientKind::HttpHandler | SuppliedClientKind::AsyncHttpHandler)
+                | None => false,
+            };
+            if secrets.api_base.is_none() && !client_has_endpoint {
                 return Err(TranscriptionError::MissingApiBase {
                     provider: branch.plan.slug.clone(),
                 });
@@ -240,7 +253,7 @@ fn input_for<'call>(
         file: branch.processed,
         optional_params: destination.optional_params(plan, call),
         litellm_params: plan.kwargs.clone(),
-        atranscription: matches!(call.atranscription, Some(Json::Bool(true))),
+        atranscription: branch.atranscription,
         timeout: branch.timeout,
         max_retries: branch.max_retries,
         api_base,

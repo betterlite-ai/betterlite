@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::api::audio_file_input::AudioFile;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -15,7 +16,7 @@ use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::live_chains::fixtures::{
     answer, environment_only, reads, recording,
 };
-use crate::api::transcription_call::call::TranscriptionCall;
+use crate::api::transcription_call::call::{SuppliedClientKind, TranscriptionCall};
 use crate::api::transcription_call::error::{AsyncTranscriptionError, TranscriptionError};
 use crate::api::transcription_call::plan::openai_credentials;
 use betterlite_error::error::ErrorClass;
@@ -374,6 +375,73 @@ async fn live_hosted_vllm_transcription_requires_a_destination() {
     let target = transcribe(&harness, &call).await;
     assert_eq!(target.api_base.as_deref(), Some("https://vllm.test/v1"));
     assert_eq!(target.api_key.as_deref(), Some("vllm-only"));
+    assert!(reads(&reader).is_empty());
+}
+
+#[rstest]
+#[case::sync(SuppliedClientKind::OpenAi, false)]
+#[case::asynchronous(SuppliedClientKind::AsyncOpenAi, true)]
+#[case::azure(SuppliedClientKind::AzureOpenAi, false)]
+#[case::async_azure(SuppliedClientKind::AsyncAzureOpenAi, true)]
+#[tokio::test]
+async fn live_transcription_uses_the_supplied_sdk_endpoint(
+    #[case] client: SuppliedClientKind,
+    #[case] asynchronous: bool,
+) {
+    let reader = recording(&[
+        (KEY, "private"),
+        ("OPENAI_API_BASE", "https://openai.test/v1"),
+    ]);
+    let mut harness = managed(&reader);
+    harness.environment.insert(
+        String::from("HOSTED_VLLM_API_KEY"),
+        String::from("vllm-only"),
+    );
+    let mut call = request_for("hosted_vllm/whisper-1");
+    call.client = Some(client);
+    let target = if asynchronous {
+        harness.dispatch.reply(response(r#"{"text":"Hello"}"#));
+        harness
+            .service()
+            .atranscription(Some(&call.model), &call, AudioFile::Bytes(&wav(1)), true)
+            .await
+            .unwrap();
+        harness.dispatch.last()
+    } else {
+        transcribe(&harness, &call).await
+    };
+    assert_eq!(target.kind, TargetKind::OpenAi);
+    assert_eq!(target.client, Some(client));
+    assert_eq!(target.atranscription, asynchronous);
+    assert!(target.api_base.is_none());
+    assert!(target.api_key.is_none());
+    assert!(reads(&reader).is_empty());
+}
+
+#[rstest]
+#[case::http(SuppliedClientKind::HttpHandler, false)]
+#[case::async_http(SuppliedClientKind::AsyncHttpHandler, true)]
+#[case::sync_client_on_async_call(SuppliedClientKind::OpenAi, true)]
+#[case::async_client_on_sync_call(SuppliedClientKind::AsyncOpenAi, false)]
+#[tokio::test]
+async fn live_transcription_requires_a_base_for_incompatible_clients(
+    #[case] client: SuppliedClientKind,
+    #[case] asynchronous: bool,
+) {
+    let reader = recording(&[(KEY, "private")]);
+    let harness = managed(&reader);
+    let mut call = request_for("hosted_vllm/whisper-1");
+    call.client = Some(client);
+    call.atranscription = Some(Json::Bool(asynchronous));
+    let result = harness
+        .service()
+        .transcription(&call, AudioFile::Bytes(&wav(1)))
+        .await;
+    assert!(matches!(
+        result,
+        Err(TranscriptionError::MissingApiBase { .. })
+    ));
+    assert!(harness.dispatch.targets().is_empty());
     assert!(reads(&reader).is_empty());
 }
 

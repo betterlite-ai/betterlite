@@ -10,16 +10,16 @@ deviations:
       provider when the caller supplies no key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8335-L8358
   - what: >-
-      Third-party speech requires a supplied client, a provider base or an explicitly configured
-      base. A proxy key from provider resolution also requires a configured destination.
+      Speech providers outside the OpenAI and litellm_proxy chain require a supplied client,
+      a provider base or an explicitly configured base.
     why: >-
       Using the OpenAI base fallback for another provider can send speech input and that
       provider's credential to the wrong service.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8345-L8358
   - what: >-
-      Transcription also requires a provider or configured base for third-party credentials.
-      OpenAI and litellm_proxy keep the OpenAI fallbacks, but a resolved proxy key is eligible
-      only with a configured destination.
+      Third-party transcription requires a provider or configured base unless a compatible
+      supplied SDK client owns the endpoint. OpenAI and litellm_proxy keep the OpenAI
+      fallbacks, but a resolved proxy key is eligible only with a configured destination.
     why: >-
       A missing provider endpoint must not redirect an audio upload and provider key to OpenAI.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8059-L8074

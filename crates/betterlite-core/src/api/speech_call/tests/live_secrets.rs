@@ -129,12 +129,14 @@ fn live_speech_isolates_openai_credentials(
 }
 
 #[rstest]
-#[case::managed(&[], None, "Bearer proxy-master", &[KEY])]
-#[case::proxy(&[("LITELLM_PROXY_API_KEY", "proxy-key")], None, "Bearer proxy-key", &[])]
-#[case::global(&[("LITELLM_PROXY_API_KEY", "proxy-key")], Some("global"), "Bearer global", &[])]
+#[case::managed(&[], None, None, "Bearer proxy-master", &[KEY])]
+#[case::proxy(&[("LITELLM_PROXY_API_KEY", "proxy-key")], None, None, "Bearer proxy-master", &[KEY])]
+#[case::configured(&[("LITELLM_PROXY_API_KEY", "proxy-key")], None, Some("configured"), "Bearer configured", &[])]
+#[case::global(&[("LITELLM_PROXY_API_KEY", "proxy-key")], Some("global"), Some("configured"), "Bearer global", &[])]
 fn live_proxy_uses_the_hosted_openai_master_key(
     #[case] variables: &[(&str, &str)],
     #[case] global: Option<&str>,
+    #[case] configured: Option<&str>,
     #[case] expected: &str,
     #[case] names: &[&str],
 ) {
@@ -142,6 +144,7 @@ fn live_proxy_uses_the_hosted_openai_master_key(
     let mut harness = speech(&reader);
     harness.fixture = Fixture::with_environment(variables);
     harness.settings.api_key = global.map(SecretString::from);
+    harness.settings.openai_key = configured.map(SecretString::from);
     harness.secrets = managed(&reader, &[KEY], &[(KEY, "stale")]);
     let mut call = request("litellm_proxy/tts-1");
     call.api_base = Some(String::from("https://proxy.test/v1"));
@@ -153,13 +156,18 @@ fn live_proxy_uses_the_hosted_openai_master_key(
     assert_eq!(reads(&reader), names);
 }
 
-#[test]
-fn live_proxy_key_never_goes_to_the_default_openai_host() {
+#[rstest]
+#[case::default_host(None)]
+#[case::proxy(Some("https://proxy.test/v1"))]
+fn live_proxy_speech_ignores_a_dynamic_key_alone(#[case] base: Option<&str>) {
     let reader = recording(&[]);
     let mut harness = speech(&reader);
     harness.fixture = Fixture::with_environment(&[("LITELLM_PROXY_API_KEY", "proxy-key")]);
+    harness.secrets = managed(&reader, &[KEY], &[]);
     let mut call = request("litellm_proxy/tts-1");
-    call.api_base = None;
+    call.api_base = base.map(str::to_owned);
+    let resolved = resolve_call(&call, &harness.fixture.context());
+    assert_eq!(resolved.api_key.unwrap().expose_secret(), "proxy-key");
     let failure = harness.run_err(&call);
     assert_eq!(
         failure.failure,
@@ -167,6 +175,7 @@ fn live_proxy_key_never_goes_to_the_default_openai_host() {
             class: "OpenAIError"
         }
     );
+    assert_eq!(reads(&reader), [KEY]);
     assert!(harness.transport.sent().is_empty());
 }
 

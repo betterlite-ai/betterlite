@@ -235,17 +235,18 @@ pub(super) async fn credentials(
     secrets: &LiveSecrets,
 ) -> Result<BranchCredentials, LiveChainError> {
     let base = plan.api_base.as_deref();
+    let bases = [base, settings.api_base.as_deref()];
     let key = plan.api_key.as_ref();
     match scheme {
         CredentialScheme::OpenAi(provider) => {
-            let bases = [base, settings.api_base.as_deref()];
-            let selected = OpenAiSpeech::provider_key(bases, key).or(call.api_key.as_ref());
+            // A resolved proxy key belongs only to a configured destination.
+            let no_base = bases.into_iter().flatten().all(str::is_empty);
+            let selected = if no_base { call.api_key.as_ref() } else { key };
             let found = openai_credentials(provider, base, selected, settings, secrets).await?;
             Ok(BranchCredentials::OpenAi(found))
         }
         CredentialScheme::Azure => {
             let read = ReadAs::SecretStr;
-            let bases = [base, settings.api_base.as_deref()];
             let versions = [&call.api_version, &settings.api_version].map(Option::as_deref);
             let token = [call
                 .azure_ad_token
