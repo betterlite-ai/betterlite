@@ -185,7 +185,8 @@ impl NativeFiles<'_> {
         {
             return Err(AdapterError::Http {
                 status: response.status,
-                message: String::from_utf8_lossy(bytes).into_owned(),
+                message: str::from_utf8(bytes)
+                    .map_or_else(|error| error.to_string(), str::to_owned),
             });
         }
         Ok(response)

@@ -177,7 +177,8 @@ impl StudioFiles<'_> {
         if !(200..300).contains(&reply.status) {
             return Err(StudioFileError::Http {
                 status: reply.status,
-                message: String::from_utf8_lossy(&reply.body).into_owned(),
+                message: str::from_utf8(&reply.body)
+                    .map_or_else(|error| error.to_string(), str::to_owned),
             });
         }
         Ok(reply)
