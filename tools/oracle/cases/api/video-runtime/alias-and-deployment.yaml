@@ -1,0 +1,34 @@
+kind: http_scenario
+name: alias-and-deployment
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0, model_group_alias: {screen: cinema}}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/cinema/v1"}
+      model_info: {id: cinema-1}
+env: {}
+steps:
+  - name: alias
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: alias}
+      body: {model: screen, prompt: daytime}
+    upstream: &job
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: clip_a, object: video, status: queued, model: sora-2}
+    compare: &response
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: deployment-id
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: deployment}
+      body: {model: cinema-1, prompt: nighttime}
+    upstream: *job
+    compare: *response

@@ -1,0 +1,67 @@
+kind: http_scenario
+name: studio-job-flow
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: studio
+      litellm_params: {model: gemini/veo-3.1-generate-preview, api_key: studio-key, api_base: "{{upstream}}"}
+      model_info: {id: studio-1}
+  environment_variables: {GEMINI_API_BASE: "{{upstream}}/direct", GEMINI_API_KEY: direct-key}
+env: {}
+steps:
+  - name: predict
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: veo-create}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio}
+          - {name: custom_llm_provider, text: openai}
+          - {name: prompt, text: river at dawn}
+          - {name: seconds, text: "8"}
+          - {name: size, text: 1280x720}
+          - {name: input_reference, filename: river.gif, content_type: image/gif, text: GIF89a-frame}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {name: operations/scene1, done: false}
+    capture: [{name: creation, pointer: /body/id}]
+    compare: &operation
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [x-goog-api-key, authorization, content-type]
+  - name: poll
+    request:
+      method: GET
+      path: /v1/videos/${capture.creation}
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: veo-status}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {name: operations/scene1, done: true}
+    compare: *operation
+  - name: download
+    request:
+      method: GET
+      path: /videos/${capture.creation}/content
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: veo-fetch}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          name: operations/scene1
+          done: true
+          response:
+            generateVideoResponse:
+              generatedSamples: [{video: {uri: "{{upstream}}/artifacts/scene1.mp4"}}]
+      - status: 200
+        headers: {content-type: application/octet-stream}
+        body: "veo\u0000frames"
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [x-goog-api-key, authorization, content-type]

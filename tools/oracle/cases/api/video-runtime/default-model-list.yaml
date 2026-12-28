@@ -1,0 +1,23 @@
+name: default-model-list
+config: |-
+  general_settings: {master_key: oracle-master, completion_model: cinema}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/cinema/v1"}
+      model_info: {id: cinema-1}
+env: {}
+request:
+  method: GET
+  path: /v1/videos?limit=2&after=clip_a&order=asc
+  headers: {authorization: Bearer oracle-master, x-litellm-call-id: video-list}
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{id: clip_b, object: video, status: completed}], has_more: false}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-version]
+  upstream_headers: [authorization]
+  ignore: []

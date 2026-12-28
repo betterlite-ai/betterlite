@@ -1,0 +1,66 @@
+kind: http_scenario
+name: openai-job-flow
+config: |-
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: cinema
+      litellm_params: {model: openai/sora-2, api_key: cinema-key, api_base: "{{upstream}}/cinema/v1"}
+      model_info: {id: cinema-1}
+env: {}
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: make-clip}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: cinema}
+          - {name: prompt, text: rain on glass}
+          - {name: input_reference, filename: window.png, content_type: image/png, text: first frame}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: clip_a, object: video, status: queued, model: sora-2, seconds: "4"}
+    capture: [{name: job, pointer: /body/id}]
+    compare: &json
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: poll
+    request:
+      method: GET
+      path: /videos/${capture.job}
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: poll-clip}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: clip_a, object: video, status: completed, model: sora-2, progress: 100}
+    compare: *json
+  - name: download
+    request:
+      method: GET
+      path: /v1/videos/${capture.job}/content
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: fetch-clip}
+    upstream:
+      - status: 200
+        headers: {content-type: application/octet-stream, x-litellm-origin: cinema}
+        body: "frames\u0000one\r\ntwo"
+    compare:
+      body: whole
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      upstream_headers: [authorization]
+  - name: remix
+    request:
+      method: POST
+      path: /videos/${capture.job}/remix
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: remix-clip}
+      body: {prompt: change to snow}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: clip_b, object: video, status: queued, remixed_from_video_id: clip_a}
+    compare: *json
