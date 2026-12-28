@@ -9,7 +9,7 @@ deviations:
   - what: A non-string OAuth error retains the SDK response status without copying an arbitrary error object into the message.
     why: Nested provider values can include secrets. A text error description still supplies the message when present.
     link: https://github.com/Azure/azure-sdk-for-python/blob/azure-identity_1.25.2/sdk/identity/azure-identity/azure/identity/_internal/interactive.py#L220-L223
-  - what: Non-UTF-8, XML and other non-JSON token replies are rejected instead of decoded through Python's codec registry.
-    why: Entra returns UTF-8 JSON, and byte-level codec emulation adds risk with no real reply that needs it.
+  - what: Only UTF-8 JSON token replies are parsed. A non-UTF-8 charset, text/plain, XML, conflicting media types or malformed body produces a typed rejection with the HTTP status and Content-Type.
+    why: Entra returns UTF-8 JSON. This avoids guessing between conflicting declarations or interpreting an unsupported reply as an OAuth grant.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L186
 kept_bugs: []

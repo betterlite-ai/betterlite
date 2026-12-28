@@ -38,7 +38,7 @@ pub struct PasswordToken {
 pub enum PasswordTokenError {
     #[error("HTTP Error: {0}")]
     Http(u16),
-    #[error("rejected token response ({}): {source}", media_type.as_deref().unwrap_or("missing Content-Type"))]
+    #[error("rejected token response ({}): {source}", media_type.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or("missing Content-Type"))]
     RejectedReply {
         media_type: Option<String>,
         source: ReplyError,

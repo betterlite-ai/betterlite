@@ -9,7 +9,7 @@ use num_traits::ToPrimitive as _;
 use regex::Regex;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretSlice};
-use serde_json::value::RawValue;
+use serde::de::IgnoredAny;
 use thiserror::Error;
 
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
@@ -68,27 +68,38 @@ pub enum ReplyError {
     Json(#[from] serde_json::Error),
 }
 
-impl GrantReply {
-    fn json_body(&self) -> Result<&str, ReplyError> {
-        let header = self.content_type.as_deref().unwrap_or_default().trim();
-        if !header.is_empty() {
-            let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
-            let json = Regex::new(r"^(application|text)/([0-9a-z+.-]+\+)?json$")?;
-            if !json.is_match(&essence.trim().to_ascii_lowercase()) {
-                return Err(ReplyError::UnsupportedMediaType);
-            }
-            let params = Regex::new(r#"(?i)"(?:\\.|[^"\\])*"|;\s*charset\s*=\s*"?([^";]*)"#)?;
-            if params
-                .captures_iter(header)
-                .filter_map(|captures| captures.get(1))
-                .any(|value| !value.as_str().trim().eq_ignore_ascii_case("utf-8"))
-            {
+fn validate_media(header: &str) -> Result<(), ReplyError> {
+    if header.is_empty() {
+        return Ok(());
+    }
+    let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
+    let json = Regex::new(r"^(application|text)/([0-9a-z+.-]+\+)?json$")?;
+    if !json.is_match(&essence.trim().to_ascii_lowercase()) {
+        return Err(ReplyError::UnsupportedMediaType);
+    }
+    // Commas outside quoted parameters separate combined Content-Type values.
+    let params =
+        Regex::new(r#"(?i)"(?:\\.|[^"\\])*"|(?P<comma>,)|;\s*charset\s*=\s*(?P<charset>[^;,]*)"#)?;
+    for part in params.captures_iter(header) {
+        if part.name("comma").is_some() {
+            return Err(ReplyError::UnsupportedMediaType);
+        }
+        if let Some(label) = part.name("charset") {
+            let value = label.as_str().trim();
+            if !value.eq_ignore_ascii_case("utf-8") && !value.eq_ignore_ascii_case("\"utf-8\"") {
                 return Err(ReplyError::UnsupportedMediaType);
             }
         }
+    }
+    Ok(())
+}
+
+impl GrantReply {
+    fn json_body(&self) -> Result<&str, ReplyError> {
+        validate_media(self.content_type.as_deref().unwrap_or_default().trim())?;
         let utf8 = str::from_utf8(self.body.expose_secret()).map_err(ReplyError::Utf8)?;
         let text = utf8.strip_prefix('\u{feff}').unwrap_or(utf8);
-        serde_json::from_str::<&RawValue>(text)?;
+        serde_json::from_str::<IgnoredAny>(text)?;
         Ok(text)
     }
 

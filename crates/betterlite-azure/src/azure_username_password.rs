@@ -40,7 +40,13 @@ pub enum UsernamePasswordError {
     // The provider distinguishes unusable HTTP 200 tokens from failed requests.
     #[error(transparent)]
     Token(PasswordTokenError),
-    #[error("{}{source}", if matches!(source, PasswordTokenError::Record(_) | PasswordTokenError::Shared(_)) { "" } else { "Authentication failed: " })]
+    #[error("{}{source}", if matches!(source, PasswordTokenError::RejectedReply { .. }) {
+        format!("Authentication failed: HTTP {status}: ")
+    } else if matches!(source, PasswordTokenError::Record(_) | PasswordTokenError::Shared(_)) {
+        String::new()
+    } else {
+        "Authentication failed: ".to_owned()
+    })]
     Authentication {
         status: u16,
         // Azure Identity attaches the HTTP response only when it can match the OAuth error.
