@@ -5,10 +5,9 @@ use betterlite_openai::chat::MockSettings;
 use betterlite_provider::provider::embedding::{Adapter, Workers};
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use std::{collections::BTreeMap, sync::Mutex, sync::PoisonError};
 
 use axum::http::HeaderMap;
 use betterlite_config::vertex::VertexDispatchSettings;
@@ -155,7 +154,6 @@ pub(crate) struct Embeddings {
 pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Box<Embeddings> {
     let mut tls = BTreeMap::new();
     let policy = &chat.client.policy;
-    let env = &shared.environment;
     let mut executor = selection_executor(chat);
     let catalog = &chat.model_cost.load().catalog;
     let snapshot = shared.router.get().map(|router| router.catalog_snapshot());
@@ -174,7 +172,7 @@ pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Bo
         let verify = entry.litellm_params.ssl_verify;
         if let Some(setting) = verify.filter(|_| !chat.client.network_mock) {
             tls.entry(setting).or_insert_with(|| {
-                ProxiedClient::outbound_for_deployment(policy, config, entry, env)
+                ProxiedClient::outbound_for_deployment(policy, config, entry, &shared.environment)
             });
         }
     }

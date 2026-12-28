@@ -29,19 +29,19 @@ type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 impl EmbeddingCall for Bound {
     async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
         let Self(server, other, index) = self;
-        let executor = &server.executor;
-        let catalog = &executor.model_cost.load().catalog;
+        let chat = &server.executor;
+        let catalog = &chat.model_cost.load().catalog;
         let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) else {
             return other.embed(call).await;
         };
         let config = &server.config;
         let mocks = &config.sections.mock_response.deployments;
-        let (requested, _) = client_mock(&call.request.passthrough, executor.mock.permission)
+        let (requested, _) = client_mock(&call.request.passthrough, chat.mock.permission)
             .map_err(|source| EmbeddingError::Body { source })?;
         let configured = mocks.get(*index).and_then(Option::as_ref);
         if let Some(mock) = requested.as_ref().or(configured) {
             let response =
-                (executor.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
+                (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
             return Ok(EmbeddingResult {
                 response,
                 upstream_headers: HeaderMap::new(),
@@ -65,8 +65,7 @@ fn client(server: &ServerState, index: usize) -> Result<&ProxiedClient, Embeddin
     let rows = &server.config.model_list;
     let row = rows.get(index).ok_or(EmbeddingFailure::Mismatched)?;
     let tls = &server.embeddings.tls;
-    let policy = row.litellm_params.ssl_verify;
-    match policy.and_then(|verify| tls.get(&verify)) {
+    match row.litellm_params.ssl_verify.and_then(|key| tls.get(&key)) {
         Some(Ok(selected)) => Ok(selected),
         Some(Err(error)) => Err(EmbeddingFailure::Internal {
             message: error.to_string(),

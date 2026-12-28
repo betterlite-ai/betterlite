@@ -72,11 +72,15 @@ pub mod trusted_network;
 pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
-use crate::app::{admin::config::settings::SettingsSlot, inference::router_calls::slot};
+use crate::api::responses_routes::polling;
+use crate::app::admin::config::settings::SettingsSlot;
+use crate::app::inference::router_calls::slot;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
-use crate::server::chat_setup::provider_call::{Runtimes, embedding};
-use crate::{api::responses_routes::polling, routes::chat::streaming::ChatCalls};
-use crate::{server::error::ChatCallsError, state::shared::Shared};
+use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::chat_setup::provider_call::embedding;
+use crate::server::error::ChatCallsError;
+use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -174,19 +178,21 @@ pub struct ServerState {
 }
 
 impl ServerState {
+    // the slots resolve their settings once here, so a request never reads the config again
     #[expect(
         clippy::too_many_lines,
         reason = "one Slot::new per planned state entry"
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
         let settings = SettingsSlot::new(config, &shared);
+        let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
+        let redactor = Arc::new(Redactor::clone(&executor.redactor));
         Self {
-            anthropic_runtime: bedrock_runtime::install(config, &shared, &executor),
-            redactor: Arc::new(Redactor::clone(&executor.redactor)),
             config: config.clone(),
             responses_polling: polling::store(config),
             embeddings: embedding::setup(config, &executor, &shared),
             executor,
+            redactor,
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config, Arc::clone(&shared.model_cost)),
@@ -197,6 +203,7 @@ impl ServerState {
                 })
                 .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
+            anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
             auth_admission: auth_admission::Slot::new(config, &shared),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),

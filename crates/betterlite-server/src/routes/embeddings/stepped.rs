@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::time::Instant;
-use std::{mem, ptr};
+use std::{mem, ptr::addr_eq};
 
 use axum::Json;
 use axum::http::request::Parts;
@@ -84,13 +84,11 @@ async fn selected(
     caller: &IntakeCaller,
 ) -> Result<ChatDeployment, read_through::NotFound> {
     let rows = &server.embeddings.executor;
-    let mut candidates = rows.deployments.iter();
     if let Ok(row) = scope(caller, model).await.pick(rows)
-        && let Some(index) = candidates.position(|candidate| ptr::addr_eq(candidate, row))
+        && let Some(index) = rows.deployments.iter().position(|item| addr_eq(item, row))
     {
         let log = Arc::new(TracingCallLog);
-        let dispatch = Dispatch::new(vec![row.clone()], Arc::new(NoRules), log);
-        state.dispatch = Arc::new(dispatch);
+        state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
         state.calls = Arc::new(Bound(Arc::clone(server), Arc::clone(&state.calls), index));
         return Ok(row.clone());
     }
