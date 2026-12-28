@@ -24,6 +24,7 @@ use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
 use betterlite_redact::secret::Redactor;
+use betterlite_vertex::studio_files::RequestParams;
 use chrono::Utc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -34,6 +35,7 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
+use crate::api::managed_file_routes::native::NativeFiles;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::shared::Shared;
 
@@ -73,6 +75,7 @@ pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
     ServerSdk {
         reads: FileProviderRead {
             dispatch: ServerReadDispatch {
+                config: config.clone(),
                 files: FilesApi {
                     transport: shared.client.clone(),
                     boundaries: Uuid::new_v4,
@@ -100,6 +103,7 @@ pub(super) enum ServerReadError {
 }
 
 pub(super) struct ServerReadDispatch {
+    config: Config,
     files: FilesApi<ProxiedClient>,
 }
 
@@ -142,9 +146,29 @@ impl FileReadDispatch for ServerReadDispatch {
         match target {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
-            ReadTarget::Generic(read) => Err(ServerReadError::Unbuilt {
-                config: read.config.class_name(),
-            }),
+            ReadTarget::Generic(read) => {
+                if !matches!(
+                    read.config,
+                    FileProviderConfig::GoogleAiStudio
+                        | FileProviderConfig::Xai
+                        | FileProviderConfig::Mistral
+                ) {
+                    return Err(ServerReadError::Unbuilt {
+                        config: read.config.class_name(),
+                    });
+                }
+                let files = NativeFiles {
+                    config: &self.config,
+                    client: &self.files.transport,
+                    provider: read.config,
+                    params: RequestParams {
+                        api_key: read.api_key,
+                        api_base: read.api_base,
+                    },
+                    timeout: read.mode.timeout,
+                };
+                Ok(files.read(operation).await?)
+            }
         }
     }
 }

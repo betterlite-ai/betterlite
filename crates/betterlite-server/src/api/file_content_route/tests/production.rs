@@ -50,7 +50,7 @@ fn dispatch() -> ContentDispatch {
         },
         client: state.shared.client.clone(),
         environment: BTreeMap::new(),
-        endpoints: state.config.sections.azure_endpoints.clone(),
+        config: Arc::new(config),
     }
 }
 

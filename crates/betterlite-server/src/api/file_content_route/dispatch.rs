@@ -13,7 +13,7 @@ use betterlite_azure::endpoints::get_client::ClientCache;
 use betterlite_azure::endpoints::projection::{
     ClientIdentity, ClientKind, ClientOutcome, SessionKind,
 };
-use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::file_content_stream::target::{
     AzureContent, CompatibleContent, ContentLogging, ContentOperation, ContentReply, ContentTarget,
@@ -34,7 +34,10 @@ use betterlite_openai::files::{
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
+use betterlite_vertex::studio_files::RequestParams;
 use chrono::{DateTime, FixedOffset};
+
+use crate::api::managed_file_routes::native::NativeFiles;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DispatchError {
@@ -52,7 +55,7 @@ pub(super) struct ContentDispatch {
     pub(super) openai: FilesApi<ProxiedClient>,
     pub(super) client: ProxiedClient,
     pub(super) environment: BTreeMap<String, String>,
-    pub(super) endpoints: EndpointSettings,
+    pub(super) config: Arc<Config>,
 }
 
 impl FileContentDispatch for ContentDispatch {
@@ -83,9 +86,29 @@ impl FileContentDispatch for ContentDispatch {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
             }
             ContentTarget::Generic(content) => {
-                return Err(DispatchError::Unbuilt {
-                    config: content.config.class_name(),
-                });
+                if !matches!(
+                    content.config,
+                    FileProviderConfig::Xai | FileProviderConfig::Mistral
+                ) {
+                    return Err(DispatchError::Unbuilt {
+                        config: content.config.class_name(),
+                    });
+                }
+                let ContentOperation::Buffered { request } = operation else {
+                    return Err(DispatchError::Reply);
+                };
+                let files = NativeFiles {
+                    config: &self.config,
+                    client: &self.client,
+                    provider: content.config,
+                    params: RequestParams {
+                        api_key: content.params.api_key,
+                        api_base: content.params.api_base,
+                    },
+                    timeout: content.mode.timeout,
+                };
+                let binary = files.content(&request.file_id).await?;
+                return Ok(ContentReply::Buffered(Box::new(binary)));
             }
             ContentTarget::XaiBatch(_content) => {
                 return Err(DispatchError::Unbuilt {
@@ -189,7 +212,7 @@ fn open_azure(
         provider: None,
         supplied: None,
         is_async: content.mode.is_async,
-        endpoints: &dispatch.endpoints,
+        endpoints: &dispatch.config.sections.azure_endpoints,
         environment: &dispatch.environment,
         sources: &sources,
         session: SessionKind::Dedicated,

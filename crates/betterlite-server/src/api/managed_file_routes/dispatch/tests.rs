@@ -2,17 +2,16 @@
 
 use std::time::Duration;
 
-use betterlite_core::api::file_provider_write::{DeleteLogger, DeleteParams};
+use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, FileParams};
-use indexmap::IndexMap;
+use betterlite_vertex::studio_files::RequestParams;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::super::native::deployment;
 use super::super::tests::gateway;
-use super::{
-    ClientKind, ConfigDelete, FileProviderConfig, FineTuningTimeout, Resource, cloud, native,
-};
+use super::{FileProviderConfig, FineTuningTimeout, Resource, cloud};
 
 #[tokio::test]
 async fn vertex_uses_deployment_credentials() {
@@ -82,21 +81,11 @@ async fn manus_uses_global_credentials() {
 #[case::mistral(FileProviderConfig::Mistral, "mistral")]
 fn native_provider_deployment(#[case] config: FileProviderConfig, #[case] name: &str) {
     let key = SecretString::from("sk-local");
-    let call = ConfigDelete {
-        config,
-        mode: ClientKind::Asynchronous,
-        file_id: "f",
-        params: DeleteParams {
-            api_key: Some(&key),
-            api_base: Some("https://mock.test"),
-            credentials: None,
-        },
-        headers: IndexMap::new(),
-        logger: DeleteLogger::Existing(&()),
-        client: None,
-        timeout: FineTuningTimeout::Seconds(10.0),
+    let params = RequestParams {
+        api_key: Some(key),
+        api_base: Some("https://mock.test".to_owned()),
     };
-    let target = native::deployment(&call).unwrap();
+    let target = deployment(config, &params, FineTuningTimeout::Seconds(10.0)).unwrap();
     assert_eq!(target.model_group, name);
     assert_eq!(target.api_key.unwrap().expose_secret(), "sk-local");
 }

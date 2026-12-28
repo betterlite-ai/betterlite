@@ -21,7 +21,9 @@ use chrono::Utc;
 use http::{HeaderMap, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{Failure, ServerState, files_error, refused};
+use super::{
+    ConfigDelete, Failure, FineTuningTimeout, Providers, ServerState, files_error, refused,
+};
 
 pub(super) struct Resource<'call> {
     pub(super) server: &'call ServerState,
@@ -30,7 +32,28 @@ pub(super) struct Resource<'call> {
     pub(super) deadline: Duration,
 }
 
-impl Resource<'_> {
+impl<'call> Resource<'call> {
+    pub(super) fn for_delete(
+        server: &'call ServerState,
+        call: &ConfigDelete<'call, Providers<'_>>,
+    ) -> Result<Self, Failure> {
+        let seconds = match call.timeout {
+            FineTuningTimeout::Seconds(value) => Some(value),
+            FineTuningTimeout::Structured(values) => values.read,
+        };
+        let deadline = seconds
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|error| refused(500, &error))?
+            .unwrap_or(server.shared.client.limits.read_timeout);
+        Ok(Self {
+            server,
+            params: call.params.clone(),
+            id: call.file_id,
+            deadline,
+        })
+    }
+
     pub(super) async fn anthropic(&self) -> Result<FileDeleted, Failure> {
         let shared = &self.server.shared;
         let reads = AnthropicReads {

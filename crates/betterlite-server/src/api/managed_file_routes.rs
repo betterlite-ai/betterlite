@@ -32,6 +32,7 @@ use crate::pre_call::step_port::{PreCall, PreCallInput};
 use crate::state::ServerState;
 
 mod dispatch;
+pub(super) mod native;
 mod reply;
 mod routing;
 mod tests;

@@ -24,15 +24,17 @@ use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
 use betterlite_provider::studio_dispatch::files::StudioFiles;
+use betterlite_vertex::studio_files::RequestParams;
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::native::NativeFiles;
 use super::reply::Deleted;
 use super::{Failure, Fields, ServerState, envelope, refused};
 
 mod azure;
 mod cloud;
-mod native;
+
 mod resources;
 mod tests;
 
@@ -137,20 +139,7 @@ impl FileWriteProviders for Providers<'_> {
 
 impl Providers<'_> {
     async fn configured(&self, call: ConfigDelete<'_, Self>) -> Result<FileDeleted, Failure> {
-        let seconds = match call.timeout {
-            FineTuningTimeout::Seconds(value) => Some(value),
-            FineTuningTimeout::Structured(values) => values.read,
-        };
-        let resource = Resource {
-            server: self.0,
-            params: call.params.clone(),
-            id: call.file_id,
-            deadline: seconds
-                .map(Duration::try_from_secs_f64)
-                .transpose()
-                .map_err(|error| refused(500, &error))?
-                .unwrap_or(self.0.shared.client.limits.read_timeout),
-        };
+        let resource = Resource::for_delete(self.0, &call)?;
         match call.config {
             FileProviderConfig::GoogleAiStudio => {
                 let files = StudioFiles {
@@ -164,7 +153,17 @@ impl Providers<'_> {
                     .map_err(|error| refused(error.status(), &error))
             }
             FileProviderConfig::Mistral | FileProviderConfig::Xai => {
-                native::delete(self.0, call).await
+                let files = NativeFiles {
+                    config: &self.0.config,
+                    client: &self.0.shared.client,
+                    provider: call.config,
+                    params: RequestParams {
+                        api_base: call.params.api_base.map(str::to_owned),
+                        api_key: call.params.api_key.cloned(),
+                    },
+                    timeout: call.timeout,
+                };
+                files.delete(call.file_id).await.map_err(files_error)
             }
             FileProviderConfig::VertexAi => cloud::vertex(&resource).await,
             FileProviderConfig::Bedrock => cloud::bedrock(&resource).await,

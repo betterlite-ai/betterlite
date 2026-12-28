@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_azure::azure_files::error::AzureFilesError;
-use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
@@ -39,7 +39,7 @@ use self::opened::opened;
 pub(crate) struct ProductionOpener {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    endpoints: EndpointSettings,
+    config: Arc<Config>,
     settings: ResourceSettings,
     // each open resolves the provider over the map this store holds when the call starts
     pub(super) model_cost: Arc<CatalogStore>,
@@ -54,7 +54,7 @@ impl ProductionOpener {
         Self {
             client: state.shared.client.clone(),
             environment: environment_variables(state),
-            endpoints: state.config.sections.azure_endpoints.clone(),
+            config: Arc::new(state.config.clone()),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
             settings,
@@ -94,7 +94,7 @@ impl ProductionOpener {
             },
             client: self.client.clone(),
             environment: self.environment.clone(),
-            endpoints: self.endpoints.clone(),
+            config: Arc::clone(&self.config),
         }
     }
 }
