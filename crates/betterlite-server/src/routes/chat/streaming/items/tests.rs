@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 use crate::routes::chat::streaming::relay::TextSource;
 use crate::routes::completions::streaming::pump::{Pump, next_frame};
 use axum::http::StatusCode;
+use axum::{body::Bytes, http::HeaderMap};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatStreamAnswer};
 use betterlite_http::error::HttpError;
@@ -19,6 +20,7 @@ use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamComplet
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError,
@@ -29,11 +31,15 @@ use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
     CostError, CostInput, StreamLogging, stamp_usage_cost,
 };
+use betterlite_tokenizer::count::Counter;
+use betterlite_tokenizer::count::runtime::runtime_counter;
+use futures_util::stream::BoxStream;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
+use std::io;
 use tokio_util::task::TaskTracker;
 
 use super::{UpstreamItems, next_batch, provider_failure, upstream_items};
@@ -45,7 +51,7 @@ use crate::app::inference::chat_stream::{
     tests::{DONE, booted, config},
 };
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
-use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
+use crate::routes::completions::streaming::chunks::Origin;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -162,6 +168,37 @@ fn assert_visible(events: &[String], cost: Option<&str>) {
     }
 }
 
+fn counter(server: &ServerState) -> Arc<Counter> {
+    let client = Arc::new(server.executor.client.clone());
+    let models = server.executor.model_cost.load();
+    Arc::new(runtime_counter(&server.config, &client, &models.catalog).unwrap())
+}
+
+fn direct(
+    server: &ServerState,
+    upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    request: &ChatRequest,
+    provider: &str,
+) -> BoxStream<'static, Result<Bytes, io::Error>> {
+    let mut deployment = server.executor.deployments.first().unwrap().clone();
+    deployment.provider = Provider::Unsupported {
+        model: format!("{provider}/test"),
+    };
+    let answer = ChatStreamAnswer {
+        body: upstream,
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
+    };
+    relay_bytes(
+        answer,
+        request,
+        &deployment,
+        Arc::clone(&server.executor),
+        counter(server),
+    )
+    .boxed()
+}
+
 #[rstest]
 #[case::azure_done("azure", ASK, DONE, Some("0.0125"))]
 #[case::openai_eof("openai", ASK, "", Some("0.0125"))]
@@ -178,18 +215,13 @@ async fn relay_closes_once_after_the_stop(
     #[case] cost: Option<&str>,
 ) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
-    let origin = if provider == "bedrock" {
-        Origin::Bedrock
-    } else {
-        Origin::Provider(ProviderOrigin::new(provider))
-    };
     let body = ChatRequest::parse(request.as_bytes()).unwrap();
     let upstream = stream::iter([
         Ok(EARLY.as_bytes().to_vec()),
         Ok(format!("{STOP}{tail}").into_bytes()),
     ])
     .boxed();
-    let mut frames: Vec<_> = relay_bytes(upstream, &body, origin, Arc::clone(&server.executor))
+    let mut frames: Vec<_> = direct(&server, upstream, &body, provider)
         .map_ok(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
         .try_collect()
         .await
@@ -500,8 +532,7 @@ async fn requested_estimate_closes_both_callers(#[case] tail: &str, #[case] delt
     )
     .unwrap();
     let upstream = stream::iter([Ok(data.into_bytes())]).boxed();
-    let origin = Origin::Provider(ProviderOrigin::new("azure"));
-    let frames: Vec<_> = relay_bytes(upstream, &request, origin, Arc::clone(&server.executor))
+    let frames: Vec<_> = direct(&server, upstream, &request, "azure")
         .try_collect()
         .await
         .unwrap();
@@ -615,8 +646,7 @@ async fn truncated_direct_response(
     ])
     .boxed();
     let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
-    let origin = Origin::Provider(ProviderOrigin::new(provider));
-    let mut frames: Vec<_> = relay_bytes(upstream, &request, origin, Arc::clone(&server.executor))
+    let mut frames: Vec<_> = direct(&server, upstream, &request, provider)
         .collect()
         .await;
     if complete {
@@ -789,4 +819,13 @@ async fn bedrock_merges_successive_post_stop_reports() {
     let frames = bedrock_frames(&events).await;
     assert_visible(&frames, Some("0"));
     assert!(frames[2].contains(r#""total_tokens":9"#));
+}
+
+#[tokio::test]
+async fn runtime_usage_keeps_unreported_cache_counters_absent() {
+    let events = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":2}}}\n\ndata: [DONE]\n\n";
+    let text = bedrock_frames(events).await.join("\n");
+    assert!(text.contains(r#""cached_tokens":2"#), "{text}");
+    assert!(!text.contains("cache_creation_input_tokens"), "{text}");
+    assert!(!text.contains("cache_read_input_tokens"), "{text}");
 }

@@ -595,6 +595,7 @@ fn empty_extensions_do_not_make_a_priced_delta_visible() {
 
 #[rstest]
 #[case::unasked_priced(false, r#"{"cost":0.5}"#)]
+#[case::unasked_unpriced(false, "null")]
 #[case::requested_unpriced(true, "null")]
 fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] report: &str) {
     let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None);
@@ -612,9 +613,13 @@ fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] repo
             .contains("finish_reason")
     );
     let frames = usage.finish().unwrap();
-    assert_eq!(frames.len(), 2);
     assert!(frames[0].visible);
     let stop = serde_json::to_string(&frames[0].body).unwrap();
     assert!(stop.contains(r#""finish_reason":"length""#));
-    assert_eq!(frames[1].visible, include_usage);
+    if !include_usage && report == "null" {
+        assert_eq!(frames.len(), 1);
+    } else {
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1].visible, include_usage);
+    }
 }

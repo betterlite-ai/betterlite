@@ -13,10 +13,11 @@ use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::chat::{ChatFailure, ChatResult, TextCallMode};
+use betterlite_core::operation::chat::{ChatFailure, ChatResult, ChatStreamAnswer, TextCallMode};
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::{reply::reply as upstream_reply, server::serve};
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
@@ -28,6 +29,7 @@ use betterlite_openai::text_completion_transport::error::TextCompletionError;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::{StreamExt as _, stream};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -344,10 +346,14 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
 }
 
 fn empty_relay() -> RelaySource {
-    let executor = Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG)));
+    let config = config_for(TEXT_CALL_CONFIG);
+    let executor = Arc::new(executor_for(&config));
+    let client = Arc::new(executor.client.clone());
+    let counter = runtime_counter(&config, &client, &executor.model_cost.load().catalog).unwrap();
     RelaySource {
         origin: Origin::Provider(ProviderOrigin::new("openai")),
         usage: Accumulator::default(),
+        counter: Arc::new(counter),
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -556,21 +562,27 @@ async fn relayed(stream_options: &str, events: &str) -> String {
         "{{\"model\":\"g\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":true{stream_options}}}"
     );
     let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
-    let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(events.as_bytes().to_vec())];
-    let frames: Vec<_> = relay_bytes(
-        stream::iter(upstream).boxed(),
+    let source = empty_relay();
+    let mut deployment = source.executor.deployments.first().unwrap().clone();
+    deployment.provider = Provider::Unsupported {
+        model: String::from("amazon_nova/test"),
+    };
+    let answer = ChatStreamAnswer {
+        body: stream::iter([Ok(events.as_bytes().to_vec())]).boxed(),
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
+    };
+    let frames = relay_bytes(
+        answer,
         &request,
-        Origin::Provider(ProviderOrigin::new("amazon_nova")),
-        Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
-    )
-    .collect()
-    .await;
-    let mut written = String::new();
-    for frame in frames {
-        let bytes = frame.expect("a relay frame");
-        written.push_str(from_utf8(&bytes).expect("utf8"));
-    }
-    written
+        &deployment,
+        source.executor,
+        source.counter,
+    );
+    frames
+        .map(|frame| String::from_utf8(frame.unwrap().to_vec()).unwrap())
+        .collect::<String>()
+        .await
 }
 
 #[tokio::test]
@@ -733,19 +745,6 @@ async fn bedrock_relay(#[case] model: &str, #[case] events: &str, #[case] expect
 }
 
 // A runtime usage chunk reporting only cached_tokens keeps both top-level cache counters absent.
-#[tokio::test]
-async fn runtime_usage_keeps_unreported_cache_counters_absent() {
-    let events = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":2}}}\n\ndata: [DONE]\n\n";
-    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
-    let response = upstream_reply("200 OK", &[("content-type", "text/event-stream")], events);
-    let (status, _, text, _) =
-        bedrock_exchange("bedrock/chat_completions/test", request, response).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    assert!(text.contains(r#""cached_tokens":2"#), "{text}");
-    assert!(!text.contains("cache_creation_input_tokens"), "{text}");
-    assert!(!text.contains("cache_read_input_tokens"), "{text}");
-}
-
 #[rstest]
 #[case::throttled(400, "ThrottlingException", "429", r#""type":"throttling_error""#)]
 #[case::rate_limit(429, "", "429", r#""type":"throttling_error""#)]
