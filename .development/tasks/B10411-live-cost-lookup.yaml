@@ -66,6 +66,7 @@ description: >-
   treated as a text completion model.
 scope:
   paths:
+    - "crates/betterlite-sdk/src/rag_query_call/pipeline/native/pricing.rs"
     - "crates/betterlite-server/src/spend/totals/tests/prometheus.rs"
     - "crates/betterlite-server/src/spend/runtime/tests.rs"
     - "crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests.rs"
