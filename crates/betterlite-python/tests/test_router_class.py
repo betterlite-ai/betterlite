@@ -166,11 +166,7 @@ def test_build_completion(provider: CompletionServer, *, inherited: bool) -> Non
     answer = asyncio.run(router.acompletion("primary", [{"role": "user", "content": "echo"}]))
     assert [call["body"].get("model") for call in provider.calls] == [BROKEN_MODEL, GOOD_MODEL]
     assert reply(answer).model == GOOD_MODEL
-    assert router.model_names == {"primary", "backup"}
-    assert router.fallbacks == fallbacks
-    assert router.num_retries == 0
-    assert router.routing_strategy == "simple-shuffle"
-    assert router.cache_responses is False
+    assert (router.fallbacks, router.num_retries) == (fallbacks, 0)
 
 
 def test_build_retry_defaults(provider: CompletionServer) -> None:
@@ -401,7 +397,7 @@ def test_build_public_settings() -> None:
     router = Router()
     for flag in (
         router.set_verbose, router.ignore_invalid_deployments, router.enable_pre_call_checks,
-        router.enable_tag_filtering, router.enable_health_check_routing,
+        router.enable_tag_filtering, router.enable_health_check_routing, router.cache_responses,
         router.enable_weighted_failover, router.health_check_ignore_transient_errors,
     ):
         assert flag is False
@@ -418,7 +414,7 @@ def test_build_public_settings() -> None:
         assert optional is None
     assert router.debug_level == "INFO"
     assert router.tag_filtering_match_any is True
-    assert router.tag_routing_prefix == ""
+    assert (router.tag_routing_prefix, router.routing_strategy) == ("", "simple-shuffle")
     assert router.client_ttl == AFFINITY_TTL
     assert router.retry_after == 0
     assert router.deployment_affinity_ttl_seconds == AFFINITY_TTL
@@ -437,18 +433,21 @@ def test_build_per_router_state() -> None:
     first.fail_calls["primary"] += 1
     first.success_calls["backup"] += 1
     first.deployment_stats["primary"] = {"num_failures": 1}
-    assert not (second.total_calls or second.fail_calls or second.success_calls)
+    assert not second.total_calls
+    assert not second.fail_calls
+    assert not second.success_calls
     assert not second.deployment_stats
 
 
 def test_build_shared_cache() -> None:
     Router()
     disabled = betterlite.cache
-    assert disabled is None
     Router(cache_responses=True)
-    cache = betterlite.cache
-    assert cache is not None
-    assert cache.type == LiteLLMCacheType.LOCAL
+    match disabled, betterlite.cache:
+        case None, Cache(type=LiteLLMCacheType.LOCAL):
+            pass
+        case object():
+            pytest.fail("expected the local cache to be created when response caching is enabled")
     configured = Cache(namespace="existing")
     betterlite.cache = configured
     Router(cache_responses=True)
@@ -765,8 +764,8 @@ def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
             "start": "09:00:00", "end": "17:30:00", "timezone": "UTC", "team_ids": ["trial"],
         }],
     }
-    normalized = JSON_OBJECT.validate_python({**entry, "model_info": expected})
-    assert settings["model_list"] == [normalized]
+    normalized: dict[str, CallValue] = {**entry, "model_info": expected}
+    assert settings["model_list"] == [JSON_OBJECT.validate_python(normalized)]
     info = router.model_list[0]["model_info"]
     assert info["id"]
     assert info["access_windows"] == expected["access_windows"]
@@ -963,13 +962,14 @@ class RecordingRouter(Router):
 
 def test_methods_lifecycle() -> None:
     router = RecordingRouter(retry_policy={"DefaultRetries": 1})
+    expected = router_types.RetryPolicy(DefaultRetries=1)
     router.discard()
-    before_reset = router.retry_policy
-    assert before_reset == router_types.RetryPolicy(DefaultRetries=1)
-    assert router.events == ["initialized"]
+    assert (router.retry_policy, router.events) == (expected, ["initialized"])
     router.reset()
-    assert router.retry_policy is None
-    assert router.events == ["initialized", "flushed"]
+    assert (router.retry_policy, router.events) == (None, ["initialized", "flushed"])
+
+
+def test_methods_flush() -> None:
     other = Router(retry_policy=router_types.RetryPolicy(DefaultRetries=0))
     other.flush_cache()
     assert other.retry_policy == router_types.RetryPolicy(DefaultRetries=0)

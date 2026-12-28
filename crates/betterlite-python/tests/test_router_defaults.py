@@ -9,6 +9,7 @@ from endpoint_server import GOOD_KEY, RESPONSES, EndpointServer
 from pydantic import JsonValue
 from test_native_router_cooldown import deployment
 from test_router_calls import PROMPT
+from typing_extensions import TypedDict
 
 import betterlite
 from betterlite import Router
@@ -19,10 +20,17 @@ BARE_MODEL: Final = "gpt-4o-mini"
 DEFAULT_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "default"}}]
 DEPLOYMENT_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "region"}}]
 REQUEST_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "lookup"}}]
-OVERRIDES: Final[dict[str, CallValue]] = {"tools": REQUEST_TOOLS, "tool_choice": "none"}
 
 
-@pytest.fixture
+class ToolOverrides(TypedDict, total=False):
+    tools: list[JsonValue]
+    tool_choice: str
+
+
+OVERRIDES: Final[ToolOverrides] = {"tools": REQUEST_TOOLS, "tool_choice": "none"}
+
+
+@pytest.fixture(autouse=False)
 def tool_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[EndpointServer]:
     monkeypatch.setitem(RESPONSES, CHAT_PATH, completion_payload(GOOD_MODEL))
     costs = betterlite.model_cost.copy()
@@ -64,7 +72,7 @@ def tool_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[EndpointServer]:
     ],
 )
 def test_build_tool_defaults(
-    tool_server: EndpointServer, selected: str, overrides: dict[str, CallValue],
+    tool_server: EndpointServer, selected: str, overrides: ToolOverrides,
     expected: tuple[list[JsonValue], str],
     mode: Literal["sync", "async", "chat-sync", "chat-async"],
 ) -> None:

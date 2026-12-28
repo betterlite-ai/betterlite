@@ -55,6 +55,15 @@ def _copy_params(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
     return copied
 
 
+def _encode_call_controls(kwargs: dict[str, CallValue]) -> None:
+    if (bias := kwargs.get("logit_bias")) is not None:
+        kwargs["logit_bias"] = logit_bias_value(bias)
+    if (request_timeout := kwargs.get("request_timeout")) is not None:
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = request_timeout
+        kwargs["request_timeout"] = timeout_value(request_timeout)
+
+
 class _MockChunks(ChunkList, calls.ChatSource):
     @override
     def hidden_params(self) -> str:
@@ -75,12 +84,7 @@ class RouterCalls(calls.RouterCalls):
         for key in ("client", "shared_session", "logger_fn"):
             if (value := self.default_litellm_params.get(key)) is not None:
                 kwargs.setdefault(key, value)
-        if (bias := kwargs.get("logit_bias")) is not None:
-            kwargs["logit_bias"] = logit_bias_value(bias)
-        if (request_timeout := kwargs.get("request_timeout")) is not None:
-            if kwargs.get("timeout") is None:
-                kwargs["timeout"] = request_timeout
-            kwargs["request_timeout"] = timeout_value(request_timeout)
+        _encode_call_controls(kwargs)
 
         if "mock_response" not in kwargs:
             match self.default_litellm_params.get("mock_response"):
