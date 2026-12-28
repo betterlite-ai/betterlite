@@ -162,7 +162,7 @@ async fn eden_image(
     *operations
         .kept
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Kept::Reply(image_reply.reply));
+        .unwrap_or_else(PoisonError::into_inner) = Some(Kept::Eden(image_reply));
     Ok(BranchAnswer {
         response: ImageResponse::default(),
         hidden_model: None,

@@ -19,6 +19,7 @@ use betterlite_foundry::image_generation::params::map_openai_params as map_flux_
 use betterlite_foundry::mai_images::params as mai;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::dashscope_image::params as dashscope;
+use betterlite_openai::edenai_image;
 use betterlite_openai::image_generation::family::{
     ImageFamily, map_openai_params as map_family_params, select_image_family,
 };
@@ -33,6 +34,7 @@ mod media;
 // The config classes whose map_openai_params the route's wired tags run, each over its existing port
 pub(super) enum RouteMapper<'store> {
     OpenAi(ImageFamily),
+    EdenAi,
     ModelScope,
     Dashscope,
     Stability,
@@ -86,11 +88,11 @@ impl<'store> RouteMapper<'store> {
             ImageGenerationConfigTag::CometApi(_model) => {
                 Some(Self::Media(&MediaMapper::Compatible(Host::CometApi)))
             }
+            ImageGenerationConfigTag::EdenAi => Some(Self::EdenAi),
             ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
             | ImageGenerationConfigTag::VertexAi(_)
-            | ImageGenerationConfigTag::OpenRouter(_)
-            | ImageGenerationConfigTag::EdenAi => None,
+            | ImageGenerationConfigTag::OpenRouter(_) => None,
         }
     }
 
@@ -110,6 +112,7 @@ impl OptionalParamsMapper for RouteMapper<'_> {
     fn supported_openai_params(&self, model: &str) -> Vec<String> {
         let names: &[&str] = match self {
             Self::OpenAi(family) => family.supported_params(),
+            Self::EdenAi => &edenai_image::SUPPORTED_PARAMS,
             Self::ModelScope => &modelscope::SUPPORTED_OPENAI_PARAMS,
             Self::Dashscope => &dashscope::SUPPORTED_OPENAI_PARAMS,
             Self::Stability => &StabilityImageGenerationConfig::SUPPORTED_OPENAI_PARAMS,
@@ -140,6 +143,10 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::OpenAi(family) => merged(non_default_params, optional, |given, mut mapped| {
                 map_family_params(*family, model, given, &mut mapped, drop_params).map(|()| mapped)
             }),
+            Self::EdenAi => converted(&edenai_image::map_openai_params(
+                &converted(non_default_params)?,
+                &converted(optional)?,
+            )),
             Self::ModelScope => merged(non_default_params, optional, |given, mut mapped| {
                 modelscope::map_openai_params(given, &mut mapped, model, drop_params)
                     .map(|()| mapped)
