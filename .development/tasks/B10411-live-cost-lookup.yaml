@@ -66,6 +66,7 @@ description: >-
   treated as a text completion model.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/parallel_limiter.rs"
     - crates/betterlite-core/src/cost/completion/lookup.rs
     - crates/betterlite-core/src/cost/completion/lookup/**
     - crates/betterlite-core/src/cost/completion/resolver.rs
