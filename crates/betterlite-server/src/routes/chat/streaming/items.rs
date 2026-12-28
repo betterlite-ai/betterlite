@@ -135,22 +135,19 @@ impl Reader {
         let batch = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
         let (events, finished) = match batch {
             Ok(pair) => pair,
-            Err(error) => return failed_read(&error),
+            Err(error) => return failed_read(Vec::new(), &error),
         };
         let mut read = self.decoded(events);
         if !finished || matches!(read.ending, Ending::Failed) {
             return read;
         }
-        let mut frames = match close(&mut self.usage, &self.source.counter).await {
+        let source = &self.source;
+        let mut frames = match close(&mut self.usage, &source.counter, &source.end.tracker).await {
             Ok(frames) => frames,
-            Err(error) => {
-                read.items.push(Err(relay_failure(&error)));
-                read.ending = Ending::Failed;
-                return read;
-            }
+            Err(error) => return failed_read(read.items, &error),
         };
         let report = if self.billing.pricing.is_some() {
-            let billed = Box::pin(self.billing.finish(&self.source.model)).await;
+            let billed = Box::pin(self.billing.finish(&source.model)).await;
             billed.map(|(body, _)| body)
         } else {
             frames.pop()
@@ -158,10 +155,9 @@ impl Reader {
         for frame in frames {
             read.items.push(Ok(self.logged_chunk(frame)));
         }
-        if let Some(body) = report {
-            let item = self.logged_chunk(body);
-            read.items
-                .extend(self.source.include_usage.then_some(Ok(item)));
+        let item = report.map(|body| self.logged_chunk(body));
+        if self.source.include_usage {
+            read.items.extend(item.map(Ok));
         }
         read.ending = Ending::Finished;
         read
@@ -200,12 +196,10 @@ impl Reader {
             return Decoded::Failed(relay_failure(&"chat stream exceeded the body limit"));
         };
         self.remaining = left;
-        if self.billing.pricing.is_some() {
-            match self.billing.retain(&sanitized) {
-                Ok(true) => return Decoded::Skipped,
-                Ok(false) => {}
-                Err(error) => return Decoded::Failed(relay_failure(&error)),
-            }
+        if self.billing.pricing.is_some()
+            && let Err(error) = self.billing.retain(&sanitized)
+        {
+            return Decoded::Failed(relay_failure(&error));
         }
         match client_frame(&sanitized, &source.model, &mut self.usage, &self.origin) {
             Ok(Some(body)) => Decoded::Chunk(body),
@@ -225,9 +219,14 @@ impl Reader {
             let hidden = Json::Object(self.source.hidden.clone());
             logged.insert("_hidden_params".to_owned(), hidden);
         }
-        let stream = &self.source.end.log.stream;
-        let mut log = stream.lock().unwrap_or_else(PoisonError::into_inner);
-        log.chunks.push(logged);
+        self.source
+            .end
+            .log
+            .stream
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .chunks
+            .push(logged);
         body.shift_remove("_hidden_params");
         StreamItem::Chunk(StreamChunk {
             body,
@@ -237,9 +236,10 @@ impl Reader {
     }
 }
 
-fn failed_read(error: &dyn Display) -> Read {
+fn failed_read(mut items: Vec<Item>, error: &dyn Display) -> Read {
+    items.push(Err(relay_failure(error)));
     Read {
-        items: vec![Err(relay_failure(error))],
+        items,
         ending: Ending::Failed,
     }
 }

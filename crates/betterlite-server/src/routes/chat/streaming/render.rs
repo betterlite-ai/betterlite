@@ -7,7 +7,8 @@ use futures_util::stream::BoxStream;
 use std::sync::Arc;
 use std::time::SystemTime;
 use std::{io, mem};
-use tokio::{runtime::Handle, task::JoinSet};
+use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
 
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -174,14 +175,13 @@ pub(super) async fn next_batch(
 pub(super) async fn close(
     usage: &mut Accumulator,
     counter: &Arc<Counter>,
+    tracker: &TaskTracker,
 ) -> io::Result<Vec<JsonObject>> {
     let mut collected = mem::take(usage);
     let tokens = Arc::clone(counter);
-    let mut jobs = JoinSet::new();
-    jobs.spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())));
-    jobs.join_next()
+    tracker
+        .spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())))
         .await
-        .ok_or_else(|| io::Error::other("missing stream assembly"))?
         .map_err(io::Error::other)?
         .map_err(io::Error::other)
 }

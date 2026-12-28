@@ -79,8 +79,8 @@ impl FrameSource<io::Error> for RelaySource {
             }
         }
         if finished {
-            let frames = close(&mut self.usage, &self.counter).await?;
-            for frame in frames {
+            let tracker = &self.executor.client.tracker;
+            for frame in close(&mut self.usage, &self.counter, tracker).await? {
                 let text = serde_json::to_string(&frame)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
             }

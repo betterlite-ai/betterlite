@@ -797,7 +797,7 @@ async fn dropped_body_cleans_up_once() {
     drop(body);
     tracker.close();
     tracker.wait().await;
-    assert_eq!(*seen.lock().unwrap(), vec![(true, 1)]);
+    assert_eq!(*seen.lock().unwrap(), vec![(true, 2)]);
     assert_eq!(released.load(Ordering::SeqCst), 1);
     assert_disconnect_usage(&log);
 }
