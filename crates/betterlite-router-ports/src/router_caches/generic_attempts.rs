@@ -33,13 +33,11 @@ use crate::completion_ports::error_classes::context;
 
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
+type MessagesAnswer = Result<MessagesCallAnswer, GenericError>;
 
 #[async_trait]
 impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
-    async fn call(
-        &self,
-        input: MessagesNativeCallInput,
-    ) -> Result<MessagesCallAnswer, GenericError> {
+    async fn call(&self, input: MessagesNativeCallInput) -> MessagesAnswer {
         let attempt = self.stamped(ANTHROPIC_MESSAGES, &input.forwarded);
         let mut result = match self.inner.call(input).await {
             Ok(answer) => answer,
@@ -59,7 +57,7 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
                 MessagesEntryResult::Stream(Box::new(MessagesStream {
                     inner,
                     source: Arc::clone(&result.source),
-                    monitor: Monitor::from(attempt),
+                    monitor: Monitor::new(attempt),
                 }))
             }
         };
@@ -73,15 +71,19 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
         let attempt = self.stamped(&request.call_type, &request.args);
         match self.inner.call(request).await {
             Ok(GenericOutcome::Stream(inner)) => {
-                Ok(GenericOutcome::Stream(Box::new(ExecutorStream {
-                    inner,
-                    monitor: Monitor::from(attempt),
-                })))
+                let monitor = Monitor::new(attempt);
+                let stream = ExecutorStream { inner, monitor };
+                Ok(GenericOutcome::Stream(Box::new(stream)))
             }
-            Ok(GenericOutcome::Json(body)) => {
+            Ok(GenericOutcome::Json(mut body)) => {
                 let name = attempt.call_type.as_str();
                 let text = matches!(name, "text_completion" | "atext_completion");
-                if !text || object_field(&body, "router_chat_messages").is_none() {
+                if text
+                    && let Json::Object(fields) = &mut body
+                    && let Some(Json::Number(tokens)) = fields.shift_remove("router_text_usage")
+                {
+                    attempt.success(tokens.as_i64().unwrap_or_default());
+                } else if !text || object_field(&body, "router_chat_messages").is_none() {
                     attempt.success(total_tokens(&body));
                 }
                 Ok(GenericOutcome::Json(body))
@@ -131,17 +133,15 @@ struct Monitor {
     usage: RequestMap,
 }
 
-impl From<Attempt> for Monitor {
-    fn from(attempt: Attempt) -> Self {
+impl Monitor {
+    fn new(attempt: Attempt) -> Self {
         Self {
             attempt: Some(attempt),
             parser: None,
             usage: RequestMap::new(),
         }
     }
-}
 
-impl Monitor {
     // The endpoint relay yields JSON payloads, while native messages can split an SSE event over reads.
     fn events<F>(&mut self, bytes: Option<&[u8]>, responses: bool, chunks: &F) -> Vec<Json>
     where

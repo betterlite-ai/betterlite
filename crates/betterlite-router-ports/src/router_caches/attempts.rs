@@ -1,7 +1,5 @@
 use std::convert::Infallible;
-use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_anthropic::usage::{ReasoningTokenCounter, calculate_usage};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::passthrough_call::PassthroughCallError as Passthrough;
@@ -9,27 +7,39 @@ use betterlite_core::api::responses_stream_primitives::decode::JsonShape;
 use betterlite_core::api::responses_stream_primitives::error_fields::{
     StreamErrorAttributes, StreamErrorObject, error_status_and_message,
 };
-use betterlite_core::api::responses_stream_primitives::failure::map_stream_error_to_exception;
+use betterlite_core::api::responses_stream_primitives::failure::{
+    map_stream_error_to_exception, mid_stream_fallback_eligible,
+};
 use betterlite_core::stream_log_assembly::responses::logging_usage;
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::{
+    ErrorClass, class_message,
+    details::{MidStreamFallbackDetails, MidStreamStatus},
+};
 use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
-use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_router::router_predicates::params::{ParamSupport as _, ResolvedProvider};
-use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
-use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
-use betterlite_sdk::call_wrapper::error::CallError;
-use betterlite_sdk::call_wrapper::state::LoggingHandle;
+use betterlite_router::cooldown_policy::failed_call::{FailedCall, retry_after_delay};
+use betterlite_router::cooldown_policy::service::{CooldownAttempt, CooldownSource};
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_observations::RouterObservations;
+use betterlite_router::router_observations::failure::on_async_failure;
+use betterlite_router::router_observations::logged::{
+    counted_tokens, deployment_usage, failure_event, request_facts,
+};
+use betterlite_router::router_observations::success::{
+    ObservationMetadata, SuccessEvent, on_success,
+};
+use betterlite_router::router_observations::usage::DeploymentUsage;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
-use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 
 use super::{Attempt, Callbacks, generic_attempts::provider_class};
-use crate::completion_ports::routing::generic_failure_router;
-use crate::proxy_router::pre_call_inputs::RouterParams;
-use crate::router_source::RouterSource;
+use crate::completion_ports::{error_classes::context, routing::generic_failure_router};
+use crate::proxy_router::deployment_info::deployment_model_info;
+use crate::proxy_router::router::ProxyRouter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptLeg {
@@ -38,101 +48,114 @@ pub enum AttemptLeg {
 }
 
 pub type DeploymentCallbacks = Callbacks<dyn CallTarget>;
-type TargetResponse = Result<CallOutcome, CallError>;
 
-#[async_trait]
-impl CallTarget for DeploymentCallbacks {
-    fn name(&self) -> &str {
-        self.inner.name()
-    }
-
-    async fn call(&self, request: RequestMap, logging: Option<&LoggingHandle>) -> TargetResponse {
-        let attempt = Attempt::begin(self, self.name(), &request);
-        observe(attempt, self.inner.call(request, logging)).await
-    }
-
-    async fn retry(&self, request: RequestMap, logging: Option<&LoggingHandle>) -> TargetResponse {
-        let attempt = Attempt::begin(self, self.name(), &request);
-        observe(attempt, self.inner.retry(request, logging)).await
-    }
-}
-
-impl<T: ?Sized> Callbacks<T> {
-    pub(super) fn stamped(&self, name: &str, request: &RequestMap) -> Attempt {
-        let mut call = Attempt::begin(self, name, request);
-        // Keep both channels for token credits and cost polls, but route by the group's internal stamp.
-        let Some(Json::Object(internal)) = call.params.get("litellm_metadata") else {
-            return call;
+impl Attempt {
+    pub(super) async fn failure(&self, class: &ErrorClass, headers: Option<&ResponseHeaders>) {
+        let end = self.clock.now();
+        let Ok(router) = self.source.current() else {
+            return;
         };
-        if internal.contains_key("model_group") {
-            let stamp = internal.clone();
-            let entry = call.params.entry("metadata".to_owned());
-            let bucket = entry.or_insert_with(|| Json::Object(RequestMap::new()));
-            if let Json::Object(fields) = bucket {
-                fields.extend(stamp);
+        let Some(mut failed) = FailedCall::from_attempt(&self.params, class, self.start, end)
+        else {
+            return;
+        };
+        if let Some(held) = headers {
+            failed.header_retry_after = Some(retry_after_delay(
+                held.get("retry-after"),
+                end.timestamp_millis(),
+            ));
+        }
+        self.cool(&router, &failed).await;
+        if self.leg == AttemptLeg::Async {
+            let observations = RouterObservations {
+                counters: self.counters.as_ref(),
+            };
+            let event = failure_event(&self.call_type, request_facts(&self.params));
+            if let Err(source) = on_async_failure(&observations, &event, end.to_utc()) {
+                tracing::error!(%source, "failed to record the deployment request count");
             }
         }
-        call
     }
 
-    #[must_use]
-    pub fn observe_passthrough(&self, params: &RequestMap, result: SuccessResult) -> SuccessResult {
-        if matches!(result, SuccessResult::Other(Json::Null)) {
-            return result;
-        }
-        let attempt = self.stamped(ALLM_PASSTHROUGH_ROUTE, params);
-        attempt.success(total_tokens(result.response()));
-        result
-    }
-}
-
-async fn observe<F>(call: Attempt, pending: F) -> TargetResponse
-where
-    F: Future<Output = TargetResponse> + Send,
-{
-    let result = pending.await;
-    match &result {
-        Ok(CallOutcome::Response(body) | CallOutcome::ResponsesStream(body)) => {
-            call.success(total_tokens(body));
-        }
-        Ok(CallOutcome::ChatStream(stream)) => {
-            call.success(total_tokens(&stream.model_response));
-        }
-        Err(error) => {
-            call.failure(&error.class, error.response_headers.as_deref())
-                .await;
-        }
-    }
-    result
-}
-
-pub(super) async fn generic_failure(call: &Attempt, error: &GenericError) {
-    let GenericError::Failed(failure) = error else {
-        return;
-    };
-    if matches!(
-        failure.cause,
-        FailureCause::Argument { .. } | FailureCause::Hop { .. }
-    ) {
-        return;
-    }
-    let mut report = generic_failure_router(failure);
-    // A raw HTTPStatusError has a response but no exception status_code for cooldown.
-    if let FailureCause::Passthrough(cause) = &failure.cause {
-        let status = match cause {
-            Passthrough::Routing { status, .. } => Some(*status),
-            Passthrough::Mapped(provider) => Some(provider.status_code),
-            Passthrough::Resolution(_) | Passthrough::MantleEndpoint(_) => Some(400),
-            Passthrough::UpstreamStatus { .. }
-            | Passthrough::ProviderNotFound(_)
-            | Passthrough::Transport(_) => None,
+    async fn cool(&self, router: &ProxyRouter, failed: &FailedCall) {
+        let attempt = CooldownAttempt {
+            deployment_id: &failed.deployment_id,
+            failure: &failed.failure,
+            exception: &failed.exception,
+            header_retry_after: failed.header_retry_after,
+            requested_model_group: failed.requested_model_group.as_deref(),
         };
-        if let Some(code) = status {
-            report.class = provider_class(Some(code), &cause.to_string());
+        // The retry must see the write, but the catalog lookup cannot cross the await.
+        let pending = {
+            let catalog = router.catalog_snapshot();
+            let lookup = router.catalog_queries(&catalog).lookup;
+            self.cooldowns
+                .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
+        };
+        if let Err(error) = Box::pin(pending).await {
+            tracing::error!(%error, "failed to apply the deployment cooldown");
         }
     }
-    call.failure(&report.class, report.response_headers.as_deref())
-        .await;
+
+    pub(super) fn success(&self, tokens: i64) {
+        let now = self.clock.now().to_utc();
+        let Ok(router) = self.source.current() else {
+            return;
+        };
+        let request = request_facts(&self.params);
+        let (Some(id), Some(group)) = (request.deployment_id, request.model_group) else {
+            return;
+        };
+        if self.leg == AttemptLeg::Sync {
+            self.sync_success(id);
+            return;
+        }
+        let catalog = router.catalog_snapshot();
+        let lookup = router.catalog_queries(&catalog).lookup;
+        let deployment = match lookup.get_deployment(id) {
+            Ok(Some(found)) => usage_limits(&router, found, group),
+            Ok(None) => return,
+            Err(error) => {
+                tracing::debug!(%error, "could not read the successful deployment");
+                return;
+            }
+        };
+        let event = SuccessEvent {
+            call_type: Some(&self.call_type),
+            total_tokens: Some(tokens),
+            request,
+            deployment: Some(&deployment),
+        };
+        let metadata = ObservationMetadata {
+            counted_tokens: counted_tokens(&self.params),
+        };
+        let observations = RouterObservations {
+            counters: self.counters.as_ref(),
+        };
+        let _key = on_success(&observations, &event, &metadata, now);
+    }
+
+    fn sync_success(&self, id: &str) {
+        let name = self.call_type.as_str();
+        if matches!(name, "retrieve_batch" | "aretrieve_batch") {
+            return;
+        }
+        if let Err(error) = self.counters.increment_successes_for_minute(id) {
+            tracing::debug!(%error, "failed to count the successful deployment attempt");
+        }
+    }
+}
+
+fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> DeploymentUsage {
+    match deployment_model_info(router, found, group) {
+        Ok(Some(info)) => deployment_usage(found, &info),
+        Ok(None) => deployment_usage(found, &found.model_info),
+        Err(error) => {
+            // The minute success still counts when model info cannot supply the usage limits.
+            tracing::debug!(%error, "could not read the successful deployment's model info");
+            DeploymentUsage::default()
+        }
+    }
 }
 
 pub(super) fn total_tokens(body: &Json) -> i64 {
@@ -203,55 +226,38 @@ pub(super) fn message_tokens(fields: RequestMap) -> i64 {
     }
 }
 
-const METADATA_FIELDS: &[&str] = &[
-    "model_group",
-    "deployment",
-    "internal_call_origin",
-    COUNTED_TOKENS_KEY,
-];
-
-pub(super) fn callback_params(request: &RequestMap) -> RequestMap {
-    let mut params = RequestMap::new();
-    for key in ["model_info", "metadata", "litellm_metadata"] {
-        let Some(Json::Object(fields)) = request.get(key) else {
-            continue;
-        };
-        let names: &[&str] = if key == "model_info" {
-            &["id"]
-        } else {
-            METADATA_FIELDS
-        };
-        let mut facts = RequestMap::new();
-        for &name in names {
-            let Some(value) = fields.get(name) else {
-                continue;
-            };
-            let kept = match value {
-                Json::Text(text) if text.len() <= ApiLimits::default().max_json_bytes => {
-                    value.clone()
-                }
-                Json::Number(count) if count.as_i64().is_some() => value.clone(),
-                Json::Null
-                | Json::Text(_)
-                | Json::Bool(_)
-                | Json::Number(_)
-                | Json::List(_)
-                | Json::Object(_) => Json::Null,
-            };
-            facts.insert(name.to_owned(), kept);
-        }
-        params.insert(key.to_owned(), Json::Object(facts));
+pub(super) async fn generic_failure(call: &Attempt, error: &GenericError) {
+    let GenericError::Failed(failure) = error else {
+        return;
+    };
+    if matches!(
+        failure.cause,
+        FailureCause::Argument { .. } | FailureCause::Hop { .. }
+    ) {
+        return;
     }
-    for key in ["timeout", "client_side_timeout"] {
-        if let Some(value @ (Json::Bool(_) | Json::Number(_))) = request.get(key) {
-            params.insert(key.to_owned(), value.clone());
+    let mut report = generic_failure_router(failure);
+    // A raw HTTPStatusError has a response but no exception status_code for cooldown.
+    if let FailureCause::Passthrough(cause) = &failure.cause {
+        let status = match cause {
+            Passthrough::Routing { status, .. } => Some(*status),
+            Passthrough::Mapped(provider) => Some(provider.status_code),
+            Passthrough::Resolution(_) | Passthrough::MantleEndpoint(_) => Some(400),
+            Passthrough::UpstreamStatus { .. }
+            | Passthrough::ProviderNotFound(_)
+            | Passthrough::Transport(_) => None,
+        };
+        if let Some(code) = status {
+            report.class = provider_class(Some(code), &cause.to_string());
         }
     }
-    params
+    call.failure(&report.class, report.response_headers.as_deref())
+        .await;
 }
 
 pub(super) fn response_terminal(event: &Json, attempt: &Attempt) -> Result<bool, ErrorClass> {
-    let payload = match object_field(event, "type").and_then(JsonShape::optional_str) {
+    let kind = object_field(event, "type").and_then(JsonShape::optional_str);
+    let payload = match kind {
         Some("response.completed" | "response.incomplete") => return Ok(true),
         Some("response.failed") => object_field(event, "response").unwrap_or(event),
         Some("error") => event,
@@ -263,34 +269,31 @@ pub(super) fn response_terminal(event: &Json, attempt: &Attempt) -> Result<bool,
     } else {
         StreamErrorObject::Attributes(StreamErrorAttributes::default())
     };
-    if let Some(target) = &attempt.provider
+    let class = if let Some(target) = &attempt.provider
         && let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
     {
-        return Err(map_stream_error_to_exception(
+        map_stream_error_to_exception(
             object,
             &target.model,
             &target.custom_llm_provider,
             &redactor,
-        ));
+        )
+    } else {
+        let (status, message) = error_status_and_message(object);
+        provider_class(Some(status), &message)
+    };
+    let facts = class.metadata();
+    let status = facts.status_code;
+    if kind == Some("error") && mid_stream_fallback_eligible(&class, Some(status)) {
+        let message = class_message(&class);
+        return Err(ErrorClass::MidStreamFallback(Box::new(
+            MidStreamFallbackDetails {
+                context: context(message, facts.model.as_deref(), facts.provider.as_deref()),
+                original_status: MidStreamStatus(status),
+                generated_content: String::new(),
+                is_pre_first_chunk: false,
+            },
+        )));
     }
-    let (status, message) = error_status_and_message(object);
-    Err(provider_class(Some(status), &message))
-}
-
-pub(super) fn response_provider(
-    source: &Arc<dyn RouterSource>,
-    name: &str,
-    request: &RequestMap,
-) -> Option<ResolvedProvider> {
-    if !matches!(name, "responses" | "aresponses") {
-        return None;
-    }
-    let model = request.get("model")?.optional_str()?;
-    let provider = request
-        .get("custom_llm_provider")
-        .and_then(JsonShape::optional_str);
-    RouterParams {
-        source: Arc::clone(source),
-    }
-    .resolve_provider(model, provider)
+    Err(class)
 }
