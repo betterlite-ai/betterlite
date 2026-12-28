@@ -80,7 +80,7 @@ async fn empty_list_denies_access() {
     );
 }
 
-fn ports() -> Ports {
+pub(super) fn ports() -> Ports {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }

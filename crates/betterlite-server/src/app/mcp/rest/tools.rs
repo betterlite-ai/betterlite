@@ -3,6 +3,7 @@ mod execution;
 mod guard;
 mod list;
 pub mod listing;
+mod logs;
 pub mod search;
 mod startup;
 mod tests;
