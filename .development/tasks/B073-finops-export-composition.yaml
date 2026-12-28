@@ -301,6 +301,7 @@ out_of_scope:
   - "Lago/OpenMeter logger functions are B3072 with catalog adapters B8745; PointFive payload/upload functions are B3073 and logger/catalog functions B3074, and its booted case and delivery test are B10518's; this task adds HTTP composition evidence only."
   - "BillingMetricsRecorder is B3078; B8680 owns the edge middleware and gateway accumulator handoff, and B8374 owns recorder shutdown; no enterprise-package branch or paid-license mechanism is added here."
   - "B8610 owns Shared, B10082 the area aggregator, B8662 the spend-report merge and callback startup in app/spend.rs, and B9260 owns the daily-spend fixture extension; the architect installs shared field/call-site glue, module declarations and fuzz-target registration recorded in the planner report."
+  - "B10664 owns FinOps callback lifecycle parity with LiteLLM: supported_db_objects gating, unregistering on deployment sync, the YAML logger built before database environment overrides, and LITELLM_MAX_CALLBACKS limits."
 pitfalls:
   - "The usage modal sends limit 100000 while the standalone export omits limit entirely."
   - "The real FOCUS SELECT omits total_tokens, so adding prompt_tokens and completion_tokens would silently change /vantage/dry-run's total_tokens from zero."
