@@ -96,7 +96,7 @@ def discarding(router: ReferenceRouter) -> Iterator[ReferenceRouter]:
 
 
 @pytest.fixture(autouse=True)
-def _restore_router_globals() -> Iterator[None]:
+def restore_router_globals() -> Iterator[None]:
     costs = betterlite.model_cost.copy()
     reference_costs = deepcopy(REFERENCE_COST.model_cost)
     models = betterlite.open_ai_chat_completion_models.copy()
@@ -246,6 +246,7 @@ def test_build_format_ids(key: str | None, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("ROUTER_MODEL", "openai/gpt-4o")
     first, second = check_deployment_ids(checks.format_rows(key)).model_list
     assert first["litellm_params"] == second["litellm_params"]
+    assert first["model_info"]["id"] != second["model_info"]["id"]
 
 
 def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -720,8 +721,8 @@ def test_build_response_format(recorded: list[dict[str, JsonValue]]) -> None:
     assert settings["default_litellm_params"] == expected
     assert settings["model_list"] == [{
         "model_name": "structured", "litellm_params": {"model": "openai/gpt-4o", **expected},
-        "model_info": {"id": expected_id},
     }]
+    assert settings["generated_ids"] == [expected_id]
     assert router.model_list[0]["model_info"]["id"] == expected_id
     assert params["response_format"] is Answer
     assert params["logit_bias"] == {12: -3}

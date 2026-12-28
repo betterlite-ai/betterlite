@@ -554,6 +554,70 @@ fn settings_retry_policy_rejects_non_integers() {
 }
 
 #[test]
+fn settings_ptu_ids() {
+    use betterlite_router::catalog_updates::entries::deployment_inputs;
+
+    let settings = r#"{
+        "generated_ids": ["python-hash", null],
+        "model_list": [
+            {"model_name":"chat",
+             "litellm_params":{"model":"openai/gpt-4o","response_format":{"type":"json_object"}},
+             "model_info":{"supported_environments":["development"]}},
+            {"model_name":"chat",
+             "litellm_params":{"model":"openai/gpt-4o","response_format":{"type":"json_object"}},
+             "model_info":{"supported_environments":["production"],"id":"python-hash",
+                 "team_id":"tenant","ptu_count":1,"cost_per_ptu_per_hour":4,
+                 "ptu_effective_from":"2025-01-01T00:00:00Z"}}
+        ]
+    }"#;
+    let environment = BTreeMap::from([
+        ("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned()),
+        (
+            "LITELLM_ENABLE_PTU_COST_ATTRIBUTION".to_owned(),
+            "True".to_owned(),
+        ),
+    ]);
+    let parts = settings::parse_with_environment(settings, environment)
+        .unwrap()
+        .parts;
+    assert!(parts.construction.ptu_cost_attribution);
+    assert_eq!(parts.generated_ids, [Some("python-hash".to_owned()), None]);
+    let inputs = deployment_inputs(&parts.entries, &parts.generated_ids);
+    let [development, production] = inputs.as_slice() else {
+        panic!("expected both rows before environment filtering");
+    };
+    let effective = Json::Text("python-hash".to_owned());
+    assert_eq!(development.model_info.get("id"), Some(&effective));
+    assert_eq!(production.model_info.get("id"), Some(&effective));
+    assert_eq!(development.declared_id, None);
+    assert_eq!(production.declared_id.as_deref(), Some("python-hash"));
+    assert!(development.duplicate_ids.is_empty());
+    assert!(production.duplicate_ids.is_empty());
+}
+
+#[test]
+fn settings_generated_id_shape() {
+    assert_field_errors(&[
+        (r#"{"generated_ids":false}"#, "generated_ids", "a list"),
+        (
+            r#"{"model_list":[{"model_name":"m","litellm_params":{}}],"generated_ids":[1]}"#,
+            "generated_ids",
+            "a list of strings or nulls",
+        ),
+        (
+            r#"{"generated_ids":["extra"]}"#,
+            "generated_ids",
+            "one value per model_list entry",
+        ),
+        (
+            r#"{"model_list":[{"model_name":"m","litellm_params":{}}],"generated_ids":[]}"#,
+            "generated_ids",
+            "one value per model_list entry",
+        ),
+    ]);
+}
+
+#[test]
 fn settings_model_list_preserves_raw_and_sanitizes_config() {
     let config = parse_settings(
         r#"{
