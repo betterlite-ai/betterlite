@@ -7,6 +7,7 @@ use super::{
     error::{EndpointError, internal, status},
     fields::take_text_map,
     files,
+    relay::Relay,
     response_usage::ResponseTokens,
 };
 use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply};
@@ -183,7 +184,9 @@ async fn responses(
                 ));
             }
             let source = PrefetchedSource::new(items);
-            Ok(tokens.stream(answer.setup, Box::new(source)))
+            Ok(GenericOutcome::Stream(Box::new(Relay::Events(Box::new(
+                source,
+            )))))
         }
         Created::Chat(_) => Err(status(
             Some(500),

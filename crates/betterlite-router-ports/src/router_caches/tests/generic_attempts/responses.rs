@@ -1,14 +1,48 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor as _, GenericOutcome};
+use rstest::rstest;
 
-use super::{CONFIG, SECOND, call, cooling, keys, load, stream_parts, target_for};
+use super::{CONFIG, SECOND, call, cooling, generic_stream, keys, load, stream_parts, target_for};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
+
+#[rstest]
+#[case::exact(0)]
+#[case::too_large(1)]
+#[tokio::test]
+async fn generic_attempts_event_bound(#[case] extra: usize) {
+    let mut event =
+        br#"{"type":"response.completed","response":{"usage":{"total_tokens":12}}}"#.to_vec();
+    event.resize(
+        ApiLimits::default()
+            .max_event_bytes
+            .checked_add(extra)
+            .unwrap(),
+        b' ',
+    );
+    let (target, mut stream, source) =
+        generic_stream("aresponses", VecDeque::from([Ok(event.clone())])).await;
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(event));
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), extra);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    let failed = i64::try_from(extra).unwrap();
+    assert_eq!(target.counters.failures_for_minute(SECOND), failed);
+    assert_eq!(
+        target.counters.successes_for_minute(SECOND),
+        i64::from(extra == 0)
+    );
+    assert_eq!(
+        target.counters.read(&keys(SECOND).tpm),
+        (extra == 0).then_some(12)
+    );
+}
 
 #[tokio::test]
 async fn generic_attempts_content_policy() {

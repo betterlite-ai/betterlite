@@ -50,9 +50,8 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
         };
         result.answer = match result.answer {
             MessagesEntryResult::Response(body) => {
-                attempt.success(message_tokens(
-                    usage_fields(&body).cloned().unwrap_or_default(),
-                ));
+                let usage = usage_fields(&body).cloned().unwrap_or_default();
+                attempt.success(message_tokens(usage));
                 MessagesEntryResult::Response(body)
             }
             MessagesEntryResult::None => MessagesEntryResult::None,
@@ -80,10 +79,8 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
                 })))
             }
             Ok(GenericOutcome::Json(body)) => {
-                let text = matches!(
-                    attempt.call_type.as_str(),
-                    "text_completion" | "atext_completion"
-                );
+                let name = attempt.call_type.as_str();
+                let text = matches!(name, "text_completion" | "atext_completion");
                 if !text || object_field(&body, "router_chat_messages").is_none() {
                     attempt.success(total_tokens(&body));
                 }
@@ -146,10 +143,18 @@ impl From<Attempt> for Monitor {
 
 impl Monitor {
     // The endpoint relay yields JSON payloads, while native messages can split an SSE event over reads.
-    fn events(&mut self, bytes: Option<&[u8]>) -> Vec<Json> {
+    fn events<F>(&mut self, bytes: Option<&[u8]>, responses: bool, chunks: &F) -> Vec<Json>
+    where
+        F: Fn() -> Option<Vec<Json>>,
+    {
+        let limits = ApiLimits::default();
+        // The relay retains the decoded terminal if adding usage put it over the provider limit.
+        if responses && bytes.is_some_and(|part| part.len() > limits.max_event_bytes) {
+            return chunks().unwrap_or_default();
+        }
         if self.parser.is_none()
             && let Some(part) = bytes
-            && let Ok(payload) = decode_responses_stream_value(part, &ApiLimits::default())
+            && let Ok(payload) = decode_responses_stream_value(part, &limits)
         {
             return vec![payload];
         }
@@ -163,13 +168,13 @@ impl Monitor {
         };
         frames
             .iter()
-            .filter_map(|frame| decode_responses_stream_value(frame, &ApiLimits::default()).ok())
+            .filter_map(|frame| decode_responses_stream_value(frame, &limits).ok())
             .collect()
     }
 
     async fn observe<F>(&mut self, step: Result<&Option<Vec<u8>>, FailedChunk<'_>>, chunks: F)
     where
-        F: FnOnce() -> Option<Vec<Json>>,
+        F: Fn() -> Option<Vec<Json>>,
     {
         let Some(attempt) = self.attempt.take() else {
             return;
@@ -182,7 +187,7 @@ impl Monitor {
             Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
         };
         let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
-        for value in self.events(bytes) {
+        for value in self.events(bytes, responses, &chunks) {
             if responses {
                 match response_terminal(&value, &attempt) {
                     Err(class) => return attempt.failure(&class, None).await,
@@ -199,8 +204,7 @@ impl Monitor {
         if bytes.is_some() {
             self.attempt = Some(attempt);
         } else if responses {
-            let message =
-                "provider closed the responses stream before any terminal event".to_owned();
+            let message = "responses stream ended before a terminal event".to_owned();
             let class = ErrorClass::ApiConnection(Box::new(context(message, None, None)));
             attempt.failure(&class, None).await;
         } else {
@@ -209,10 +213,8 @@ impl Monitor {
     }
 
     fn finish(&mut self, attempt: &Attempt, chunks: Option<Vec<Json>>) {
-        if let Some(history) = chunks {
-            for chunk in &history {
-                self.record(chunk, attempt);
-            }
+        for chunk in chunks.into_iter().flatten() {
+            self.record(&chunk, attempt);
         }
         if attempt.call_type == ANTHROPIC_MESSAGES {
             attempt.success(message_tokens(mem::take(&mut self.usage)));

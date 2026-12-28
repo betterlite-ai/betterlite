@@ -1,6 +1,6 @@
 mod tests;
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -14,7 +14,7 @@ use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_core::api::responses_input_messages::input_messages;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::api::responses_stream_primitives::decode::{
-    JsonShape, decode_responses_stream_value,
+    JsonShape as _, decode_responses_stream_value,
 };
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
@@ -57,8 +57,9 @@ impl ResponseTokens {
             request: Json::Object(fields),
             model: setup.model,
             generated: Some(Generated::default()),
+            terminal: Cell::new(None),
         };
-        GenericOutcome::Stream(Box::new(Relay::Events(Box::new(stream))))
+        GenericOutcome::Stream(Box::new(Relay::Live(Box::new(stream))))
     }
 }
 
@@ -99,12 +100,13 @@ impl UsageTokenization for ResponseTokens {
     }
 }
 
-struct BilledStream {
+pub(in crate::router_call::endpoints) struct BilledStream {
     source: Box<dyn PayloadSource>,
     tokens: Arc<ResponseTokens>,
     request: Json,
     model: String,
     generated: Option<Generated>,
+    pub(super) terminal: Cell<Option<Json>>,
 }
 
 #[derive(Default)]
@@ -164,7 +166,12 @@ impl BilledStream {
         };
         let usage = estimate_usage_safely(self.tokens.as_ref(), &request).await?;
         response.insert("usage".to_owned(), transcode(&usage).ok()?);
-        serde_json::to_vec(&event).ok()
+        let billed = serde_json::to_vec(&event).ok()?;
+        // Only the provider event is subject to the input limit. Hand its decoded form to the callback once.
+        if billed.len() > limits.max_event_bytes {
+            self.terminal.set(Some(Json::Object(event)));
+        }
+        Some(billed)
     }
 }
 

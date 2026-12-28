@@ -1,5 +1,10 @@
 use async_trait::async_trait;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_create::execute::mock_responses_api_response;
 use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
+use betterlite_http_fixture::server::Serving;
+use betterlite_logging::payload::response::object_field;
+use betterlite_openai::api::responses_objects::ResponseApiUsage;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
@@ -8,7 +13,7 @@ use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use super::wiring::factory_leg;
 use super::{NativeRouter, NativeRouterEndpoints};
 use crate::router_call::assembly::{Assembled, AssemblyInput, assemble};
-use crate::router_call::native::observed_generic;
+use crate::router_call::native::{from_assembled, observed_generic};
 use crate::router_call::settings::parse_with_environment;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::router_observations::keys::{UsageKeys, usage_keys};
@@ -182,7 +187,7 @@ async fn endpoint_wired_calls(
     } else {
         Arc::new(Served)
     };
-    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let body = r#"{"model":"g","input":"hello","video_id":"id"}"#;
     let answer = if name == "avector_store_create" {
@@ -217,7 +222,7 @@ async fn endpoint_chat_handoff(#[case] status: &str, #[case] body: &str, #[case]
     .unwrap();
     let (assembled, caches) =
         endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
-    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let request = endpoints
         .0
@@ -262,7 +267,7 @@ async fn endpoint_buffered_usage() {
     .unwrap();
     let model = "openai/gpt-3.5-turbo-instruct";
     let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
-    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let request = endpoints.0.parse("atext_completion",r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true},"complete_response":false}"#).unwrap();
     let result = endpoints.0.run(request).await.unwrap();
@@ -290,46 +295,113 @@ const RELAY_STREAM: &str = concat!(
     "\n\ndata: [DONE]\n\n"
 );
 
-#[rstest]
-#[case::complete("response.completed", "null", 9)]
-#[case::partial("response.incomplete", "null", 9)]
-#[case::reported(
-    "response.completed",
-    r#"{"input_tokens":2,"output_tokens":5,"total_tokens":7}"#,
-    7
-)]
-#[tokio::test]
-async fn endpoint_response_usage(#[case] event: &str, #[case] usage: &str, #[case] total: i64) {
-    let delta = r#"{"type":"response.output_text.delta","delta":"Hi"}"#;
-    let body = format!(
-        "data: {delta}\n\ndata: {{\"type\":\"{event}\",\"response\":{{\"id\":\"r1\",\"usage\":{usage}}}}}\n\n"
-    );
+async fn endpoint_response_stream(
+    content_type: &str,
+    body: &str,
+    args: &str,
+) -> (NativeRouter, Box<dyn GenericStream>, Serving) {
     let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &body),
+        reply("200 OK", &[("content-type", content_type)], body),
         Duration::ZERO,
     )
     .unwrap();
     let (assembled, caches) =
         endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
-    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let router = from_assembled(assembled, caches).unwrap();
     let request = GenericRequest {
         call_type: "aresponses".to_owned(),
-        args: arguments(r#"{"model":"g","input":"hello","stream":true}"#),
+        args: arguments(args),
         logging: None,
         caller: None,
     };
-    let GenericOutcome::Stream(mut stream) = router.generic.generic_call(request).await.unwrap()
-    else {
+    let GenericOutcome::Stream(stream) = router.generic.generic_call(request).await.unwrap() else {
         panic!("missing Responses stream")
     };
+    (router, stream, server)
+}
+
+fn live_terminal(event: &str, usage: &str, space_left: Option<usize>) -> String {
+    let mut payload =
+        format!(r#"{{"type":"{event}","response":{{"id":"r1","usage":{usage},"padding":""#);
+    let end = r#""}}"#;
+    if let Some(remaining) = space_left {
+        let target = ApiLimits::default()
+            .max_event_bytes
+            .checked_sub(remaining)
+            .unwrap();
+        let space = target
+            .checked_sub(payload.len())
+            .unwrap()
+            .checked_sub(end.len())
+            .unwrap();
+        payload.push_str(&"x".repeat(space));
+    }
+    payload.push_str(end);
+    payload
+}
+
+fn estimate_growth() -> usize {
+    let usage: ResponseApiUsage =
+        serde_json::from_str(r#"{"input_tokens":8,"output_tokens":1,"total_tokens":9}"#).unwrap();
+    serde_json::to_vec(&usage)
+        .unwrap()
+        .len()
+        .checked_sub("null".len())
+        .unwrap()
+}
+
+fn assert_billed_event(chunk: &[u8], event: &str, total: i64) {
+    let terminal: Json = serde_json::from_slice(chunk).unwrap();
+    assert_eq!(
+        object_field(&terminal, "type"),
+        Some(&Json::Text(event.to_owned()))
+    );
+    let response = object_field(&terminal, "response").unwrap();
+    let billed = object_field(response, "usage").unwrap();
+    assert_eq!(
+        object_field(billed, "total_tokens"),
+        Some(&Json::Number(Number::from(total)))
+    );
+}
+
+#[rstest]
+#[case::complete("response.completed", "null", 9, None)]
+#[case::partial("response.incomplete", "null", 9, None)]
+#[case::exact_billed("response.completed", "null", 9, Some(estimate_growth()))]
+#[case::large_complete("response.completed", "null", 9, Some(32))]
+#[case::large_partial("response.incomplete", "null", 9, Some(32))]
+#[case::reported(
+    "response.completed",
+    r#"{"input_tokens":2,"output_tokens":5,"total_tokens":7}"#,
+    7,
+    Some(32)
+)]
+#[tokio::test]
+async fn endpoint_response_usage(
+    #[case] event: &str,
+    #[case] usage: &str,
+    #[case] total: i64,
+    #[case] space_left: Option<usize>,
+) {
+    let delta = r#"{"type":"response.output_text.delta","delta":"Hi"}"#;
+    let payload = live_terminal(event, usage, space_left);
+    let body = format!("data: {delta}\n\ndata: {payload}\n\n");
+    let (router, mut stream, server) = endpoint_response_stream(
+        "text/event-stream",
+        &body,
+        r#"{"model":"g","input":"hello","stream":true}"#,
+    )
+    .await;
     assert_eq!(
         stream.next_chunk().await.unwrap().unwrap(),
         delta.as_bytes()
     );
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
     let chunk = stream.next_chunk().await.unwrap().unwrap();
-    let terminal: RequestMap = serde_json::from_slice(&chunk).unwrap();
-    assert_eq!(terminal.get("type"), Some(&Json::Text(event.to_owned())));
+    assert_billed_event(&chunk, event, total);
+    assert_eq!(stream.chunks(), None);
+    assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
     stream.close().await;
     assert!(
         server
@@ -343,6 +415,52 @@ async fn endpoint_response_usage(#[case] event: &str, #[case] usage: &str, #[cas
         router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
         Some(total)
     );
+}
+
+#[tokio::test]
+async fn endpoint_synthetic_usage() {
+    let mut response = mock_responses_api_response(Some("Hi")).unwrap();
+    response.usage = None;
+    let (router, mut stream, server) = endpoint_response_stream(
+        "application/json",
+        &serde_json::to_string(&response).unwrap(),
+        r#"{"model":"g","input":"hello","_websearch_interception_converted_stream":true}"#,
+    )
+    .await;
+    let terminal = last_response_event(stream.as_mut()).await;
+    let result = object_field(&terminal, "response").unwrap();
+    assert!(matches!(
+        object_field(result, "usage"),
+        None | Some(Json::Null)
+    ));
+    assert_eq!(
+        object_field(&terminal, "type"),
+        Some(&Json::Text("response.completed".to_owned()))
+    );
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/responses ")
+    );
+    assert_endpoint_attempt(&router, CHAT_MODEL, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router
+            .caches
+            .counters
+            .read(&endpoint_keys(CHAT_MODEL).tpm)
+            .unwrap_or_default(),
+        0
+    );
+}
+
+async fn last_response_event(stream: &mut dyn GenericStream) -> Json {
+    let mut last = None;
+    while let Some(bytes) = stream.next_chunk().await.unwrap() {
+        last = Some(bytes);
+    }
+    serde_json::from_slice(&last.unwrap()).unwrap()
 }
 
 #[rstest]
@@ -362,7 +480,7 @@ async fn endpoint_azure_usage(
     )
     .unwrap();
     let (assembled, caches) = endpoint_assembly(model, &format!("http://{}", server.address));
-    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let router = from_assembled(assembled, caches).unwrap();
     let stream = if streaming { r#","stream":true"# } else { "" };
     let args = arguments(&format!(
         r#"{{"model":"g","method":"POST","endpoint":"/chat/completions","api_version":"2024-02-01","json":{{"messages":[{{"role":"user","content":"Hello"}}]{stream}}}}}"#

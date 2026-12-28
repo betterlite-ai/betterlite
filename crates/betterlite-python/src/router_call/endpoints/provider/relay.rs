@@ -4,6 +4,7 @@ use super::{
     Arc, BTreeMap, Executor, GenericError, Json, ProxiedClient, SystemTime, WrapperClock,
     async_trait,
     error::{internal, status},
+    response_usage::BilledStream,
 };
 use crate::completion::ports::SystemIds;
 use crate::router_call::assembly::Assembled;
@@ -52,12 +53,14 @@ pub(super) fn routes(
 pub(in crate::router_call::endpoints) enum Relay {
     Http(Box<PassthroughRelay>),
     Events(Box<dyn PayloadSource>),
+    Live(Box<BilledStream>),
 }
 #[async_trait]
 impl GenericStream for Relay {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        let source = match self {
-            Self::Events(stream) => stream,
+        let source: &mut dyn PayloadSource = match self {
+            Self::Events(stream) => stream.as_mut(),
+            Self::Live(stream) => stream.as_mut(),
             Self::Http(stream) => return stream.next_chunk().await.map_err(internal),
         };
         while let Some(item) = source.next_payload().await {
@@ -77,22 +80,25 @@ impl GenericStream for Relay {
     async fn close(&mut self) {
         match self {
             Self::Http(source) => source.aclose().await,
-            Self::Events(stream) => {
-                *stream = Box::new(PrefetchedSource::default());
+            Self::Events(_) | Self::Live(_) => {
+                *self = Self::Events(Box::new(PrefetchedSource::default()));
             }
         }
     }
     fn hidden_params(&self) -> HiddenParams {
         match self {
             Self::Http(source) => source.hidden_params.clone(),
-            Self::Events(_) => HiddenParams::new(),
+            Self::Events(_) | Self::Live(_) => HiddenParams::new(),
         }
     }
     fn has_buffered_provider_output(&self) -> bool {
         false
     }
     fn chunks(&self) -> Option<Vec<Json>> {
-        None
+        let Self::Live(stream) = self else {
+            return None;
+        };
+        stream.terminal.take().map(|event| vec![event])
     }
     fn messages(&self) -> Option<Vec<Json>> {
         None

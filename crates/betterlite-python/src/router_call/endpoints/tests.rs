@@ -14,7 +14,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream as _};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
