@@ -106,6 +106,7 @@ async fn filtered(
     let (limits, params) = (NoLimits, Providers::Unknown);
     let mut route = route_context(&request, services, &limits, &params);
     route.policy = RoutePolicy {
+        tags: None,
         enable_pre_call_checks: false,
         drop_params: false,
         prompt: PromptInputs {

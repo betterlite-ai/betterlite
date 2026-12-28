@@ -5,7 +5,8 @@ use super::chains::{parse_chain, resolve};
 use super::error_classes::selection_error;
 use super::errors::sdk_deployment;
 use super::fallback_support::NameTables;
-use super::routing_helpers::{self, RoutingView};
+use super::routing_helpers::{self, RoutingView, routing_scope};
+use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
 use async_trait::async_trait;
@@ -40,6 +41,7 @@ use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 pub(crate) mod eligibility;
@@ -81,18 +83,6 @@ impl From<NoRouter> for GenericError {
         Self::from(RouterError::from(error).class)
     }
 }
-const fn has_async_selector(strategy: RoutingStrategy) -> bool {
-    match strategy {
-        RoutingStrategy::SimpleShuffle
-        | RoutingStrategy::UsageBasedRoutingV2
-        | RoutingStrategy::CostBasedRouting
-        | RoutingStrategy::LatencyBasedRouting
-        | RoutingStrategy::LeastBusy => true,
-        RoutingStrategy::Lar1
-        | RoutingStrategy::UsageBasedRouting
-        | RoutingStrategy::ProviderBudgetRouting => false,
-    }
-}
 pub struct RoutingConfig {
     pub services: Arc<dyn RouteServices>,
     pub limits: Arc<dyn TokenLimits + Send + Sync>,
@@ -119,24 +109,30 @@ impl RoutingAdapter {
     fn prepare_route(
         &self,
         router: &ProxyRouter,
-        inputs: &RouteInputs<'_>,
+        inputs: &mut RouteInputs<'_>,
+        indexes: &RouterIndexes,
+        kwargs: &RequestMap,
     ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let request = inputs.request();
         let context = route_context(self, &request, inputs);
         let snapshot = inputs.snapshot.as_ref();
-        let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
-        let model_alias = BTreeMap::new();
-        let view = RoutingView { router, snapshot };
+        let aliases = indexes.alias_targets();
+        let view = RoutingView {
+            tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
+                .then(|| Cell::new(inputs.model.to_owned())),
+            router,
+            snapshot,
+            indexes,
+        };
         let catalog = CatalogResolver {
             catalog: snapshot,
             model_group_alias: &aliases,
-            model_alias_map: &model_alias,
+            model_alias_map: &BTreeMap::new(),
             view: &view,
         };
         let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
             .map_err(|error| RouterError::from(error.to_string()))?;
-        let (groups, shadowing) =
-            routing_helpers::routing_scope(router, snapshot, &mut dispatch, &aliases)?;
+        let (groups, shadowing) = routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,
@@ -147,6 +143,7 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
+        inputs.tags = route_inputs::resolved_tags(self, view, kwargs)?;
         Ok((dispatch, resolved))
     }
     async fn route_with(
@@ -168,11 +165,13 @@ impl RoutingAdapter {
     }
     async fn pick(
         &self,
+        router: &ProxyRouter,
         selection: &Selection<'_>,
         affinity: Option<&Mutex<AffinityRequest>>,
-        synchronous: bool,
+        kind: RouteKind,
     ) -> Result<Deployment, RouterError> {
-        let router = self.source.current()?;
+        let synchronous =
+            kind == RouteKind::Blocking || self.config.strategy == RoutingStrategy::Lar1;
         if synchronous && !router.routing_plugins.is_empty() {
             return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
         }
@@ -184,10 +183,10 @@ impl RoutingAdapter {
         let shape = RouteShape {
             specific_deployment: selection.2.is_some(),
             affinity,
-            kind: RouteKind::Selection,
+            kind,
             synchronous,
         };
-        let (inputs, dispatch, resolved) = prepared_route(self, &router, selection, shape).await?;
+        let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
     }
@@ -210,21 +209,30 @@ impl Routing for RoutingAdapter {
         Ok(self.select_editing(selection).await?.deployment)
     }
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.pick(selection, None, true).await
+        let router = self.source.current()?;
+        self.pick(&router, selection, None, RouteKind::Blocking)
+            .await
     }
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        self.source.current()?;
-        if !has_async_selector(self.config.strategy) {
-            let deployment = self.pick(selection, None, true).await?;
-            return Ok(Picked {
-                deployment,
-                edits: RequestMap::new(),
-            });
-        }
-        let parts = AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1);
-        let deployment = self
-            .pick(selection, parts.as_ref().map(|held| &held.lent), false)
-            .await?;
+        let router = self.source.current()?;
+        let (kind, parts) = match self.config.strategy {
+            RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
+                (RouteKind::Blocking, None)
+            }
+            // Async lar1 filters tags but still has no native plugin selector.
+            RoutingStrategy::Lar1 => (RouteKind::Selection, None),
+            RoutingStrategy::SimpleShuffle
+            | RoutingStrategy::UsageBasedRoutingV2
+            | RoutingStrategy::CostBasedRouting
+            | RoutingStrategy::LatencyBasedRouting
+            | RoutingStrategy::LeastBusy => {
+                let services = self.config.services.as_ref();
+                let lent = AffinityParts::lend(services, selection.3, selection.1);
+                (RouteKind::Selection, lent)
+            }
+        };
+        let affinity = parts.as_ref().map(|held| &held.lent);
+        let deployment = self.pick(&router, selection, affinity, kind).await?;
         Ok(Picked {
             deployment,
             edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,

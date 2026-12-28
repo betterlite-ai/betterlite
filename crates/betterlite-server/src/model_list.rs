@@ -150,7 +150,7 @@ async fn answer(
             return Ok(internal_error());
         }
     };
-    let router_aliases = live.as_ref().map(|installed| &installed.router.aliases);
+    let router_aliases = live.as_ref().map(|installed| &installed.indexes.aliases);
     candidates.apply_callbacks(hidden, router_aliases);
     if let Some(id) = &query.model_id {
         return retrieve(id, &sources, &view, &candidates);

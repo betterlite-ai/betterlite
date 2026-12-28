@@ -21,7 +21,8 @@ where
 {
     let held = router.get()?;
     let snapshot = held.catalog_snapshot();
-    let queries = held.catalog_queries(&snapshot);
+    let indexes = held.indexes_snapshot();
+    let queries = held.catalog_queries(&snapshot, &indexes);
     read(&queries.lookup)
         .inspect_err(|error| {
             tracing::debug!(%error, "the router read for the model-level guardrails failed");

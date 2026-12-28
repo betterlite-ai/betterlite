@@ -124,10 +124,14 @@ fn cool_first<'cache>(
         requested_model_group: None,
     };
     let snapshot = router.catalog_snapshot();
-    Box::pin(caches.cooldowns.cool_deployment(
-        &router.catalog_queries(&snapshot).lookup,
-        CooldownSource::Callback(&attempt),
-    ))
+    Box::pin(
+        caches.cooldowns.cool_deployment(
+            &router
+                .catalog_queries(&snapshot, &router.indexes_snapshot())
+                .lookup,
+            CooldownSource::Callback(&attempt),
+        ),
+    )
 }
 
 async fn cooled_services(router: &Arc<ProxyRouter>) -> CacheServices {
@@ -244,6 +248,7 @@ fn wildcard_provider_uses_router() {
     let router = two_deployments();
     let snapshot = router.catalog_snapshot();
     let view = BatchCatalog {
+        indexes: &router.indexes_snapshot(),
         router: &router,
         snapshot: &snapshot,
     };
