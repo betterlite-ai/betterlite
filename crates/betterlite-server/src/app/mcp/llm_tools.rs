@@ -12,20 +12,21 @@ use crate::{
     state::{ServerState, shared::Shared},
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::{
     responses_mcp_discovery::records::DiscoverySettings,
     responses_mcp_selection::records::SelectionSettings,
 };
 use betterlite_mcp::{allowed_union::UnionError, server_record::MCPServer};
-use std::{
-    marker::PhantomData,
-    sync::{Arc, Weak},
-};
+use std::marker::PhantomData;
+use std::sync::{Arc, Weak};
 
 // The SDK uses opaque JSON for discovery. Only the key captured at admission grants access.
 #[derive(Clone)]
 pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     shared: Weak<Shared>,
+    servers: Arc<[MCPServer]>,
+    pub(crate) execution: Settings,
     hooks: Arc<ProxyLoggingHooks>,
     post: Option<Arc<PostCallServices>>,
     pub(crate) key: Option<Arc<UserAPIKeyAuth>>,
@@ -54,6 +55,8 @@ impl<A> McpLlmTools<A> {
         };
         Self {
             shared: Arc::downgrade(&state.shared),
+            servers: Arc::default(),
+            execution: sections.responses_mcp_execute,
             post: hooks::services(state, &hooks).map(Arc::new),
             hooks,
             key: None,
@@ -73,12 +76,13 @@ impl<A> McpLlmTools<A> {
             .and_then(|state| state.mcp_area.get().cloned())
             .ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
     }
-    pub(crate) fn credential_names<'a, S: IntoIterator<Item = &'a MCPServer>>(
-        &self,
-        servers: S,
-    ) -> Vec<String> {
-        servers
-            .into_iter()
+    pub(crate) async fn snapshot(&mut self, area: &McpState) {
+        let live = area.core.registry.servers.read().await;
+        self.servers = live.get_registry().into_iter().cloned().collect();
+    }
+    pub(crate) fn credential_names(&self) -> Vec<String> {
+        self.servers
+            .iter()
             .flat_map(|server| server.fields.extra_headers.iter().flatten().cloned())
             .chain([self.settings.header_name.clone()])
             .collect()

@@ -29,13 +29,7 @@ pub(super) fn failed<E: Display>(error: E) -> UnionError {
 
 impl<A: Send + Sync> McpServerRegistry for McpLlmTools<A> {
     fn registered_servers(&self) -> Vec<MCPServer> {
-        let Ok(mcp) = self.area() else {
-            return Vec::new();
-        };
-        let Ok(servers) = mcp.core.registry.servers.try_read() else {
-            return Vec::new();
-        };
-        servers.get_registry().into_iter().cloned().collect()
+        self.servers.to_vec()
     }
 }
 #[async_trait]

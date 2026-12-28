@@ -119,7 +119,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         };
         let guard = convert(&call.context.guardrail_context).map_err(transport)?;
         let scan = HeaderSanitizeContext {
-            upstream_credential_names: &self.credential_names(servers.get_registry()),
+            upstream_credential_names: &self.credential_names(),
             identity_header_names: &self.identity_headers,
             custom_key_header_name: self.key_header.as_deref(),
             client_side_auth_header_name: &self.settings.header_name,

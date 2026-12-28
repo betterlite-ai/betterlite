@@ -14,7 +14,6 @@ use betterlite_core::{
             records::{ChatMcpLoopResult as Reply, Completion, CompletionTransport},
         },
         chat_mcp_plans::records::{CallMode, ChatMcpPlansInput, ChatMcpPlansResult, InitialCall},
-        responses_mcp_selection::ports::McpServerRegistry as _,
     },
     operation::chat::{
         ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatStreamAnswer,
@@ -27,14 +26,18 @@ use betterlite_openai::{
     chat::{ChatRequest, deployment::ChatDeployment, execution::ChatError},
     stream::SseParser,
 };
-use betterlite_sdk::completion_call::error::CompletionCallError;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
+use betterlite_sdk::completion_request::call::PreparedCall;
 use betterlite_sdk::mcp_loop::{
     PortRunner, gateway_context, runner::ChatMcpRunner, service::McpServiceError,
 };
 use futures_util::StreamExt as _;
 use http::HeaderMap;
 use indexmap::IndexMap;
-use std::{fmt::Display, sync::Arc, time::Instant};
+use std::time::{Duration, Instant};
+use std::{fmt::Display, sync::Arc};
 
 #[derive(Clone)]
 pub(crate) struct ChatMcpCall {
@@ -86,6 +89,28 @@ fn plan_input(
     input.request.user_api_key_auth = Some(Json::Object(IndexMap::new()));
     Ok(Some(input))
 }
+impl McpLlmTools<Json> {
+    async fn runner(&mut self, timeout: Duration) -> Result<PortRunner<Self>, ChatFailure> {
+        let area = self.area().map_err(failure)?;
+        self.snapshot(&area).await;
+        Ok(ChatMcpRunner::with_ports(
+            self.clone(),
+            self.settings.clone(),
+            self.execution,
+            timeout,
+        ))
+    }
+}
+type Outcome = Result<CallOutcome, CompletionCallError>;
+#[async_trait]
+impl McpLoopRunner for McpLlmTools<Json> {
+    async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
+        let mut ports = self.clone();
+        let pending = ports.runner(Duration::from_secs(300));
+        let runner = pending.await.map_err(DispatchError::from)?;
+        runner.execute(call, target).await
+    }
+}
 impl ChatMcpCall {
     pub(crate) async fn select(
         chat: &PreparedChat,
@@ -101,12 +126,7 @@ impl ChatMcpCall {
         let mut ports = McpLlmTools::from_state(&step.server);
         ports.key = Some(Arc::new(step.hooked.hooks.key.clone()));
         let start = Instant::now();
-        let runner = ChatMcpRunner::with_ports(
-            ports.clone(),
-            ports.settings.clone(),
-            step.server.config.sections.responses_mcp_execute,
-            deployment.timeout,
-        );
+        let runner = ports.runner(deployment.timeout).await?;
         let plan = runner.plan(&input).await.map_err(failure)?;
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));
@@ -116,7 +136,7 @@ impl ChatMcpCall {
             &plan,
             ports.key.as_deref().cloned(),
             ports.key_header.clone(),
-            ports.credential_names(&ports.registered_servers()),
+            ports.credential_names(),
         )
         .map_err(failure)?;
         Ok(Arc::new(Self {

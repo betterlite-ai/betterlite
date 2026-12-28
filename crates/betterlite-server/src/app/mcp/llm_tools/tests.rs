@@ -470,6 +470,7 @@ async fn restricted_key_discovers_nothing() {
     ports.key = Some(Arc::new(
         UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
     ));
+    ports.snapshot(&McpState::shared(&state)).await;
     assert_eq!(ports.registered_servers().len(), 1);
     assert!(!ToolsetCatalog::has_database(&ports));
     assert!(!McpToolListing::has_database(&ports));
@@ -496,6 +497,31 @@ async fn restricted_key_discovers_nothing() {
     };
     assert!(ports.list_tools(&request).await.unwrap().is_empty());
     assert!(record.actions.lock().unwrap().is_empty());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selection_waits_for_registry() {
+    use futures_util::FutureExt as _;
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let area = McpState::shared(&state);
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    let writer = area.core.registry.servers.write().await;
+    let mut read = Box::pin(ports.snapshot(&area));
+    assert!(read.as_mut().now_or_never().is_none());
+    drop(writer);
+    read.await;
+    let held = area.core.registry.servers.write().await;
+    let registered = ports.registered_servers();
+    assert_eq!(registered.first().unwrap().fields.name, "alpha");
+    drop(held);
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
@@ -597,6 +623,60 @@ fn caller(source: &str) -> UserAPIKeyAuth {
 }
 
 #[tokio::test]
+async fn mixed_toolset_and_direct() {
+    use betterlite_core::api::{
+        responses_mcp_discovery::AllowedServersRequest,
+        responses_mcp_selection::permissions::apply_toolset_permissions,
+        responses_mcp_selection::records::McpPermissionContext,
+    };
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"
+        INSERT INTO "LiteLLM_MCPToolsetTable" (toolset_id, toolset_name, tools)
+        VALUES ('kit-id', 'kit', '[{"server_id":"beta-id","tool_name":"echo"}]'::jsonb);
+    "#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let direct = "d6067e63-d93f-46a1-9e45-7d7636db6875";
+    let config = json!({
+        "alpha":{"server_id":direct,"transport":"http","url":"http://127.0.0.1:1/mcp","allow_all_keys":true},
+        "beta":{"server_id":"beta-id","transport":"http","url":"http://127.0.0.1:2/mcp","allow_all_keys":true},
+        "other":{"server_id":"other-id","transport":"http","url":"http://127.0.0.1:3/mcp","allow_all_keys":true}
+    });
+    state
+        .shared
+        .mcp_registry
+        .load_servers_from_config(&config, None)
+        .await
+        .unwrap();
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    ports.snapshot(&McpState::shared(&state)).await;
+    ports.key = Some(Arc::new(caller(r#"{"user_role":"proxy_admin"}"#)));
+    let applied = apply_toolset_permissions(
+        &ports,
+        &[String::from("kit-id")],
+        &[String::from("alpha")],
+        &McpPermissionContext::default(),
+    )
+    .await;
+    assert!(applied.applied);
+    let input = AllowedServersRequest {
+        auth: ports.key.as_deref(),
+        permissions: applied.context.as_ref(),
+        servers: None,
+    };
+    let allowed = ports.allowed_servers(&input).await.unwrap();
+    let mut ids: Vec<_> = allowed
+        .iter()
+        .map(|server| server.fields.server_id.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["beta-id", direct]);
+    pair.close().await;
+}
+
+#[tokio::test]
 async fn toolset_grants() {
     let pair = ReplicaPair::open().await;
     pair.seed(
@@ -663,8 +743,9 @@ async fn registry_and_headers() {
     assert_eq!(server.fields.server_id, "alpha");
     let headers = BTreeMap::from([(String::from("x-extra"), String::from("per-key"))]);
     server.fields.extra_headers = Some(headers.keys().cloned().collect());
+    ports.servers = Arc::from([server.clone()]);
     assert_eq!(
-        ports.credential_names([&server]),
+        ports.credential_names(),
         ["x-extra", "x-company-credential"]
     );
     let secrets = raw(Some(&headers));

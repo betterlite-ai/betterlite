@@ -287,7 +287,7 @@ async fn mcp_execution_identity() {
         "input":"go","model":"gpt-4o","tools":[{"type":"mcp","server_label":"alpha","server_url":"https://gateway.example/mcp/alpha"}],
         "kwargs":{"user_api_key_auth":{"team_id":"untrusted"},"litellm_metadata":{"user_api_key_auth":{"user_id":"fake"}}}
     })).unwrap();
-    let gateway = provider.interception();
+    let gateway = provider.interception().await;
     let admitted = provider.admitted(&call, &gateway).unwrap();
     assert!(!admitted.kwargs.contains_key("user_api_key_auth"));
     let metadata = serde_json::to_value(admitted.kwargs.get("litellm_metadata").unwrap()).unwrap();

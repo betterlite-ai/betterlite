@@ -43,7 +43,6 @@ use super::runner_support::plan_error;
 use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
 use super::{CallContext as Context, Catalog, Execute, Grants, Listing, Log, PortRunner, Registry};
-type Outcome = Result<CallOutcome, CompletionCallError>;
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -166,7 +165,7 @@ where
             .await
             .map_err(|error| CompletionCallError::McpLoop(Box::new(error)))
     }
-    async fn execute(
+    pub async fn execute(
         &self,
         call: &PreparedCall,
         target: &dyn CallTarget,
@@ -204,16 +203,6 @@ where
                 failure.map_or(result, Err)
             }
         }
-    }
-}
-
-#[async_trait]
-impl<P> McpLoopRunner for PortRunner<P>
-where
-    P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log,
-{
-    async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
-        self.execute(call, target).await
     }
 }
 

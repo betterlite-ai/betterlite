@@ -8,6 +8,7 @@ use betterlite_core::api::{
     responses_mcp_selection::records::McpPermissionContext,
 };
 use betterlite_db::mcp::table_access::store::McpTableStore;
+use betterlite_mcp::registry::permissions::PermissionExpansion as _;
 use betterlite_mcp::{
     access_group_servers::servers_from_access_groups, allowed_union::UnionError,
     credentials::AuthValue, outbound_credentials::collaborators::OAuthTokenStore as _,
@@ -91,12 +92,14 @@ pub(super) async fn servers(
         client_ip: None,
         policy: &registry.prefixes,
     };
-    let mut allowed = Box::pin(allowed_servers(&union(&view), key, &request, groups)).await?;
+    let union_view = union(&view);
+    let mut allowed = Box::pin(allowed_servers(&union_view, key, &request, groups)).await?;
     if let Some(ids) = scope
         .and_then(|s| s.object_permission.as_ref())
         .and_then(|row| row.mcp_servers.0.as_ref())
     {
-        allowed.retain(|server| ids.contains(&server.fields.server_id));
+        let expanded = union_view.registry.expand_permission_list(ids);
+        allowed.retain(|server| expanded.contains(&server.fields.server_id));
     }
     Ok(allowed)
 }

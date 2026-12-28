@@ -16,7 +16,6 @@ use betterlite_core::api::{
         interception::{DispatchInterception, NoFileSearch},
         records::{DispatchCall, DispatchSettings},
     },
-    responses_mcp_selection::ports::McpServerRegistry as _,
     responses_mcp_stream_round::{
         error::StreamError,
         log::NoLog,
@@ -117,16 +116,17 @@ impl Provider {
         }
         Some(copy)
     }
-    pub(super) fn interception(&self) -> impl CreateInterception<()> {
+    pub(super) async fn interception(&self) -> impl CreateInterception<()> {
         let area = McpState::shared(&self.server);
         let mut ports: McpLlmTools = McpLlmTools::from_state(&self.server);
+        ports.snapshot(&area).await;
         ports.key = Some(Arc::new(self.auth.clone()));
         let timeout = self.deployment.timeout;
         let limits = ApiLimits::default();
         let execution = OwnedMcpExecute {
             port: Arc::new(ports.clone()),
             logging: Arc::new(ports.clone()),
-            settings: self.server.config.sections.responses_mcp_execute,
+            settings: ports.execution,
             limits,
             prefixes: area.core.registry.prefixes.clone(),
             timeout,
@@ -151,7 +151,7 @@ impl Provider {
             },
             proxy_logging: true,
             key_header_name: ports.key_header.clone(),
-            upstream_header_names: ports.credential_names(&ports.registered_servers()),
+            upstream_header_names: ports.credential_names(),
             limits,
             timeout,
             toolsets: ports,

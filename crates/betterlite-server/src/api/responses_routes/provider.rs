@@ -136,7 +136,7 @@ impl Provider {
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let gateway = self.interception();
+        let gateway = self.interception().await;
         let admitted = self.admitted(call, &gateway);
         let deps = self.create_deps(&configs, &continuation, &policy, &gateway);
         aresponses(
