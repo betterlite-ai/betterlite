@@ -26,6 +26,7 @@ description: >-
   globals, and the route tasks own the HTTP cases. No fuzz target: nothing here parses bytes. Tests are rstest functions with fakes for the generic dispatch and the SDK calls, in `router_video::tests` with prefixes `wrapper_`, `executor_` and `upload_`. The betterlite-python wiring has its own tests in `router_call::executors::tests` with the prefix `video_`: the list `generic_executors` returns holds anthropic_messages and the nine video call type names once each, and a video executor whose fake SDK entry point fails gives an error that B6022's conversion turns into `NativeError` with that failure's class and message, never `UnknownCallType`. They need no interpreter.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/convert/tests/request.rs"
     - crates/betterlite-sdk/src/router_video.rs
     - crates/betterlite-sdk/src/router_video/**
     - crates/betterlite-sdk/Cargo.toml
