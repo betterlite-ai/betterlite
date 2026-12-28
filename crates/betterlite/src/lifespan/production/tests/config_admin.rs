@@ -741,7 +741,7 @@ async fn reload_keeps_storage_disabled() {
     assert!(!live.store_model_in_db);
     drop(live);
     let loaded = shared.config_overlay.reload_config().await.unwrap();
-    let general = loaded.values.get("general_settings").unwrap();
+    let general = &loaded.values["general_settings"];
     assert!(general.get("max_parallel_requests").is_none());
     assert!(!shared.live_config.lock().await.store_model_in_db);
     app.stop().await;

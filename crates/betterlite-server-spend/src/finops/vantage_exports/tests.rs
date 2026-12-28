@@ -740,7 +740,7 @@ async fn upload_fixture(store: &PostgresStore, upstream: StatusCode) -> UploadSe
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (sent, received) = mpsc::channel(1);
-    let receiver = Router::new().route(
+    let app = Router::new().route(
         "/v2/integrations/test-integration/costs.csv",
         post(move |headers: HeaderMap, body: Bytes| async move {
             sent.try_send((headers, body)).unwrap();
@@ -748,7 +748,7 @@ async fn upload_fixture(store: &PostgresStore, upstream: StatusCode) -> UploadSe
         }),
     );
     let mut server = JoinSet::new();
-    server.spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    server.spawn(async move { axum::serve(listener, app).await.unwrap() });
     let init = INIT.replace("127.0.0.1:1", &address.to_string());
     UploadServer {
         init,
@@ -861,9 +861,10 @@ fn check_multipart(upload: &mut UploadServer, request: &str) {
     assert_eq!(csv.contains("model-one"), request != NEXT_WINDOW);
     assert!(csv.contains("model-two"));
     assert_eq!(csv.contains("model-three"), request != WINDOW);
-    if request == WINDOW {
-        assert!(csv.contains(r#"filename="usage_20250101T000000Z_20250102T000000Z.csv""#));
-    } else if request == NEXT_WINDOW {
-        assert!(csv.contains(r#"filename="usage_20250102T000000Z_20250103T000000Z.csv""#));
-    }
+    let filename = match request {
+        WINDOW => r#"filename="usage_20250101T000000Z_20250102T000000Z.csv""#,
+        NEXT_WINDOW => r#"filename="usage_20250102T000000Z_20250103T000000Z.csv""#,
+        _ => return,
+    };
+    assert!(csv.contains(filename));
 }
