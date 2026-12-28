@@ -2,8 +2,7 @@ use super::{
     Call, Error, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient, Reply,
     Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
 };
-use crate::bedrock_dispatch::gateway::stream_failure::stream_error;
-use crate::bedrock_dispatch::runtime::Sources;
+use crate::bedrock_dispatch::{gateway::stream_failure::stream_error, runtime::Sources};
 use crate::bedrock_other_dispatch::call::{
     BedrockOtherOperation, EmbeddingInput as Input, EmbeddingOperation,
 };
@@ -89,8 +88,7 @@ fn mapped(model: &str, options: Object) -> Result<Object, Error> {
             let version = is_marengo_3_model(Some(model));
             let fields = convert(typed).map_err(internal)?;
             let extra = convert(other).map_err(internal)?;
-            let params = map_openai_params(version, &fields, extra);
-            return convert(params).map_err(internal);
+            return convert(map_openai_params(version, &fields, extra)).map_err(internal);
         }
         ("amazon.titan-embed-text-v2:0", _) => v2::map_openai_params(&typed, other),
         ("amazon.titan-embed-image-v1", _) => multimodal::map_openai_params(&typed, other),

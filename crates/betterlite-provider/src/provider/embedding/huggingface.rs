@@ -2,10 +2,9 @@ use super::{
     AnthropicRuntime, Call, EmbeddingInput, Error, LogContext, Reply, Tokenizer, convert,
     header_map, internal, refused,
 };
-use crate::model_hub_dispatch::HubDispatchError;
-use crate::model_hub_dispatch::credentials::Globals;
 use crate::model_hub_dispatch::embedding::{EmbeddingCall, EmbeddingDeps, embed as dispatch};
 use crate::model_hub_dispatch::transport::Pooled;
+use crate::model_hub_dispatch::{HubDispatchError, credentials::Globals};
 use betterlite_openai::huggingface_embedding::error::HuggingfaceEmbeddingError;
 use betterlite_openai::huggingface_embedding::response::OrdinaryEncoder;
 use secrecy::{ExposeSecret as _, SecretString};

@@ -6,14 +6,13 @@ use crate::foundry_dispatch::credentials::{Globals, resolve_key};
 use crate::foundry_dispatch::embedding::{Call as Wire, DispatchError as ErrKind, dispatch};
 use betterlite_azure::image_transport::{ImageRequest, ImageTransport};
 use betterlite_config::sections::foundry_credentials::{API_BASE_VAR, API_KEY_VAR};
-use betterlite_foundry::chat::sources::NoSources;
-use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_foundry::embeddings::call::{
     EmbeddingClientFactory, TextEmbedding, TextEmbeddingCall, projected_headers,
 };
 use betterlite_foundry::embeddings::error::FoundryEmbeddingError as Fault;
 use betterlite_foundry::embeddings::reply::{EmbeddingReply, decode_foundry_embedding};
 use betterlite_foundry::embeddings::request::FoundryEmbeddingOptions;
+use betterlite_foundry::{chat::sources::NoSources, credentials::params::EntraParams};
 use betterlite_http::client_kind::ClientKind;
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;

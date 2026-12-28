@@ -1,8 +1,7 @@
 use crate::anthropic_dispatch::gateway::{logging, runtime::AnthropicRuntime};
-use crate::azure_dispatch::call::Composition;
-use crate::bedrock_dispatch::runtime::BedrockRuntime;
 use crate::enterprise_ml_dispatch::{sagemaker::Tokenizer, transport::AwsCredentials};
 use crate::prepared::body::convert;
+use crate::{azure_dispatch::call::Composition, bedrock_dispatch::runtime::BedrockRuntime};
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
@@ -16,9 +15,8 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::{catalog::ModelCatalog, params::classification::RESERVED_PARAMETER_NAMES};
 use betterlite_openai::chat::deployment::{ChatDeployment as Row, Provider as DeploymentProvider};
 use betterlite_openai::chat::{ChatRequest, deployment::request_params::merged_request};
-use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::embedding::{EmbeddingError as Error, EmbeddingInput, EmbeddingResponse};
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::{compatible_wire::header_map, openai_base_config::Headers};
 use betterlite_prompts::arguments::json::{Json, Object};
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
@@ -85,9 +83,8 @@ impl Adapter {
             && let EmbeddingInput::TokenLists(lists) = call.input
         {
             let decoded_rows = lists.iter().map(|ids| shared.engine.decode(ids));
-            let result: Result<_, _> = decoded_rows.collect();
-            let texts = result.map_err(|_error| invalid("input"))?;
-            decoded = EmbeddingInput::Texts(texts);
+            let texts: Result<_, _> = decoded_rows.collect();
+            decoded = EmbeddingInput::Texts(texts.map_err(|_error| invalid("input"))?);
             call.input = &decoded;
         }
         let now = DateTime::<Utc>::from((call.aws.runtime.sources.now)()).fixed_offset();
@@ -173,9 +170,8 @@ struct Identity<'aws> {
 #[async_trait]
 impl AwsCredentials for Identity<'_> {
     async fn resolve(&self, _: AwsSettings, region: String) -> Result<Credentials, AwsError> {
-        let chain = &self.runtime.credentials;
-        let settings = self.settings;
-        chain.resolve_with_region(settings, Some(&region)).await
+        let aws = &self.runtime.credentials;
+        aws.resolve_with_region(self.settings, Some(&region)).await
     }
 }
 fn unavailable(deployment: &Row) -> Error {
