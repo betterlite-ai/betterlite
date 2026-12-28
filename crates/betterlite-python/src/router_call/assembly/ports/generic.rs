@@ -130,12 +130,13 @@ pub(crate) fn build(
         FallbackTarget::Parameters(params) => params.parameters.get("ssl_verify")?.as_str(),
         FallbackTarget::Model(_) => None,
     });
-    let configured = deployments.chain([&wiring.settings.default_litellm_params]);
-    let paths: Vec<_> = configured
-        .clone()
-        .filter_map(|params| as_text(params.get("ssl_verify")?))
-        .chain(bundles)
-        .collect();
+    let defaults = &wiring.settings.default_litellm_params;
+    let literals = bundles.chain(defaults.get("ssl_verify").and_then(as_text));
+    // The merged request keeps only the raw key. Cache literals first to avoid expanding a fallback.
+    let mut paths: Vec<_> = literals.map(|path| (path, None)).collect();
+    let configured = deployments.clone().chain([defaults]);
+    let values = deployments.filter_map(|params| as_text(params.get("ssl_verify")?));
+    paths.extend(values.map(|path| (path, path.strip_prefix("os.environ/"))));
     let environment = wiring.router.lookup.resolution().environment;
     let mut executors = generic_executors(&wiring.client, &paths, environment)
         .map_err(|source| BuildError::Messages(Box::new(source)))?;

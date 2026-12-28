@@ -1,6 +1,6 @@
 use super::{Arc, ErrorClass, JsonValue, invalid, plain_error};
 use async_trait::async_trait;
-use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError, Verification};
 use betterlite_config::types::Config;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
 use betterlite_core::api::video_character_transport::clients as character;
@@ -15,6 +15,7 @@ use betterlite_http::interactions::base::{ClientError as BuildError, Params};
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_logging::langfuse_projections::steering::recognized_bool;
 use betterlite_models::identity::provider_id::ProviderId;
 use character::{AsyncSender, CharacterClients, SyncSender};
 use std::collections::{BTreeMap, HashMap};
@@ -46,7 +47,7 @@ impl Pool {
         config: &Config,
         environment: &BTreeMap<String, String>,
         client: &ProxiedClient,
-        python_bundles: Option<&[&str]>,
+        python_bundles: Option<&[(&str, Option<&str>)]>,
     ) -> Result<Self, TlsPolicyError> {
         let mut vars = environment.clone();
         if python_bundles.is_some() {
@@ -54,35 +55,39 @@ impl Pool {
         }
         let policy = TlsPolicy::resolve(config, &vars, None)?;
         let verified = TlsPolicy::resolve(config, &vars, Some(true))?;
-        let build = |mut tls: TlsPolicy| {
-            let missing = |path: &str| !Path::new(path).exists();
-            if tls.ca_file.as_deref().is_some_and(missing) {
-                tls.clone_from(&verified);
-            }
+        let build = |tls: TlsPolicy| {
             let shared = python_bundles.is_none() && tls == policy;
             Clients::connect(client, tls, shared).map_err(|error| plain_error(&error.to_string()))
         };
-        let default = build(policy.clone());
+        let enabled = build(verified.clone());
+        let disabled = build(TlsPolicy::resolve(config, &vars, Some(false))?);
+        let default = match &policy.verification {
+            Verification::Disabled => disabled.clone(),
+            Verification::CaFile(path) if policy != verified && Path::new(path).exists() => {
+                build(policy.clone())
+            }
+            Verification::Enabled | Verification::CaFile(_) => enabled.clone(),
+        };
         let mut cache = HashMap::new();
-        for flag in [true, false] {
-            let tls = TlsPolicy::resolve(config, &vars, Some(flag))?;
-            let transport = if tls == policy {
-                default.clone()
-            } else {
-                build(tls)
-            };
-            cache.insert(JsonValue::Bool(flag), transport);
+        let lookup = |key: &str| environment.get(key).map(String::as_str);
+        for &(raw, reference) in python_bundles.unwrap_or_default() {
+            let value = reference.map_or(Some(raw), |key| lookup(key).filter(|v| !v.is_empty()));
+            let key = JsonValue::String(raw.to_owned());
+            cache.entry(key).or_insert_with(|| match value {
+                None => default.clone(),
+                Some(path) if Path::new(path).exists() => {
+                    let mut tls = verified.clone();
+                    tls.ca_file = Some(path.to_owned());
+                    tls.verification = Verification::CaFile(path.to_owned());
+                    build(tls)
+                }
+                Some(text) if recognized_bool(text) == Some(false) => disabled.clone(),
+                Some(_) => enabled.clone(),
+            });
         }
         cache.insert(JsonValue::Null, default);
-        for &path in python_bundles.unwrap_or_default() {
-            let value = path
-                .strip_prefix("os.environ/")
-                .map_or(path, |key| environment.get(key).map_or("", String::as_str));
-            vars.insert("SSL_VERIFY".to_owned(), value.to_owned());
-            let tls = TlsPolicy::resolve(config, &vars, None)?;
-            let key = JsonValue::String(path.to_owned());
-            cache.entry(key).or_insert_with(|| build(tls));
-        }
+        cache.insert(JsonValue::Bool(true), enabled);
+        cache.insert(JsonValue::Bool(false), disabled);
         Ok(Self(cache))
     }
 

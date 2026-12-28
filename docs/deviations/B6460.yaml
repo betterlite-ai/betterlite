@@ -21,6 +21,9 @@ deviations:
   - what: Python video arguments including base64 uploads are limited to 16 MiB and expanded query parameters to 64 KiB.
     why: The bridge must bound allocations before decoding uploads or copying parameter names for list values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6835-L6935
+  - what: If a router default or fallback and a deployment use identical os.environ/ text for ssl_verify, the literal setting takes precedence.
+    why: The generic executor receives only the merged value. Expanding it could disable certificate verification for a fallback.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9563-L9567
 kept_bugs:
   - what: OpenAI avideo_content returns the raw response bytes even for an HTTP error status.
     why: Callers can read the original response body and rely on the same bytes as a direct download.

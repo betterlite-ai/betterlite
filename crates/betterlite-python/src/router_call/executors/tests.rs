@@ -233,19 +233,19 @@ async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[cas
 }
 
 fn assembled_video(name: &str, base: &str) -> Executor {
-    configured_video(name, base, None, "[]", BTreeMap::new())
+    configured_video(name, base, None, "", BTreeMap::new())
 }
 
 fn configured_video(
     name: &str,
     base: &str,
     ca: Option<&str>,
-    fallbacks: &str,
+    options: &str,
     environment: BTreeMap<String, String>,
 ) -> Executor {
     let verify = serde_json::to_string(&ca).unwrap();
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_base":"{base}","ssl_verify":{verify}}}}}],"fallbacks":{fallbacks}}}"#
+        r#"{{"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_base":"{base}","ssl_verify":{verify}}}}}]{options}}}"#
     );
     let config = parse_with_environment(&settings, environment).unwrap();
     let input = AssemblyInput {
@@ -487,30 +487,27 @@ async fn serve_content(listener: TcpListener, acceptor: TlsAcceptor) -> bool {
     true
 }
 
-fn content_executor(
-    request: &mut GenericRequest,
-    base: &str,
-    source: &str,
-    path: &str,
-) -> Executor {
-    let mut environment = BTreeMap::new();
-    let mut fallbacks = "[]".to_owned();
-    let ca = match source {
-        "global" => {
+fn deployment_setting<'setting>(
+    source: &'setting str,
+    path: &'setting str,
+    environment: &mut BTreeMap<String, String>,
+) -> Option<&'setting str> {
+    match source {
+        "global" | "unset" | "empty" => {
             environment.insert("SSL_VERIFY".to_owned(), path.to_owned());
-            None
+            if source == "empty" {
+                environment.insert("VIDEO_CA".to_owned(), String::new());
+            }
+            (source != "global").then_some("os.environ/VIDEO_CA")
         }
-        "environment" => {
-            environment.insert("VIDEO_CA".to_owned(), path.to_owned());
+        "environment" | "env_false" => {
+            let value = if source == "environment" {
+                path
+            } else {
+                "false"
+            };
+            environment.insert("VIDEO_CA".to_owned(), value.to_owned());
             Some("os.environ/VIDEO_CA")
-        }
-        "fallback" => {
-            let bundle = serde_json::to_string(path).unwrap();
-            let target = format!(r#"{{"model":"backup","ssl_verify":{bundle}}}"#);
-            let parameters = serde_json::from_str::<FallbackTarget>(&target).unwrap();
-            apply_target(&mut request.args, &parameters).unwrap();
-            fallbacks = format!(r#"[{{"public":[{target}]}}]"#);
-            None
         }
         "missing" | "missing_global" => {
             environment.insert("SSL_CERT_FILE".to_owned(), path.to_owned());
@@ -521,13 +518,56 @@ fn content_executor(
                 None
             }
         }
-        _ => Some(path),
+        "off" | "true" => {
+            environment.insert("SSL_VERIFY".to_owned(), "false".to_owned());
+            Some(source)
+        }
+        "false" => Some(" FaLsE "),
+        "deployment" => Some(path),
+        _ => panic!("unknown TLS case {source}"),
+    }
+}
+
+fn content_executor(
+    request: &mut GenericRequest,
+    base: &str,
+    source: &str,
+    path: &str,
+) -> Executor {
+    let mut environment = BTreeMap::new();
+    let mut options = String::new();
+    let ca = match source {
+        "fallback" | "fallback_ref" | "collision" => {
+            environment.insert("VIDEO_CA".to_owned(), "false".to_owned());
+            let value = if source == "fallback" {
+                path
+            } else {
+                "os.environ/VIDEO_CA"
+            };
+            let bundle = serde_json::to_string(value).unwrap();
+            let target = format!(r#"{{"model":"backup","ssl_verify":{bundle}}}"#);
+            let parameters = serde_json::from_str::<FallbackTarget>(&target).unwrap();
+            apply_target(&mut request.args, &parameters).unwrap();
+            options = format!(r#","fallbacks":[{{"public":[{target}]}}]"#);
+            (source == "collision").then_some(value)
+        }
+        "default_ref" => {
+            environment.insert("VIDEO_CA".to_owned(), "false".to_owned());
+            let value = "os.environ/VIDEO_CA";
+            options = format!(r#","default_litellm_params":{{"ssl_verify":"{value}"}}"#);
+            request
+                .args
+                .insert("ssl_verify".to_owned(), Json::Text(value.to_owned()));
+            None
+        }
+        _ => deployment_setting(source, path, &mut environment),
     };
-    let executor = configured_video(&request.call_type, base, ca, &fallbacks, environment);
+    let executor = configured_video(&request.call_type, base, ca, &options, environment);
     if let Some(value) = ca {
         request
             .args
-            .insert("ssl_verify".to_owned(), Json::Text(value.to_owned()));
+            .entry("ssl_verify".to_owned())
+            .or_insert_with(|| Json::Text(value.to_owned()));
     }
     executor
 }
@@ -544,6 +584,16 @@ fn content_executor(
 #[case::missing("missing", true)]
 #[case::missing_global("missing_global", true)]
 #[case::unrelated_fallback_ca("missing", false)]
+#[case::unset_reference("unset", true)]
+#[case::empty_reference("empty", true)]
+#[case::off_is_a_path("off", false)]
+#[case::literal_true("true", false)]
+#[case::literal_false("false", true)]
+#[case::literal_fallback("fallback_ref", false)]
+#[case::literal_default("default_ref", false)]
+#[case::resolved_false("env_false", true)]
+#[case::fallback_collision("collision", false)]
+#[case::unrelated_unset("unset", false)]
 #[tokio::test]
 async fn video_credentials_verify_https(#[case] source: &str, #[case] trusted: bool) {
     let file = NamedTempFile::new().unwrap();
