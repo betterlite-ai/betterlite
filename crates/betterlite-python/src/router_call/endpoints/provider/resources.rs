@@ -10,7 +10,9 @@ use super::{
     relay::Relay,
     response_usage::ResponseTokens,
 };
-use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply};
+use super::{
+    RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream::TextStream,
+};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -29,6 +31,7 @@ use betterlite_core::api::response_synthetic_events::builder::build_unstamped_ev
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::error::StatusError;
 use betterlite_sdk::router_container::{
@@ -116,15 +119,19 @@ impl Resources {
         let prompt = (input.stream == Some(true))
             .then(|| chat_messages(input, false, provider).ok())
             .flatten();
-        let answer = text::call(&self.text, wire)
+        let history = TextStream::default();
+        let globals = GlobalCredentials::default();
+        let answer = text::execute(&self.text, wire.arguments, &globals, None, Some(&history))
             .await
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
             TextAnswer::Chunks { chunks } => {
                 let counter = &self.tokens.counter;
+                let usage = history.finish().map_err(internal)?;
                 let reply =
-                    text_reply::from_buffer(chunks, prompt, counter, complete_response).await?;
+                    text_reply::from_buffer(chunks, prompt, counter, complete_response, usage)
+                        .await?;
                 Ok(GenericOutcome::Json(reply))
             }
             TextAnswer::Chat { messages: fallback } => {

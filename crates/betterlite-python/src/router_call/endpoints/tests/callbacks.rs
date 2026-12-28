@@ -12,6 +12,7 @@ use betterlite_sdk::router_call_contract::GenericCallExecutor;
 
 use super::wiring::factory_leg;
 use super::{NativeRouter, NativeRouterEndpoints};
+use crate::moderation::text::{TextAnswer, call as direct_text};
 use crate::router_call::assembly::{Assembled, AssemblyInput, assemble};
 use crate::router_call::native::from_assembled;
 use crate::router_call::settings::parse_with_environment;
@@ -288,24 +289,35 @@ fn text_stream_body(usage: &str, separate_stop: bool) -> String {
     format!("{first}\n\n{end}\n\n{usage}data: [DONE]\n\n")
 }
 
+#[derive(Debug, Clone, Copy)]
+enum TextReply {
+    Chunks(Option<i64>),
+    Complete,
+}
+
 #[rstest]
-#[case::reported(SHOW_USAGE, TEXT_USAGE, false, Some(12), 12)]
-#[case::hidden("", TEXT_USAGE, false, None, 12)]
-#[case::excluded(HIDE_USAGE, TEXT_USAGE, false, None, 12)]
-#[case::after_stop("", TEXT_USAGE, true, None, 12)]
-#[case::missing(SHOW_USAGE, "", false, Some(0), 9)]
-#[case::zero(SHOW_USAGE, TEXT_ZERO_USAGE, false, Some(0), 0)]
-#[case::estimated("", "", false, None, 9)]
+#[case::reported(SHOW_USAGE, &[TEXT_USAGE], false, TextReply::Chunks(Some(12)), 12)]
+#[case::hidden("", &[TEXT_USAGE], false, TextReply::Chunks(None), 12)]
+#[case::excluded(HIDE_USAGE, &[TEXT_USAGE], false, TextReply::Chunks(None), 12)]
+#[case::after_stop("", &[TEXT_USAGE], true, TextReply::Chunks(None), 12)]
+#[case::missing(SHOW_USAGE, &[], false, TextReply::Chunks(Some(0)), 9)]
+#[case::zero(SHOW_USAGE, &[TEXT_ZERO_USAGE], false, TextReply::Chunks(Some(0)), 0)]
+#[case::hidden_zero("", &[TEXT_ZERO_USAGE], true, TextReply::Chunks(None), 0)]
+#[case::last_report(HIDE_USAGE, &[TEXT_USAGE, TEXT_ZERO_USAGE], true, TextReply::Chunks(None), 12)]
+#[case::after_done("", &["data: [DONE]\n\n", TEXT_USAGE], true, TextReply::Chunks(None), 9)]
+#[case::estimated("", &[], false, TextReply::Chunks(None), 9)]
+#[case::complete("", &[TEXT_USAGE], true, TextReply::Complete, 12)]
+#[case::complete_missing(SHOW_USAGE, &[], false, TextReply::Complete, 9)]
 #[tokio::test]
 async fn endpoint_buffered_usage(
     #[case] options: &str,
-    #[case] usage: &str,
+    #[case] reports: &[&str],
     #[case] separate_stop: bool,
-    #[case] visible: Option<i64>,
+    #[case] output: TextReply,
     #[case] expected: i64,
 ) {
     Python::initialize();
-    let body = text_stream_body(usage, separate_stop);
+    let body = text_stream_body(&reports.concat(), separate_stop);
     let server = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], &body),
         Duration::ZERO,
@@ -315,16 +327,15 @@ async fn endpoint_buffered_usage(
     let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let complete = matches!(output, TextReply::Complete);
     let args = format!(
-        r#"{{"model":"g","prompt":"cat","stream":true,"complete_response":false{options}}}"#
+        r#"{{"model":"g","prompt":"cat","stream":true,"complete_response":{complete}{options}}}"#
     );
     let request = endpoints.0.parse("atext_completion", &args).unwrap();
     let result = endpoints.0.run(request).await.unwrap();
     let encoded = Python::attach(|py| result.extract::<String>(py)).unwrap();
     let fields = arguments(&encoded);
-    assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
-    assert!(!fields.contains_key("router_text_usage"));
-    assert_text_chunks(&fields, visible);
+    assert_text_reply(&fields, output, expected);
     let upstream = server.finish().unwrap();
     assert!(upstream.line.starts_with("POST /v1/completions "));
     assert_eq!(
@@ -342,7 +353,18 @@ async fn endpoint_buffered_usage(
     );
 }
 
-fn assert_text_chunks(fields: &RequestMap, visible: Option<i64>) {
+fn assert_text_reply(fields: &RequestMap, output: TextReply, tokens: i64) {
+    assert!(!fields.contains_key("router_text_usage"));
+    let TextReply::Chunks(visible) = output else {
+        assert!(fields.contains_key("choices"));
+        let usage = fields.get("usage").unwrap();
+        assert_eq!(
+            object_field(usage, "total_tokens"),
+            Some(&Json::Number(Number::from(tokens)))
+        );
+        return;
+    };
+    assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
     let Some(Json::List(items)) = fields.get("chunks") else {
         panic!("missing text chunks")
     };
@@ -355,6 +377,60 @@ fn assert_text_chunks(fields: &RequestMap, visible: Option<i64>) {
         .and_then(|value| object_field(value, "total_tokens"));
     let expected = visible.map(|total| Json::Number(Number::from(total)));
     assert_eq!(reported, expected.as_ref());
+}
+
+#[tokio::test]
+async fn endpoint_direct_text_stream() {
+    let body = text_stream_body(TEXT_USAGE, true);
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+    let args = format!(
+        r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true}},"settings":{{"openai_key":"sk-test"}}}}"#,
+        server.address
+    );
+    let answer = direct_text(&session, serde_json::from_str(&args).unwrap())
+        .await
+        .unwrap();
+    let TextAnswer::Chunks { chunks } = answer else {
+        panic!("direct stream returned a buffered answer");
+    };
+    let last = arguments(chunks.last().unwrap());
+    assert!(!last.contains_key("usage"));
+    let upstream = server.finish().unwrap();
+    assert!(upstream.head.contains("Bearer sk-test"));
+    assert_eq!(
+        arguments(&upstream.body).get("stream"),
+        Some(&Json::Bool(true))
+    );
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_limited() {
+    Python::initialize();
+    let server = serve(
+        reply(
+            "429 Too Many Requests",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let model = "openai/gpt-3.5-turbo-instruct";
+    let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
+    let router = from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let request = endpoints.0.parse("atext_completion", args).unwrap();
+    let error = endpoints.0.run(request).await.unwrap_err();
+    assert!(error.to_string().contains("rate limit reached"));
+    let upstream = server.finish().unwrap();
+    assert!(upstream.line.starts_with("POST /v1/completions "));
+    assert_endpoint_attempt(&router, model, true, AttemptLeg::Async).await;
 }
 
 const RELAY_STREAM: &str = concat!(

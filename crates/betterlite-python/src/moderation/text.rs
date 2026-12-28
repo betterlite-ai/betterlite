@@ -6,10 +6,13 @@ use super::error::{
 };
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
+use async_trait::async_trait;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{
@@ -19,9 +22,11 @@ use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_openai::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
+use betterlite_openai::text_completion_transport::{error::TextCompletionFailure, sdk::SdkError};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
+use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
 
@@ -59,6 +64,15 @@ impl StreamBudget {
     }
 }
 
+#[async_trait]
+pub(crate) trait StreamSender: Sync {
+    async fn send(
+        &self,
+        session: &TextSession,
+        call: CompletionSend<'_>,
+    ) -> Result<CompletionStream, TextCompletionFailure>;
+}
+
 pub(crate) async fn call(
     session: &TextSession,
     wire: TextCallWire,
@@ -68,11 +82,21 @@ pub(crate) async fn call(
         settings,
     } = wire;
     let globals = global_credentials(&settings);
-    let api_key = secret_text(arguments.api_key.as_ref())
-        .or_else(|| secret_text(settings.api_key.as_ref()))
+    let default_key = secret_text(settings.api_key.as_ref())
         .or_else(|| secret_text(settings.openai_key.as_ref()));
+    execute(session, arguments, &globals, default_key, None).await
+}
+
+pub(crate) async fn execute(
+    session: &TextSession,
+    arguments: TextArguments,
+    globals: &GlobalCredentials,
+    default_key: Option<SecretString>,
+    streams: Option<&dyn StreamSender>,
+) -> Result<TextAnswer, CallFailure> {
+    let api_key = secret_text(arguments.api_key.as_ref()).or(default_key);
     let requested = arguments.model.clone().unwrap_or_default();
-    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), &globals)?;
+    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), globals)?;
     let provider = resolved.provider.slug().to_owned();
     let stripped = resolved.model.strip_prefix(&format!("{provider}/"));
     let model = stripped.map_or_else(|| resolved.model.clone(), str::to_owned);
@@ -92,7 +116,7 @@ pub(crate) async fn call(
         model: &model,
         provider: &provider,
         api_key,
-        globals: &globals,
+        globals,
     };
     let deployment = session.resolved(
         &declared(&declared_facts),
@@ -100,7 +124,7 @@ pub(crate) async fn call(
         declared_facts.provider,
         declared_facts.globals,
     )?;
-    answer_for(session, &deployment, &arguments, &facts).await
+    answer_for(session, &deployment, &arguments, &facts, streams).await
 }
 
 // main.py's completion entry answers a mock itself, and sends everything else to the endpoint the deployment names
@@ -109,6 +133,7 @@ async fn answer_for(
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
+    streams: Option<&dyn StreamSender>,
 ) -> Result<TextAnswer, CallFailure> {
     // a mock entry answers before any provider runs, and the SDK completion entry on the chat path applies it
     let answered = ["mock_response", "mock_tool_calls", "mock_timeout"]
@@ -120,7 +145,7 @@ async fn answer_for(
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
-    sent_text(session, deployment, arguments, facts).await
+    sent_text(session, deployment, arguments, facts, streams).await
 }
 
 async fn sent_text(
@@ -128,6 +153,7 @@ async fn sent_text(
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
+    streams: Option<&dyn StreamSender>,
 ) -> Result<TextAnswer, CallFailure> {
     let executor = &session.executor;
     let redactor = &session.redactor;
@@ -142,24 +168,57 @@ async fn sent_text(
         .extend(arguments.provider_options.clone());
     forward_parameters(&request, &mut transport);
     let mut logger = TracingCompletionLog;
+    let call = CompletionSend {
+        deployment,
+        request: transport,
+        streamed,
+        redactor,
+        logger: &mut logger,
+    };
+    if let (true, Some(sender)) = (streamed, streams) {
+        let stream = sender
+            .send(session, call)
+            .await
+            .map_err(|error| stream_failure(error, facts, redactor))?;
+        return collect_stream(stream, facts, redactor).await;
+    }
     let answer = executor
-        .send(CompletionSend {
-            deployment,
-            request: transport,
-            streamed,
-            redactor,
-            logger: &mut logger,
-        })
+        .send(call)
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
     match answer {
         CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
             response: buffered.response,
         }),
-        CompletionCallAnswer::Streamed(chunked) => Ok(TextAnswer::Chunks {
-            chunks: collect_stream(chunked.stream, facts, redactor).await?,
-        }),
+        CompletionCallAnswer::Streamed(chunked) => {
+            collect_stream(chunked.stream, facts, redactor).await
+        }
     }
+}
+
+fn stream_failure(
+    error: TextCompletionFailure,
+    facts: &CallFacts<'_>,
+    redactor: &Redactor,
+) -> CallFailure {
+    let failure = match error {
+        TextCompletionFailure::Wrapped(wrapped) => {
+            return provider_failure(&RawSource::Stream(&wrapped), facts, redactor);
+        }
+        TextCompletionFailure::Raw(SdkError::Status(details)) => CompletionFailure {
+            status: details.status.unwrap_or(500),
+            message: details.message,
+            error_type: details.error_type,
+            param: details.param,
+        },
+        TextCompletionFailure::Raw(source) => CompletionFailure {
+            status: 500,
+            message: source.to_string(),
+            error_type: None,
+            param: None,
+        },
+    };
+    provider_failure(&RawSource::Completion(&failure), facts, redactor)
 }
 
 fn forward_parameters(request: &CompletionRequest, transport: &mut TransportRequest) {
@@ -177,7 +236,7 @@ async fn collect_stream(
     mut stream: CompletionStream,
     facts: &CallFacts<'_>,
     redactor: &Redactor,
-) -> Result<Vec<String>, CallFailure> {
+) -> Result<TextAnswer, CallFailure> {
     let mut kept: Vec<StreamChunk> = Vec::new();
     let mut budget = StreamBudget::default();
     while let Some(item) = stream.next().await {
@@ -206,7 +265,7 @@ async fn collect_stream(
             serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
         chunks.push(text);
     }
-    Ok(chunks)
+    Ok(TextAnswer::Chunks { chunks })
 }
 
 fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure
