@@ -85,9 +85,8 @@ impl NativeRouterCatalog {
         let name: Option<String> = decode(model_name)?;
         let team: Option<String> = decode(team_id)?;
         let snapshot = self.target.router.catalog_snapshot();
-        let rows = self
-            .target
-            .lookup(&snapshot)
+        let lookup = self.target.lookup(&snapshot);
+        let rows = lookup
             .get_model_list(name.as_deref(), team.as_deref())
             .map_err(invalid)?;
         encode(&rows.iter().map(DeploymentSpec::to_json).collect::<Vec<_>>())
@@ -96,23 +95,16 @@ impl NativeRouterCatalog {
     fn model_names(&self, team_id: &str) -> PyResult<String> {
         let team: Option<String> = decode(team_id)?;
         let snapshot = self.target.router.catalog_snapshot();
-        let names = self
-            .target
-            .lookup(&snapshot)
-            .get_model_names(team.as_deref())
-            .map_err(invalid)?;
+        let lookup = self.target.lookup(&snapshot);
+        let names = lookup.get_model_names(team.as_deref()).map_err(invalid)?;
         encode(&names)
     }
 
     fn model_ids(&self, model_name: &str, exclude_team_models: &str) -> PyResult<String> {
         let name: Option<String> = decode(model_name)?;
         let snapshot = self.target.router.catalog_snapshot();
-        encode(
-            &self
-                .target
-                .lookup(&snapshot)
-                .get_model_ids(name.as_deref(), decode(exclude_team_models)?),
-        )
+        let lookup = self.target.lookup(&snapshot);
+        encode(&lookup.get_model_ids(name.as_deref(), decode(exclude_team_models)?))
     }
 
     fn has_model_id(&self, id: &str) -> PyResult<String> {
@@ -124,11 +116,8 @@ impl NativeRouterCatalog {
     fn deployment(&self, model_id: &str) -> PyResult<String> {
         let key: String = decode(model_id)?;
         let snapshot = self.target.router.catalog_snapshot();
-        let row = self
-            .target
-            .lookup(&snapshot)
-            .get_deployment(&key)
-            .map_err(invalid)?;
+        let lookup = self.target.lookup(&snapshot);
+        let row = lookup.get_deployment(&key).map_err(invalid)?;
         encode(&row.map(DeploymentSpec::to_json))
     }
 
