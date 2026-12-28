@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -5,6 +6,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, HeaderValue};
+use rs_charset::ConvError;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice};
 use tracing::subscriber::with_default;
@@ -232,6 +234,8 @@ fn bom_kept_by_utf8_alias(#[case] header: &str) {
     r#"application/json; note="test; charset=utf-8; ignored"; charset=utf-32"#
 )]
 #[case::first("application/json; charset=utf-32; charset=utf-8")]
+#[case::ebcdic("application/json; charset=cp037")]
+#[case::ibm("application/json; charset=IBM037")]
 fn wide_grant_charset(#[case] header: &str) {
     assert!(matches!(
         grant(200, Some(header), &token_body()),
@@ -285,6 +289,9 @@ fn mismatched_charset(#[case] header: &str, #[case] body: &str) {
 #[case::utf8("application/json; charset=UTF-8")]
 #[case::alias("application/json; charset=utf8")]
 #[case::unknown("application/json; charset=unknown")]
+#[case::latin_alias("application/json; charset=latin")]
+#[case::windows("application/json; charset=1252")]
+#[case::unregistered("application/json; charset=CP-437")]
 fn msal_reads_utf8(#[case] header: &str) {
     let expected = "token-\u{e9}";
     let body = token_body().replace("tok-1", expected);
@@ -293,15 +300,23 @@ fn msal_reads_utf8(#[case] header: &str) {
 }
 
 #[rstest]
-#[case::nested(r#"{"error":{"code":"denied","message":"sécret"}}"#, None, None)]
-#[case::array(r#"{"error":{"code":"denied","details":["sécret"]}}"#, None, None)]
+#[case::nested(
+    "{\"error\":{\"code\":\"denied\",\"message\":\"secret-\u{e9}\"}}",
+    None,
+    None
+)]
+#[case::array(
+    "{\"error\":{\"code\":\"denied\",\"details\":[\"secret-\u{e9}\"]}}",
+    None,
+    None
+)]
 #[case::outside(
-    r#"{"error":{"code":"denied"},"detail":"sécret"}"#,
+    "{\"error\":{\"code\":\"denied\"},\"detail\":\"secret-\u{e9}\"}",
     Some(403),
     Some("denied")
 )]
 #[case::escaped(
-    r#"{"error":{"code":"denied","message":"s\u00e9cret"}}"#,
+    r#"{"error":{"code":"denied","message":"secret-\u00e9"}}"#,
     Some(403),
     Some("denied")
 )]
@@ -309,11 +324,11 @@ fn charset_error_match(
     #[case] body: &str,
     #[case] expected: Option<u16>,
     #[case] service: Option<&str>,
-    #[values("iso-8859-1", "cp437", "IBM437", "cp850")] charset: &str,
+    #[values("iso-8859-1", "cp437", "IBM437", "cp850", "latin", "1252")] charset: &str,
 ) {
     let header = format!("application/json; charset={charset}");
     let error = grant(403, Some(&header), body).unwrap_err();
-    assert!(!format!("{error} {error:?}").contains("sécret"));
+    assert!(!format!("{error} {error:?}").contains("secret-\u{e9}"));
     let UsernamePasswordError::Authentication {
         status: 403,
         sdk_status,
@@ -344,6 +359,51 @@ fn ascii_grant_accepts_ascii(#[case] label: &str) {
             source: PasswordTokenError::Charset
         })
     ));
+}
+
+#[test]
+fn unknown_legacy_alias_uses_utf8() {
+    let header = "application/json; charset=CP-437";
+    let denial = "{\"error\":{\"code\":\"denied\",\"message\":\"secret-\u{e9}\"}}";
+    assert!(matches!(
+        grant(403, Some(header), denial),
+        Err(UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: Some(403),
+            source: PasswordTokenError::OAuth { code: Some(code), .. }
+        }) if code == "denied"
+    ));
+}
+
+#[rstest]
+#[case::little("UTF-16LE")]
+#[case::big("UTF-16BE")]
+fn truncated_text_unit(#[case] charset: &str) {
+    let header = format!("text/plain; charset={charset}");
+    let odd = token_body();
+    assert!(!odd.len().is_multiple_of(2));
+    assert!(matches!(
+        grant(200, Some(&header), &odd),
+        Err(UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::Charset
+        })
+    ));
+    let even = format!("{odd} ");
+    let token = grant(200, Some(&header), &even).unwrap();
+    assert_eq!(token.access_token.expose_secret(), "tok-1");
+}
+
+#[test]
+fn conversion_failure_keeps_source() {
+    let error = PasswordTokenError::from(ConvError::OutOfMemory);
+    assert_eq!(
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<ConvError>()),
+        Some(&ConvError::OutOfMemory)
+    );
 }
 
 #[test]
@@ -523,15 +583,18 @@ fn malformed_text_is_not_oauth() {
     assert!(!format!("{:?}", capture.events()).contains("secret"));
 }
 
-#[test]
-fn server_error_precedes_grant() {
+#[rstest]
+#[case::complete(500, &token_body())]
+#[case::null(501, "null")]
+#[case::array(501, "[]")]
+fn server_error_precedes_grant(#[case] status: u16, #[case] body: &str) {
     assert!(matches!(
-        grant(500, Some("application/json"), &token_body()),
+        grant(status, Some("application/json"), body),
         Err(UsernamePasswordError::Authentication {
-            status: 500,
+            status: wire,
             sdk_status: None,
-            source: PasswordTokenError::Http(500),
-        })
+            source: PasswordTokenError::Http(http),
+        }) if wire == status && http == status
     ));
 }
 
@@ -886,6 +949,11 @@ fn shared_time_warnings(
 #[case::variant(506, "unused", "", Some(1600))]
 #[case::upper(998, "unused", "", Some(1600))]
 #[case::beyond(999, "unused", "", None)]
+#[case::offset(429, "retry-after", "Tuesday, 14-Nov-23 22:13:23 +0000", Some(3000))]
+#[case::east(429, "retry-after", "Tuesday, 14-Nov-23 23:13:23 +0100", Some(3000))]
+#[case::exponent(429, "retry-after", "1e-1", Some(100))]
+#[case::positive(429, "retry-after", "+1.25e+0", Some(1250))]
+#[case::point(429, "retry-after", ".5", Some(500))]
 fn grant_retry_policy(
     #[case] status: u16,
     #[case] name: &'static str,

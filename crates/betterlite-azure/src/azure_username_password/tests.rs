@@ -203,11 +203,18 @@ fn replay_retry(name: &str, bytes: &[u8]) {
     headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
     let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO);
     match name {
-        "header_retry_date" | "header_retry_obsolete" | "header_retry_asctime" => {
+        "header_retry_date"
+        | "header_retry_obsolete"
+        | "header_retry_asctime"
+        | "header_retry_offset" => {
             assert_eq!(delay.unwrap(), Some(Duration::from_secs(3)));
         }
         "header_retry_decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
-        "header_retry_joined" | "header_retry_invalid" | "header_retry_separator" => {
+        "header_retry_joined"
+        | "header_retry_invalid"
+        | "header_retry_separator"
+        | "header_retry_exponent"
+        | "header_retry_leap" => {
             assert_eq!(delay.unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
         other => panic!("unexpected retry header {other}"),
