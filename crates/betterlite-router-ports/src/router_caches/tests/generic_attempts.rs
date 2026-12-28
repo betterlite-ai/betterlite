@@ -101,14 +101,20 @@ fn input(id: &str) -> MessagesNativeCallInput {
     parsed
 }
 
-async fn cooling<T: ?Sized>(target: &Callbacks<T>) -> Vec<String> {
+async fn cooling<T>(target: &Callbacks<T>) -> Vec<String>
+where
+    T: ?Sized,
+{
     let reads = CooldownReads {
         service: Arc::clone(&target.cooldowns),
     };
     reads.cooling(&[FIRST.to_owned(), SECOND.to_owned()]).await
 }
 
-fn assert_success<T: ?Sized>(target: &Callbacks<T>, tokens: i64) {
+fn assert_success<T>(target: &Callbacks<T>, tokens: i64)
+where
+    T: ?Sized,
+{
     let counters = &target.counters;
     assert_eq!(counters.successes_for_minute(SECOND), 1);
     assert_eq!(counters.failures_for_minute(SECOND), 0);
@@ -450,7 +456,7 @@ async fn generic_attempts_http() {
     };
     let target = target_for(Ok(GenericOutcome::Http(reply)));
     let request = call(SECOND, "allm_passthrough_route");
-    let projection = SuccessResult::Other(Json::Null);
+    let projection = SuccessResult::Chat(Json::Object(RequestMap::new()));
     assert_eq!(
         target.observe_passthrough(&request.args, projection.clone()),
         projection
@@ -465,6 +471,20 @@ async fn generic_attempts_http() {
         matches!(observed.body, PassthroughBody::Full(bytes) if *bytes == Bytes::from_static(b"raw"))
     );
     assert_success(&target, 0);
+}
+
+#[test]
+fn generic_attempts_missing_projection() {
+    let target = target_for(Ok(GenericOutcome::Bytes(Vec::new())));
+    let request = call(SECOND, "allm_passthrough_route");
+    let missing = SuccessResult::Other(Json::Null);
+    assert_eq!(
+        target.observe_passthrough(&request.args, missing.clone()),
+        missing
+    );
+    assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(target.counters.read(&keys(SECOND).rpm), None);
+    assert_eq!(target.counters.read(&keys(SECOND).tpm), None);
 }
 
 #[rstest]

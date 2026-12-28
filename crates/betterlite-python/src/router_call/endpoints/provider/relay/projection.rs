@@ -65,7 +65,7 @@ pub(in crate::router_call::endpoints) fn handler(
     }));
     Arc::new(OwnedSuccessHandler {
         registry: Arc::new(RwLock::new(CallbackRegistry::new(0))),
-        payload_builder: observer.clone(),
+        payload_builder: Arc::<Projection>::clone(&observer),
         stream_assembler: observer,
         clock: Arc::new(SystemClock),
         excluded_fields: Vec::new(),

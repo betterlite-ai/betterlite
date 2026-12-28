@@ -291,20 +291,26 @@ const RELAY_STREAM: &str = concat!(
 );
 
 #[rstest]
-#[case::full(false, CHAT_BODY)]
-#[case::stream(true, RELAY_STREAM)]
+#[case::full("azure/gpt-4o", false, CHAT_BODY, Some(12))]
+#[case::stream("azure/gpt-4o", true, RELAY_STREAM, Some(12))]
+#[case::unprojected("hosted_vllm/meta-llama/Llama-3-8B", false, CHAT_BODY, None)]
 #[tokio::test]
-async fn endpoint_azure_usage(#[case] streaming: bool, #[case] body: &str) {
+async fn endpoint_azure_usage(
+    #[case] model: &str,
+    #[case] streaming: bool,
+    #[case] body: &str,
+    #[case] tokens: Option<i64>,
+) {
     let server = serve(
         reply("200 OK", &[("x-test", "relay")], body),
         Duration::ZERO,
     )
     .unwrap();
-    let model = "azure/gpt-4o";
     let (assembled, caches) = endpoint_assembly(model, &format!("http://{}", server.address));
     let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let stream = if streaming { r#","stream":true"# } else { "" };
     let args = arguments(&format!(
-        r#"{{"model":"g","method":"POST","endpoint":"/chat/completions","api_version":"2024-02-01","json":{{"messages":[{{"role":"user","content":"Hello"}}],"stream":{streaming}}}}}"#
+        r#"{{"model":"g","method":"POST","endpoint":"/chat/completions","api_version":"2024-02-01","json":{{"messages":[{{"role":"user","content":"Hello"}}]{stream}}}}}"#
     ));
     let request = GenericRequest {
         call_type: ALLM_PASSTHROUGH_ROUTE.to_owned(),
@@ -322,7 +328,27 @@ async fn endpoint_azure_usage(#[case] streaming: bool, #[case] body: &str) {
             .iter()
             .any(|(key, value)| key.eq_ignore_ascii_case("x-test") && value == "relay")
     );
-    match response.body {
+    assert_relay_body(&router, model, response.body, streaming, body).await;
+    server.finish().unwrap();
+    let counters = &router.caches.counters;
+    assert_eq!(counters.read(&endpoint_keys(model).tpm), tokens);
+    if tokens.is_some() {
+        assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
+    } else {
+        assert_eq!(counters.successes_for_minute("first"), 0);
+        assert_eq!(counters.failures_for_minute("first"), 0);
+        assert_eq!(counters.read(&endpoint_keys(model).rpm), None);
+    }
+}
+
+async fn assert_relay_body(
+    router: &NativeRouter,
+    model: &str,
+    reply: PassthroughBody,
+    streaming: bool,
+    body: &str,
+) {
+    match reply {
         PassthroughBody::Full(bytes) => {
             assert!(!streaming);
             assert_eq!(bytes.to_vec(), body.as_bytes());
@@ -340,12 +366,6 @@ async fn endpoint_azure_usage(#[case] streaming: bool, #[case] body: &str) {
             assert_eq!(observed, body.as_bytes());
         }
     }
-    server.finish().unwrap();
-    assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(model).tpm),
-        Some(12)
-    );
 }
 
 #[tokio::test]
