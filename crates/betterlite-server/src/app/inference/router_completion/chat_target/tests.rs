@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod attempts;
+mod deadlines;
 mod identities;
 
 use std::collections::BTreeMap;

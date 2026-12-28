@@ -23,7 +23,7 @@ use betterlite_sdk::completion_request::ports::{
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
 use super::dispatch::calls_for;
-use super::{ChatTarget, Leg, seconds};
+use super::{ChatTarget, Leg, model_info_id, seconds};
 use crate::app::inference::completion_target::targets::Attempt;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
@@ -157,7 +157,9 @@ impl ModelMetadata for ChatTarget {
 
 // The SDK deadline and the HTTP client must agree on the merged timeout, including on a retry.
 fn apply_timeout(request: &RequestMap, deployment: &mut ChatDeployment) -> Result<(), CallError> {
-    let stream_timeout = if matches!(request.get("stream"), Some(Json::Bool(true))) {
+    let stream_timeout = if model_info_id(request).is_some()
+        && matches!(request.get("stream"), Some(Json::Bool(true)))
+    {
         seconds(request, "stream_timeout")
     } else {
         None

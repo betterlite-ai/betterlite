@@ -272,7 +272,7 @@ fn text(fields: &JsonObject, key: &str) -> Option<String> {
     }
 }
 
-fn seconds(fields: &JsonObject, key: &str) -> Option<f64> {
+pub(super) fn seconds(fields: &JsonObject, key: &str) -> Option<f64> {
     match fields.get(key) {
         Some(Json::Number(number)) => number.as_f64(),
         Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
