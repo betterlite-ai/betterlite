@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -214,6 +215,21 @@ impl StreamUsageState {
             }
             if first_reasoning && let Some(text) = delta.reasoning_content.as_deref() {
                 self.reasoning.push_str(text);
+            }
+        }
+    }
+
+    pub fn apply(&self, usage: &mut ChatUsage) {
+        let Some(reasoning) = self.reasoning_tokens() else {
+            return;
+        };
+        let capped = reasoning.min(usage.completion_tokens);
+        let text = usage.completion_tokens.saturating_sub(capped);
+        let details = usage.completion_tokens_details.get_or_insert_default();
+        if details.get("reasoning_tokens").is_none_or(Option::is_none) {
+            details.insert(String::from("reasoning_tokens"), Some(capped));
+            if details.get("text_tokens").is_none_or(Option::is_none) {
+                details.insert(String::from("text_tokens"), Some(text));
             }
         }
     }

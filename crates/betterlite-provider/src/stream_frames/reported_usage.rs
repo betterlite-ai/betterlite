@@ -3,107 +3,26 @@ use std::mem;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
-use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
-use betterlite_streaming::stream_usage_assembly::wire::{
-    CompletionTokensDetails, PromptTokensDetails,
+use betterlite_openai::text_completion_stream::without_nulls;
+use betterlite_streaming::collected_assembly::{counter::CollectedCounter, silent::silent_hooks};
+use betterlite_streaming::stream_usage_assembly::{
+    UsageRequest, calculate_usage,
+    wire::{self, UsageRecord as StreamTokens, UsageSlot},
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
+use betterlite_tokenizer::count::request::Message;
+use futures_util::FutureExt as _;
+use rust_decimal::Decimal;
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
-use serde_with::{DefaultOnNull, serde_as, skip_serializing_none};
 
 use super::StreamUsageState;
-use crate::bedrock_dispatch::frames::projection::{UsageMode, parse_body};
-use crate::openai_dispatch::ReportedUsage;
-
-#[serde_as]
-#[skip_serializing_none]
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
-pub(crate) struct StreamTokens {
-    #[serde_as(as = "DefaultOnNull")]
-    prompt_tokens: i64,
-    #[serde_as(as = "DefaultOnNull")]
-    completion_tokens: i64,
-    #[serde_as(as = "DefaultOnNull")]
-    total_tokens: i64,
-    cache_creation_input_tokens: Option<i64>,
-    cache_read_input_tokens: Option<i64>,
-    prompt_tokens_details: Option<PromptTokensDetails>,
-    completion_tokens_details: Option<CompletionTokensDetails>,
-    #[serde(flatten)]
-    extra: JsonObject,
-}
-
-impl StreamTokens {
-    pub(crate) fn fill_details(&mut self, state: &StreamUsageState) {
-        let Some(reasoning) = state.reasoning_tokens() else {
-            return;
-        };
-        let capped = i64::try_from(reasoning)
-            .unwrap_or(i64::MAX)
-            .min(self.completion_tokens);
-        let details = self.completion_tokens_details.get_or_insert_default();
-        if details.reasoning_tokens.is_none() {
-            details.reasoning_tokens = Some(capped);
-            details
-                .text_tokens
-                .get_or_insert(self.completion_tokens.saturating_sub(capped));
-        }
-    }
-}
-
-impl From<&StreamTokens> for UsageCounts {
-    fn from(tokens: &StreamTokens) -> Self {
-        Self {
-            prompt: Some(tokens.prompt_tokens),
-            completion: Some(tokens.completion_tokens),
-            cache_creation: tokens.cache_creation_input_tokens,
-            cache_read: tokens.cache_read_input_tokens,
-        }
-    }
-}
-
-impl ReportedUsage<StreamTokens> {
-    pub(crate) fn merge(&mut self, incoming: Self) {
-        // A later token report can be more complete without supplying a new price.
-        if incoming.cost.is_some() {
-            self.cost = incoming.cost;
-        }
-        let next = incoming.tokens;
-        let counts = absorb_usage_counts(UsageCounts::from(&self.tokens), UsageCounts::from(&next));
-        let current = &mut self.tokens;
-        current.prompt_tokens = counts.prompt.unwrap_or_default();
-        current.completion_tokens = counts.completion.unwrap_or_default();
-        current.total_tokens = current
-            .prompt_tokens
-            .saturating_add(current.completion_tokens);
-        current.cache_creation_input_tokens = counts.cache_creation;
-        current.cache_read_input_tokens = counts.cache_read;
-        if let Some(mut details) = next.prompt_tokens_details {
-            if let Some(previous) = current.prompt_tokens_details.take() {
-                details.cache_creation_token_details = details
-                    .cache_creation_token_details
-                    .or(previous.cache_creation_token_details);
-                details.web_search_requests =
-                    details.web_search_requests.or(previous.web_search_requests);
-                details.google_maps_grounding_requests = details
-                    .google_maps_grounding_requests
-                    .or(previous.google_maps_grounding_requests);
-            }
-            current.prompt_tokens_details = Some(details.mirrored());
-        }
-        if next.completion_tokens_details.is_some() {
-            current.completion_tokens_details = next.completion_tokens_details;
-        }
-        if !next.extra.is_empty() {
-            current.extra = next.extra;
-        }
-    }
-}
+use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
+use crate::openai_dispatch::{ReportedCost, ReportedUsage};
 
 #[derive(Deserialize)]
-pub(crate) struct Incoming {
-    pub(crate) usage: Option<ReportedUsage<StreamTokens>>,
+pub(crate) struct Incoming<Tokens> {
+    pub(crate) usage: Option<ReportedUsage<Tokens>>,
     #[serde(flatten)]
     pub(crate) body: JsonObject,
 }
@@ -112,76 +31,256 @@ pub(crate) struct Incoming {
 pub(crate) struct Outgoing<Body, Tokens> {
     #[serde(flatten)]
     pub(crate) body: Body,
-    pub(crate) usage: ReportedUsage<Tokens>,
+    pub(crate) usage: Tokens,
+}
+
+// Retain only the counters and the text needed by the shared fallback, within one stream budget.
+const STREAM_BYTES: usize = 0x0080_0000;
+
+pub struct Closing {
+    pub body: JsonObject,
+    pub visible: bool,
 }
 
 #[derive(Default)]
 pub struct Accumulator {
     observed: StreamUsageState,
-    closing: Option<(Chunk, UsageMode)>,
-    usage: ReportedUsage<StreamTokens>,
+    reports: Vec<wire::Chunk>,
+    cost: Option<ReportedCost>,
+    closing: Option<Chunk>,
+    bytes: usize,
+    content: String,
+    messages: Option<Vec<Message>>,
+    pub finish_reason: Option<String>,
+    pub last_report: Option<JsonObject>,
+    sent_stop: bool,
+    omit_usage: bool,
+    header: Option<Decimal>,
 }
 
 impl Accumulator {
+    #[must_use]
+    pub fn new<M: Serialize>(include_usage: bool, messages: &M, header: Option<Decimal>) -> Self {
+        let decoded = serde_json::to_value(messages)
+            .and_then(serde_json::from_value)
+            .ok();
+        Self {
+            omit_usage: !include_usage,
+            messages: decoded,
+            header,
+            observed: StreamUsageState::default(),
+            reports: Vec::new(),
+            cost: None,
+            closing: None,
+            bytes: 0,
+            content: String::new(),
+            finish_reason: None,
+            last_report: None,
+            sent_stop: false,
+        }
+    }
+
     pub fn push(
         &mut self,
         event: &[u8],
         model: &str,
         mode: UsageMode,
     ) -> Result<Option<JsonObject>, ChunkError> {
-        let incoming: Incoming = serde_json::from_slice(event)?;
-        if let UsageMode::Typed = mode {
-            let record: StreamRecord = serde_json::from_slice(event)?;
-            self.observed.observe(&record);
+        self.bytes = self.bytes.saturating_add(event.len());
+        if self.bytes > STREAM_BYTES {
+            return Err(ChunkError::from(serde_json::Error::custom(
+                "chat stream exceeds 8 MiB",
+            )));
         }
-        let Some(mut projected) = parse_body(incoming.body, model, incoming.usage.is_some())?
-        else {
+        let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
+        let Some(mut projected) = parse_body(incoming.body, model, true)? else {
             return Ok(None);
         };
-        let body = if is_empty(&projected.chunk, &projected.extensions) {
-            None
-        } else {
-            Some(projected.render()?)
-        };
+        let record: StreamRecord = serde_json::from_slice(event)?;
+        self.observed.observe(&record);
+        self.last_report = None;
         if let Some(report) = incoming.usage {
-            self.usage.merge(report);
-            // Only the stream identity belongs to the closing frame.
-            projected.chunk.choices = Vec::new();
-            self.closing = Some((projected.chunk, mode));
+            self.last_report = Some(serde_json::from_slice(event)?);
+            self.record(report);
         }
-        Ok(body)
+        let meaningful = projected.meaningful();
+        let show = self.observe(&mut projected.chunk, meaningful);
+        let visible = show.then(|| projected.render(mode)).transpose()?;
+        self.keep_identity(projected.chunk);
+        Ok(visible)
     }
 
-    pub fn finish(&mut self) -> Result<Option<JsonObject>, ChunkError> {
-        let finished = mem::take(self);
-        let Some((mut chunk, mode)) = finished.closing else {
-            return Ok(None);
-        };
-        chunk.choices.push(Choice {
+    pub(crate) fn record(&mut self, report: ReportedUsage<StreamTokens>) {
+        self.cost = report.cost.or_else(|| self.cost.take());
+        self.reports.push(wire::Chunk {
+            usage: UsageSlot::Key(Some(Box::new(report.tokens))),
+            form: wire::ChunkForm::Dict,
+            hidden_params: wire::HiddenParams::default(),
+            choices: Vec::new(),
+        });
+    }
+
+    fn observe(&mut self, chunk: &mut Chunk, meaningful: bool) -> bool {
+        let mut show = meaningful;
+        for choice in &mut chunk.choices {
+            if let Some(text) = &choice.delta.content {
+                self.content.push_str(text);
+            }
+            if let Some(reason) = choice.finish_reason.take() {
+                self.finish_reason = Some(reason.clone());
+                if !self.sent_stop && (!meaningful || (self.omit_usage && self.reports.is_empty()))
+                {
+                    self.sent_stop = true;
+                    choice.finish_reason = Some(reason);
+                    show = true;
+                }
+            }
+        }
+        show
+    }
+
+    fn keep_identity(&mut self, mut chunk: Chunk) {
+        if let Some(previous) = self.closing.take() {
+            chunk.service_tier = chunk.service_tier.or(previous.service_tier);
+            chunk.system_fingerprint = chunk.system_fingerprint.or(previous.system_fingerprint);
+        }
+        chunk.choices = vec![Choice {
             index: 0,
             delta: Delta::default(),
             finish_reason: None,
             logprobs: None,
-        });
-        let body = mode.with_usage(chunk, finished.usage, &finished.observed)?;
-        Ok(Some(body))
+        }];
+        self.closing = Some(chunk);
+    }
+
+    fn stop(&self) -> serde_json::Result<Option<JsonObject>> {
+        let Some(mut terminal) = self.closing.as_ref().filter(|_| !self.sent_stop).cloned() else {
+            return Ok(None);
+        };
+        if let Some(choice) = terminal.choices.first_mut() {
+            let reason = self.finish_reason.as_deref().unwrap_or("stop");
+            choice.finish_reason = Some(reason.to_owned());
+        }
+        serde_json::from_slice(&serde_json::to_vec(&terminal)?).map(Some)
+    }
+
+    pub fn finish(&mut self) -> serde_json::Result<Vec<Closing>> {
+        let finished = mem::take(self);
+        let mut frames = Vec::new();
+        if let Some(body) = finished.stop()? {
+            frames.push(Closing {
+                body,
+                visible: true,
+            });
+        }
+        let Some(body) = &finished.closing else {
+            return Ok(frames);
+        };
+        if !finished.omit_usage || !finished.reports.is_empty() || finished.header.is_some() {
+            let usage = without_nulls(serde_json::to_value(finished.assemble(&body.model)?)?);
+            let outgoing = Outgoing { body, usage };
+            frames.push(Closing {
+                body: serde_json::from_slice(&serde_json::to_vec(&outgoing)?)?,
+                visible: !finished.omit_usage,
+            });
+        }
+        Ok(frames)
+    }
+
+    pub(crate) fn assemble(&self, model: &str) -> serde_json::Result<wire::Usage> {
+        let reasoning = self
+            .closing
+            .as_ref()
+            .and_then(|_| self.observed.reasoning_tokens());
+        let request = UsageRequest {
+            chunks: &self.reports,
+            model,
+            completion_output: &self.content,
+            messages: self.messages.as_deref(),
+            reasoning_tokens: reasoning.and_then(|count| i64::try_from(count).ok()),
+            count_prompt_tokens: None,
+        };
+        let counter = CollectedCounter::bundled()
+            .ok_or_else(|| serde_json::Error::custom("missing bundled tokenizer"))?;
+        let hooks = silent_hooks().map_err(serde_json::Error::custom)?;
+        let mut usage = calculate_usage(&counter, &hooks, &request)
+            .now_or_never()
+            .ok_or_else(|| serde_json::Error::custom("pending token count"))?
+            .map_err(serde_json::Error::custom)?;
+        if let Some(details) = usage.prompt_tokens_details.as_mut() {
+            for row in &self.reports {
+                if let UsageSlot::Key(Some(record)) = &row.usage
+                    && let Some(wire::DetailsField::Present(old)) = &record.prompt_tokens_details
+                {
+                    details.extra.extend(old.extra.clone());
+                }
+            }
+        }
+        usage.cost = match self.cost {
+            Some(ReportedCost::Number(price)) => Some(price),
+            Some(ReportedCost::Text(_) | ReportedCost::Breakdown(_)) | None => {
+                self.header.filter(|cost| *cost > Decimal::ZERO)
+            }
+        };
+        Ok(usage)
     }
 }
 
-fn is_empty(chunk: &Chunk, extensions: &[Option<Json>]) -> bool {
-    chunk.choices.iter().all(|choice| {
-        choice.finish_reason.is_none() && choice.logprobs.is_none() && empty_delta(&choice.delta)
-    }) && !extensions
-        .iter()
-        .any(|extension| matches!(extension, Some(Json::Object(fields)) if !fields.is_empty()))
+pub(crate) struct Projected {
+    pub(crate) chunk: Chunk,
+    pub(crate) extensions: Vec<JsonObject>,
 }
 
-fn empty_delta(delta: &Delta) -> bool {
-    delta.content.as_deref().is_none_or(str::is_empty)
-        && delta.role.as_deref().is_none_or(str::is_empty)
-        && delta.refusal.as_deref().is_none_or(str::is_empty)
-        && delta.reasoning_content.as_deref().is_none_or(str::is_empty)
-        && delta.tool_calls.as_ref().is_none_or(Vec::is_empty)
-        && delta.function_call.is_none()
-        && delta.thinking_blocks.as_ref().is_none_or(Vec::is_empty)
+impl Projected {
+    pub(crate) fn meaningful(&self) -> bool {
+        self.chunk.choices.iter().any(|choice| {
+            let delta = &choice.delta;
+            let texts = [
+                &delta.content,
+                &delta.role,
+                &delta.refusal,
+                &delta.reasoning_content,
+            ];
+            choice.logprobs.is_some()
+                || texts.into_iter().flatten().any(|text| !text.is_empty())
+                || matches!(&delta.tool_calls, Some(calls) if !calls.is_empty())
+                || delta.function_call.is_some()
+                || matches!(&delta.thinking_blocks, Some(blocks) if !blocks.is_empty())
+        }) || self
+            .extensions
+            .iter()
+            .flat_map(JsonObject::values)
+            .any(|value| match value {
+                Json::Object(fields) => !fields.is_empty(),
+                Json::List(items) => !items.is_empty(),
+                Json::Text(_) | Json::Null | Json::Number(_) | Json::Bool(_) => false,
+            })
+    }
+
+    pub(crate) fn render(&mut self, mode: UsageMode) -> Result<JsonObject, ChunkError> {
+        let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
+        if let Some(Json::List(choices)) = reply.get_mut("choices") {
+            let mut trace = None;
+            for (delta, mut extension) in choices
+                .iter_mut()
+                .filter_map(delta_fields)
+                .zip(self.extensions.drain(..))
+            {
+                if let UsageMode::Grafted = mode
+                    && let Some(Json::Object(fields)) =
+                        extension.get_mut("provider_specific_fields")
+                {
+                    trace = fields.shift_remove("trace").or(trace);
+                    if fields.is_empty() {
+                        extension.shift_remove("provider_specific_fields");
+                    }
+                }
+                delta.extend(extension);
+            }
+            if let Some(value) = trace {
+                reply.insert(String::from("trace"), value);
+            }
+        }
+        Ok(reply)
+    }
 }

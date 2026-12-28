@@ -1,8 +1,7 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
-use crate::openai_dispatch::ReportedUsage;
 use crate::stream_frames::StreamUsageState;
-use crate::stream_frames::reported_usage::{Incoming, Outgoing, StreamTokens};
+use crate::stream_frames::reported_usage::{Accumulator, Incoming, Outgoing, Projected};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -10,6 +9,7 @@ use betterlite_bedrock::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
     wire::{StreamDelta, StreamReply},
@@ -24,6 +24,7 @@ use betterlite_streaming::stream_chunk_shaping::{
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -59,7 +60,14 @@ impl<Delta, Tokens> Frame<Delta, Tokens> {
     }
 }
 impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
-    fn from(chunk: ConverseChunk) -> Self {
+    fn from(mut chunk: ConverseChunk) -> Self {
+        if !chunk.provider_specific_fields.is_empty() {
+            chunk
+                .delta
+                .provider_specific_fields
+                .get_or_insert_default()
+                .extend(chunk.provider_specific_fields);
+        }
         let choice = Choice {
             delta: chunk.delta,
             index: chunk.index,
@@ -128,22 +136,39 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
             choice.delta.role = role;
         }
     }
-    if reply.usage.take().is_some() {
-        record_usage_summary(shaper, chunk)?;
+    if reply.usage.is_none() {
+        return Ok(emit);
     }
-    Ok(emit)
+    // A held opening delta is billed even when it never becomes a visible choice.
+    if !emit && !shaper.progress.sent_first_chunk && shaper.chunks.is_empty() {
+        record_usage_only_chunk(shaper, chunk);
+        return Ok(false);
+    }
+    if !shaper.chunks.is_empty() {
+        merge_held(shaper, reply, chunk)?;
+    }
+    Ok(true)
 }
-// The Bedrock adapter emits a single summary even when it held back the delta carrying the price.
-fn record_usage_summary(shaper: &mut ChunkShaper, mut chunk: StreamChunk) -> Result<(), Failure> {
-    let mut total = ReportedUsage::<StreamTokens>::default();
-    let earlier = shaper.chunks.drain(..).filter_map(|row| row.usage);
-    for report in earlier.chain(chunk.usage.take()) {
-        let value = serde_json::to_value(report).map_err(Failure::Encode)?;
-        total.merge(serde_json::from_value(value).map_err(Failure::Decode)?);
+
+fn merge_held(
+    shaper: &mut ChunkShaper,
+    reply: &mut StreamReply,
+    chunk: StreamChunk,
+) -> Result<(), Failure> {
+    let mut reports = Accumulator::default();
+    for usage in shaper
+        .chunks
+        .drain(..)
+        .filter_map(|row| row.usage)
+        .chain(chunk.usage)
+    {
+        let value = serde_json::to_value(usage).map_err(Failure::Encode)?;
+        reports.record(serde_json::from_value(value).map_err(Failure::Decode)?);
     }
-    let value = serde_json::to_value(total).map_err(Failure::Encode)?;
-    chunk.usage = Some(serde_json::from_value(value).map_err(Failure::Decode)?);
-    record_usage_only_chunk(shaper, chunk);
+    reply.usage = Some(
+        serde_json::to_value(reports.assemble("").map_err(Failure::Decode)?)
+            .map_err(Failure::Encode)?,
+    );
     Ok(())
 }
 
@@ -178,7 +203,7 @@ pub fn frame(
     let mut state = StreamUsageState::default();
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => project(event, model, include_usage, mode, &state),
+        UsageMode::Grafted => project::<UsageRecord>(event, model, include_usage, &state),
     }
 }
 
@@ -190,51 +215,46 @@ pub fn typed_frame(
 ) -> Result<Option<Json>, ChunkError> {
     let observed: StreamRecord = serde_json::from_slice(event)?;
     state.observe(&observed);
-    project(event, model, include_usage, UsageMode::Typed, state)
+    project::<ChatUsage>(event, model, include_usage, state)
 }
 
-impl UsageMode {
-    pub(crate) fn with_usage<Body: Serialize>(
-        self,
-        body: Body,
-        mut report: ReportedUsage<StreamTokens>,
-        state: &StreamUsageState,
-    ) -> Result<JsonObject, ChunkError> {
-        if let Self::Typed = self {
-            report.tokens.fill_details(state);
-        }
-        let mut tokens: UsageRecord = serde_json::from_value(serde_json::to_value(report.tokens)?)?;
-        if let Self::Grafted = self {
-            tokens.fill_completion_details();
-        }
-        let outgoing = Outgoing {
-            body,
-            usage: ReportedUsage {
-                cost: report.cost,
-                tokens,
-            },
-        };
-        Ok(serde_json::from_slice(&serde_json::to_vec(&outgoing)?)?)
+trait UsageDetails {
+    fn fill_details(&mut self, state: &StreamUsageState);
+}
+
+impl UsageDetails for ChatUsage {
+    fn fill_details(&mut self, state: &StreamUsageState) {
+        state.apply(self);
     }
 }
 
-fn project(
+impl UsageDetails for UsageRecord {
+    fn fill_details(&mut self, _state: &StreamUsageState) {
+        self.fill_completion_details();
+    }
+}
+
+fn project<U>(
     event: &[u8],
     model: &str,
     include_usage: bool,
-    mode: UsageMode,
     state: &StreamUsageState,
-) -> Result<Option<Json>, ChunkError> {
-    let incoming: Incoming = serde_json::from_slice(event)?;
+) -> Result<Option<Json>, ChunkError>
+where
+    U: DeserializeOwned + UsageDetails + Serialize,
+{
+    let incoming: Incoming<U> = serde_json::from_slice(event)?;
     let Some(mut projected) = parse_body(incoming.body, model, include_usage)? else {
         return Ok(None);
     };
-    let body = projected.render()?;
-    let reply = match incoming.usage {
-        Some(report) if include_usage => mode.with_usage(body, report, state)?,
-        Some(_) | None => body,
-    };
-    Ok(Some(Json::Object(reply)))
+    let body = projected.render(UsageMode::Typed)?;
+    if include_usage && let Some(mut usage) = incoming.usage {
+        usage.tokens.fill_details(state);
+        return Ok(Some(serde_json::from_slice(&serde_json::to_vec(
+            &Outgoing { body, usage },
+        )?)?));
+    }
+    Ok(Some(Json::Object(body)))
 }
 
 pub(crate) fn parse_body(
@@ -245,7 +265,21 @@ pub(crate) fn parse_body(
     let mut extensions = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
-            extensions.push(delta.shift_remove("provider_specific_fields"));
+            let keys = [
+                "provider_specific_fields",
+                "annotations",
+                "images",
+                "audio",
+                "reasoning_items",
+            ];
+            let kept = keys
+                .into_iter()
+                .filter_map(|key| {
+                    let value = delta.shift_remove(key)?;
+                    (!matches!(value, Json::Null)).then(|| (String::from(key), value))
+                })
+                .collect();
+            extensions.push(kept);
             delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
         }
     }
@@ -255,30 +289,7 @@ pub(crate) fn parse_body(
     Ok(Some(Projected { chunk, extensions }))
 }
 
-pub(crate) struct Projected {
-    pub(crate) chunk: Chunk,
-    pub(crate) extensions: Vec<Option<Json>>,
-}
-
-impl Projected {
-    pub(crate) fn render(&mut self) -> Result<JsonObject, ChunkError> {
-        let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
-        if let Some(Json::List(choices)) = reply.get_mut("choices") {
-            for (delta, extension) in choices
-                .iter_mut()
-                .filter_map(delta_fields)
-                .zip(self.extensions.drain(..))
-            {
-                if let Some(fields @ Json::Object(_)) = extension {
-                    delta.insert(String::from("provider_specific_fields"), fields);
-                }
-            }
-        }
-        Ok(reply)
-    }
-}
-
-fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
+pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     if let Json::Object(fields) = choice
         && let Some(Json::Object(delta)) = fields.get_mut("delta")
     {

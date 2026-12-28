@@ -28,6 +28,7 @@ use crate::bedrock_dispatch::frames::projection::UsageMode;
 use crate::stream_frames::reported_usage::Accumulator;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 #[derive(Clone, Copy)]
 enum Family {
@@ -168,7 +169,7 @@ fn reports_after_stop_update_cost_and_counts_independently(
             .unwrap()
             .is_none()
     );
-    let closing = usage.finish().unwrap().unwrap();
+    let closing = usage.finish().unwrap().pop().unwrap().body;
     let total = completion_tokens.saturating_add(8);
     let expected: JsonObject = serde_json::from_str(&format!(r#"{{
         "id":"c","object":"chat.completion.chunk","created":7,"model":"client",
@@ -192,7 +193,7 @@ fn empty_usage_does_not_invent_a_price(#[case] report: &str) {
             .unwrap()
             .is_none()
     );
-    let closed = serde_json::to_string(&usage.finish().unwrap().unwrap()).unwrap();
+    let closed = serde_json::to_string(&usage.finish().unwrap().pop().unwrap().body).unwrap();
     assert!(closed.contains(r#""total_tokens":0"#));
     assert!(closed.contains(r#""model":"up""#));
     assert!(!closed.contains("cost"));
@@ -219,7 +220,7 @@ fn details_use_the_whole_stream_and_preserve_extensions() {
         .push(reasoning.as_bytes(), "m", UsageMode::Typed)
         .unwrap()
         .unwrap();
-    let closing = serde_json::to_string(&usage.finish().unwrap().unwrap()).unwrap();
+    let closing = serde_json::to_string(&usage.finish().unwrap().pop().unwrap().body).unwrap();
     assert!(closing.contains(r#""reasoning_tokens":1"#), "{closing}");
     assert!(closing.contains(r#""text_tokens":4"#));
     assert!(!closing.contains("citations"));
@@ -249,14 +250,16 @@ fn grafted_usage_preserves_nested_cache_details() {
             .unwrap()
             .is_none()
     );
-    let closing = serde_json::to_string(&usage.finish().unwrap().unwrap()).unwrap();
+    let closing = serde_json::to_string(&usage.finish().unwrap().pop().unwrap().body).unwrap();
     assert!(closing.contains(r#""cached_tokens_details":{"audio_tokens":2}"#));
     assert!(
         closing.contains(r#""audio_length_seconds":0.1234567890123456789"#),
         "{closing}"
     );
     assert!(closing.contains(r#""cache_read_input_tokens":3"#));
-    assert!(closing.contains(r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":5}"#));
+    assert!(
+        closing.contains(r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":5}"#)
+    );
     assert!(closing.contains(r#""cost":0.5"#));
 }
 
@@ -292,7 +295,7 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
         "prompt_tokens_details":{"cache_write_tokens":3,"cache_creation_tokens":3,
         "cache_creation_token_details":{"ephemeral_5m_input_tokens":3},"web_search_requests":2,"google_maps_grounding_requests":1}}
     }"#).unwrap();
-    assert_eq!(usage.finish().unwrap(), Some(expected));
+    assert_eq!(usage.finish().unwrap().pop().unwrap().body, expected);
 }
 
 #[rstest]
@@ -342,63 +345,188 @@ fn logprobs_keep_an_otherwise_empty_delta_visible() {
 fn unpriced_content_still_has_estimated_usage() {
     let mut usage = Accumulator::default();
     let chunk = event(r#"[{"index":0,"delta":{"content":"hi"}}]"#, "null");
-    usage.push(chunk.as_bytes(), "up", UsageMode::Typed).unwrap().unwrap();
-    let estimated = serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
-    assert_eq!(estimated.pointer("/usage/completion_tokens").unwrap(), 1);
+    usage
+        .push(chunk.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .unwrap();
+    let estimated = serde_json::to_value(usage.finish().unwrap().pop().unwrap().body).unwrap();
+    assert_eq!(
+        estimated.pointer("/usage/completion_tokens").unwrap(),
+        1_i64
+    );
     assert!(estimated.pointer("/usage/cost").is_none());
-    assert!(usage.finish().unwrap().is_none());
+    assert!(usage.finish().unwrap().is_empty());
 }
 
 #[test]
 fn latest_metadata_and_report_survive_a_repeated_stop() {
     let mut usage = Accumulator::default();
-    let first = event(r#"[{"index":0,"delta":{"content":"hi"}}]"#,r#"{"cost":0.1}"#)
-        .replace(r#""created":7"#,r#""created":7,"service_tier":"default","system_fingerprint":"old""#);
+    let first = event(
+        r#"[{"index":0,"delta":{"content":"hi"}}]"#,
+        r#"{"cost":0.1}"#,
+    )
+    .replace(
+        r#""created":7"#,
+        r#""created":7,"service_tier":"default","system_fingerprint":"old""#,
+    );
     let choices = r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#;
-    let stop = event(choices, "null").replace(r#""created":7"#,r#""created":7,"service_tier":"priority","system_fingerprint":"new""#);
-    let late = event(choices,r#"{"cost":0.25}"#);
-    usage.push(first.as_bytes(), "up", UsageMode::Typed).unwrap().unwrap();
-    usage.push(stop.as_bytes(), "up", UsageMode::Typed).unwrap().unwrap();
-    assert!(usage.push(late.as_bytes(), "up", UsageMode::Typed).unwrap().is_none());
-    let closing = serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
+    let stop = event(choices, "null").replace(
+        r#""created":7"#,
+        r#""created":7,"service_tier":"priority","system_fingerprint":"new""#,
+    );
+    let late = event(choices, r#"{"cost":0.25}"#);
+    usage
+        .push(first.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .unwrap();
+    usage
+        .push(stop.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .unwrap();
+    assert!(
+        usage
+            .push(late.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
+    let closing = serde_json::to_value(usage.finish().unwrap().pop().unwrap().body).unwrap();
     assert_eq!(closing.pointer("/usage/cost").unwrap().to_string(), "0.25");
-    assert_eq!(closing.get("service_tier").unwrap(),"priority");
-    assert_eq!(closing.get("system_fingerprint").unwrap(),"new");
+    assert_eq!(closing.get("service_tier").unwrap(), "priority");
+    assert_eq!(closing.get("system_fingerprint").unwrap(), "new");
 }
 
 #[test]
 fn report_supplies_reasoning_and_cache_details() {
     let mut usage = Accumulator::default();
-    let report = event("[]", r#"{"completion_tokens":2,"reasoning_tokens":1,"cache_read_input_tokens":2}"#);
-    usage.push(report.as_bytes(),"up", UsageMode::Typed).unwrap();
-    let closing = serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
-    assert_eq!(closing.pointer("/usage/completion_tokens_details/reasoning_tokens").unwrap(),1);
-    assert_eq!(closing.pointer("/usage/completion_tokens_details/text_tokens").unwrap(),1);
-    assert_eq!(closing.pointer("/usage/prompt_tokens_details/cached_tokens").unwrap(),2);
+    let report = event(
+        "[]",
+        r#"{"completion_tokens":2,"reasoning_tokens":1,"cache_read_input_tokens":2}"#,
+    );
+    usage
+        .push(report.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    let closing = serde_json::to_value(usage.finish().unwrap().pop().unwrap().body).unwrap();
+    assert_eq!(
+        closing
+            .pointer("/usage/completion_tokens_details/reasoning_tokens")
+            .unwrap(),
+        1_i64
+    );
+    assert_eq!(
+        closing
+            .pointer("/usage/completion_tokens_details/text_tokens")
+            .unwrap(),
+        1_i64
+    );
+    assert_eq!(
+        closing
+            .pointer("/usage/prompt_tokens_details/cached_tokens")
+            .unwrap(),
+        2_i64
+    );
 }
 
 #[rstest]
-#[case::reasoning(r#"{"reasoning_content":"hello"}"#,Some(1))]
-#[case::tools(r#"{"tool_calls":[{"id":"call","index":0}]}"#,None)]
-fn grafted_details_observe_the_delta(#[case] delta:&str, #[case] expected:Option<i64>) {
-    let mut usage=Accumulator::default();
+#[case::reasoning(r#"{"reasoning_content":"hello"}"#, Some(1))]
+#[case::tools(r#"{"tool_calls":[{"id":"call","index":0}]}"#, None)]
+fn grafted_details_observe_the_delta(#[case] delta: &str, #[case] expected: Option<i64>) {
+    let mut usage = Accumulator::default();
     let choices = format!(r#"[{{"index":0,"delta":{delta}}}]"#);
-    let first=event(&choices, "null");
-    let report=event("[]", r#"{"completion_tokens":2,"cost":0.3}"#);
-    usage.push(first.as_bytes(),"up",UsageMode::Grafted).unwrap().unwrap();
-    usage.push(report.as_bytes(),"up",UsageMode::Grafted).unwrap();
-    let closing=serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
-    let details=closing.pointer("/usage/completion_tokens_details");
-    assert_eq!(details.map(|values|values.get("reasoning_tokens").unwrap().as_i64().unwrap()),expected);
+    let first = event(&choices, "null");
+    let report = event("[]", r#"{"completion_tokens":2,"cost":0.3}"#);
+    usage
+        .push(first.as_bytes(), "up", UsageMode::Grafted)
+        .unwrap()
+        .unwrap();
+    usage
+        .push(report.as_bytes(), "up", UsageMode::Grafted)
+        .unwrap();
+    let closing = serde_json::to_value(usage.finish().unwrap().pop().unwrap().body).unwrap();
+    let details = closing.pointer("/usage/completion_tokens_details");
+    assert_eq!(
+        details.map(|values| values.get("reasoning_tokens").unwrap().as_i64().unwrap()),
+        expected
+    );
 }
 
 #[test]
 fn reasoning_is_bounded_across_individually_valid_events() {
-    let mut usage=Accumulator::default();
-    let template=event(r#"[{"index":0,"delta":{"reasoning_content":""}}]"#,"null");
-    let content="x".repeat(0x0001_0000 - template.len());
-    let chunk=template.replace(r#""reasoning_content":"""#, &format!(r#""reasoning_content":"{content}""#));
-    let accepted=(0..128).map(|_|usage.push(chunk.as_bytes(),"up",UsageMode::Typed).unwrap().unwrap()).count();
-    assert_eq!(accepted,128);
-    assert!(usage.push(chunk.as_bytes(),"up",UsageMode::Typed).is_err());
+    let mut usage = Accumulator::default();
+    let template = event(r#"[{"index":0,"delta":{"reasoning_content":""}}]"#, "null");
+    let content = "x".repeat(0x0001_0000 - template.len());
+    let chunk = template.replace(
+        r#""reasoning_content":"""#,
+        &format!(r#""reasoning_content":"{content}""#),
+    );
+    let accepted = (0_usize..128)
+        .filter_map(|_| {
+            usage
+                .push(chunk.as_bytes(), "up", UsageMode::Typed)
+                .unwrap()
+        })
+        .count();
+    assert_eq!(accepted, 128);
+    assert!(
+        usage
+            .push(chunk.as_bytes(), "up", UsageMode::Typed)
+            .is_err()
+    );
+}
+
+#[rstest]
+#[case::zero(0, false)]
+#[case::negative(-1,false)]
+#[case::positive(1, true)]
+fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: bool) {
+    let mut usage = Accumulator::new(false, &["message"], Some(Decimal::from(cost)));
+    let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
+    usage
+        .push(stop.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .unwrap();
+    let report = usage.finish().unwrap().pop().unwrap();
+    assert!(!report.visible);
+    let closing = serde_json::to_value(report.body).unwrap();
+    assert_eq!(closing.pointer("/usage/cost").is_some(), expected);
+}
+
+#[test]
+fn empty_extensions_do_not_make_a_priced_delta_visible() {
+    let mut usage = Accumulator::default();
+    let chunk = event(
+        r#"[{"index":0,"delta":{"provider_specific_fields":{},"annotations":[],"audio":null}}]"#,
+        r#"{"cost":0.1}"#,
+    );
+    assert!(
+        usage
+            .push(chunk.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[rstest]
+#[case::unasked_priced(false, r#"{"cost":0.5}"#)]
+#[case::requested_unpriced(true, "null")]
+fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] report: &str) {
+    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None);
+    let combined = event(
+        r#"[{"index":0,"delta":{"content":"hi"},"finish_reason":"length"}]"#,
+        report,
+    );
+    let visible = usage
+        .push(combined.as_bytes(), "up", UsageMode::Typed)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&visible)
+            .unwrap()
+            .contains("finish_reason")
+    );
+    let frames = usage.finish().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert!(frames[0].visible);
+    let stop = serde_json::to_string(&frames[0].body).unwrap();
+    assert!(stop.contains(r#""finish_reason":"length""#));
+    assert_eq!(frames[1].visible, include_usage);
 }
