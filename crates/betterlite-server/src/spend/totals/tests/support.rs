@@ -268,6 +268,10 @@ pub(super) async fn call<S>(uri: &str, identity: Option<&Principal>, state: Tota
 where
     S: DailySpendSource + 'static,
 {
+    respond(super::super::routes(state), uri, identity).await
+}
+
+pub(super) async fn respond(application: Router, uri: &str, identity: Option<&Principal>) -> Reply {
     let mut request = Request::builder()
         .method(Method::GET)
         .uri(uri)
@@ -278,10 +282,6 @@ where
             principal: holder.clone(),
         });
     }
-    respond(super::super::routes(state), request).await
-}
-
-pub(super) async fn respond(application: Router, request: Request<Body>) -> Reply {
     let response = application.oneshot(request).await.unwrap();
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -464,13 +464,10 @@ pub(super) struct PrometheusServer {
 
 impl PrometheusServer {
     pub(super) fn environment(&self) -> BTreeMap<String, String> {
-        BTreeMap::from([
-            (
-                "PROMETHEUS_URL".to_owned(),
-                format!("http://{}", self.address),
-            ),
-            ("PROMETHEUS_SELECTED_INSTANCE".to_owned(), "one".to_owned()),
-        ])
+        BTreeMap::from([(
+            "PROMETHEUS_URL".to_owned(),
+            format!("http://{}", self.address),
+        )])
     }
 
     pub(super) async fn assert_query(mut self, expected: &str) {
@@ -483,6 +480,11 @@ impl PrometheusServer {
         let start = DateTime::parse_from_rfc3339(&sent.start).unwrap();
         let end = DateTime::parse_from_rfc3339(&sent.end).unwrap();
         assert_eq!(end.checked_sub_days(Days::new(30)), Some(start));
+    }
+
+    pub(super) async fn assert_unused(mut self) {
+        self.tasks.shutdown().await;
+        assert!(self.request.is_empty());
     }
 }
 

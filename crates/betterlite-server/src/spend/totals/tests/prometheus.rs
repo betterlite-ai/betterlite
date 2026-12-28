@@ -3,8 +3,9 @@ use std::future::ready;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_db::database_views::definitions::{MONTHLY_GLOBAL_SPEND_SQL, SPEND_PER_KEY_SQL};
 use betterlite_logging::prometheus_query::clock::Clock;
 use betterlite_logging::prometheus_query::daily_spend::PrometheusDailySpend;
 use betterlite_logging::prometheus_query::error::QueryError;
@@ -15,17 +16,17 @@ use chrono::{DateTime, Utc};
 use rstest::rstest;
 
 use crate::app::spend::mount;
-use crate::auth::auth_identity::AuthContext;
-use crate::routes::tests::empty_config;
+use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 use crate::spend::startup::tests::with_runtime;
+use crate::state::ServerState;
 use crate::state::cost_service::SlotError;
 
 use super::super::prometheus::{
     DailySpendFailure, DailySpendSource as _, PrometheusDailySpendSource, daily_spend_source,
 };
 use super::support::{
-    GLOBAL_QUERY, PROMETHEUS_DAYS, admin, decimal, decode, outbound_client, prometheus_server,
-    respond,
+    DailyBody, ErrorEnvelope, GLOBAL_QUERY, KeyDailyBody, PROMETHEUS_DAYS, admin, decimal, decode,
+    internal, outbound_client, prometheus_server, respond,
 };
 
 const END_OF_WINDOW: i64 = 1_724_112_000;
@@ -141,6 +142,7 @@ async fn daily_spend_source_queries_the_configured_server(
 ) {
     let serving = prometheus_server().await;
     let mut environment = serving.environment();
+    environment.insert("PROMETHEUS_SELECTED_INSTANCE".to_owned(), "one".to_owned());
     let source = daily_spend_source(&environment, &outbound_client()).unwrap();
     environment.clear();
     assert_eq!(
@@ -152,26 +154,32 @@ async fn daily_spend_source_queries_the_configured_server(
     serving.assert_query(promql).await;
 }
 
+fn disable_estimates(state: &mut Arc<ServerState>) {
+    let owned = Arc::get_mut(state).unwrap();
+    owned.cost_service.service = Err(SlotError::Bundled(CatalogError::TooLarge {
+        size: 2,
+        limit: 1,
+    }));
+}
+
 #[rstest]
-#[case::full_reports(true)]
-#[case::without_estimates(false)]
+#[case::full_reports(true, StatusCode::UNAUTHORIZED)]
+#[case::without_estimates(false, StatusCode::NOT_FOUND)]
 #[tokio::test]
-async fn daily_spend_source_reaches_the_spend_mount(#[case] prices_available: bool) {
+async fn daily_spend_source_reaches_the_spend_mount(
+    #[case] prices_available: bool,
+    #[case] other_report: StatusCode,
+) {
     let serving = prometheus_server().await;
     let mut state = with_runtime(&empty_config(), serving.environment(), true);
     if !prices_available {
-        let owned = Arc::get_mut(&mut state).unwrap();
-        owned.cost_service.service = Err(SlotError::Bundled(CatalogError::TooLarge {
-            size: 2,
-            limit: 1,
-        }));
+        disable_estimates(&mut state);
     }
     let application = mount(Router::new(), &state);
-    let request = Request::get("/global/spend/logs?api_key=hashed%22key%5C")
-        .extension(AuthContext { principal: admin() })
-        .body(Body::empty())
-        .unwrap();
-    let reply = respond(application, request).await;
+    let sibling = respond(application.clone(), "/global/spend", None).await;
+    assert_eq!(sibling.status, other_report);
+    let uri = "/global/spend/logs?api_key=hashed%22key%5C";
+    let reply = respond(application, uri, Some(&admin())).await;
     assert_eq!(reply.status, StatusCode::OK);
     let rows: Vec<PrometheusDailySpend> = decode(&reply);
     assert_eq!(rows, days());
@@ -180,4 +188,61 @@ async fn daily_spend_source_reaches_the_spend_mount(#[case] prices_available: bo
             r#"sum(delta(litellm_spend_metric_total{hashed_api_key="hashed\"key\\"}[1d]))"#,
         )
         .await;
+}
+
+#[rstest]
+#[case::missing_store(false, admin(), "Prisma Client is not initialized")]
+#[case::internal_user(true, internal("alice"), "/global/spend/logs Error: No DB Connected")]
+#[tokio::test]
+async fn daily_spend_source_keeps_the_guards_without_estimates(
+    #[case] connected: bool,
+    #[case] caller: Principal,
+    #[case] message: &str,
+) {
+    let serving = prometheus_server().await;
+    let mut state = with_runtime(&empty_config(), serving.environment(), connected);
+    disable_estimates(&mut state);
+    let application = mount(Router::new(), &state);
+    let uri = "/global/spend/logs";
+    let denied = respond(application.clone(), uri, None).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    let reply = respond(application, uri, Some(&caller)).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let body: ErrorEnvelope = decode(&reply);
+    assert!(body.error.message.starts_with(message));
+    assert_eq!(body.error.kind, "internal_error");
+    assert_eq!(body.error.param, "None");
+    assert_eq!(body.error.code, "500");
+    serving.assert_unused().await;
+}
+
+#[tokio::test]
+async fn daily_spend_source_leaves_monthly_views_available_without_a_url() {
+    let database = ReplicaPair::open().await;
+    database.seed(MONTHLY_GLOBAL_SPEND_SQL).await;
+    database.seed(SPEND_PER_KEY_SQL).await;
+    database
+        .seed(
+            r#"INSERT INTO "LiteLLM_SpendLogs"
+               (request_id, call_type, api_key, spend, "startTime", "endTime") VALUES
+               ('r1', 'completion', 'one', 1.5, CURRENT_DATE, CURRENT_DATE),
+               ('r2', 'completion', 'two', 2, CURRENT_DATE, CURRENT_DATE)"#,
+        )
+        .await;
+    let mut state = state_over(&empty_config(), Some(database.stores.clone()));
+    disable_estimates(&mut state);
+    let application = mount(Router::new(), &state);
+    let caller = admin();
+    let all = respond(application.clone(), "/global/spend/logs", Some(&caller)).await;
+    assert_eq!(all.status, StatusCode::OK);
+    let [total]: [DailyBody; 1] = decode(&all);
+    assert_eq!(total.spend, decimal("3.5"));
+    let filtered = respond(application, "/global/spend/logs?api_key=one", Some(&caller)).await;
+    assert_eq!(filtered.status, StatusCode::OK);
+    let [one]: [KeyDailyBody; 1] = decode(&filtered);
+    assert_eq!(one.date, total.date);
+    assert_eq!(one.api_key, "one");
+    assert_eq!(one.spend, decimal("1.5"));
+    drop(state);
+    database.close().await;
 }
