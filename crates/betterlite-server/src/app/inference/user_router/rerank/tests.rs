@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,10 +11,11 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 
-use crate::api::rerank_routes::RerankRouter;
+use crate::api::rerank_routes::UserRerank;
 use crate::api::rerank_routes::handler::rerank_args;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::user_router::UserRouterSource;
+use crate::auth_context::testing::master_caller;
 
 fn upstream() -> Serving {
     let body = r#"{"id":"user-result","results":[{"index":0,"relevance_score":0.9}]}"#;
@@ -21,13 +23,9 @@ fn upstream() -> Serving {
     serve(answer, Duration::ZERO).unwrap()
 }
 
-#[tokio::test]
-async fn rerank_port_selects_the_users_cohere_row() {
-    let user = upstream();
-    let proxy = upstream();
+async fn source_for(proxy: SocketAddr, user: SocketAddr) -> UserRouterSource {
     let config = format!(
-        "model_list:\n  - model_name: rank\n    litellm_params: {{model: cohere/rerank-english-v3.0, api_key: sk-config, api_base: 'http://{}'}}\n",
-        proxy.address
+        "model_list:\n  - model_name: rank\n    litellm_params: {{model: cohere/rerank-english-v3.0, api_key: sk-config, api_base: 'http://{proxy}'}}\n"
     );
     let state = state_from(&config, &BTreeMap::new());
     assert!(
@@ -37,20 +35,35 @@ async fn rerank_port_selects_the_users_cohere_row() {
             .install_from_config(&state.config, false, RouterConstruction::default())
             .unwrap()
     );
-    let source = UserRouterSource { state };
-    let document = format!(
-        r#"{{"model_list":[{{"model_name":"rank","litellm_params":{{"model":"cohere/rerank-english-v3.0","api_key":"sk-user","api_base":"http://{}"}}}}]}}"#,
-        user.address
-    );
-    let port: Arc<dyn RerankRouter> = source
-        .for_config(serde_json::from_str(&document).unwrap())
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("COHERE_API_BASE".to_owned(), format!("http://{user}"));
+    UserRouterSource { state }
+}
+
+#[tokio::test]
+async fn rerank_port_selects_the_users_cohere_row() {
+    let user = upstream();
+    let proxy = upstream();
+    let source = source_for(proxy.address, user.address).await;
+    let document = r#"{"model_list":[{"model_name":"rank","litellm_params":{"model":"cohere/rerank-english-v3.0","api_key":"sk-user"}}]}"#;
+    let port: Arc<dyn UserRerank> = source
+        .for_config(serde_json::from_str(document).unwrap())
         .await
         .unwrap();
     let data = serde_json::from_str(
         r#"{"model":"rank","query":"q","documents":["a"],"litellm_call_id":"user-rerank"}"#,
     )
     .unwrap();
-    let response = port.arerank(rerank_args(&data).unwrap()).await.unwrap();
+    let caller = master_caller().principal.source_key.0.unwrap();
+    let response = port
+        .arerank(rerank_args(&data).unwrap(), &caller)
+        .await
+        .unwrap();
     assert_eq!(response.id.as_deref(), Some("user-result"));
     let sent = user.finish().unwrap();
     assert_eq!(sent.line, "POST /v2/rerank HTTP/1.1");

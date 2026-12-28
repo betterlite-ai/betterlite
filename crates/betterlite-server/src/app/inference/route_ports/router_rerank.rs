@@ -141,7 +141,7 @@ async fn routed(
         // the single calls take the deployment name where route_request passes True for the model it names
         request.insert(String::from(SPECIFIC_DEPLOYMENT), Json::Text(model.clone()));
     }
-    single_rerank(&calls.single, &model, request)
+    single_rerank(&calls.single, &model, request, &AttemptScope::default())
         .await
         .map_err(RerankFailure::from_exception)
 }
@@ -150,9 +150,10 @@ pub(crate) async fn single_rerank(
     single: &RouterSingleCalls,
     model: &str,
     request: RequestMap,
+    scope: &AttemptScope,
 ) -> Result<RerankResponse, RerankException> {
     let answer = single
-        .async_call(model, AsyncCall::Rerank, request, &AttemptScope::default())
+        .async_call(model, AsyncCall::Rerank, request, scope)
         .await
         .map_err(|error| RerankException {
             class: error.class(),

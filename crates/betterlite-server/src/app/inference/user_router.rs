@@ -10,6 +10,8 @@ pub mod video;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::request_body_safety::banned::URL_DESTINATION_FIELDS;
+use betterlite_auth::request_body_safety::destination;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -70,7 +72,52 @@ pub(crate) fn take_user_config(data: &mut RequestData) -> Option<Json> {
     data.shift_remove("user_config")
 }
 
+// These routes use the proxy's provider credentials, so reject client destinations before building any calls.
+fn check_destinations(value: &Json) -> Result<(), UserConfigRefusal> {
+    match value {
+        Json::List(items) => items.iter().try_for_each(check_destinations),
+        Json::Object(fields) => {
+            for (name, field) in fields {
+                if URL_DESTINATION_FIELDS.contains(&name.as_str())
+                    || (matches!(name.as_str(), "model" | "file_id")
+                        && matches!(field, Json::Text(text) if destination::reject(text).is_err()))
+                {
+                    return Err(UserConfigRefusal::Invalid {
+                        message: format!("user_config cannot set a destination through {name}"),
+                        param: Some(name.clone()),
+                    });
+                }
+                check_destinations(field)?;
+            }
+            Ok(())
+        }
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => Ok(()),
+    }
+}
+
 impl UserRouterSource {
+    pub(super) async fn build_for_call(
+        &self,
+        document: Json,
+    ) -> Result<UserRouter, UserConfigRefusal> {
+        if let Json::Object(fields) = &document {
+            for name in [
+                "model_list",
+                "search_tools",
+                "default_litellm_params",
+                "fallbacks",
+                "default_fallbacks",
+                "context_window_fallbacks",
+                "content_policy_fallbacks",
+            ] {
+                if let Some(value) = fields.get(name) {
+                    check_destinations(value)?;
+                }
+            }
+        }
+        self.build(document).await
+    }
+
     // _route_user_config_request's litellm.Router(**filtered_config)
     pub async fn build(&self, user_config: Json) -> Result<UserRouter, UserConfigRefusal> {
         let environment = self.state.shared.environment.clone();

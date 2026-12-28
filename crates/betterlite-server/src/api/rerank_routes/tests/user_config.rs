@@ -16,7 +16,7 @@ use super::{
     response,
 };
 use crate::api::rerank_routes::failure::RerankFailure;
-use crate::api::rerank_routes::{RerankHooks, RerankRouter, RerankRouting};
+use crate::api::rerank_routes::{RerankHooks, RerankRouting, UserRerank};
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 
@@ -30,8 +30,8 @@ pub(super) struct Users {
 }
 
 #[async_trait]
-impl UserRouterPorts<dyn RerankRouter> for Users {
-    async fn for_config(&self, config: Json) -> Result<Arc<dyn RerankRouter>, UserConfigRefusal> {
+impl UserRouterPorts<dyn UserRerank> for Users {
+    async fn for_config(&self, config: Json) -> Result<Arc<dyn UserRerank>, UserConfigRefusal> {
         self.seen.lock().unwrap().push(config);
         if let Some(error) = &self.refusal {
             return Err(error.clone());
@@ -44,8 +44,8 @@ impl UserRouterPorts<dyn RerankRouter> for Users {
 struct Port(Mutex<Vec<AsyncRerankArgs>>);
 
 #[async_trait]
-impl RerankRouter for Port {
-    async fn arerank(&self, args: AsyncRerankArgs) -> Answer {
+impl UserRerank for Port {
+    async fn arerank(&self, args: AsyncRerankArgs, _caller: &UserAPIKeyAuth) -> Answer {
         self.0.lock().unwrap().push(args);
         Ok(response(BTreeMap::new()))
     }

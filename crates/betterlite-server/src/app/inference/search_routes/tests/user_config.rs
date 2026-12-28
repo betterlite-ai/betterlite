@@ -4,6 +4,7 @@ use std::str;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
@@ -24,6 +25,7 @@ use super::{
 };
 use crate::app::inference::router_completion::tests::state_from;
 use crate::auth_context::testing::{caller_through_key_stage, master_caller};
+use crate::routes::rerank;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
@@ -48,10 +50,13 @@ fn proxy_web(address: SocketAddr) -> Arc<ServerState> {
     state
 }
 
-fn web_tool(address: SocketAddr) -> String {
-    format!(
-        r#"{{"search_tool_name":"web","litellm_params":{{"search_provider":"serper","api_key":"sk-user","api_base":"http://{address}/user","max_results":3}}}}"#
-    )
+const WEB: &str = r#"{"search_tool_name":"web","litellm_params":{"search_provider":"serper","api_key":"sk-user","max_results":3}}"#;
+
+async fn serper_base(state: &ServerState, address: SocketAddr) {
+    state.shared.live_secrets.environment.lock().await.insert(
+        "SERPER_API_BASE".to_owned(),
+        format!("http://{address}/user"),
+    );
 }
 
 #[rstest]
@@ -66,9 +71,9 @@ async fn user_search_only_contacts_the_users_web_tool(#[case] installed: bool) {
     } else {
         state_for(&empty_config())
     };
-    let tool = web_tool(user.address);
+    serper_base(&state, user.address).await;
     let body = format!(
-        r#"{{"query":"rust","search_tool_name":"other","search_provider":"other","user_config":{{"search_tools":[{tool}]}}}}"#
+        r#"{{"query":"rust","search_tool_name":"other","search_provider":"other","user_config":{{"search_tools":[{WEB}]}}}}"#
     );
     let app = mounted(&state, master_caller());
     let (status, bytes) = send(app, "/v1/search/web", Some(&body)).await;
@@ -87,51 +92,53 @@ async fn user_search_only_contacts_the_users_web_tool(#[case] installed: bool) {
 }
 
 #[rstest]
-#[case::omitted("{}", 500, "not found in router.search_tools")]
-#[case::empty(r#"{"search_tools":[]}"#, 500, "not found in router.search_tools")]
+#[case::omitted("{}", "not found in router.search_tools")]
+#[case::empty(r#"{"search_tools":[]}"#, "not found in router.search_tools")]
 #[case::no_provider(
     r#"{"search_tools":[{"search_tool_name":"web"}]}"#,
-    500,
     "search_provider not found in litellm_params"
 )]
-#[case::invalid(r#"{"search_tools":{}}"#, 400, "search_tools")]
-#[case::bad_entry(r#"{"search_tools":[false]}"#, 400, "search_tools")]
-#[case::misplaced_key(r#"{"search_tools":[{"api_key":"sk-hidden"}]}"#, 400, "api_key")]
+#[case::default_base(
+    r#"{"default_litellm_params":{"base_url":"https://example.org"}}"#,
+    "base_url"
+)]
+#[case::fallback_base(
+    r#"{"fallbacks":[{"web":[{"model":"backup","api_base":"https://example.org"}]}]}"#,
+    "api_base"
+)]
+#[case::invalid(r#"{"search_tools":{}}"#, "search_tools")]
+#[case::bad_entry(r#"{"search_tools":[false]}"#, "search_tools")]
+#[case::misplaced_key(r#"{"search_tools":[{"api_key":"sk-hidden"}]}"#, "api_key")]
 #[case::env(
     r#"{"search_tools":[{"litellm_params":{"api_key":"os.environ/SECRET"}}]}"#,
-    400,
     "Environment variable references"
 )]
 #[tokio::test]
-async fn user_search_failure_never_uses_proxy_tools(
-    #[case] config: &str,
-    #[case] code: u16,
-    #[case] detail: &str,
-) {
+async fn user_search_failure_never_uses_proxy_tools(#[case] config: &str, #[case] detail: &str) {
     let proxy = upstream(SERPER);
     let state = proxy_web(proxy.address);
     let body = format!(r#"{{"query":"rust","num_retries":0,"user_config":{config}}}"#);
     let app = mounted(&state, master_caller());
     let (status, bytes) = send(app, "/search/web", Some(&body)).await;
-    assert_eq!(status, code, "{bytes:?}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
     let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
     assert!(
         answer.error.message.contains(detail),
         "{}",
         answer.error.message
     );
-    assert_eq!(answer.error.code, code.to_string());
+    assert_eq!(answer.error.code, "400");
     assert!(matches!(proxy.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
 async fn user_search_accepts_model_as_the_tool_name() {
     let user = upstream(SERPER);
-    let tool = web_tool(user.address);
     let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
     let app = mounted(&state, master_caller());
     let body = format!(
-        r#"{{"model":"web","query":"rust","max_results":2,"user_config":{{"search_tools":[{tool}]}}}}"#
+        r#"{{"model":"web","query":"rust","max_results":2,"user_config":{{"search_tools":[{WEB}]}}}}"#
     );
     let (status, bytes) = send(app, "/search", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -153,12 +160,12 @@ async fn user_search_checks_key_before_building_router() {
 #[tokio::test]
 async fn unrelated_metadata_is_not_a_search_target() {
     let user = upstream(SERPER);
-    let tool = web_tool(user.address);
     let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
     let key = r#"{"api_key":"hashed-key","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["web"]}}"#;
     let app = mounted(&state, caller_through_key_stage(key));
     let body = format!(
-        r#"{{"query":"rust","metadata":{{"model_group":"analytics"}},"user_config":{{"search_tools":[{tool}]}}}}"#
+        r#"{{"query":"rust","metadata":{{"model_group":"analytics"}},"user_config":{{"search_tools":[{WEB}]}}}}"#
     );
     let (status, bytes) = send(app, "/v1/search/web", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -199,14 +206,14 @@ fn search_hop_restores_only_the_selected_provider_model() {
 #[tokio::test]
 async fn parameterized_fallback_ignores_unrelated_metadata_with_matching_count() {
     let user = upstream(SERPER);
-    let tool = web_tool(user.address);
     let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
     let key = r#"{"api_key":"hashed-key","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["missing","web"]}}"#;
     let app = mounted(&state, caller_through_key_stage(key));
     let target =
         r#"{"model":"web","litellm_metadata":{"model_group":"analytics","attempted_fallbacks":1}}"#;
     let body = format!(
-        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"missing":[{target}]}}],"search_tools":[{{"search_tool_name":"analytics"}},{tool}]}}}}"#
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"missing":[{target}]}}],"search_tools":[{{"search_tool_name":"analytics"}},{WEB}]}}}}"#
     );
     let (status, bytes) = send(app, "/v1/search/missing", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -221,25 +228,28 @@ async fn parameterized_fallback_ignores_unrelated_metadata_with_matching_count()
 #[tokio::test]
 async fn user_fallback_cannot_bypass_tool_permissions(#[case] target: &str) {
     let user = upstream(SERPER);
-    let tool = web_tool(user.address);
     let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
     let app = team_app(&state, TeamAnswer::Granted);
     let body = format!(
-        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"allowed-tool":[{target}]}}],"search_tools":[{tool}]}}}}"#
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"allowed-tool":[{target}]}}],"search_tools":[{WEB}]}}}}"#
     );
     let (status, bytes) = send(app, "/search/allowed-tool", Some(&body)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{bytes:?}");
     assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
 }
 
+#[rstest]
+#[case::absent("")]
+#[case::no_provider(r#"{"search_tool_name":"missing"},"#)]
 #[tokio::test]
-async fn user_search_uses_its_own_fallback_chain() {
+async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
     let user = upstream(SERPER);
-    let tool = web_tool(user.address);
     let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
     let app = mounted(&state, master_caller());
     let body = format!(
-        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"missing":["web"]}}],"search_tools":[{tool}]}}}}"#
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"missing":["web"]}}],"search_tools":[{primary}{WEB}]}}}}"#
     );
     let (status, bytes) = send(app, "/search/missing", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -267,11 +277,11 @@ async fn explicit_credentials_skip_the_invalid_search_config(#[case] name: &str)
     );
 }
 
-fn proxy_decider(address: SocketAddr) -> Arc<ServerState> {
+fn proxy_decider(address: SocketAddr, variables: &BTreeMap<String, String>) -> Arc<ServerState> {
     let config = format!(
         "model_list:\n  - model_name: judge\n    litellm_params: {{model: openai/jev-oracle, api_key: sk-config, api_base: 'http://{address}'}}\n"
     );
-    let state = state_from(&config, &BTreeMap::new());
+    let state = state_from(&config, variables);
     assert!(
         state
             .shared
@@ -293,14 +303,17 @@ async fn decisions_run_the_requested_method_on_the_user_router(
 ) {
     let user = upstream(DECISION);
     let proxy = upstream(DECISION);
+    let variables = BTreeMap::from([(
+        "OPENAI_BASE_URL".to_owned(),
+        format!("http://{}", user.address),
+    )]);
     let state = if installed {
-        proxy_decider(proxy.address)
+        proxy_decider(proxy.address, &variables)
     } else {
-        state_for(&empty_config())
+        state_from("model_list: []", &variables)
     };
     let body = format!(
-        r#"{{"model":"judge",{fields},"user_config":{{"model_list":[{{"model_name":"judge","litellm_params":{{"model":"openai/jev-oracle","api_key":"sk-user","api_base":"http://{}"}}}}]}}}}"#,
-        user.address
+        r#"{{"model":"judge",{fields},"user_config":{{"model_list":[{{"model_name":"judge","litellm_params":{{"model":"openai/jev-oracle","api_key":"sk-user"}}}}]}}}}"#
     );
     let app = mounted(&state, master_caller());
     let (status, bytes) = send(app, path, Some(&body)).await;
@@ -351,4 +364,143 @@ async fn decisions_report_router_refusal() {
     let (status, bytes) = send(app, "/decisions", Some(&body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
     assert!(str::from_utf8(&bytes).unwrap().contains("search_tools"));
+}
+
+#[rstest]
+#[case::search(
+    "/search/web",
+    r#""query":"rust""#,
+    "search_tools",
+    r#""search_tool_name":"web""#,
+    r#""search_provider":"serper","api_key":"caller""#
+)]
+#[case::decisions(
+    "/decisions",
+    QUESTIONS,
+    "model_list",
+    r#""model_name":"judge""#,
+    r#""model":"openai/jev-oracle""#
+)]
+#[tokio::test]
+async fn rejects_user_destinations(
+    #[case] path: &str,
+    #[case] fields: &str,
+    #[case] list: &str,
+    #[case] name: &str,
+    #[case] params: &str,
+) {
+    let target = upstream(DECISION);
+    let variables = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "proxy-key".to_owned())]);
+    let state = state_from(
+        "general_settings: {allow_client_side_credentials: true}",
+        &variables,
+    );
+    let body = format!(
+        r#"{{"model":"judge",{fields},"user_config":{{"{list}":[{{{name},"litellm_params":{{{params},"api_base":"http://{}"}}}}]}}}}"#,
+        target.address
+    );
+    let (status, bytes) = send(mounted(&state, master_caller()), path, Some(&body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    assert!(str::from_utf8(&bytes).unwrap().contains("api_base"));
+    assert!(matches!(target.finish(), Err(FixtureError::NoRequest)));
+}
+
+const NARROW: &str = r#"{"api_key":"hashed-key","models":["primary"]}"#;
+const SPENT: &str = r#"{"api_key":"hashed-key","spend":10,"max_budget":5}"#;
+const ALLOWED: &str = r#"{"api_key":"hashed-key","models":["primary","backup"]}"#;
+
+#[rstest]
+#[case::access(
+    "enforce_fallback_model_access: true, enforce_fallback_budget: false",
+    NARROW,
+    false
+)]
+#[case::budget(
+    "enforce_fallback_model_access: false, enforce_fallback_budget: true",
+    SPENT,
+    false
+)]
+#[case::allowed(
+    "enforce_fallback_model_access: true, enforce_fallback_budget: true",
+    ALLOWED,
+    true
+)]
+#[tokio::test]
+async fn fallback_checks_the_caller(
+    #[case] settings: &str,
+    #[case] key: &str,
+    #[case] allowed: bool,
+    #[values("/decisions", "/systemone", "/v1/rerank")] path: &str,
+) {
+    let primary = serve(
+        reply("500 fixture", &SEARCH_HEADERS, r#"{"error":"unavailable"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let backup = upstream(if path == "/v1/rerank" {
+        r#"{"id":"backup","results":[{"index":0,"relevance_score":0.9}]}"#
+    } else {
+        DECISION
+    });
+    let state = fallback_state(settings, primary.address, backup.address).await;
+    let caller = caller_through_key_stage(key);
+    let app = if path == "/v1/rerank" {
+        rerank::routes(&state).layer(Extension(caller))
+    } else {
+        mounted(&state, caller)
+    };
+    let (status, bytes) = send(app, path, Some(&fallback_body(path))).await;
+    assert!(!primary.finish().unwrap().body.is_empty());
+    if allowed {
+        assert_eq!(status, StatusCode::OK, "{bytes:?}");
+        assert!(!backup.finish().unwrap().body.is_empty());
+    } else {
+        assert!(status.is_server_error(), "{bytes:?}");
+        assert!(matches!(backup.finish(), Err(FixtureError::NoRequest)));
+    }
+}
+
+async fn fallback_state(
+    settings: &str,
+    primary: SocketAddr,
+    backup: SocketAddr,
+) -> Arc<ServerState> {
+    let config = format!("general_settings: {{{settings}}}\nmodel_list: []");
+    let variables = BTreeMap::from([
+        (
+            "HOSTED_VLLM_API_BASE".to_owned(),
+            format!("http://{primary}"),
+        ),
+        ("OPENAI_BASE_URL".to_owned(), format!("http://{backup}")),
+        ("COHERE_API_BASE".to_owned(), format!("http://{backup}")),
+    ]);
+    let state = state_from(&config, &variables);
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .extend(variables);
+    state
+}
+
+fn fallback_body(path: &str) -> String {
+    let (fields, model) = match path {
+        "/v1/rerank" => (
+            r#""query":"q","documents":["a"]"#,
+            "cohere/rerank-english-v3.0",
+        ),
+        "/systemone" => (STATE, "openai/jev-oracle"),
+        _ => (QUESTIONS, "openai/jev-oracle"),
+    };
+    format!(
+        r#"{{"model":"primary",{fields},"user_config":{{
+            "num_retries":0,"fallbacks":[{{"primary":["backup"]}}],
+            "model_list":[
+                {{"model_name":"primary","litellm_params":{{"model":"hosted_vllm/first"}}}},
+                {{"model_name":"backup","litellm_params":{{"model":"{model}","api_key":"caller"}}}}
+            ]
+        }}}}"#
+    )
 }

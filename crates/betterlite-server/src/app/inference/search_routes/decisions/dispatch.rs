@@ -10,7 +10,8 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_server_ops::decisions_routes::state::{
     DecisionDispatch, DecisionRoute, DispatchAnswer, DispatchInput,
@@ -105,12 +106,13 @@ impl RouterDecisions {
         let checked = shared_steps(route_type, &data, mock.allowed)
             .map_err(MessagesCallError::from)
             .map_err(failed)?;
-        let user = self.users.build(document).await.map_err(refusal)?;
-        let request = converted(checked).map_err(decode)?;
-        let outcome = user
-            .calls
-            .call_types
-            .call(route_type, request)
+        let user = self.users.build_for_call(document).await.map_err(refusal)?;
+        let request = user_request(input, route_type, checked)
+            .map_err(generic_failure)
+            .map_err(failed)?;
+        let engine = &user.calls.call_types.generic;
+        let outcome = engine
+            .dispatch(request)
             .await
             .map_err(generic_failure)
             .map_err(failed)?;
@@ -156,6 +158,32 @@ impl RouterDecisions {
             },
         )
     }
+}
+
+// Match the factory's argument binding while keeping the caller outside the provider arguments.
+fn user_request(
+    input: &DispatchInput<'_>,
+    route_type: &str,
+    checked: JsonMap,
+) -> Result<GenericRequest, GenericError> {
+    let mut args: RequestMap = converted(checked)?;
+    let provider = "custom_llm_provider";
+    if !matches!(
+        args.shift_remove(provider),
+        None | Some(Json::Null | Json::Text(_))
+    ) {
+        return Err(GenericError::from(FailureCause::Argument {
+            key: provider.to_owned(),
+            expected: "a string",
+        }));
+    }
+    args.shift_remove("client");
+    Ok(GenericRequest {
+        call_type: route_type.to_owned(),
+        args,
+        caller: Some(Arc::new(input.key.clone())),
+        logging: None,
+    })
 }
 
 // the routed reply as the route sends it, with get_custom_headers' view of the logging object the call was lent

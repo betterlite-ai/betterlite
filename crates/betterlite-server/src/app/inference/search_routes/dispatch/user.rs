@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -21,7 +23,7 @@ impl SearchSteps {
         mut args: RequestMap,
         key: &UserAPIKeyAuth,
     ) -> Result<Json, ProxyHookError> {
-        let user = self.users.build(config).await.map_err(refusal)?;
+        let user = self.users.build_for_call(config).await.map_err(refusal)?;
         let caller = Arc::new(key.clone());
         let provider = ToolProvider {
             authorized: match args.get("search_tool_name") {
@@ -48,13 +50,30 @@ impl SearchSteps {
             .search
             .search(request, Arc::new(executor))
             .await
-            .map_err(|error| self.failure(&error.class()))?;
+            .map_err(|error| self.failure(&user_error(error.class())))?;
         let GenericOutcome::Json(Json::Object(mut fields)) = outcome else {
             return Err(ProxyHookError::Other("expected a search object".to_owned()));
         };
         fields.shift_remove("_hidden_params");
         Ok(Json::Object(fields))
     }
+}
+
+// The adapter keeps selection failures unclassified for retries and passes only their text to the route.
+fn user_error(class: ErrorClass) -> ErrorClass {
+    let ErrorClass::Unclassified(context) = class else {
+        return class;
+    };
+    let message = &context.message;
+    let missing = message.starts_with("Search tool '")
+        && message.ends_with("' not found in router.search_tools");
+    let provider = message
+        .starts_with("search_provider not found in litellm_params for search tool '")
+        && message.ends_with('\'');
+    if missing || provider {
+        return ErrorClass::BadRequest(Box::new(ResponseDetails::from(*context)));
+    }
+    ErrorClass::Unclassified(context)
 }
 
 struct SearchHops {

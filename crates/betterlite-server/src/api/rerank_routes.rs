@@ -55,10 +55,20 @@ pub(crate) trait RerankHooks: Send + Sync {
     async fn update_request_status(&self, call_id: &str, status: RequestStatus);
 }
 
-// The direct SDK call and the per-request router both accept arerank arguments without proxy model planning.
+// The direct SDK call skips proxy model planning.
 #[async_trait]
 pub(crate) trait RerankRouter: Send + Sync {
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException>;
+}
+
+// The user router needs the authenticated key on every fallback, independently of request metadata.
+#[async_trait]
+pub(crate) trait UserRerank: Send + Sync {
+    async fn arerank(
+        &self,
+        args: AsyncRerankArgs,
+        caller: &UserAPIKeyAuth,
+    ) -> Result<RerankResponse, RerankException>;
 }
 
 // LiteLLM's route_request with route_type="arerank" over the router; the caller's role picks the team public model branch
@@ -76,7 +86,7 @@ pub(crate) struct RerankRouteState {
     pub(crate) preparation: Arc<dyn RoutePreparation>,
     pub(crate) hooks: Arc<dyn RerankHooks>,
     pub(crate) sdk: Arc<dyn RerankRouter>,
-    pub(crate) user_router: Arc<dyn UserRouterPorts<dyn RerankRouter>>,
+    pub(crate) user_router: Arc<dyn UserRouterPorts<dyn UserRerank>>,
     pub(crate) mock_allowed: bool,
     pub(crate) router: Option<Arc<dyn RerankRouting>>,
     pub(crate) detailed_timing: DetailedTiming,

@@ -117,7 +117,7 @@ async fn dispatch(
     let args = rerank_args(data).map_err(|error| RerankFailure::internal(&error))?;
     if let Some(port) = user {
         return port
-            .arerank(args)
+            .arerank(args, key)
             .await
             .map_err(RerankFailure::from_exception);
     }
