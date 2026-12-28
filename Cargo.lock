@@ -1324,6 +1324,7 @@ name = "betterlite-azure-fuzz"
 version = "0.0.0"
 dependencies = [
  "betterlite-azure",
+ "http 1.5.0",
  "libfuzzer-sys",
  "secrecy",
 ]

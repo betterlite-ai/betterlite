@@ -3,7 +3,9 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 
@@ -11,7 +13,7 @@ use crate::azure_client_secret::transport::HttpReply;
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::token::PasswordTokenError;
-use crate::azure_username_password::transport::{GrantReply, HttpRequest};
+use crate::azure_username_password::transport::{GrantReply, HttpRequest, retry_delay};
 
 use fixture::{
     CLIENT, Fixture, HOST, Reply, USERNAME, form_map, input, input_for, openid, scope_set, token,
@@ -186,6 +188,7 @@ fn replays_the_azure_username_password_corpus() {
                 "bad" => {
                     decoded.unwrap_err();
                 }
+                "retry" => replay_retry(name, reply.body.expose_secret()),
                 category => replay_media(category, reply.body.expose_secret()),
             }
             replayed += 1_usize;
@@ -193,6 +196,20 @@ fn replays_the_azure_username_password_corpus() {
         })
         .unwrap();
     assert!(replayed > 0_usize);
+}
+
+fn replay_retry(name: &str, bytes: &[u8]) {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
+    let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO);
+    match name {
+        "header_retry_date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
+        "header_retry_decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
+        "header_retry_joined" | "header_retry_invalid" => {
+            assert_eq!(delay.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        other => panic!("unexpected retry header {other}"),
+    }
 }
 
 fn replay_media(category: &str, bytes: &[u8]) {

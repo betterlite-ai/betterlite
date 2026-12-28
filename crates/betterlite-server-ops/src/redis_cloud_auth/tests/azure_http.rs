@@ -189,6 +189,7 @@ async fn azure_http_the_password_transport_posts_the_form() {
 }
 
 mod azure_http {
+    use betterlite_azure::azure_client_secret::transport::Clock;
     use betterlite_azure::azure_username_password::UsernamePasswordError;
     use betterlite_azure::azure_username_password::token::PasswordTokenError;
     use betterlite_azure::azure_username_password::transport::GrantReply;
@@ -203,6 +204,14 @@ mod azure_http {
 
     const GRANT: &str = r#"{"access_token":"access","expires_in":900,"id_token_claims":{"aud":"client","sub":"subject","upn":"user","iss":"https://issuer/t"}}"#;
 
+    struct GrantClock;
+
+    impl Clock for GrantClock {
+        fn now_unix_seconds(&self) -> i64 {
+            1_700_000_000
+        }
+    }
+
     async fn post_password(server: &HttpServer) -> io::Result<GrantReply> {
         let transport = azure_http();
         let request = PasswordRequest {
@@ -212,7 +221,7 @@ mod azure_http {
             headers: vec![("Accept".to_owned(), "application/json".to_owned())],
             form: vec![("grant_type".to_owned(), "password".to_owned())],
         };
-        run_blocking(move || transport.send_grant(&request)).await
+        run_blocking(move || transport.send_grant(&request, &GrantClock)).await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -298,15 +307,44 @@ mod azure_http {
         assert_eq!(reply.body.expose_secret(), b"unavailable");
     }
 
+    #[rstest]
+    #[case::seconds("31")]
+    #[case::absolute("Tue, 14 Nov 2023 22:13:51 GMT")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn retry_respects_deadline() {
+    async fn retry_respects_deadline(#[case] delay: &'static str) {
         let mut response = http_response(403, "{}", None);
         response
             .headers_mut()
-            .insert("retry-after", HeaderValue::from_static("31"));
+            .insert("retry-after", HeaderValue::from_static(delay));
         let server = serve_replies(vec![response]).await;
         let error = post_password(&server).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(server.seen.lock().unwrap().len(), 1);
+    }
+
+    #[rstest]
+    #[case::invalid("retry-after", "abc", None)]
+    #[case::seconds("retry-after", "1", Some("2"))]
+    #[case::milliseconds("retry-after-ms", "1", Some("2"))]
+    #[case::azure("x-ms-retry-after-ms", "1", Some("2"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_delay_stops_post(
+        #[case] name: &'static str,
+        #[case] first: &'static str,
+        #[case] second: Option<&'static str>,
+    ) {
+        let mut response = http_response(429, "{}", None);
+        response
+            .headers_mut()
+            .append(name, HeaderValue::from_static(first));
+        if let Some(value) = second {
+            response
+                .headers_mut()
+                .append(name, HeaderValue::from_static(value));
+        }
+        let server = serve_replies(vec![response, http_response(200, GRANT, None)]).await;
+        let error = post_password(&server).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(server.seen.lock().unwrap().len(), 1);
     }
 

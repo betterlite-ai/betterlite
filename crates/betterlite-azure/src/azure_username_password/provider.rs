@@ -8,7 +8,7 @@ use crate::azure_client_secret::transport::Clock;
 
 use super::authority;
 use super::record::AuthenticationRecord;
-use super::token::{self, PasswordTokenError};
+use super::token;
 use super::transport::Transport;
 use super::{DEFAULT_AUTHORITY_HOST, UsernamePasswordError, UsernamePasswordInput};
 
@@ -62,18 +62,6 @@ impl fmt::Debug for UsernamePasswordProvider {
     }
 }
 
-fn provider_error(error: UsernamePasswordError) -> UsernamePasswordError {
-    if let UsernamePasswordError::Authentication {
-        status: 200,
-        sdk_status: None,
-        source: cause @ (PasswordTokenError::Record(_) | PasswordTokenError::Shared(_)),
-    } = error
-    {
-        return UsernamePasswordError::Token(cause);
-    }
-    error
-}
-
 impl UsernamePasswordProvider {
     pub fn new(
         input: &UsernamePasswordInput,
@@ -113,10 +101,8 @@ impl UsernamePasswordProvider {
             }
         }
         let authority = self.authority()?;
-        let grant = token::request_grant(&*self.transport, &authority, &self.input)?;
-        let response = grant
-            .decode(&self.input.client_id, now)
-            .map_err(provider_error)?;
+        let grant = token::request_grant(&*self.transport, &authority, &self.input, &*self.clock)?;
+        let response = grant.decode(&self.input.client_id, self.clock.now_unix_seconds())?;
         let expires_on = now
             .checked_add(response.expires_in)
             .ok_or(UsernamePasswordError::ExpiryOverflow)?;

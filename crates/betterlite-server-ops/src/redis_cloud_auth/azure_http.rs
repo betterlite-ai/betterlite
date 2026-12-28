@@ -3,15 +3,15 @@ use std::time::{Duration, Instant};
 
 use betterlite_azure::azure_arc_identity::{ArcTransport, MetadataRequest, MetadataResponse};
 use betterlite_azure::azure_client_secret::transport::{
-    HttpMethod, HttpReply, HttpRequest, Transport as ClientSecretTransport,
+    Clock, HttpMethod, HttpReply, HttpRequest, Transport as ClientSecretTransport,
 };
 use betterlite_azure::azure_hosted_identity::request::{
     HostedRequest, HostedResponse, HostedTransport,
 };
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
 use betterlite_azure::azure_username_password::transport::{
-    GRANT_BACKOFFS, GrantReply, HttpRequest as PasswordRequest, Transport as PasswordTransport,
-    retry_delay,
+    GRANT_BACKOFF_MS, GrantReply, HttpRequest as PasswordRequest, Transport as PasswordTransport,
+    combined_header, retry_delay,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
@@ -140,7 +140,10 @@ fn header_map(headers: Vec<(String, String)>) -> io::Result<HeaderMap> {
 
 fn form_body(form: &[(String, String)]) -> RequestBody {
     let encoded = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(form)
+        .extend_pairs(
+            form.iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
         .finish();
     RequestBody::Bytes {
         content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
@@ -152,15 +155,6 @@ fn text_reply(status: u16, body: Vec<u8>) -> io::Result<(u16, SecretString)> {
     let text = String::from_utf8(body)
         .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))?;
     Ok((status, SecretString::from(text)))
-}
-
-fn content_type(headers: &HeaderMap) -> Option<String> {
-    let values: Vec<String> = headers
-        .get_all(CONTENT_TYPE)
-        .iter()
-        .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
-        .collect();
-    (!values.is_empty()).then(|| values.join(", "))
 }
 
 // HTTP header bytes outside ASCII are ISO-8859-1, as http.client reads them
@@ -200,14 +194,16 @@ impl ClientSecretTransport for AzureHttp {
             HttpMethod::Get => (Method::GET, RequestBody::Empty),
             HttpMethod::Post => (Method::POST, form_body(&request.form)),
         };
-        self.form_exchange(Exchange {
+        let reply = self.exchange(Exchange {
             method,
             url: &request.url,
             query: request.query.clone(),
             headers,
             body: request_body,
             deadline: TOKEN_TIMEOUT,
-        })
+        })?;
+        let (status, body) = text_reply(reply.status, reply.body)?;
+        Ok(HttpReply { status, body })
     }
 }
 
@@ -216,7 +212,7 @@ impl PasswordTransport for AzureHttp {
         self.form_exchange(Exchange::try_from(request)?)
     }
 
-    fn send_grant(&self, grant: &PasswordRequest) -> io::Result<GrantReply> {
+    fn send_grant(&self, grant: &PasswordRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
         let timeout = io::ErrorKind::TimedOut;
         let start = Instant::now();
         let post = || {
@@ -225,9 +221,9 @@ impl PasswordTransport for AzureHttp {
             self.exchange(exchange)
         };
         let mut reply = post()?;
-        for backoff in GRANT_BACKOFFS {
-            let now = self.now_unix_seconds();
-            let Some(delay) = retry_delay(reply.status, &reply.headers, now, backoff) else {
+        for backoff in GRANT_BACKOFF_MS.map(Duration::from_millis) {
+            let now = clock.now_unix_seconds();
+            let Some(delay) = retry_delay(reply.status, &reply.headers, now, backoff)? else {
                 break;
             };
             if delay >= TOKEN_TIMEOUT.saturating_sub(start.elapsed()) {
@@ -238,7 +234,7 @@ impl PasswordTransport for AzureHttp {
         }
         Ok(GrantReply {
             status: reply.status,
-            content_type: content_type(&reply.headers),
+            content_type: combined_header(&reply.headers, CONTENT_TYPE.as_str()),
             body: SecretSlice::from(reply.body),
         })
     }
@@ -293,7 +289,7 @@ impl HostedTransport for AzureHttp {
                 "the managed identity endpoint returned HTTP status {status}"
             )));
         }
-        let content_type = content_type(&response.headers);
+        let content_type = combined_header(&response.headers, CONTENT_TYPE.as_str());
         let (_status, body) = text_reply(status, response.body)?;
         Ok(HostedResponse { content_type, body })
     }

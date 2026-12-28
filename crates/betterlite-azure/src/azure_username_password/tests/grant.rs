@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -11,16 +12,18 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::azure_client_secret::ClientSecretError;
 use crate::azure_client_secret::authority::Authority;
-use crate::azure_client_secret::transport::{HttpMethod, HttpReply};
+use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
 use crate::azure_username_password::UsernamePasswordError;
+use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordToken, PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
-    GRANT_BACKOFFS, GrantReply, HttpRequest, Transport, retry_delay,
+    GRANT_BACKOFF_MS, GrantReply, HttpRequest, Transport, retry_delay,
 };
 
 use super::fixture::{
-    Fixture, HOST, NOW, PASSWORD, Reply, USERNAME, input, input_for, openid, token, token_url,
+    Fixture, FixtureClock, FixtureTransport, HOST, NOW, PASSWORD, Reply, USERNAME, input,
+    input_for, openid, token, token_url,
 };
 use super::logs::Capture;
 use super::scenarios::token_body;
@@ -31,21 +34,31 @@ struct Endpoint<'body> {
     body: &'body str,
 }
 
-impl Transport for Endpoint<'_> {
+impl Clock for Endpoint<'_> {
     fn now_unix_seconds(&self) -> i64 {
         NOW
     }
+}
+
+impl Transport for Endpoint<'_> {
+    fn clock(&self) -> &dyn Clock {
+        self
+    }
 
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
-        assert_eq!(request.method, HttpMethod::Get);
+        if request.method != HttpMethod::Get {
+            return Err(io::Error::other("expected a realm GET"));
+        }
         Ok(HttpReply {
             status: 404,
             body: SecretString::from(""),
         })
     }
 
-    fn send_grant(&self, request: &HttpRequest) -> io::Result<GrantReply> {
-        assert_eq!(request.method, HttpMethod::Post);
+    fn send_grant(&self, request: &HttpRequest, _clock: &dyn Clock) -> io::Result<GrantReply> {
+        if request.method != HttpMethod::Post {
+            return Err(io::Error::other("expected a grant POST"));
+        }
         Ok(GrantReply {
             status: self.status,
             content_type: self.media.map(str::to_owned),
@@ -54,23 +67,26 @@ impl Transport for Endpoint<'_> {
     }
 }
 
+fn authority() -> Authority {
+    Authority {
+        instance: HOST.to_owned(),
+        tenant: "organizations".to_owned(),
+        token_endpoint: token_url(HOST),
+    }
+}
+
 fn grant(
     status: u16,
     media: Option<&str>,
     body: &str,
 ) -> Result<PasswordToken, UsernamePasswordError> {
-    let authority = Authority {
-        instance: HOST.to_owned(),
-        tenant: "organizations".to_owned(),
-        token_endpoint: token_url(HOST),
-    };
     request_token(
         &Endpoint {
             status,
             media,
             body,
         },
-        &authority,
+        &authority(),
         &input_for(USERNAME, PASSWORD, None),
     )
 }
@@ -93,6 +109,7 @@ fn rejects_binary_grant(#[case] media: &str) {
 
 #[rstest]
 #[case::text("text/plain", None)]
+#[case::text_charset("text/plain; charset=utf-8", None)]
 #[case::text_json("text/json", Some(403))]
 #[case::vendor(" Application/Vnd.Ms+JSON ; charset=utf-8", Some(403))]
 #[case::xml_fallback("application/xml", Some(403))]
@@ -186,6 +203,11 @@ fn bom_grant_and_error() {
 
 #[rstest]
 #[case::unquoted("application/json; charset=utf-16", &token_body())]
+#[case::wide("application/json; charset=utf-32", &token_body())]
+#[case::wide_be("application/json; charset=UTF-32BE", &token_body())]
+#[case::ascii("application/json; charset=us-ascii", &token_body().replace("tok-1", "token-\u{e9}"))]
+#[case::ascii_mark("application/json; charset=ascii", &format!("\u{feff}{}", token_body()))]
+#[case::latin_mark("application/json; charset=iso-8859-1", &format!("\u{feff}{}", token_body()))]
 #[case::even("application/json; charset=utf-16", "{}")]
 #[case::odd_text("text/plain; charset=utf-16", "{} ")]
 #[case::quoted(
@@ -212,6 +234,49 @@ fn msal_reads_utf8(#[case] header: &str) {
     let body = token_body().replace("tok-1", expected);
     let token = grant(200, Some(header), &body).unwrap();
     assert_eq!(token.access_token.expose_secret(), expected);
+}
+
+#[rstest]
+#[case::nested(r#"{"error":{"code":"denied","message":"sécret"}}"#, None, None)]
+#[case::array(r#"{"error":{"code":"denied","details":["sécret"]}}"#, None, None)]
+#[case::outside(
+    r#"{"error":{"code":"denied"},"detail":"sécret"}"#,
+    Some(403),
+    Some("denied")
+)]
+#[case::escaped(
+    r#"{"error":{"code":"denied","message":"s\u00e9cret"}}"#,
+    Some(403),
+    Some("denied")
+)]
+fn charset_error_match(
+    #[case] body: &str,
+    #[case] expected: Option<u16>,
+    #[case] service: Option<&str>,
+) {
+    let error = grant(403, Some("application/json; charset=iso-8859-1"), body).unwrap_err();
+    assert!(!format!("{error} {error:?}").contains("sécret"));
+    let UsernamePasswordError::Authentication {
+        status: 403,
+        sdk_status,
+        source: PasswordTokenError::OAuth { code, .. },
+    } = error
+    else {
+        panic!("expected an OAuth rejection");
+    };
+    assert_eq!(sdk_status, expected);
+    assert_eq!(code.as_deref(), service);
+}
+
+#[test]
+fn ascii_grant_accepts_ascii() {
+    let token = grant(
+        200,
+        Some("application/json; charset=us-ascii"),
+        &token_body(),
+    )
+    .unwrap();
+    assert_eq!(token.access_token.expose_secret(), "tok-1");
 }
 
 #[test]
@@ -432,13 +497,12 @@ fn supplied_account_needs_subject_before_raw_identity() {
         "",
     );
     let error = grant(200, None, &body).unwrap_err();
+    assert_eq!(error.wire_status(), Some(200));
     assert!(matches!(
         error,
-        UsernamePasswordError::Authentication {
-            status: 200,
-            sdk_status: None,
-            source: PasswordTokenError::Record(RecordError::ClaimMissing { claim: "sub" })
-        }
+        UsernamePasswordError::Token(PasswordTokenError::Record(RecordError::ClaimMissing {
+            claim: "sub"
+        }))
     ));
     let empty = body.replace(r#"{"aud":"ignored"}"#, "{}");
     assert_eq!(grant(200, None, &empty).unwrap().record.username, "user");
@@ -565,16 +629,11 @@ fn default_clock_warns_for_expired_identity() {
         r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
     );
     let fixture = Fixture::new(vec![token(&body)]);
-    let authority = Authority {
-        instance: HOST.to_owned(),
-        tenant: "organizations".to_owned(),
-        token_endpoint: token_url(HOST),
-    };
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     let credentials = input_for(USERNAME, PASSWORD, None);
     let access = with_default(subscriber, || {
-        request_token(&*fixture.transport, &authority, &credentials)
+        request_token(&*fixture.transport, &authority(), &credentials)
     })
     .unwrap();
     assert_eq!(access.expires_in, 900);
@@ -584,6 +643,84 @@ fn default_clock_warns_for_expired_identity() {
             .iter()
             .any(|event| event.message == "Azure ID token has expired")
     );
+}
+
+struct RetriedPost {
+    transport: Arc<FixtureTransport>,
+    clock: Arc<FixtureClock>,
+}
+
+impl Transport for RetriedPost {
+    fn clock(&self) -> &dyn Clock {
+        &*self.clock
+    }
+
+    fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
+        self.transport.send(request)
+    }
+
+    fn send_grant(&self, request: &HttpRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
+        let first = self.send(request)?;
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", HeaderValue::from_static("2"));
+        let delay = retry_delay(
+            first.status,
+            &headers,
+            clock.now_unix_seconds(),
+            Duration::ZERO,
+        )?;
+        if delay != Some(Duration::from_secs(2)) || clock.now_unix_seconds() != NOW {
+            return Err(io::Error::other("expected retry using provider clock"));
+        }
+        self.clock.set(NOW + 2);
+        let reply = self.send(request)?;
+        Ok(GrantReply {
+            status: reply.status,
+            content_type: None,
+            body: SecretSlice::from(reply.body.expose_secret().as_bytes().to_vec()),
+        })
+    }
+}
+
+#[rstest]
+#[case::provider(false)]
+#[case::direct(true)]
+fn retry_crosses_skew_boundary(#[case] direct: bool) {
+    let body = with_identity(
+        r#"{"aud":"client","exp":1699999881,"nbf":1700000121,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+    );
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(429, "/oauth2/v2.0/token", "{}"),
+        token(&body),
+    ]);
+    let transport = RetriedPost {
+        transport: Arc::clone(&fixture.transport),
+        clock: Arc::clone(&fixture.clock),
+    };
+    let credentials = input_for(USERNAME, PASSWORD, None);
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    if direct {
+        let result = with_default(subscriber, || {
+            request_token(&transport, &authority(), &credentials)
+        });
+        assert_eq!(result.unwrap().expires_in, 900);
+    } else {
+        let provider =
+            UsernamePasswordProvider::new(&credentials, None, Arc::new(transport), fixture.clock)
+                .unwrap();
+        let access = with_default(subscriber, || provider.token()).unwrap();
+        assert_eq!(access.expires_on, NOW + 900);
+    }
+    assert_eq!(fixture.transport.posts().len(), 2);
+    let events = capture.events();
+    let warnings: Vec<_> = events
+        .iter()
+        .filter(|event| event.level == tracing::Level::WARN)
+        .map(|event| event.message.as_str())
+        .collect();
+    assert_eq!(warnings, ["Azure ID token has expired"]);
 }
 
 #[rstest]
@@ -627,6 +764,8 @@ fn shared_time_warnings(
 #[case::below(399, "retry-after", "5", None)]
 #[case::explicit(400, "retry-after", "1.25", Some(1250))]
 #[case::date(400, "retry-after", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3000))]
+#[case::past(429, "retry-after", "Tue, 14 Nov 2023 22:13:19 GMT", Some(1600))]
+#[case::ms_date(429, "retry-after-ms", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3))]
 #[case::empty(400, "retry-after", "", None)]
 #[case::before(407, "retry-after-ms", "1", None)]
 #[case::timeout(408, "retry-after-ms", "20", Some(20))]
@@ -645,12 +784,15 @@ fn grant_retry_policy(
 ) {
     let mut headers = HeaderMap::new();
     headers.insert(name, HeaderValue::from_str(value).unwrap());
+    assert_eq!(GRANT_BACKOFF_MS, [0_u64, 1600, 3200]);
     assert_eq!(
-        GRANT_BACKOFFS.map(|item| item.as_millis()),
-        [0_u128, 1600, 3200]
-    );
-    assert_eq!(
-        retry_delay(status, &headers, NOW, GRANT_BACKOFFS[1]),
+        retry_delay(
+            status,
+            &headers,
+            NOW,
+            Duration::from_millis(GRANT_BACKOFF_MS[1])
+        )
+        .unwrap(),
         delay.map(Duration::from_millis)
     );
 }

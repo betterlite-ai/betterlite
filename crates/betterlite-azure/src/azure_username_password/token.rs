@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::azure_client_secret::ClientSecretError;
 use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::token::decode_client_secret_token;
-use crate::azure_client_secret::transport::HttpMethod;
+use crate::azure_client_secret::transport::{Clock, HttpMethod};
 
 use super::decode_identity;
 use super::record::{self, AuthenticationRecord, RecordError};
@@ -92,8 +92,6 @@ enum TextField {
     Text(SecretString),
     Service {
         code: String,
-        #[serde(flatten)]
-        _extra: BTreeMap<String, IgnoredAny>,
     },
     Other(IgnoredAny),
     #[default]
@@ -113,7 +111,7 @@ impl TextField {
     fn into_text(self, service_code: bool) -> Option<String> {
         match self {
             Self::Text(text) => Some(text.expose_secret().to_owned()),
-            Self::Service { code, .. } => service_code.then_some(code),
+            Self::Service { code } => service_code.then_some(code),
             Self::Other(_) | Self::Missing => None,
         }
     }
@@ -159,7 +157,7 @@ fn identity_claims(
     if matches!(envelope.error, TextField::Missing)
         && matches!(envelope.client_info, TextField::Missing)
     {
-        let supplied: ClaimsEnvelope<BTreeMap<String, IgnoredAny>> =
+        let supplied: ClaimsEnvelope<BTreeMap<String, Option<IgnoredAny>>> =
             serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
         if let Some(claims) = supplied.id_token_claims
             && !claims.is_empty()
@@ -253,6 +251,7 @@ pub(super) fn request_grant(
     transport: &dyn Transport,
     authority: &Authority,
     input: &UsernamePasswordInput,
+    clock: &dyn Clock,
 ) -> Result<GrantReply, UsernamePasswordError> {
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
     reject_federated(transport, &authority.instance, &input.username)?;
@@ -264,7 +263,7 @@ pub(super) fn request_grant(
         form: password_form(input, &decorated),
     };
     transport
-        .send_grant(&request)
+        .send_grant(&request, clock)
         .map_err(|source| UsernamePasswordError::Transport { source })
 }
 
@@ -273,6 +272,7 @@ pub fn request_token(
     authority: &Authority,
     input: &UsernamePasswordInput,
 ) -> Result<PasswordToken, UsernamePasswordError> {
-    request_grant(transport, authority, input)?
-        .decode(&input.client_id, transport.now_unix_seconds())
+    let clock = transport.clock();
+    let reply = request_grant(transport, authority, input, clock)?;
+    reply.decode(&input.client_id, clock.now_unix_seconds())
 }
