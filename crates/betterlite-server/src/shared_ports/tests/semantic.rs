@@ -10,7 +10,9 @@ use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::caching::lookup::json::cache_value_json;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
+use betterlite_sdk::router_completion::types::Selection;
+use betterlite_server_ops::semantic_cache::SemanticBackend;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -18,7 +20,7 @@ use super::support::cache_params;
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget, ResponseCacheStep};
 use crate::app::inference::response_cache::tests::{chat_dict, deployment};
 use crate::app::inference::response_cache::{Found, stored_chat};
-use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheReinit as _;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -37,8 +39,13 @@ async fn record(
         assert_eq!(headers["authorization"], "Bearer healthy");
         assert!(body.contains("actual"));
     }
+    if path == "/backup/embeddings" {
+        assert_eq!(headers["authorization"], "Bearer backup-key");
+        assert!(body.contains("spare"));
+    }
     seen.0.lock().unwrap().push((path.to_owned(), body));
     match path {
+        "/backup/embeddings" => r#"{"data":[{"embedding":[1.25]}]}"#,
         "/embeddings" => r#"{"data":[{"embedding":[0.5]}]}"#,
         "/collections/books/exists" => r#"{"result":{"exists":true}}"#,
         "/collections/books/points/search" => r#"{"result":[]}"#,
@@ -68,9 +75,13 @@ model_list:
     litellm_params: {{model: openai/first, api_key: unavailable, api_base: 'http://127.0.0.1:1', weight: 0}}
   - model_name: embed
     model_info: {{id: serving}}
-    litellm_params: {{model: openai/actual, api_key: healthy, api_base: '{base}', weight: 1}}
+    litellm_params: {{model: openai/actual, api_key: healthy, api_base: '{base}', weight: 1, max_parallel_requests: 1}}
+  - model_name: backup
+    model_info: {{id: spare}}
+    litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup'}}
 router_settings:
   routing_strategy: simple-shuffle
+  fallbacks: [{{embed: [backup]}}]
 "
     );
     let config = ConfigLoader {
@@ -86,7 +97,7 @@ router_settings:
             .install_from_config(&config, true, RouterConstruction::default())
             .unwrap()
     );
-    router_completion(&state).unwrap();
+    router_calls(&state).unwrap();
     Gateway {
         state,
         seen,
@@ -142,12 +153,7 @@ async fn step_routes_search_and_store_to_the_available_deployment() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn step_embedding_batch_reads_only_keys() {
     let gateway = gateway().await;
-    let shared = &gateway.state.shared;
-    let params = cache_params(
-        r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
-        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"embed"}"#,
-    );
-    shared.cache_reinit.init_cache(&params).unwrap();
+    let _backend = init_redis(&gateway);
     let step = ResponseCacheStep::new(&gateway.state).unwrap();
     let data = serde_json::from_str(r#"{"input":["one","two"],"caching":true}"#).unwrap();
     let mut attempt = step
@@ -172,4 +178,40 @@ async fn step_embedding_batch_reads_only_keys() {
     assert!(matches!(control.found().await, Found::Miss));
     let seen = gateway.seen.0.lock().unwrap();
     assert!(seen[0].1.contains("one"));
+}
+
+fn init_redis(gateway: &Gateway) -> Arc<SemanticBackend> {
+    let shared = &gateway.state.shared;
+    let params = cache_params(
+        r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
+        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"embed"}"#,
+    );
+    shared.cache_reinit.init_cache(&params).unwrap();
+    shared.response_cache.snapshot().unwrap().1.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn startup_index_probe_uses_router_slots_and_fallbacks() {
+    let gateway = gateway().await;
+    let backend = init_redis(&gateway);
+    let calls = gateway.state.shared.router_calls.get().unwrap();
+    let parts = &calls.completion.parts;
+    let fields = Extra::new();
+    let prompt = Json::Text("held".to_owned());
+    let selection = Selection("embed", &prompt, None, &fields, None, None);
+    let deployment = parts.routing.select(&selection).await.unwrap();
+    let held = parts.clients.slot(&deployment, &fields).unwrap().unwrap();
+    // The local Redis port is closed. The dimension probe runs before the index is opened.
+    backend.index_info().await.unwrap().unwrap_err();
+    held.release();
+    let SemanticBackend::Redis(cache, _) = backend.as_ref() else {
+        panic!("expected Redis")
+    };
+    assert_eq!(cache.embedder.embed("free", None).await.unwrap(), [0.5_f32]);
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0, "/backup/embeddings");
+    assert!(seen[0].1.contains("dimension test"));
+    assert_eq!(seen[1].0, "/embeddings");
+    assert!(seen[1].1.contains("free"));
 }

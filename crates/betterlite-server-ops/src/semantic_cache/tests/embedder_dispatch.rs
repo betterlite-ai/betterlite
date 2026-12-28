@@ -1,6 +1,7 @@
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
+use super::super::routed::RoutedEmbeddings;
 use async_trait::async_trait;
 use axum::{
     Json, Router,
@@ -12,8 +13,9 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json as ModelValue;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::Routing;
-use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_single_calls::CallResult;
 use futures_util::future::{Either, select};
 use rstest::rstest;
 use serde_json::{Number, json};
@@ -28,17 +30,17 @@ use super::{
 
 pub(super) struct Available {
     models: Arc<Models>,
+    executor: Arc<dyn GenericCallExecutor>,
     seen: Mutex<Vec<(String, ModelValue, RequestMap)>>,
 }
 
 #[async_trait]
-impl Routing for Available {
-    async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        self.seen.lock().unwrap().push((
-            selection.0.to_owned(),
-            selection.1.clone(),
-            selection.3.clone(),
-        ));
+impl RoutedEmbeddings for Available {
+    async fn embed(&self, model: &str, input: ModelValue, fields: RequestMap) -> CallResult {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((model.to_owned(), input.clone(), fields.clone()));
         let mut row = self.models.0.lock().unwrap().clone().unwrap();
         let healthy = row.litellm_params.shift_remove("sibling");
         let params = match healthy {
@@ -52,29 +54,19 @@ impl Routing for Available {
                 | ModelValue::Null,
             ) => panic!("missing deployment"),
         };
-        Ok(Deployment {
-            model_name: row.model_name,
-            litellm_params: params,
-            model_info: row.model_info,
-        })
-    }
-    async fn select_sync(&self, _: &Selection<'_>) -> Result<Deployment, RouterError> {
-        panic!("synchronous selection")
-    }
-    fn model_names_contains(&self, _: &str) -> bool {
-        panic!("unexpected model lookup")
-    }
-    fn has_model_id(&self, _: &str) -> bool {
-        panic!("unexpected id lookup")
-    }
-    async fn check(&self, _: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
-        Ok(())
-    }
-    async fn check_sync(&self, _: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
-        panic!("synchronous check")
-    }
-    fn blocks(&self, _: &str, _: &ModelValue, _: &RequestMap) -> bool {
-        panic!("unexpected chat check")
+        let mut args = params;
+        args.extend(fields);
+        args.insert("input".to_owned(), input);
+        let request = GenericRequest {
+            call_type: "aembedding".to_owned(),
+            args,
+            logging: None,
+            caller: None,
+        };
+        let GenericOutcome::Json(body) = self.executor.call(request).await? else {
+            panic!("expected a JSON embedding")
+        };
+        Ok(AsyncAnswer::Response(Box::new(body)))
     }
 }
 
@@ -82,9 +74,10 @@ pub(super) fn attach(inputs: &mut SemanticDeps, models: &Arc<Models>) -> Arc<Ava
     inputs.router = Arc::<Models>::clone(models);
     let available = Arc::new(Available {
         models: Arc::clone(models),
+        executor: inputs.embedding_executor(),
         seen: Mutex::default(),
     });
-    let routing: Arc<dyn Routing> = Arc::<Available>::clone(&available);
+    let routing: Arc<dyn RoutedEmbeddings> = Arc::<Available>::clone(&available);
     inputs
         .routing
         .set(Arc::downgrade(&routing))
@@ -407,8 +400,7 @@ async fn never_sends_a_foreign_key(#[case] model: &str) {
 }
 
 #[rstest]
-#[case::cohere("embed-english-v3.0")]
-#[case::bedrock("amazon.titan-embed-text-v1")]
+#[case::unrelated("unregistered/other")]
 #[case::unknown("unregistered-encoder")]
 #[tokio::test]
 async fn embedder_unprefixed_models_never_use_unrelated_openai_credentials(#[case] model: &str) {
@@ -435,4 +427,77 @@ async fn embedder_unprefixed_models_never_use_unrelated_openai_credentials(#[cas
 fn embedder_rejects_malformed_vectors(#[case] encoded: &str) {
     let response = json!({"data":[{"embedding":encoded}]});
     assert!(serde_json::from_value::<Reply>(response).is_err());
+}
+
+#[tokio::test]
+async fn embedder_resolves_cohere_by_catalog() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v2/embed", listener.local_addr().unwrap());
+    let route = post(
+        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            assert_eq!(headers["authorization"], "Bearer cohere-secret");
+            let expected:RequestMap=serde_json::from_str(r#"{"model":"embed-english-v3.0","texts":["hello"],"input_type":"search_document"}"#).unwrap();
+            assert_eq!(body, expected);
+            r#"{"embeddings":{"float":[[0.75]]}}"#
+        },
+    );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        serve(listener, Router::new().route("/v2/embed", route))
+            .await
+            .unwrap()
+    });
+    let mut inputs = deps(&[
+        ("OPENAI_API_KEY", "unrelated"),
+        ("COHERE_API_KEY", "cohere-secret"),
+    ]);
+    inputs.sdk.api_base = Some(base);
+    let params = REDIS.replace(
+        "redis_url",
+        r#"redis_semantic_cache_embedding_model":"embed-english-v3.0","redis_url"#,
+    );
+    let SemanticBackend::Redis(cache, _) = build(&params, &inputs) else {
+        panic!("expected Redis")
+    };
+    assert_eq!(
+        cache.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
+}
+
+#[tokio::test]
+async fn embedder_signs_bedrock_for_selected_deployment() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let route = post(
+        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            let auth = headers["authorization"].to_str().unwrap();
+            assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=deployment-access/"));
+            assert!(auth.contains("/eu-west-1/bedrock/aws4_request"));
+            assert_eq!(headers["x-amz-security-token"], "deployment-token");
+            assert_eq!(headers["x-project"], "semantic");
+            assert_eq!(body["inputText"], ModelValue::Text("hello".to_owned()));
+            r#"{"embedding":[0.125,-0.5],"inputTextTokenCount":1}"#
+        },
+    );
+    let app = Router::new().route("/model/amazon.titan-embed-text-v1/invoke", route);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { serve(listener, app).await.unwrap() });
+    let mut inputs = deps(&[("OPENAI_API_KEY", "foreign"), ("AWS_REGION", "us-east-1")]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let _router = attach(&mut inputs, &models);
+    let options = json!({
+        "model":"bedrock/amazon.titan-embed-text-v1", "api_base":base,
+        "aws_access_key_id":"deployment-access", "aws_secret_access_key":"deployment-secret",
+        "aws_region_name":"eu-west-1","aws_session_token":"deployment-token",
+        "extra_headers":{"x-project":"semantic"}
+    });
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        serde_json::from_value(options).unwrap();
+    let (_, qdrant) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        qdrant.embedder.embed("hello", None).await.unwrap(),
+        [0.125_f64, -0.5_f64]
+    );
 }
