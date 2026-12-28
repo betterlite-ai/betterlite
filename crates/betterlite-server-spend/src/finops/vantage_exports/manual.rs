@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::finops::settings_row::read_settings_row;
 use betterlite_db::finops::vantage_settings::VANTAGE_SETTINGS_PARAM_NAME;
 use betterlite_db::finops::vantage_settings::VantageSettings as StoredSettings;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::finops::focus::destinations::factory::DestinationProvider;
 use betterlite_logging::finops::focus::destinations::factory::error::FactoryError;
@@ -44,41 +42,32 @@ pub(super) async fn export(
     })
 }
 
-async fn local_logger(
+pub(super) async fn local_logger(
     state: &ExportState,
 ) -> Result<Arc<dyn VantageExportLogger>, VantageExportError> {
-    let store = state
+    let settings_store = state
         .settings
         .store
         .as_ref()
         .ok_or(VantageExportError::Database)?;
-    let settings = store
+    let settings = settings_store
         .load()
         .await?
         .ok_or(VantageExportError::Unconfigured)?;
-    let database = state
-        .database
-        .as_ref()
-        .ok_or(VantageExportError::Database)?;
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: database.as_ref(),
-        reader: database.as_ref(),
-        availability: &availability,
-    };
-    let row = read_settings_row(Some(client), VANTAGE_SETTINGS_PARAM_NAME)
+    let stores = state.stores.as_ref().ok_or(VantageExportError::Database)?;
+    let row = read_settings_row(Some(stores.client()), VANTAGE_SETTINGS_PARAM_NAME)
         .await
         .map_err(VantageStoreError::from)?;
     if row.is_none_or(|fields| fields.is_empty()) {
         return Err(VantageExportError::Unconfigured);
     }
-    build_logger(state, settings, database)
+    build_logger(state, settings, stores)
 }
 
 fn build_logger(
     state: &ExportState,
     settings: StoredSettings,
-    database: &Arc<PostgresStore>,
+    stores: &RoutedStores,
 ) -> Result<Arc<dyn VantageExportLogger>, VantageExportError> {
     let logger = VantageLogger::new(
         state.environment.as_ref(),
@@ -92,7 +81,7 @@ fn build_logger(
         },
         FocusLoggerDeps {
             factory: ManualEngine {
-                database: Arc::clone(database),
+                stores: stores.clone(),
                 http: Arc::clone(&state.http),
             },
             clock: Arc::new(SystemClock),
@@ -104,7 +93,7 @@ fn build_logger(
 }
 
 struct ManualEngine {
-    database: Arc<PostgresStore>,
+    stores: RoutedStores,
     http: Arc<ProxiedClient>,
 }
 
@@ -120,7 +109,7 @@ impl FocusEngineFactory for ManualEngine {
             settings,
             Upload(&self.http),
             PostgresUsageSource {
-                store: self.database.as_ref().clone(),
+                store: self.stores.read_target().clone(),
             },
             SystemClock,
         )

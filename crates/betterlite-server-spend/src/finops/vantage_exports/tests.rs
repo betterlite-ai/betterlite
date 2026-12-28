@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, io, str};
@@ -42,7 +43,9 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::{ExportState, Operation, RequestBody, decode_vantage_export_body, preview, routes};
+use super::{
+    ExportState, Operation, RequestBody, decode_vantage_export_body, manual, preview, routes,
+};
 use crate::finops::focus::export::{FocusEngineFactory, FocusExporter, FocusLoggerDeps};
 use crate::finops::focus::export_schedule::ScheduleTrigger;
 use crate::finops::vantage::export::{VantageExportLogger, VantageLogger};
@@ -280,11 +283,11 @@ fn preview_present_tokens() {
     assert_eq!(result.summary.unique_models, 0);
 }
 
-fn state(database: Option<Arc<PostgresStore>>) -> ExportState {
+fn state(stores: Option<RoutedStores>) -> ExportState {
     let environment = BTreeMap::new();
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap());
     let settings = VantageRoutesState::database(
-        database.clone().map(RoutedStores::writer_only),
+        stores.clone(),
         CipherSettings {
             signing_key: Some(SecretString::from(
                 "a long secret for the local test database",
@@ -294,11 +297,17 @@ fn state(database: Option<Arc<PostgresStore>>) -> ExportState {
         Arc::default(),
     );
     ExportState {
-        database,
+        stores,
         settings,
         http: Arc::new(ProxiedClient::outbound(&policy).unwrap()),
         environment: Arc::new(environment),
     }
+}
+
+fn application(inputs: ExportState) -> Router {
+    vantage_routes::router(inputs.settings.clone())
+        .merge(routes(inputs))
+        .layer(Extension(master_caller()))
 }
 
 async fn send(app: Router, method: &str, path: &str, body: &str, status: StatusCode) -> Vec<u8> {
@@ -493,6 +502,8 @@ impl VantageScheduler for Scheduled {
 const EXPORT: &str = "/vantage/export";
 const WINDOW: &str =
     r#"{"limit":37,"start_time_utc":"2025-01-01T00:00:00Z","end_time_utc":"2025-01-02T00:00:00Z"}"#;
+const NEXT_WINDOW: &str =
+    r#"{"start_time_utc":"2025-01-02T00:00:00Z","end_time_utc":"2025-01-03T00:00:00Z"}"#;
 
 #[tokio::test]
 async fn export_live_first_and_window() {
@@ -554,7 +565,7 @@ struct Environment {
     url: Option<String>,
 }
 
-async fn database() -> (PostgresFixture, ExportState) {
+async fn provision() -> (PostgresFixture, Arc<PostgresStore>) {
     let env = Environment::parse_from(["finops"]);
     let url = env.url.map(SecretString::from);
     let statements = pinned_schema::statements().await.unwrap();
@@ -567,8 +578,12 @@ async fn database() -> (PostgresFixture, ExportState) {
         .max_size(2)
         .build()
         .unwrap();
-    let inputs = state(Some(Arc::new(PostgresStore { pool: Some(pool) })));
-    (fixture, inputs)
+    (fixture, Arc::new(PostgresStore { pool: Some(pool) }))
+}
+
+async fn database() -> (PostgresFixture, ExportState) {
+    let (fixture, store) = provision().await;
+    (fixture, state(Some(RoutedStores::writer_only(store))))
 }
 
 const INIT: &str = r#"{"api_key":"test-key","integration_token":"test-integration","base_url":"http://127.0.0.1:1"}"#;
@@ -577,9 +592,7 @@ const INIT: &str = r#"{"api_key":"test-key","integration_token":"test-integratio
 async fn export_delete_retains_job() {
     let (fixture, inputs) = database().await;
     let loggers = Arc::clone(&inputs.settings.loggers);
-    let app = vantage_routes::router(inputs.settings.clone())
-        .merge(routes(inputs))
-        .layer(Extension(master_caller()));
+    let app = application(inputs);
     send(app.clone(), "POST", EXPORT, "{}", StatusCode::NOT_FOUND).await;
     send(app.clone(), "POST", "/vantage/init", INIT, StatusCode::OK).await;
     send(app.clone(), "POST", EXPORT, "{}", StatusCode::OK).await;
@@ -608,22 +621,25 @@ async fn export_delete_retains_job() {
     fixture.close_async().await.unwrap();
 }
 
-#[tokio::test]
-async fn preview_without_credentials() {
-    let (fixture, inputs) = database().await;
-    let app = routes(inputs).layer(Extension(master_caller()));
-    let path = "/vantage/dry-run";
-    let reply = send(app.clone(), "POST", path, "{}", StatusCode::OK).await;
+async fn assert_empty_preview(app: Router) {
+    let reply = send(app, "POST", "/vantage/dry-run", "{}", StatusCode::OK).await;
     assert_eq!(
         samples(&serde_json::from_slice::<VantageExportResponse>(&reply).unwrap())
             .summary
             .total_records,
         0
     );
+}
+
+#[tokio::test]
+async fn preview_without_credentials() {
+    let (fixture, inputs) = database().await;
+    let app = routes(inputs).layer(Extension(master_caller()));
+    assert_empty_preview(app.clone()).await;
     let error = send(
         app,
         "POST",
-        path,
+        "/vantage/dry-run",
         r#"{"limit":-1}"#,
         StatusCode::INTERNAL_SERVER_ERROR,
     )
@@ -693,7 +709,8 @@ async fn export_stored_settings(#[case] settings: &str, #[case] expected: Status
             "http://127.0.0.1:1".to_owned(),
         ),
     ]));
-    let client = inputs.database.as_ref().unwrap().session().await.unwrap();
+    let stores = inputs.stores.as_ref().unwrap();
+    let client = stores.writer.session().await.unwrap();
     client.execute(
         r#"INSERT INTO "LiteLLM_Config" (param_name,param_value) VALUES ('vantage_settings',to_jsonb($1::text))"#,
         &[&settings]
@@ -710,6 +727,50 @@ const DAILY_ROWS: &str = r#"INSERT INTO "LiteLLM_DailyUserSpend"
     ('two','user-1','2025-01-02','hash','model-two',1.5,'2025-01-02','2025-01-02'),
     ('three','user-1','2025-01-03','hash','model-three',1.5,'2025-01-03','2025-01-03')"#;
 
+struct UploadServer {
+    init: String,
+    received: mpsc::Receiver<(HeaderMap, Bytes)>,
+    server: JoinSet<()>,
+}
+
+async fn upload_fixture(store: &PostgresStore, upstream: StatusCode) -> UploadServer {
+    let client = store.session().await.unwrap();
+    client.execute(DAILY_ROWS, &[]).await.unwrap();
+    drop(client);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sent, received) = mpsc::channel(1);
+    let receiver = Router::new().route(
+        "/v2/integrations/test-integration/costs.csv",
+        post(move |headers: HeaderMap, body: Bytes| async move {
+            sent.try_send((headers, body)).unwrap();
+            upstream
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let init = INIT.replace("127.0.0.1:1", &address.to_string());
+    UploadServer {
+        init,
+        received,
+        server,
+    }
+}
+
+async fn initialized_upload(inputs: ExportState, upstream: StatusCode) -> (Router, UploadServer) {
+    let upload = upload_fixture(&inputs.stores.as_ref().unwrap().writer, upstream).await;
+    let app = application(inputs);
+    send(
+        app.clone(),
+        "POST",
+        "/vantage/init",
+        &upload.init,
+        StatusCode::OK,
+    )
+    .await;
+    (app, upload)
+}
+
 #[rstest]
 #[case::bounded(WINDOW, StatusCode::OK, StatusCode::OK)]
 #[case::unbounded("{}", StatusCode::OK, StatusCode::OK)]
@@ -721,34 +782,73 @@ async fn export_multipart(
     #[case] expected: StatusCode,
 ) {
     let (fixture, inputs) = database().await;
-    let client = inputs.database.as_ref().unwrap().session().await.unwrap();
-    client.execute(DAILY_ROWS, &[]).await.unwrap();
-    drop(client);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (sent, mut received) = mpsc::channel(1);
-    let receiver = Router::new().route(
-        "/v2/integrations/test-integration/costs.csv",
-        post(move |headers: HeaderMap, body: Bytes| async move {
-            sent.try_send((headers, body)).unwrap();
-            upstream
-        }),
-    );
-    let mut server = JoinSet::new();
-    server.spawn(async move { axum::serve(listener, receiver).await.unwrap() });
-    let app = vantage_routes::router(inputs.settings.clone())
-        .merge(routes(inputs))
-        .layer(Extension(master_caller()));
-    let init = INIT.replace("127.0.0.1:1", &address.to_string());
-    send(app.clone(), "POST", "/vantage/init", &init, StatusCode::OK).await;
+    let (app, mut upload) = initialized_upload(inputs, upstream).await;
     send(app, "POST", EXPORT, request, expected).await;
-    let (headers, body) = received.try_recv().unwrap();
-    server.shutdown().await;
+    check_multipart(&mut upload, request);
+    upload.server.shutdown().await;
     fixture.close_async().await.unwrap();
-    check_multipart(&headers, &body, request);
 }
 
-fn check_multipart(headers: &HeaderMap, body: &Bytes, request: &str) {
+#[tokio::test]
+async fn export_replica_and_failover() {
+    let (primary, writer) = provision().await;
+    let (replica, reader) = provision().await;
+    let mut upload = upload_fixture(&writer, StatusCode::OK).await;
+    let previous = upload.init.replace("test-integration", "previous");
+    let seed = application(state(Some(RoutedStores::writer_only(Arc::clone(&reader)))));
+    send(seed, "POST", "/vantage/init", &previous, StatusCode::OK).await;
+    let stores = RoutedStores {
+        writer,
+        reader,
+        availability: Arc::default(),
+    };
+    let availability = Arc::clone(&stores.availability);
+    let app = application(state(Some(stores)));
+    assert_empty_preview(app.clone()).await;
+    send(app.clone(), "POST", EXPORT, WINDOW, StatusCode::OK).await;
+    let update = r#"{"integration_token":"test-integration"}"#;
+    send(
+        app.clone(),
+        "PUT",
+        "/vantage/settings",
+        update,
+        StatusCode::OK,
+    )
+    .await;
+    send(app.clone(), "POST", EXPORT, WINDOW, StatusCode::OK).await;
+    assert!(upload.received.is_empty());
+    availability
+        .reader_unavailable
+        .store(true, Ordering::SeqCst);
+    send(app, "POST", EXPORT, WINDOW, StatusCode::OK).await;
+    check_multipart(&mut upload, WINDOW);
+    upload.server.shutdown().await;
+    replica.close_async().await.unwrap();
+    primary.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn export_callback_after_delete() {
+    let (fixture, inputs) = database().await;
+    let (app, mut upload) = initialized_upload(inputs.clone(), StatusCode::OK).await;
+    let logger = manual::local_logger(&inputs).await.unwrap();
+    let lists = &inputs.settings.loggers;
+    lists.register(Arc::clone(&logger), VantageCallbackList::Callbacks);
+    lists.register(logger, VantageCallbackList::Success);
+    send(app.clone(), "POST", "/vantage/init", INIT, StatusCode::OK).await;
+    let before = send(app.clone(), "POST", EXPORT, WINDOW, StatusCode::OK).await;
+    check_multipart(&mut upload, WINDOW);
+    send(app.clone(), "DELETE", "/vantage/delete", "", StatusCode::OK).await;
+    assert!(!lists.has_registered_in(VantageCallbackList::Callbacks));
+    let after = send(app, "POST", EXPORT, NEXT_WINDOW, StatusCode::OK).await;
+    assert_eq!(after, before);
+    check_multipart(&mut upload, NEXT_WINDOW);
+    upload.server.shutdown().await;
+    fixture.close_async().await.unwrap();
+}
+
+fn check_multipart(upload: &mut UploadServer, request: &str) {
+    let (headers, body) = upload.received.try_recv().unwrap();
     assert_eq!(headers["authorization"], "Bearer test-key");
     assert!(
         headers["content-type"]
@@ -756,12 +856,14 @@ fn check_multipart(headers: &HeaderMap, body: &Bytes, request: &str) {
             .unwrap()
             .starts_with("multipart/form-data; boundary=")
     );
-    let csv = str::from_utf8(body).unwrap();
+    let csv = str::from_utf8(&body).unwrap();
     assert!(csv.contains(r#"name="csv""#));
-    assert!(csv.contains("model-one"));
+    assert_eq!(csv.contains("model-one"), request != NEXT_WINDOW);
     assert!(csv.contains("model-two"));
-    assert_eq!(csv.contains("model-three"), request == "{}");
+    assert_eq!(csv.contains("model-three"), request != WINDOW);
     if request == WINDOW {
         assert!(csv.contains(r#"filename="usage_20250101T000000Z_20250102T000000Z.csv""#));
+    } else if request == NEXT_WINDOW {
+        assert!(csv.contains(r#"filename="usage_20250102T000000Z_20250103T000000Z.csv""#));
     }
 }

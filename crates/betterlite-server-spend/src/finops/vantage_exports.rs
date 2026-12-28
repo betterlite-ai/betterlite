@@ -8,8 +8,8 @@ use axum::routing::post;
 use axum::{Extension, Json, Router};
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::finops::focus::{FocusUsageError, get_usage_data};
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::finops::focus::engine::rows::UsageRowError;
 use betterlite_logging::finops::focus::engine::summary::SummaryError;
@@ -33,7 +33,7 @@ mod tests;
 #[derive(Clone)]
 pub struct ExportState {
     pub settings: VantageRoutesState,
-    pub database: Option<Arc<PostgresStore>>,
+    pub stores: Option<RoutedStores>,
     pub http: Arc<ProxiedClient>,
     pub environment: Arc<dyn EnvironmentLookup>,
 }
@@ -89,11 +89,8 @@ async fn handle(
     }
     let response = match request {
         RequestBody::Preview(input) => {
-            let store = state
-                .database
-                .as_deref()
-                .ok_or(VantageExportError::Database)?;
-            let data = get_usage_data(store, input.limit, None, None).await?;
+            let stores = state.stores.as_ref().ok_or(VantageExportError::Database)?;
+            let data = get_usage_data(stores.read_target(), input.limit, None, None).await?;
             preview::response(data)?
         }
         RequestBody::Export(input) => manual::export(&state, input).await?,

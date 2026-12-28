@@ -43,13 +43,16 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
             )
         },
     );
-    let settings =
-        VantageRoutesState::database(stores, cipher.clone(), Arc::clone(&shared.vantage_loggers));
+    let settings = VantageRoutesState::database(
+        stores.clone(),
+        cipher.clone(),
+        Arc::clone(&shared.vantage_loggers),
+    );
     let endpoints = cloudzero_routes::routes(cloud)
         .merge(vantage_routes::router(settings.clone()))
         .merge(vantage_exports::routes(ExportState {
             settings,
-            database: shared.db.clone(),
+            stores,
             http,
             environment,
         }));
