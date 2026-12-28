@@ -664,6 +664,24 @@ fn catalog_fallback_weights() {
     });
 }
 
+fn latency_rejection(id: &str, settings: &str, probe: &str, request: &str) -> LimitDetails {
+    let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"candidate"}}]"#;
+    let expected_id = serde_json::to_string(id).unwrap();
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = build(&handle.borrow(), "{}").unwrap();
+        catalog
+            .set_model_list(&rows.replace("candidate", id))
+            .unwrap();
+        catalog.update_settings(settings).unwrap();
+        let healthy = select_async(&catalog, probe).unwrap();
+        assert_eq!(healthy, catalog.deployment(&expected_id).unwrap());
+        let error = select_async(&catalog, request).unwrap_err();
+        decode(&rate_limit_message(py, &error)).unwrap()
+    })
+}
+
 #[rstest]
 #[case::excluded(
     r#"{"model":"missing","request_kwargs":{"_excluded_deployment_ids":["a"]}}"#,
@@ -672,22 +690,12 @@ fn catalog_fallback_weights() {
 )]
 #[case::over_tpm(r#"{"model":"missing","input":"many words"}"#, "missing", &[])]
 fn catalog_async_fallback_limit(#[case] request: &str, #[case] model: &str, #[case] ids: &[&str]) {
-    Python::initialize();
-    Python::attach(|py| {
-        let handle = router(py);
-        let mut catalog = build(&handle.borrow(), "{}").unwrap();
-        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"a"}}]"#;
-        catalog.set_model_list(rows).unwrap();
-        let settings =
-            r#"[["routing_strategy","latency-based-routing"],["fallbacks",[{"*":["red"]}]]]"#;
-        catalog.update_settings(settings).unwrap();
-        let healthy = select_async(&catalog, r#"{"model":"missing","input":"hello"}"#).unwrap();
-        assert_eq!(healthy, catalog.deployment(r#""a""#).unwrap());
-        let error = select_async(&catalog, request).unwrap_err();
-        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
-        assert_eq!(details.0, model);
-        assert_eq!(details.4, ids);
-    });
+    let settings =
+        r#"[["routing_strategy","latency-based-routing"],["fallbacks",[{"*":["red"]}]]]"#;
+    let probe = r#"{"model":"missing","input":"hello"}"#;
+    let details = latency_rejection("a", settings, probe, request);
+    assert_eq!(details.0, model);
+    assert_eq!(details.4, ids);
 }
 
 #[rstest]
@@ -697,20 +705,10 @@ fn catalog_async_fallback_limit(#[case] request: &str, #[case] model: &str, #[ca
     r#"{"model":"openai/gpt-4o","specific_deployment":true,"input":"many words"}"#
 )]
 fn catalog_id_precedence(#[case] id: &str, #[case] request: &str) {
-    Python::initialize();
-    Python::attach(|py| {
-        let handle = router(py);
-        let mut catalog = build(&handle.borrow(), "{}").unwrap();
-        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"candidate"}}]"#;
-        catalog
-            .set_model_list(&rows.replace("candidate", id))
-            .unwrap();
-        let latency = r#"[["routing_strategy","latency-based-routing"]]"#;
-        catalog.update_settings(latency).unwrap();
-        let error = select_async(&catalog, request).unwrap_err();
-        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
-        assert_eq!(details.0, id);
-    });
+    let latency = r#"[["routing_strategy","latency-based-routing"]]"#;
+    let probe = request.replace("many words", "hello");
+    let details = latency_rejection(id, latency, &probe, request);
+    assert_eq!(details.0, id);
 }
 
 #[test]
