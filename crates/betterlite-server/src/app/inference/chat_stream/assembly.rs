@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment};
-use betterlite_openai::stream::chunk::{Choice, Chunk as ClientFrame, Delta};
+use betterlite_openai::stream::chunk::Chunk as ClientFrame;
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -29,6 +29,7 @@ use rust_decimal::Decimal;
 
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
+use crate::cost_service::stream_billing::Charge;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::sse_data_generator::types::StreamSnapshot as _;
@@ -219,38 +220,34 @@ impl StreamBilling {
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
         let charge = self.cost(&reply, &usage, now).await;
-        let stamped = reply.usage.cost.or_else(|| charge?.for_usage(&reply));
+        let price = charge.as_ref().map(|(amount, _)| *amount);
+        let stamped = reply.usage.cost.or_else(|| price?.for_usage(&reply));
         if let Some(amount) = stamped {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
         let body = closing_usage(chunks.pop()?, *reply, model, usage)?;
         records().clear();
-        Some((body, self.record_charge(charge)))
+        Some((body, self.record_charge(charge.as_ref())))
     }
 }
 
 fn closing_usage(
-    last: Chunk,
+    mut last: Chunk,
     reply: ChatResponse,
     model: &str,
     usage: JsonObject,
 ) -> Option<JsonObject> {
-    let named = Some(model).filter(|name| !name.is_empty());
-    let frame = ClientFrame {
-        id: last.id.unwrap_or(reply.id),
-        object: "chat.completion.chunk".to_owned(),
-        model: named.map_or_else(|| last.model.unwrap_or(reply.model), str::to_owned),
-        created: u64::try_from(last.created.unwrap_or(reply.created)).ok()?,
-        system_fingerprint: last.system_fingerprint.or(reply.system_fingerprint),
-        service_tier: reply.service_tier,
-        choices: vec![Choice {
-            index: 0,
-            delta: Delta::default(),
-            finish_reason: None,
-            logprobs: None,
-        }],
-        usage: None,
-    };
+    last.id.get_or_insert(reply.id);
+    last.model.get_or_insert(reply.model);
+    last.system_fingerprint = last.system_fingerprint.or(reply.system_fingerprint);
+    last.object = Some("chat.completion.chunk".to_owned());
+    last.created = Some(reply.created);
+    last.service_tier = reply.service_tier;
+    last.choices.clear();
+    last.usage = None;
+    last.hidden_params = None;
+    let envelope = without_nulls(serde_json::to_value(last).ok()?);
+    let frame = ClientFrame::parse(&serde_json::to_vec(&envelope).ok()?, model, true).ok()??;
     let mut body: JsonObject = transcode(&frame).ok()?;
     body.insert("usage".to_owned(), Json::Object(usage));
     Some(body)

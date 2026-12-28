@@ -4,13 +4,19 @@ use std::str;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
+use axum::body::to_bytes;
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::stream::chunk::Chunk;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
@@ -27,6 +33,54 @@ use crate::app::inference::chat_stream::{
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::state::ServerState;
+
+#[derive(Default)]
+pub(super) struct BillingEvents(Mutex<Vec<Arc<LoggerEvent>>>);
+
+impl BillingEvents {
+    pub(super) fn logged(&self) -> Vec<Arc<LoggerEvent>> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl CallbackLogger for BillingEvents {
+    fn callback_name(&self) -> &'static str {
+        "stream_billing_events"
+    }
+
+    async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+#[rstest]
+#[case::configured_file(r#"{"model":"chat","input":"hi"}"#, "file_search_call", 87)]
+#[case::override_tools(r#"{"model":"chat","input":"hi","tools":[]}"#, "file_search_call", 80)]
+#[case::configured_web(r#"{"model":"chat","input":"hi"}"#, "web_search_call", 89)]
+#[case::override_web(
+    r#"{"model":"chat","input":"hi","web_search_options":{"search_context_size":"low"}}"#,
+    "web_search_call",
+    81
+)]
+#[tokio::test]
+async fn responses_tool_defaults(
+    #[case] body: &'static str,
+    #[case] output: &str,
+    #[case] cents: i64,
+) {
+    let defaults = "      tools: [{type: file_search, vector_store_ids: [vs_test]}]\n      web_search_options: {search_context_size: high}\n";
+    let answer = format!(
+        r#"{{"id":"resp_a","object":"response","created_at":7,"status":"completed","model":"gpt-4o-mini","output":[{{"type":"{output}","id":"tool_a","status":"completed"}}],"usage":{{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}}"#
+    );
+    let response = send("/v1/responses", body, "application/json", &answer, defaults).await;
+    let price = response.headers().get("x-litellm-response-cost").unwrap();
+    assert_eq!(
+        price.to_str().unwrap().parse::<Decimal>().unwrap(),
+        Decimal::new(cents, 2)
+    );
+}
 
 #[rstest]
 #[case::deployment(
@@ -79,15 +133,32 @@ async fn deployment_tier(
 #[case::envelope(
     r#"data: {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#
 )]
+#[case::different_timestamp(r#"data: {"id":"c3","object":"chat.completion.chunk","created":8,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#)]
 #[tokio::test]
 async fn usage_inherits_missing_metadata(#[case] report: &str) {
-    let tail = format!("{report}\n\n");
-    let (ids, usage) =
-        relay_with_clock(sse(&[FIRST, LAST, &tail, DONE]), true, "", SystemTime::now).await;
-    assert_eq!(ids.len(), 3);
-    assert!(ids.last().unwrap().is_some());
+    let frames = format!("{FIRST}{LAST}{report}\n\n{DONE}");
+    let response = send(
+        "/v1/chat/completions",
+        WITH_USAGE,
+        "text/event-stream",
+        &frames,
+        "",
+    )
+    .await;
+    let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = str::from_utf8(&body).unwrap();
+    let usage = final_usage(text);
     assert_eq!(usage.total_tokens, 5);
     assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
+    let visible = text.strip_suffix(DONE).unwrap().trim_end();
+    let tail = visible
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("data: ")
+        .unwrap();
+    let frame: Chunk = serde_json::from_str(tail).unwrap();
+    assert_eq!(frame.created, 7);
 }
 
 #[tokio::test]

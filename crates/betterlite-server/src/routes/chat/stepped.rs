@@ -186,14 +186,8 @@ async fn routed_chat(
         Err(error) => return not_found_failure(call, &error),
     };
     // the client decorator reads the cache before the routed call and answers a hit without it
-    match Box::pin(cached_chat(
-        state,
-        prepared.routed(slot, call.started),
-        &deployment,
-        call,
-    ))
-    .await
-    {
+    let routed = prepared.routed(slot, call.started);
+    match Box::pin(cached_chat(state, routed, &deployment, call)).await {
         Cached::Answered(response) => response,
         Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
     }

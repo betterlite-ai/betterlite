@@ -171,16 +171,18 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
         &frames.model,
         frames.include_usage,
     );
-    let encoded = projected.and_then(|frame| {
-        if let Some(tier) = served {
-            let mut fields = frame
-                .map(serde_json::from_value::<JsonObject>)
-                .transpose()?
-                .unwrap_or_default();
+    let encoded = projected.and_then(|frame| match (frame, served) {
+        (Some(value), Some(tier)) => {
+            let mut fields: JsonObject = serde_json::from_value(value)?;
             fields.insert("service_tier".to_owned(), Json::Text(tier.to_owned()));
-            return serde_json::to_string(&fields).map(Some);
+            serde_json::to_string(&fields).map(Some)
         }
-        frame.as_ref().map(serde_json::to_string).transpose()
+        (None, Some(_)) => {
+            let mut retained = chunk.clone();
+            retained.choices.clear();
+            serde_json::to_string(&retained).map(Some)
+        }
+        (frame, None) => frame.as_ref().map(serde_json::to_string).transpose(),
     });
     match encoded {
         Ok(Some(text)) => Step::Frame(format!("data: {text}\n\n").into_bytes()),

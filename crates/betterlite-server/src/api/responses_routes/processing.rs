@@ -124,7 +124,7 @@ pub(crate) async fn priced(
         let empty = JsonObject::new();
         let request = cost_request(deployment, hidden, &inputs, &empty, CallType::Aresponses);
         if let Some(cost) = calculate(server, slot, request).await {
-            hidden.insert("response_cost".to_owned(), decimal_json(cost));
+            hidden.insert("response_cost".to_owned(), decimal_json(cost.amount));
         }
     }
     created

@@ -438,7 +438,7 @@ async fn hidden_anthropic_usage() {
         .replace("openai/gpt-4o-mini", "anthropic/claude-3-haiku-20240307")
         .replace("/v1\n", "\n");
     let (app, state) = booted(&format!("{yaml}{OPT_OUT}")).await;
-    let seen = Arc::new(SeenSuccesses::default());
+    let seen = Arc::new(parity::BillingEvents::default());
     record_successes(&state, &seen);
     let request = posted("/v1/chat/completions", HIDDEN);
     let exchange = exchanged(app, request, upstream).await;
@@ -448,8 +448,11 @@ async fn hidden_anthropic_usage() {
     drain_tasks(&state).await;
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
-    let entry = logged.first().unwrap();
+    let entry = &logged.first().unwrap().payload;
     assert_eq!(entry.response_cost, Decimal::from(154_i32));
+    let breakdown = entry.cost_breakdown.as_ref().unwrap();
+    assert_eq!(breakdown.input_cost, Some(Decimal::from(120_i32)));
+    assert_eq!(breakdown.output_cost, Some(Decimal::from(34_i32)));
     let report: Report = transcode(&entry.response).unwrap();
     assert_eq!(report.usage.prompt_tokens, 120);
     assert_eq!(report.usage.completion_tokens, 17);
@@ -516,6 +519,7 @@ enum CustomTier {
     ReportedCost,
     WithUsage,
     Separate,
+    Leading,
 }
 
 fn custom_request(tier: CustomTier) -> (String, String) {
@@ -526,12 +530,16 @@ fn custom_request(tier: CustomTier) -> (String, String) {
         CustomTier::WithUsage => {
             generic.replace(r#""usage": usage"#, &format!(r#""usage": usage, {fields}"#))
         }
-        CustomTier::Separate => {
-            let last = r#"        yield {"text": "", "is_finished": True"#;
+        CustomTier::Separate | CustomTier::Leading => {
+            let next = if matches!(tier, CustomTier::Leading) {
+                r#"        yield {"text": "hello""#
+            } else {
+                r#"        yield {"text": "", "is_finished": True"#
+            };
             let marker = format!(
-                "        yield {{\"text\": \"\", \"is_finished\": False, \"finish_reason\": \"\", \"index\": 0, {fields}}}\n{last}"
+                "        yield {{\"text\": \"\", \"is_finished\": False, \"finish_reason\": \"\", \"index\": 0, \"usage\": None, {fields}}}\n{next}"
             );
-            generic.replace(last, &marker)
+            generic.replace(next, &marker)
         }
     };
     let priority = HIDDEN.replace(
@@ -545,6 +553,7 @@ fn custom_request(tier: CustomTier) -> (String, String) {
 #[case::reported(CustomTier::ReportedCost, Decimal::new(13, 2))]
 #[case::served_default(CustomTier::WithUsage, Decimal::from(85_i32))]
 #[case::tier_only(CustomTier::Separate, Decimal::from(85_i32))]
+#[case::leading_tier(CustomTier::Leading, Decimal::from(85_i32))]
 #[tokio::test]
 async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) {
     let (python, body) = custom_request(tier);

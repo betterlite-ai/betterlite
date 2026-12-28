@@ -81,13 +81,11 @@ impl XaiPricing<'_> {
                     | TokenRateError::Tier(UnsupportedRateShape(_) | MalformedRange | TierRate(_))
                     | TokenRateError::OffPeak(NonFinite { .. } | Unrepresentable { .. }),
                 ),
-            ) => self.preserve(cause),
+            ) => {
+                *self.unmapped.lock().unwrap_or_else(PoisonError::into_inner) = Some(cause);
+                PolicyError::UnavailableAdapter(XAI_PROVIDER.to_owned())
+            }
         }
-    }
-
-    fn preserve(&self, cause: TokenCostError) -> PolicyError {
-        *self.unmapped.lock().unwrap_or_else(PoisonError::into_inner) = Some(cause);
-        PolicyError::UnavailableAdapter(XAI_PROVIDER.to_owned())
     }
 }
 

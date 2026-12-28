@@ -6,6 +6,7 @@ use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::ResponseView;
+use betterlite_core::cost::recording::breakdown::CalculatedCost;
 use betterlite_core::cost::recording::identity::resolve_vertex_location;
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest as Bill, PortFailure};
 use betterlite_core::cost::special::request::LoggingView;
@@ -23,14 +24,17 @@ use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
 use serde_json::value::to_raw_value;
 
 use super::{CostService, NeverCounts, Policies, calculation::ServiceCost};
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::state::ServerState;
 
-pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) -> Option<Decimal> {
+pub(crate) async fn calculate(
+    state: &ServerState,
+    slot: usize,
+    bill: Bill<'_>,
+) -> Option<CalculatedCost> {
     let shared = state.cost_service.service.as_ref().ok()?;
     let deployment = state.executor.deployments.get(slot)?;
     let overlay = pricing_for(state, deployment, slot)
@@ -66,7 +70,7 @@ pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) 
         region_name: region.as_deref(),
         ..bill
     };
-    Some(ports.calculate(&request).await.ok()?.amount)
+    ports.calculate(&request).await.ok()
 }
 
 pub(crate) const fn text(value: Option<&Json>) -> Option<&str> {

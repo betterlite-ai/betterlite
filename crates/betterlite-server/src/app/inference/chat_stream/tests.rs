@@ -207,7 +207,8 @@ pub(crate) async fn send(
             "model_info":{"id":"other","input_cost_per_token":9,"output_cost_per_token":10}},{
         "model_name":"chat","litellm_params":{"model":"openai/gpt-4o-mini"},
         "model_info":{"id":"priced","input_cost_per_token":0.1,"output_cost_per_token":0.2,
-            "output_cost_per_reasoning_token":0.5,"input_cost_per_token_priority":0.3,"output_cost_per_token_priority":0.4}
+            "output_cost_per_reasoning_token":0.5,"input_cost_per_token_priority":0.3,"output_cost_per_token_priority":0.4,
+            "file_search_cost_per_1k_calls":0.07,"search_context_cost_per_query":{"search_context_size_low":0.01,"search_context_size_medium":0.03,"search_context_size_high":0.09}}
     }]"#,
     )
     .unwrap();
