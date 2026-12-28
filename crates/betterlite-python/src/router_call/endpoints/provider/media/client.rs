@@ -1,27 +1,24 @@
 use super::{
-    ChatDeployment as Route, Duration, EndpointError, GenericError, HeaderMap, ModerationError,
-    ModerationRequest, ModerationResponse, ResponseHeaders, SessionState, Timestamp,
-    TransportError, UpstreamResponse, argument, convert, moderation_failure, transport,
+    ChatDeployment as Route, Duration, EndpointError, GenericError, HeaderMap, IdentityError,
+    ModerationError, ModerationRequest, ModerationResponse, ResponseHeaders, SessionState,
+    Timestamp, TransportError, UpstreamResponse, argument, convert, moderation_failure, transport,
 };
 use crate::images::error::context as error_context;
-use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
+use IdentityError::{TokenUnusable, Transport as Network};
+use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request, TooManyRedirects};
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_error::error::ErrorClass::{ApiConnection, Timeout, Unclassified};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_http::proxy::{
     limits::{TransportLimits, check_headers},
-    multipart::MultipartPart,
+    multipart::{MultipartPart, encode},
     outbound::RequestBody,
 };
-use betterlite_models::controls::multipart::{
-    DEFAULT_MAX_RECURSE_DEPTH, serialize_multipart_fields,
-};
-use betterlite_openai::workload_identity::error::WorkloadIdentityError::{
-    self as IdentityError, TokenUnusable, Transport as Network,
-};
+use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{HeaderName, HeaderValue, header::AUTHORIZATION};
 use indexmap::IndexMap;
+use mime_guess::Mime;
 use rand::{RngExt as _, rngs::StdRng};
 use secrecy::ExposeSecret;
 use std::ops::Div as _;
@@ -33,20 +30,24 @@ pub(super) type Parsed = Checked<ModerationResponse>;
 pub(super) const PLACEHOLDER: &str = "Bearer workload-identity-auth";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
-
+const JSON: &str = "application/json";
+const DEFAULTS: [(&str, &str); 2] = [("Accept", JSON), ("Content-Type", JSON)];
 pub(super) fn body(
     request: &ModerationRequest,
     headers: &HeaderMap,
     state: &SessionState,
 ) -> Checked<RequestBody> {
-    let kind = headers.get("content-type").map(HeaderValue::as_bytes);
-    if kind.is_none_or(|text| !text.starts_with(b"multipart/form-data")) {
-        return Ok(RequestBody::Json(
-            serde_json::to_vec(request).map_err(EndpointError::Invalid)?,
-        ));
-    }
-    let fields = serialize_multipart_fields(&convert(request)?, DEFAULT_MAX_RECURSE_DEPTH)
-        .map_err(EndpointError::Invalid)?;
+    let kind = headers.get("content-type");
+    let Some(header) = kind.filter(|field| field.as_bytes().starts_with(b"multipart/form-data"))
+    else {
+        let json = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
+        return Ok(RequestBody::Json(json));
+    };
+    let text = header.to_str().map_err(EndpointError::Invalid)?;
+    let mime = text.parse::<Mime>().map_err(EndpointError::Invalid)?;
+    let fields =
+        multipart::serialize_multipart_fields(&convert(request)?, DEFAULT_MAX_RECURSE_DEPTH)
+            .map_err(EndpointError::Invalid)?;
     let parts = fields
         .into_iter()
         .map(|field| MultipartPart {
@@ -55,11 +56,24 @@ pub(super) fn body(
             file_name: None,
             content_type: None,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if let Some(boundary) = mime.get_param("boundary") {
+        let data = encode(boundary.as_str(), &parts).map_err(transport)?;
+        return Ok(RequestBody::Bytes {
+            content_type: header.clone(),
+            data,
+        });
+    }
     Ok(RequestBody::Multipart {
         boundary: (state.executor.next_id)().simple().to_string(),
         parts,
     })
+}
+fn connection_failure(error: &IdentityError) -> bool {
+    matches!(
+        error,
+        TokenUnusable | Network(Connect(_) | Request(_) | Body(_) | TooManyRedirects { .. })
+    )
 }
 pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: Url) -> Parsed {
     url.set_query(None);
@@ -71,7 +85,7 @@ pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: 
                 context,
                 original_status: TimeoutStatus::default(),
             }))
-        } else if let TokenUnusable | Network(Connect(_) | Request(_) | Body(_)) = error {
+        } else if connection_failure(&error) {
             ApiConnection(Box::new(context))
         } else if let Network(source) = error {
             return transport(source);
@@ -90,8 +104,7 @@ pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: 
 }
 pub(super) fn headers(state: &SessionState, target: &Route, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
-    let json = "application/json";
-    let mut headers = IndexMap::from([("Accept", json), ("Content-Type", json)]);
+    let mut headers = IndexMap::from(DEFAULTS);
     let credential = target.api_key.as_ref().and_then(|_| target.credential());
     let auth = credential.as_ref().map(ExposeSecret::expose_secret);
     let bearer = workload.then_some(PLACEHOLDER).or(auth);
@@ -129,7 +142,7 @@ fn encode_headers(headers: IndexMap<&str, &str>) -> Checked<HeaderMap> {
     for (name, value) in headers {
         let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_error| invalid())?;
         let mut field = HeaderValue::from_str(value).map_err(|_error| invalid())?;
-        field.set_sensitive(true);
+        field.set_sensitive(!DEFAULTS.contains(&(name, value)));
         fields.try_append(key, field).map_err(|_error| invalid())?;
     }
     if !fields.contains_key(AUTHORIZATION) {
@@ -170,12 +183,10 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             return (delay <= 120.0_f64).then_some(duration);
         }
     }
-    if !matches!(
-        result,
-        Ok(_)
-            | Err(TokenUnusable
-                | Network(Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_)))
-    ) {
+    if let Err(error) = result
+        && !matches!(error, Network(Deadline(_) | ConnectTimeout(_)))
+        && !connection_failure(error)
+    {
         return None;
     }
     let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);

@@ -630,11 +630,14 @@ fn endpoint_moderation_headers() {
     }));
 }
 
-#[test]
-fn endpoint_moderation_multipart() {
+#[rstest]
+#[case::generated("multipart/form-data", None)]
+#[case::explicit("multipart/form-data; boundary=chosen", Some("chosen"))]
+#[case::quoted(r#"multipart/form-data; boundary="Route-42""#, Some(r#""Route-42""#))]
+fn endpoint_moderation_multipart(#[case] content_type: &str, #[case] expected: Option<&str>) {
     let server = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
-    let custom = "Content-Type: multipart/form-data";
-    send_moderation(server.address, &[("OPENAI_CUSTOM_HEADERS", custom)]).unwrap();
+    let custom = format!("Content-Type: {content_type}");
+    send_moderation(server.address, &[("OPENAI_CUSTOM_HEADERS", &custom)]).unwrap();
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/moderations "));
     let prefix = "content-type: multipart/form-data; boundary=";
@@ -644,11 +647,15 @@ fn endpoint_moderation_multipart() {
         .find_map(|line| line.strip_prefix(prefix))
         .unwrap();
     assert!(!boundary.is_empty());
+    if let Some(chosen) = expected {
+        assert_eq!(boundary, chosen);
+    }
+    let delimiter = boundary.trim_matches('"');
     assert_eq!(sent.head.matches("content-type:").count(), 1);
     assert_eq!(
         sent.body,
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\nhi\r\n--{boundary}--\r\n"
+            "--{delimiter}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\nhi\r\n--{delimiter}--\r\n"
         )
     );
 }
@@ -685,8 +692,45 @@ fn endpoint_redirect_credentials() {
     let forwarded = target.finish().unwrap();
     assert!(original.head.contains("only-first"));
     assert!(forwarded.line.starts_with("POST /next "));
+    assert!(forwarded.head.contains("accept: application/json"));
+    assert!(forwarded.head.contains("content-type: application/json"));
     assert!(!forwarded.head.contains("authorization:"));
     assert!(!forwarded.head.contains("only-first"));
+}
+
+#[test]
+fn endpoint_redirect_loop() {
+    let hop = reply("307 Temporary Redirect", &[("Location", "/again")], "");
+    let server = serve_each(vec![hop; 22]).unwrap();
+    let Err(error) = send_moderation(server.address, &[("DEFAULT_MAX_RETRIES", "1")]) else {
+        panic!("expected redirect exhaustion");
+    };
+    let url = format!("http://{}/v1/moderations", server.address);
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.len(), 22);
+    let (first, retry) = requests.split_at(11);
+    assert!(
+        first
+            .iter()
+            .all(|sent| sent.head.contains("x-stainless-retry-count: 0"))
+    );
+    assert!(
+        retry
+            .iter()
+            .all(|sent| sent.head.contains("x-stainless-retry-count: 1"))
+    );
+    assert!(
+        retry
+            .first()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/moderations ")
+    );
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.kind, "APIConnectionError");
+    assert_eq!(payload.message, url);
+    assert!(payload.response_headers.is_none());
+    assert!(payload.sdk_body.is_none());
 }
 
 #[test]

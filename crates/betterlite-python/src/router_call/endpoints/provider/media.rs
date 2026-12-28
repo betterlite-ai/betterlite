@@ -7,6 +7,9 @@ use super::{
     error::{provider_status, status},
     fields::{opt_text, reject_remaining},
 };
+use super::{
+    WorkloadIdentityAuth, WorkloadIdentityError as IdentityError, WorkloadIdentityTransport,
+};
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
@@ -33,10 +36,7 @@ use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::moderation_response::ModerationResponse;
-use betterlite_openai::workload_identity::{
-    auth::WorkloadIdentityAuth, error::WorkloadIdentityError as IdentityError,
-    exchange::TOKEN_EXCHANGE_URL, transport::WorkloadIdentityTransport,
-};
+use betterlite_openai::workload_identity::exchange::TOKEN_EXCHANGE_URL;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::completion_call::ports::Sleeper;
