@@ -48,14 +48,14 @@ impl Providers {
         input: &str,
     ) -> Result<Reply, CallError> {
         let encoder = self.tokens.encoding().await?.clone();
-        let model = model.to_owned();
-        let input = input.to_owned();
+        let model_name = model.to_owned();
+        let prompt = input.to_owned();
         self.tokens
             .run(move || {
                 let response = populate_embedding_response(
                     &serde_json::from_value(serde_json::to_value(body)?)?,
-                    &model,
-                    &[input],
+                    &model_name,
+                    &[prompt],
                     &encoder,
                 )
                 .map_err(Box::new)?;
@@ -127,7 +127,7 @@ impl Providers {
             return self.cloud_embedding(params, args, config).boxed().await;
         }
         let (mut deployment, request) = Self::family_inputs(params, args)?;
-        let (adapter, request) = if let Some(family) = EmbeddingRerank::from_slug(name) {
+        let (adapter, prepared) = if let Some(family) = EmbeddingRerank::from_slug(name) {
             (
                 Provider::EmbeddingRerank(family),
                 self.family_request(params, *provider, &request)?,
@@ -137,10 +137,10 @@ impl Providers {
                 .await?
         };
         let upstream = adapter
-            .execute(&self.client, &request, &deployment)
+            .execute(&self.client, &prepared, &deployment)
             .await
             .map_err(Box::new)?;
-        let answer = adapter.decode(&request, upstream).map_err(Box::new)?;
+        let answer = adapter.decode(&prepared, upstream).map_err(Box::new)?;
         let OperationResult::Embedding(response) = answer else {
             return Err(CallError::Unsupported(name.to_owned()));
         };

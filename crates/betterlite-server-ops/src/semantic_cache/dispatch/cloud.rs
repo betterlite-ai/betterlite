@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_provider::data_cloud_dispatch::call::{EmbeddingCall, EmbeddingReply};
 use betterlite_provider::data_cloud_dispatch::context::{DispatchGlobals, EnvironmentSource};
 use betterlite_provider::data_cloud_dispatch::embed::{EmbeddingContext, dispatch};
@@ -83,11 +84,11 @@ fn cloud_call(
     };
     Ok(EmbeddingCall {
         model: params.model.clone(),
-        input: betterlite_prompts::arguments::json::Json::Text(params.input.clone()),
+        input: PromptJson::Text(params.input.clone()),
         optional_params: serde_json::from_value(serde_json::to_value(embedding_options(
             args, names,
         ))?)?,
-        litellm_params: Default::default(),
+        litellm_params: Object::new(),
         api_key: params.api_key.clone(),
         api_base: params.api_base.clone(),
         headers: params.headers.clone(),

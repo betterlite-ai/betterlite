@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::thread;
+use std::{ptr, thread};
 
 use axum::{Json, Router, http::HeaderMap, routing::post};
 use betterlite_config::loader::ConfigLoader;
@@ -95,7 +95,7 @@ async fn embedder_reuses_tokenizer_on_blocking_worker() {
     let tokens = deps(&[]).tokens;
     let encoding = tokens.encoding().await.unwrap();
     let cached = tokens.encoding().await.unwrap();
-    assert!(std::ptr::eq(encoding, cached));
+    assert!(ptr::eq(encoding, cached));
     let engine = encoding.clone();
     let async_thread = thread::current().id();
     let (thread_id, count) = tokens
@@ -132,15 +132,15 @@ async fn embedder_self_hosted_adapters(
     let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
     let mut inputs = runtime(&base);
     let models = Arc::new(Models::default());
-    let model = format!("{provider}/native-embed");
+    let qualified = format!("{provider}/native-embed");
     let (settings, _routing) = if routed {
         install(&models, &base);
         models.0.lock().unwrap().as_mut().unwrap().litellm_params =
-            deployment(&model, &base, Some("embed-test"));
+            deployment(&qualified, &base, Some("embed-test"));
         (REDIS.to_owned(), Some(attach(&mut inputs, &models)))
     } else {
         let cache_params =
-            format!(r#""redis_semantic_cache_embedding_model":"{model}","redis_url"#);
+            format!(r#""redis_semantic_cache_embedding_model":"{qualified}","redis_url"#);
         (REDIS.replace("redis_url", &cache_params), None)
     };
     let SemanticBackend::Redis(cache, _) = build(&settings, &inputs) else {
