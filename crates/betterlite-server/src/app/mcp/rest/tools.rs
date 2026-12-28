@@ -32,7 +32,6 @@ use axum::{Json, Router};
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
@@ -166,10 +165,10 @@ async fn tool_reply(response: Response) -> Response {
     let Ok(bytes) = to_bytes(body, TransportLimits::DEFAULT.body_bytes).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Ok(Json(result)) = Json::<CallToolResult>::from_bytes(&bytes) else {
+    let Ok(result) = Json::<reply::ToolReply>::from_bytes(&bytes) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let rendered = Json(reply::Rest(result)).into_response();
+    let rendered = result.into_response();
     if rendered.status() != StatusCode::OK {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }

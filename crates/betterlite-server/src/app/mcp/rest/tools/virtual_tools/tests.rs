@@ -8,6 +8,7 @@ use super::{AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_mcp::client::tools::result::ContentBlock;
+use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server_mcp::mcp::{
@@ -250,14 +251,20 @@ fn local_scope(server: Option<&str>) -> McpRequestScope {
     McpRequestScope {
         client_ip: Some("127.0.0.1".to_owned()),
         mcp_servers: server.map(|name| vec![name.to_owned()]),
-        ..McpRequestScope::default()
+        mcp_auth_header: None,
+        mcp_server_auth_headers: BTreeMap::new(),
+        oauth2_headers: BTreeMap::new(),
+        raw_headers: RawHeaders::default(),
     }
 }
 
 fn user_scope() -> CallerScope {
     CallerScope {
         user_id: Some("user".to_owned()),
-        ..CallerScope::default()
+        team_id: None,
+        end_user_id: None,
+        api_key_hash: None,
+        role: None,
     }
 }
 

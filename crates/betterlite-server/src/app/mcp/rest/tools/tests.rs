@@ -512,13 +512,23 @@ async fn oauth_resolution() {
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
-use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
+use betterlite_server_mcp::mcp::ops_gateway::context::{
+    OperationContext, PrepareInput, prepare_context,
+};
 
 pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
-    OperationContext {
+    prepare_context(PrepareInput {
         user_api_key_auth: Some(caller),
-        ..OperationContext::default()
-    }
+        mcp_auth_header: None,
+        mcp_servers: None,
+        mcp_server_auth_headers: None,
+        oauth2_headers: None,
+        raw_headers: None,
+        client_ip: None,
+        mcp_proxy_mode: false,
+        wire_compat: WireCompat::Legacy,
+        protocol_version: None,
+    })
 }
 
 use betterlite_mcp::client::tools::progress::ProgressHost as _;
