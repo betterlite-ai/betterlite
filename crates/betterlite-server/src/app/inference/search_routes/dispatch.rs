@@ -1,15 +1,14 @@
 mod user;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_resource_grants::search::{
-    can_key_call_search_tool, can_team_call_search_tool,
-};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::fallback_plans::Settings;
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_exception::{
@@ -17,20 +16,26 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::fallback_attempts::engine::{
+    ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
+};
+use betterlite_router::fallback_attempts::error::FallbackError;
+use betterlite_router::fallback_attempts::hops::HopSource;
+use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
-use betterlite_router::search_tool_routing::attempt::select_attempt;
-use betterlite_router::search_tool_routing::entry::SearchToolList;
+use betterlite_router::fallback_plans::chains::{ProviderNames, resolve_for_lookup_groups};
+use betterlite_router::fallback_plans::groups::{
+    fallback_lookup_groups, fallbacks_disabled_for_request,
+};
+use betterlite_router::router_core::headers::Response;
 use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
-use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
-};
-use betterlite_server_ops::search_call_routes::ports::SearchTeamLookup;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, FallbackRun, RouterError};
+use rand::Rng;
 
-use super::access::{SearchGrantError, grant_failure};
 use super::pipeline::SearchSteps;
-use super::provider::SearchClient;
+use super::provider::{ToolAttempt, ToolProvider};
 use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::user_router::{UserRouter, take_user_config};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -77,9 +82,7 @@ impl SearchSteps {
             MessagesRoute::MissingModel
             | MessagesRoute::NotFound
             | MessagesRoute::A2aAgent
-            | MessagesRoute::UserConfig => {
-                return Err(rejected(400, "invalid search destination"));
-            }
+            | MessagesRoute::UserConfig => return Err(rejected(400, "invalid search destination")),
         }
         .map_err(|error| self.failure(&error.class))
     }
@@ -94,34 +97,23 @@ impl SearchSteps {
     ) -> Result<Json, RouterError> {
         let authorized = prepare_tool(router, &mut request)?;
         let caller = Arc::new(key.clone());
-        let (completion, fallbacks) = match user {
-            Some(router_calls) => (
-                &router_calls.calls.completion,
-                &router_calls.search_fallbacks,
-            ),
-            None => (&self.completion, &self.completion.parts.fallbacks),
+        let provider = ToolProvider {
+            caller: Arc::clone(&caller),
+            authorized,
+            teams: Arc::clone(&self.teams),
+            client: Arc::clone(&self.client),
         };
-        let attempt = Arc::new(ToolAttempt {
-            provider: ToolProvider {
-                caller: Arc::clone(&caller),
-                authorized,
-                teams: Arc::clone(&self.teams),
-                client: Arc::clone(&self.client),
-            },
-            tools: Arc::clone(&router.search_tools),
-            user: user.map(|owner| user::SearchHop {
-                search: Arc::clone(&owner.calls.call_types.search),
-                denial: Mutex::default(),
-            }),
-        });
-        let run = Self::fallback_run(completion, request, caller);
-        let answer = fallbacks
-            .run(Box::new(run), Arc::<ToolAttempt>::clone(&attempt))
-            .await
-            .map_err(|error| match &attempt.user {
-                Some(hop) => RouterError::from(hop.exhausted(error.class)),
-                None => error,
-            })?;
+        let answer = if let Some(owner) = user {
+            user::walk(owner, router, provider, request).await?
+        } else {
+            let attempt = Arc::new(ToolAttempt {
+                provider,
+                tools: Arc::clone(&router.search_tools),
+            });
+            let run = Self::fallback_run(&self.completion, request, caller);
+            let fallbacks = &self.completion.parts.fallbacks;
+            fallbacks.run(Box::new(run), attempt).await?
+        };
         let AsyncAnswer::Response(mut body) = answer else {
             return Err(RouterError::from("a search cannot return a stream"));
         };
@@ -208,69 +200,95 @@ fn prepare_tool(
     Ok(request.contains_key("search_tool_name").then_some(group))
 }
 
-struct ToolAttempt {
-    provider: ToolProvider,
-    tools: Arc<SearchToolList>,
-    user: Option<user::SearchHop>,
-}
-
-struct ToolProvider {
-    caller: Arc<UserAPIKeyAuth>,
-    authorized: Option<String>,
-    teams: Arc<dyn SearchTeamLookup>,
-    client: Arc<SearchClient>,
+#[derive(Default)]
+struct Successors {
+    original: Option<ErrorClass>,
 }
 
 #[async_trait]
-impl AsyncAttempt for ToolAttempt {
-    async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let Some(Json::Text(group)) = request.get(MODEL) else {
-            return Err(RouterError::from(
-                SearchToolRoutingError::NameRequired.to_string(),
-            ));
-        };
-        let grant = self
-            .provider
-            .check_target(group)
-            .await
-            .map_err(grant_failure);
-        if let Some(hop) = &self.user {
-            let denial = grant.as_ref().err().map(|error| error.class.clone());
-            *hop.denial.lock().unwrap_or_else(PoisonError::into_inner) = denial;
-            grant?;
-            let caller = Some(Arc::clone(&self.provider.caller));
-            let executor = Arc::<SearchClient>::clone(&self.provider.client);
-            return hop.run(request, caller, executor).await;
+impl FallbackSuccessors for Successors {
+    async fn fallback_after_failure<S, R>(
+        &mut self,
+        source: &mut S,
+        walk: &mut Walk<'_, '_>,
+        failed: FailedHop<'_>,
+        random: &mut R,
+    ) -> Result<Response, FallbackError>
+    where
+        S: HopSource + Send,
+        R: Rng + Send,
+    {
+        let metadata = request_metadata(failed.request);
+        let class = user::failure(&failed.error);
+        if fallbacks_disabled_for_request(&metadata, false)
+            || matches!(class, ErrorClass::GuardrailRaised(_))
+        {
+            return Err(failed.error);
         }
-        grant?;
-        let name = group.clone();
-        request.shift_remove(MODEL);
-        let picked = {
-            let random = &self.provider.client.server.executor.random;
-            let mut rng = random.lock().unwrap_or_else(PoisonError::into_inner);
-            select_attempt(&self.tools, &name, &request, &mut *rng)
-                .map_err(|error| RouterError::from(error.to_string()))?
-        };
-        let body = self.provider.client.send(picked).await?;
-        Ok(AsyncAnswer::Response(Box::new(body)))
+        let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
+        let run = walk.run;
+        let chain = targets(failed.request, &class, &lookup, run.settings, run.names)?;
+        if chain.is_empty() {
+            return Err(failed.error);
+        }
+        // Exhausting the chain reports the failure that started it, including pre-selection errors.
+        self.original.get_or_insert(class);
+        run_async_fallback(source, self, ChainHop { failed, chain }, walk, random).await
     }
 }
 
-// The endpoint already checked the named tool. A model-only call or a fallback can select another one.
-impl ToolProvider {
-    async fn check_target(&self, name: &str) -> Result<(), SearchGrantError> {
-        if self.authorized.as_deref() == Some(name) {
-            return Ok(());
-        }
-        can_key_call_search_tool(name, &self.caller).map_err(SearchGrantError::Denied)?;
-        if let Some(id) = team_id(&self.caller).filter(|value| !value.is_empty()) {
-            let team = self
-                .teams
-                .team_object(id)
-                .await
-                .map_err(SearchGrantError::Team)?;
-            can_team_call_search_tool(name, Some(&team.team)).map_err(SearchGrantError::Denied)?;
-        }
-        Ok(())
+fn chain<'plan>(
+    request: &RequestMap,
+    field: &str,
+    configured: &'plan [FallbackChainEntry],
+) -> Result<Option<Cow<'plan, [FallbackChainEntry]>>, FallbackError> {
+    let Some(value) = request.get(field) else {
+        return Ok((!configured.is_empty()).then_some(Cow::Borrowed(configured)));
+    };
+    serde_json::to_vec(value)
+        .and_then(|wire| serde_json::from_slice::<Option<Vec<FallbackChainEntry>>>(&wire))
+        .map(|entries| entries.map(Cow::Owned))
+        .map_err(|_error| FallbackError::InvalidField {
+            field: field.to_owned(),
+            expected: "a fallback list",
+        })
+}
+
+fn targets(
+    request: &RequestMap,
+    class: &ErrorClass,
+    lookup: &[&str],
+    settings: &Settings,
+    names: &ProviderNames<'_>,
+) -> Result<Vec<FallbackTarget>, FallbackError> {
+    let ordinary = chain(request, "fallbacks", &settings.fallbacks)?.unwrap_or_default();
+    if matches!(ordinary.first(), Some(FallbackChainEntry::Target(_))) {
+        return Ok(ordinary
+            .iter()
+            .filter_map(|entry| match entry {
+                FallbackChainEntry::Target(target) => Some(target.clone()),
+                FallbackChainEntry::Group(_) => None,
+            })
+            .collect());
     }
+    let special = if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
+        chain(
+            request,
+            "context_window_fallbacks",
+            &settings.context_window_fallbacks,
+        )?
+    } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
+        chain(
+            request,
+            "content_policy_fallbacks",
+            &settings.content_policy_fallbacks,
+        )?
+    } else {
+        None
+    };
+    let entries = special.unwrap_or(ordinary);
+    let Some(found) = resolve_for_lookup_groups(&entries, lookup, names) else {
+        return Ok(Vec::new());
+    };
+    Ok(found.targets.into_iter().cloned().collect())
 }

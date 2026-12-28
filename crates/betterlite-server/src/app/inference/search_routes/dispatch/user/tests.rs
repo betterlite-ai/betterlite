@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_error::error::class_message;
@@ -15,6 +15,7 @@ use rstest::rstest;
 use super::super::prepare_tool;
 use super::{SearchHop, selection_failure};
 use crate::app::inference::user_router::UserRouterSource;
+use crate::auth_context::testing::master_caller;
 use crate::routes::tests::{empty_config, state_for};
 
 #[rstest]
@@ -50,6 +51,7 @@ struct ThrottleFirst {
 #[async_trait]
 impl GenericCallExecutor for ThrottleFirst {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        assert!(request.caller.is_some());
         assert_eq!(
             request.args.get("search_provider"),
             Some(&Json::Text("serper".to_owned()))
@@ -92,9 +94,11 @@ async fn retry_selecting_same_name_without_provider_supersedes_rate_limit() {
     let args = serde_json::from_str(r#"{"model":"web","num_retries":1}"#).unwrap();
     let hop = SearchHop {
         search: Arc::clone(&user.calls.call_types.search),
-        denial: Mutex::default(),
+        denial: None,
+        provider_ran: Arc::default(),
     };
-    let Err(failure) = hop.run(args, None, executor).await else {
+    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
+    let Err(failure) = hop.run(args, caller, executor).await else {
         panic!("the retry must fail before dispatch");
     };
     let class = hop.exhausted(failure.class);
