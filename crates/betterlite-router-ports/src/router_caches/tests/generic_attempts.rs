@@ -54,13 +54,13 @@ struct Reply<T>(Mutex<Option<Result<T, GenericError>>>);
 
 #[async_trait]
 impl GenericCallExecutor for Reply<GenericOutcome> {
-    async fn call(&self, call: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let expected = match call.call_type.as_str() {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let expected = match request.call_type.as_str() {
             "responses" | "aresponses" => "openai/gpt-4o-mini",
             _ => "chat",
         };
         assert_eq!(
-            call.args.get("model"),
+            request.args.get("model"),
             Some(&Json::Text(expected.to_owned()))
         );
         self.0.lock().unwrap().take().unwrap()
@@ -118,7 +118,7 @@ fn input(id: &str) -> MessagesNativeCallInput {
 
 async fn cooling<T>(target: &Callbacks<T>) -> Vec<String>
 where
-    T: ?Sized,
+    T: ?Sized + Send + Sync,
 {
     let reads = CooldownReads {
         service: Arc::clone(&target.cooldowns),

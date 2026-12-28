@@ -15,7 +15,6 @@ use betterlite_core::api::responses_stream_primitives::failure::map_stream_error
 use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
-use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -41,11 +40,10 @@ use betterlite_router::routing_value_store::{Clock, RoutingValueStore, StoreErro
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_types::ports::Executor;
 
-use self::attempts::{Attempt, AttemptLeg, Callbacks};
+use self::attempts::{Attempt, AttemptLeg};
 use self::generic_attempts::{ExecutorCallbacks, provider_class};
 use crate::proxy_router::pre_call_inputs::RouterParams;
 use crate::router_source::RouterSource;
-use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterCachesError {
@@ -272,28 +270,20 @@ fn response_terminal(event: &Json, attempt: &Attempt) -> Result<bool, ErrorClass
     Err(provider_class(Some(status), &message))
 }
 
-impl<T: ?Sized> Callbacks<T> {
-    fn response_provider(&self, name: &str, request: &RequestMap) -> Option<ResolvedProvider> {
-        if !matches!(name, "responses" | "aresponses") {
-            return None;
-        }
-        let model = request.get("model")?.optional_str()?;
-        let provider = request
-            .get("custom_llm_provider")
-            .and_then(JsonShape::optional_str);
-        RouterParams {
-            source: Arc::clone(&self.source),
-        }
-        .resolve_provider(model, provider)
+fn response_provider(
+    source: &Arc<dyn RouterSource>,
+    name: &str,
+    request: &RequestMap,
+) -> Option<ResolvedProvider> {
+    if !matches!(name, "responses" | "aresponses") {
+        return None;
     }
-
-    #[must_use]
-    pub fn observe_passthrough(&self, params: &RequestMap, result: SuccessResult) -> SuccessResult {
-        if matches!(result, SuccessResult::Other(Json::Null)) {
-            return result;
-        }
-        let attempt = self.begin(ALLM_PASSTHROUGH_ROUTE, params).stamped();
-        attempt.success(total_tokens(result.response()));
-        result
+    let model = request.get("model")?.optional_str()?;
+    let provider = request
+        .get("custom_llm_provider")
+        .and_then(JsonShape::optional_str);
+    RouterParams {
+        source: Arc::clone(source),
     }
+    .resolve_provider(model, provider)
 }

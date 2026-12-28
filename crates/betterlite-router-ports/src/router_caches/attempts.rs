@@ -1,4 +1,4 @@
-use super::{callback_params, generic_attempts::provider_class, total_tokens};
+use super::{callback_params, generic_attempts::provider_class, response_provider, total_tokens};
 use crate::completion_ports::routing::generic_failure_router;
 use betterlite_core::api::passthrough_call::PassthroughCallError as Passthrough;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
@@ -6,35 +6,33 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::failed_call::{FailedCall, retry_after_delay};
 use betterlite_router::cooldown_policy::service::{
     CooldownAttempt, CooldownPolicyService, CooldownSource,
 };
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::router_observations::RouterObservations;
-use betterlite_router::router_observations::failure::on_async_failure;
-use betterlite_router::router_observations::logged::{
-    counted_tokens, deployment_usage, failure_event, request_facts,
+use betterlite_router::router_observations::{
+    RouterObservations,
+    failure::on_async_failure,
+    logged::{counted_tokens, deployment_usage, failure_event, request_facts},
+    success::{ObservationMetadata, SuccessEvent, on_success},
+    usage::DeploymentUsage,
 };
-use betterlite_router::router_observations::success::{
-    ObservationMetadata, SuccessEvent, on_success,
-};
-use betterlite_router::router_observations::usage::DeploymentUsage;
 use betterlite_router::router_predicates::params::ResolvedProvider;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 use chrono::{DateTime, FixedOffset};
 
-use crate::proxy_router::deployment_info::deployment_model_info;
-use crate::proxy_router::router::ProxyRouter;
+use crate::proxy_router::{deployment_info::deployment_model_info, router::ProxyRouter};
 use crate::router_source::RouterSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,12 +41,8 @@ pub enum AttemptLeg {
     Sync,
 }
 
-enum Entry {
-    Call,
-    Retry,
-}
-
 pub type DeploymentCallbacks = Callbacks<dyn CallTarget>;
+type TargetResponse = Result<CallOutcome, CallError>;
 
 pub struct Callbacks<T: ?Sized> {
     pub inner: Arc<T>,
@@ -77,24 +71,65 @@ impl CallTarget for DeploymentCallbacks {
         self.inner.name()
     }
 
-    async fn call(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-    ) -> Result<CallOutcome, CallError> {
-        self.observe(request, logging, Entry::Call).await
+    async fn call(&self, request: RequestMap, logging: Option<&LoggingHandle>) -> TargetResponse {
+        let attempt = self.begin(self.name(), &request);
+        attempt.observe(self.inner.call(request, logging)).await
     }
 
-    async fn retry(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-    ) -> Result<CallOutcome, CallError> {
-        self.observe(request, logging, Entry::Retry).await
+    async fn retry(&self, request: RequestMap, logging: Option<&LoggingHandle>) -> TargetResponse {
+        let attempt = self.begin(self.name(), &request);
+        attempt.observe(self.inner.retry(request, logging)).await
+    }
+}
+
+impl<T: ?Sized> Callbacks<T> {
+    pub(super) fn begin(&self, call_type: &str, request: &RequestMap) -> Attempt {
+        let params = callback_params(request);
+        Attempt {
+            source: Arc::clone(&self.source),
+            cooldowns: Arc::clone(&self.cooldowns),
+            counters: Arc::clone(&self.counters),
+            clock: Arc::clone(&self.clock),
+            leg: self.leg,
+            call_type: call_type.to_owned(),
+            provider: response_provider(&self.source, call_type, request),
+            params,
+            start: self.clock.now(),
+        }
+    }
+
+    #[must_use]
+    pub fn observe_passthrough(&self, params: &RequestMap, result: SuccessResult) -> SuccessResult {
+        if matches!(result, SuccessResult::Other(Json::Null)) {
+            return result;
+        }
+        let attempt = self.begin(ALLM_PASSTHROUGH_ROUTE, params).stamped();
+        attempt.success(total_tokens(result.response()));
+        result
     }
 }
 
 impl Attempt {
+    async fn observe<F>(&self, pending: F) -> TargetResponse
+    where
+        F: Future<Output = TargetResponse> + Send,
+    {
+        let result = pending.await;
+        match &result {
+            Ok(CallOutcome::Response(body) | CallOutcome::ResponsesStream(body)) => {
+                self.success(total_tokens(body));
+            }
+            Ok(CallOutcome::ChatStream(stream)) => {
+                self.success(total_tokens(&stream.model_response));
+            }
+            Err(error) => {
+                self.failure(&error.class, error.response_headers.as_deref())
+                    .await;
+            }
+        }
+        result
+    }
+
     pub(super) fn stamped(mut self) -> Self {
         // Keep both channels for token credits and cost polls, but route by the group's internal stamp.
         if let Some(Json::Object(internal)) = self.params.get("litellm_metadata")
@@ -109,56 +144,7 @@ impl Attempt {
         }
         self
     }
-}
 
-impl<T: ?Sized> Callbacks<T> {
-    pub(super) fn begin(&self, call_type: &str, request: &RequestMap) -> Attempt {
-        let params = callback_params(request);
-        Attempt {
-            source: Arc::clone(&self.source),
-            cooldowns: Arc::clone(&self.cooldowns),
-            counters: Arc::clone(&self.counters),
-            clock: Arc::clone(&self.clock),
-            leg: self.leg,
-            call_type: call_type.to_owned(),
-            provider: self.response_provider(call_type, request),
-            params,
-            start: self.clock.now(),
-        }
-    }
-}
-
-impl DeploymentCallbacks {
-    async fn observe(
-        &self,
-        request: RequestMap,
-        logging: Option<&LoggingHandle>,
-        entry: Entry,
-    ) -> Result<CallOutcome, CallError> {
-        let attempt = self.begin(self.name(), &request);
-        let result = match entry {
-            Entry::Call => self.inner.call(request, logging).await,
-            Entry::Retry => self.inner.retry(request, logging).await,
-        };
-        match &result {
-            Ok(answer) => {
-                let body = match answer {
-                    CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => body,
-                    CallOutcome::ChatStream(stream) => &stream.model_response,
-                };
-                attempt.success(total_tokens(body));
-            }
-            Err(error) => {
-                attempt
-                    .failure(&error.class, error.response_headers.as_deref())
-                    .await;
-            }
-        }
-        result
-    }
-}
-
-impl Attempt {
     pub(super) async fn failure(&self, class: &ErrorClass, headers: Option<&ResponseHeaders>) {
         let end = self.clock.now();
         let Ok(router) = self.source.current() else {
@@ -253,21 +239,7 @@ impl Attempt {
             tracing::debug!(%error, "failed to count the successful deployment attempt");
         }
     }
-}
 
-fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> DeploymentUsage {
-    match deployment_model_info(router, found, group) {
-        Ok(Some(info)) => deployment_usage(found, &info),
-        Ok(None) => deployment_usage(found, &found.model_info),
-        Err(error) => {
-            // The minute success still counts when model info cannot supply the usage limits.
-            tracing::debug!(%error, "could not read the successful deployment's model info");
-            DeploymentUsage::default()
-        }
-    }
-}
-
-impl Attempt {
     pub(super) async fn generic_failure(&self, error: &GenericError) {
         let GenericError::Failed(failure) = error else {
             return;
@@ -295,5 +267,17 @@ impl Attempt {
         }
         self.failure(&report.class, report.response_headers.as_deref())
             .await;
+    }
+}
+
+fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> DeploymentUsage {
+    match deployment_model_info(router, found, group) {
+        Ok(Some(info)) => deployment_usage(found, &info),
+        Ok(None) => deployment_usage(found, &found.model_info),
+        Err(error) => {
+            // The minute success still counts when model info cannot supply the usage limits.
+            tracing::debug!(%error, "could not read the successful deployment's model info");
+            DeploymentUsage::default()
+        }
     }
 }
