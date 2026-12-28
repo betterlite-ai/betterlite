@@ -5,7 +5,8 @@ pub mod ports;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -17,6 +18,10 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_mcp::config_loader::config::McpServerConfig;
 use betterlite_mcp::config_loader::loader::ConfigLoader;
+use betterlite_mcp::credential_contracts::byok_cache::{
+    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
+    SystemClock,
+};
 use betterlite_mcp::dcr_hydration::DcrHydration;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
@@ -75,6 +80,7 @@ pub struct McpRegistry {
     pub tools: Arc<ToolRegistry>,
     pub owners: SharedToolOwners,
     pub oauth_metadata: OAuthMetadataCache,
+    pub byok_credentials: Arc<ByokCredentialCache>,
     pub lists: Arc<Lists>,
     pub instructions: Arc<InstructionsCacheCell>,
     pub lister: Arc<ToolListerCell>,
@@ -101,6 +107,12 @@ impl McpRegistry {
             tools: held.tools,
             owners: held.owners,
             oauth_metadata: held.oauth_metadata,
+            byok_credentials: Arc::new(ByokCredentialCache {
+                max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
+                ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
+                clock: Box::new(SystemClock),
+                entries: Mutex::default(),
+            }),
             lists: held.lists,
             instructions: Arc::new(InstructionsCacheCell::default()),
             lister: Arc::new(ToolListerCell::default()),
