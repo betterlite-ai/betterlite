@@ -579,21 +579,26 @@ def test_select_override(red_pair: Router) -> None:
     assert result["model_info"]["id"] == "red-1"
 
 
-def test_select_warning(red_pair: Router, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_select_warning(
+    red_pair: Router, caplog: pytest.LogCaptureFixture, *, asynchronous: bool,
+) -> None:
     logger = logging.getLogger("LiteLLM Router")
     options: dict[str, JsonValue] = {"routing_strategy": "lar1"}
-    logger.addHandler(caplog.handler)
-    try:
-        with caplog.at_level(logging.WARNING, logger=logger.name):
-            red_pair.get_available_deployment("red", request_kwargs=options)
-            assert "lar1" in caplog.text
-            assert "simple-shuffle" in caplog.text
-            caplog.clear()
-            asyncio.run(red_pair.async_get_available_deployment("red", options))
-            assert "lar1" in caplog.text
-            assert "latency-based-routing" in caplog.text
-    finally:
-        logger.removeHandler(caplog.handler)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        logger.addHandler(caplog.handler)
+        try:
+            if asynchronous:
+                asyncio.run(red_pair.async_get_available_deployment("red", options))
+            else:
+                red_pair.get_available_deployment("red", request_kwargs=options)
+        finally:
+            logger.removeHandler(caplog.handler)
+    assert any(
+        name == logger.name and level == logging.WARNING
+        and "lar1" in message and "simple-shuffle" in message and "latency-based-routing" in message
+        for name, level, message in caplog.record_tuples
+    )
 
 
 @pytest.fixture(autouse=False)
