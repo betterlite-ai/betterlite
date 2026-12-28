@@ -162,11 +162,13 @@ pub type Projection = Result<Option<Json>, ChunkError>;
 pub fn frame(event: &[u8], model: &str, include: bool, mode: UsageMode) -> Projection {
     match mode {
         UsageMode::Typed => typed_frame(event, model, include, &mut StreamUsageState::default()),
-        UsageMode::Grafted => project(event, model, include, |mut report: UsageRecord| {
-            report.fill_completion_details();
-            from_value(to_value(report)?)
-        }),
+        UsageMode::Grafted => project(event, model, include, grafted_usage),
     }
+}
+
+fn grafted_usage(mut report: UsageRecord) -> serde_json::Result<Json> {
+    report.fill_completion_details();
+    from_value(to_value(report)?)
 }
 
 pub fn typed_frame(

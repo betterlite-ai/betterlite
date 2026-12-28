@@ -252,12 +252,9 @@ fn replays_the_reasoning_limit() {
         r#"{{"id":"one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{{"index":0,"delta":{{"reasoning_content":"{reasoning}"}}}}]}}"#
     );
     let origin = ProviderOrigin::new("openai");
-    for _ in 0..count {
-        origin
-            .project_frame(event.as_bytes(), "up", true)
-            .unwrap()
-            .unwrap();
-    }
+    let accepted = repeat_n(event.as_bytes(), count)
+        .all(|bytes| origin.project_frame(bytes, "up", true).unwrap().is_some());
+    assert!(accepted);
     origin
         .project_frame(event.as_bytes(), "up", true)
         .unwrap_err();
