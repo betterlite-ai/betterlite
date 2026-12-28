@@ -47,6 +47,7 @@ use std::sync::Arc;
 
 use axum::{Extension, Router};
 
+use crate::api::container_file_routes::ContainerFileRoutes;
 use crate::api::container_routes::ContainerRoutes;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
@@ -71,7 +72,8 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     let with_google = google::mount(with_decisions, state, calls);
     let with_rag = rag::mount(with_google, state);
     let with_containers = with_rag.merge(ContainerRoutes::routes(state));
-    fine_tuning::mount::mount(with_containers, state)
+    let with_files = with_containers.merge(ContainerFileRoutes::routes(state));
+    fine_tuning::mount::mount(with_files, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
