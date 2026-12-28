@@ -92,7 +92,9 @@ impl AspeechKeywords for SpeechCall {
     }
 }
 
-impl<T, C, S, O> SpeechInvoker<SpeechCall> for SpeechDispatch<'_, T, C, S, O>
+pub struct SpeechInvocation<Dispatch>(pub Dispatch);
+
+impl<T, C, S, O> SpeechInvoker<SpeechCall> for SpeechInvocation<&SpeechDispatch<'_, T, C, S, O>>
 where
     T: SpeechTransport,
     C: SpeechCompletions<Error = SpeechCallError> + Sync,
@@ -106,19 +108,19 @@ where
 
     async fn speech(
         &self,
-        call: &SpeechCall,
-        logging: &Self::Context,
+        keywords: &SpeechCall,
+        context: &Self::Context,
     ) -> Result<SpeechReturn<Self::Answer, Self::Pending>, Self::Error> {
         let request = ResolutionRequest {
-            model: &call.model,
-            custom_llm_provider: call.custom_llm_provider.as_deref(),
-            api_base: call.api_base.as_deref().or(call.base_url.as_deref()),
-            api_key: call.api_key.as_ref(),
+            model: &keywords.model,
+            custom_llm_provider: keywords.custom_llm_provider.as_deref(),
+            api_base: keywords.api_base().or(keywords.base_url.as_deref()),
+            api_key: keywords.api_key.as_ref(),
         };
-        let resolved = resolve(&request, self.resolution)?;
-        let mut state = logging.lock().await;
+        let resolved = resolve(&request, self.0.resolution)?;
+        let mut state = context.lock().await;
         Ok(SpeechReturn::Coroutine(ready(
-            self.dispatch(call, &resolved, &mut *state).await,
+            self.0.dispatch(keywords, &resolved, &mut *state).await,
         )))
     }
 }

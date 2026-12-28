@@ -99,7 +99,7 @@ impl ArtifactTransport for LocalRunway {
         max_bytes: usize,
     ) -> Result<UpstreamResponse, TransportError> {
         assert!(request.headers.is_empty());
-        assert_eq!(request.deadline, Duration::from_secs(6000));
+        assert_eq!(request.deadline, Duration::from_mins(100));
         self.clients().fetch(request, max_bytes).await
     }
 }
@@ -431,8 +431,8 @@ async fn speech_key_during_validation() {
     {
         let mut manager = secrets.lookup.manager.write().unwrap();
         Arc::make_mut(manager.as_mut().unwrap()).client =
-            SecretManagerClient::Vault(Arc::<LateSecret>::clone(&reader))
-    };
+            SecretManagerClient::Vault(Arc::<LateSecret>::clone(&reader));
+    }
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
     call.api_base = Some(String::from("https://voice.test"));

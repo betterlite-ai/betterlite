@@ -15,6 +15,7 @@ use betterlite_core::api::speech_call_plan::{AsyncSpeech, SpeechReturn};
 use betterlite_core::api::speech_chat_bridge::{
     SpeechCompletionCall, SpeechCompletionOutput, SpeechCompletions,
 };
+use betterlite_core::api::speech_providers::SpeechInvocation;
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperations, SpeechClients};
 use betterlite_http::error::HttpError;
@@ -98,7 +99,6 @@ where
     T: SpeechTransport + TaskTransport + ArtifactTransport,
 {
     let settings = &state.config.sections.speech_call;
-    let configs = SpeechProviderConfigs::default();
     let operations = ProviderSpeechOperations {
         transport,
         settings,
@@ -110,7 +110,7 @@ where
         resolution: context,
         transport: &state.shared.client,
         completions: &NoCompletions,
-        configs: &configs,
+        configs: &SpeechProviderConfigs::default(),
         operations: &operations,
     };
     let model = target.unwrap_or(&request.model);
@@ -123,7 +123,7 @@ where
         return response.map_err(failure);
     }
     let service = AsyncSpeech {
-        invoker: &dispatch,
+        invoker: &SpeechInvocation(&dispatch),
         resolution: context,
     };
     let result = service.aspeech(request, &Mutex::new(logging)).await;
