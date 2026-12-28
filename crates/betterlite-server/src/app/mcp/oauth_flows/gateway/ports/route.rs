@@ -1,4 +1,4 @@
-use super::{Access, Arc, AuthFailure, errors::missing};
+use super::{Access, Arc, AuthFailure, OnceCell, errors::missing};
 use crate::auth::{auth_identity::AuthContext, failures::stage_failure_response};
 use crate::virtual_key_auth::{BrowserKey, PopulatedRequest, authorize, request_route};
 use axum::body::{Body, to_bytes};
@@ -79,7 +79,8 @@ impl RouteAuth for Access {
         }
         if browser {
             let original = get_bearer_token(api_key).unwrap_or_default();
-            parts.extensions.insert(BrowserKey(original));
+            let key = BrowserKey(original, OnceCell::new());
+            parts.extensions.insert(key);
         }
         if browser || !request_data.is_empty() {
             let parsed = DeferredBody {

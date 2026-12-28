@@ -11,7 +11,7 @@ mod stages;
 mod tests;
 pub mod websocket;
 
-use self::builder::{Builder, Resolved};
+use self::builder::Builder;
 use self::intake::{Received, Source};
 use self::pipeline::{Finish, buffer_denied, deny, finish};
 use crate::auth::auth_headers::lowercased_headers;
@@ -39,6 +39,7 @@ use betterlite_auth::request_body_safety::RequestBodySafety;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 #[derive(Clone, Default)]
 pub(crate) struct RouteScope {
     pub path: String,
@@ -51,8 +52,9 @@ pub(crate) struct PopulatedRequest {
     pub route: String,
     pub parsed: DeferredBody,
 }
+// Preflight failures use the original key. The builder records any later header override once.
 #[derive(Clone)]
-pub(crate) struct BrowserKey(pub SecretString);
+pub(crate) struct BrowserKey(pub SecretString, pub OnceCell<SecretString>);
 pub(crate) struct Denied {
     pub(crate) response: Box<Response>,
     pub(crate) failure: Option<Box<StageFailure>>,
@@ -82,14 +84,22 @@ pub(crate) async fn authorize(
     if request.extensions().get::<AuthContext>().is_some() {
         return Ok(request);
     }
-    let mut input = receive_request(&state, request).await?;
+    let (mut parts, bytes, received, mut parsed, route) = receive_request(&state, request).await?;
     let scope = state.virtual_key_auth.scopes.enter();
-    let result = resolve(&state, master.as_ref(), &mut input).await;
-    let (mut parts, bytes, received, parsed, route) = input;
-    let resolved = match result {
+    let builder = Builder {
+        state: &state,
+        route: &route,
+        parts: &parts,
+        bytes: &bytes,
+        body: &mut parsed.body,
+        received: &received,
+        master: master.as_ref(),
+    };
+    let resolved = match builder.run().await {
         Ok(resolved) => resolved,
         Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
     };
+    // Browser OAuth needs the resolved credential before HTTP admission.
     if parts.extensions.remove::<BrowserKey>().is_some() {
         parts.extensions.insert(resolved.token);
         return Ok(Request::from_parts(parts, Body::from(bytes)));
@@ -112,37 +122,10 @@ pub(crate) async fn authorize(
     ))
     .await
 }
-
-type RequestInput = (Parts, Bytes, Received, DeferredBody, String);
-
-async fn resolve(
-    state: &Arc<ServerState>,
-    master: Option<&SecretString>,
-    input: &mut RequestInput,
-) -> Result<Resolved, StageFailure> {
-    let (parts, bytes, received, parsed, route) = input;
-    // A denial needs the browser key in effect at the stage that failed.
-    let browser = parts.extensions.remove::<BrowserKey>();
-    let builder = Builder {
-        state,
-        route,
-        parts,
-        bytes,
-        body: &mut parsed.body,
-        received,
-        master,
-    };
-    let Some(mut key) = browser else {
-        return builder.run().await;
-    };
-    let result = builder.run_browser(&mut key).await;
-    parts.extensions.insert(key);
-    result
-}
 async fn receive_request(
     state: &Arc<ServerState>,
     request: Request<Body>,
-) -> Result<RequestInput, Denied> {
+) -> Result<(Parts, Bytes, Received, DeferredBody, String), Denied> {
     let limit = max_body_bytes(&request);
     let (parts, stream) = request.into_parts();
     let received = mark_received(&parts, state);

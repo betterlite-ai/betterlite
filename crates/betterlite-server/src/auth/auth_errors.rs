@@ -104,7 +104,7 @@ impl FailureContext {
             headers: facts.headers,
             route: facts.route,
             api_key: match request.extensions().get::<BrowserKey>() {
-                Some(key) => key.0.clone(),
+                Some(key) => key.1.get().unwrap_or(&key.0).clone(),
                 None => extract_key(request.headers()).unwrap_or_default(),
             },
             request_data: facts.body,

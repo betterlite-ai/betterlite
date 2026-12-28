@@ -63,7 +63,7 @@ impl Builder<'_> {
         }))
     }
 
-    fn prepare(&self) -> Result<(Headers, Option<SecretString>), StageFailure> {
+    pub(super) async fn run(mut self) -> Result<Resolved, StageFailure> {
         super::preflight(super::Preflight {
             state: self.state.as_ref(),
             route: self.route,
@@ -72,38 +72,16 @@ impl Builder<'_> {
             bytes: self.bytes,
         })?;
         let values = lowercased_headers(&self.parts.headers);
-        let configured = self
-            .state
-            .auth_headers
-            .settings
-            .custom_key_header_name
-            .as_deref()
-            .map(|name| custom_key_header(&values, name));
-        Ok((values, configured))
-    }
-
-    pub(super) async fn run(self) -> Result<Resolved, StageFailure> {
-        let (values, configured) = self.prepare()?;
-        let selected = configured.or_else(|| {
-            let input = self.credential_input(&values, self.parts.uri.query());
-            get_api_key(&input).api_key
-        });
-        self.resolve(values, selected).await
-    }
-
-    pub(super) async fn run_browser(self, key: &mut BrowserKey) -> Result<Resolved, StageFailure> {
-        let (values, configured) = self.prepare()?;
-        if let Some(override_key) = configured {
-            key.0 = override_key;
-        }
-        self.resolve(values, Some(key.0.clone())).await
-    }
-
-    async fn resolve(
-        mut self,
-        values: Headers,
-        mut selected: Option<SecretString>,
-    ) -> Result<Resolved, StageFailure> {
+        let query = self.parts.uri.query().map(str::to_owned);
+        let input = self.credential_input(&values, query.as_deref());
+        let browser = self.parts.extensions.get::<BrowserKey>();
+        let read = |name| custom_key_header(input.headers, name);
+        let mut selected = match (browser, input.custom_key_header_name) {
+            (Some(key), Some(name)) => Some(key.1.get_or_init(async || read(name)).await.clone()),
+            (Some(key), None) => Some(key.0.clone()),
+            (None, Some(name)) => Some(read(name)),
+            (None, None) => get_api_key(&input).api_key,
+        };
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }
@@ -122,7 +100,7 @@ impl Builder<'_> {
             return self.dispatched(context);
         }
         self.early_jwt().await?;
-        if let Some(resolved) = self.pass_through(&values, self.parts.uri.query(), &mut selected)? {
+        if let Some(resolved) = self.pass_through(&values, query.as_deref(), &mut selected)? {
             return Ok(resolved);
         }
         master::credential_gate(&mut self, selected).await
