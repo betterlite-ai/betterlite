@@ -12,9 +12,42 @@ config: |-
   router_settings:
     num_retries: 0
     disable_cooldowns: true
-env: {}
+env:
+  HTTPS_PROXY: "{{runway_proxy}}"
+  SSL_CERT_FILE: "{{upstream_ca}}"
+  RUNWAYML_POLLING_TIMEOUT: "15"
 steps:
-  # An id would send the poll to api.dev.runwayml.com. speech_polls_and_downloads redirects that host to a fixture.
+  - name: create-poll-and-download-audio
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: runway-voice
+        input: Read the forecast.
+        voice: echo
+        extra_headers: {X-Runway-Version: "2028-04-04"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: speech-1}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: RUNNING}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, output: ["{{upstream}}/artifacts/clip.mp3"]}
+      - status: 200
+        headers: {content-type: audio/mpeg}
+        body: {body_kind: bytes, fixture: guardrail-media/clip.mp3, content_type: audio/mpeg}
+    # Requiring a scalar audio body rejects a shared failure envelope on both peers.
+    capture:
+      - {name: downloaded_audio, pointer: /body}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      body: whole
   - name: require-task-id-before-polling
     request:
       method: POST
@@ -85,3 +118,57 @@ steps:
       body: whole
       ignore:
         - {pointer: /error/message, why: the two JSON decoders describe invalid input differently}
+  - name: failed-task-rate-limit
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: rate-limited}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: FAILED, failure: rate limit exceeded}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: poll-not-found
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: missing}
+      - status: 404
+        headers: {content-type: application/json}
+        body: {detail: missing}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: artifact-forbidden
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: denied}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, output: ["{{upstream}}/artifacts/denied.mp3"]}
+      - status: 403
+        headers: {content-type: application/json}
+        body: {detail: forbidden}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]

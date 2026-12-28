@@ -67,6 +67,8 @@ futures-executor = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false }
 hex = "0.4.3"
 http = "1.5.0"
+hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 percent-encoding.workspace = true
@@ -99,8 +101,6 @@ uuid = { version = "1.28.0", default-features = false }
 [dev-dependencies]
 betterlite-redis-fixture = { path = "../redis-fixture" }
 http-body-util = "0.1.5"
-hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio"] }
 rstest = "=0.27.0"
 tokio-postgres.workspace = true
 [[test]]
