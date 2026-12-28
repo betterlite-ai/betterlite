@@ -48,9 +48,9 @@ impl Providers {
         input: &str,
     ) -> Result<Reply, CallError> {
         let encoder = self.tokens.encoding().await?.clone();
-        let model_name = model.to_owned();
-        let prompt = input.to_owned();
+        let (model_name, prompt) = (model.to_owned(), input.to_owned());
         self.tokens
+            .worker
             .run(move || {
                 let response = populate_embedding_response(
                     &serde_json::from_value(serde_json::to_value(body)?)?,

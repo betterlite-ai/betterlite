@@ -71,7 +71,23 @@ impl EmbeddingFailure for CallError {
         match self {
             Self::Provider(error) => error.status_code(),
             Self::Azure(error) => error.status(),
-            Self::Cloud(error) => cloud_status(error),
+            Self::Cloud(cloud) => match cloud.as_ref() {
+                CloudError::Upstream { status, .. } => Some(*status),
+                CloudError::Databricks(error) => Some(error.status_code),
+                CloudError::SnowflakeException(error) => Some(error.status_code),
+                CloudError::Oci(error) => Some(error.status),
+                CloudError::Transport(error) => operation_status(error),
+                CloudError::Environment { .. }
+                | CloudError::FieldType { .. }
+                | CloudError::Encode { .. }
+                | CloudError::Decode { .. }
+                | CloudError::Url { .. }
+                | CloudError::Headers { .. }
+                | CloudError::Snowflake(_)
+                | CloudError::SnowflakeEmbedding(_)
+                | CloudError::Stream { .. }
+                | CloudError::Handler(_) => None,
+            },
             Self::Ollama(error) => error.status(),
             Self::Router(error) => class_status(&error.class()),
             Self::Operation(error) => operation_status(error),
@@ -99,25 +115,4 @@ const fn operation_status(error: &OperationError) -> Option<u16> {
         return Some(response.status);
     }
     None
-}
-
-const fn cloud_status(error: &CloudError) -> Option<u16> {
-    let status = match error {
-        CloudError::Upstream { status, .. } => *status,
-        CloudError::Databricks(error) => error.status_code,
-        CloudError::SnowflakeException(error) => error.status_code,
-        CloudError::Oci(error) => error.status,
-        CloudError::Transport(error) => return operation_status(error),
-        CloudError::Environment { .. }
-        | CloudError::FieldType { .. }
-        | CloudError::Encode { .. }
-        | CloudError::Decode { .. }
-        | CloudError::Url { .. }
-        | CloudError::Headers { .. }
-        | CloudError::Snowflake(_)
-        | CloudError::SnowflakeEmbedding(_)
-        | CloudError::Stream { .. }
-        | CloudError::Handler(_) => return None,
-    };
-    Some(status)
 }

@@ -125,10 +125,10 @@ impl Providers {
         prompt: &str,
     ) -> Result<Counter, CallError> {
         let counter = if matches!(prepared, VertexEmbeddingPrepared::EmbedContent(_)) {
-            let engine = self.tokens.encoding().await?.clone();
-            let text = prompt.to_owned();
+            let (engine, text) = (self.tokens.encoding().await?.clone(), prompt.to_owned());
             let size = self
                 .tokens
+                .worker
                 .run(move || engine.encode(&text).map(|ids| ids.len()))
                 .await
                 .map_err(Box::new)?

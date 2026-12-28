@@ -163,6 +163,7 @@ async fn embedder_reuses_tokenizer_on_blocking_worker() {
     let engine = encoding.clone();
     let async_thread = thread::current().id();
     let (thread_id, count) = tokens
+        .worker
         .run(move || {
             (
                 thread::current().id(),

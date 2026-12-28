@@ -660,10 +660,11 @@ fn embedder_metadata_and_status() {
 
 #[tokio::test]
 async fn embedder_counting_jobs() {
-    assert_eq!(Worker.count(Box::new(|| Ok(37))).await.unwrap(), 37);
-    let bytes = Worker.convert(Box::new(|| Ok(vec![9, 8]))).await.unwrap();
+    let worker = Worker::Counting;
+    assert_eq!(worker.count(Box::new(|| Ok(37))).await.unwrap(), 37);
+    let bytes = worker.convert(Box::new(|| Ok(vec![9, 8]))).await.unwrap();
     assert_eq!(bytes, [9, 8]);
-    let build = Worker
+    let build = worker
         .build(Box::new(|| Err(EngineError::PoolClosed)))
         .await;
     assert!(matches!(build, Err(EngineError::PoolClosed)));
