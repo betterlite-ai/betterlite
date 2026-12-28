@@ -920,8 +920,11 @@ impl Harness {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cleanup_uses_the_retention_changed_during_the_first_fallback_request() {
-    let mut setup = harness();
+async fn capture_and_cleanup_use_settings_changed_during_the_first_fallback_request() {
+    let mut setup = harness_with(&[(
+        "spend_capture_rate_check",
+        serde_json::from_str(r#"{"threshold":2}"#).unwrap(),
+    )]);
     setup.slack_enabled = true;
     let mut inputs = setup.inputs();
     inputs.current_environment.lock().await.insert(
@@ -946,6 +949,12 @@ async fn cleanup_uses_the_retention_changed_during_the_first_fallback_request() 
     register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
         .await
         .unwrap();
+    assert!(
+        scheduler
+            .inner
+            .get_job("spend_capture_rate_check_job")
+            .is_some()
+    );
     assert!(scheduler.inner.get_job("spend_log_cleanup_job").is_some());
 }
 
