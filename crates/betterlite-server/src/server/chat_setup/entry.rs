@@ -30,7 +30,7 @@ use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
 use super::{custom_providers, openai_defaults};
-use crate::app::inference::router_completion::identity::startup_ids;
+use crate::app::inference::router_completion::identity::StartupRows;
 use crate::server::error::ChatSetupError;
 
 // what resolving one model_list entry reads besides the entry itself
@@ -185,7 +185,7 @@ pub(crate) struct RowInputs {
     pub(crate) model_cost: Arc<CatalogStore>,
     providers: BTreeSet<String>,
     registry: JSONProviderRegistry,
-    pub(crate) startup: BTreeMap<String, usize>,
+    pub(crate) startup: StartupRows,
     azure: Arc<Composition>,
     bases: AnthropicBases,
     credentials: Credentials,
@@ -198,7 +198,7 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
-        let startup = startup_ids(config);
+        let startup = StartupRows::new(config);
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),

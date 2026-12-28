@@ -161,10 +161,13 @@ impl DeploymentPick for ChatTarget {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
         let mut picked = if let Some(id) = wanted
-            && let Some(found) = startup
-                .iter()
-                .find(|deployment| deployment.model_id == id)
-                .or_else(|| startup.get(*self.rows.startup.get(id)?))
+            && let Some(found) = self
+                .rows
+                .startup
+                .alternate(id, request)
+                .and_then(|index| startup.get(index))
+                .or_else(|| startup.iter().find(|deployment| deployment.model_id == id))
+                .or_else(|| startup.get(*self.rows.startup.ids.get(id)?))
         {
             for_attempt(found, request)
         } else {

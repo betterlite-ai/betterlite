@@ -82,6 +82,7 @@ async fn file_mapping_uses_the_router_id_before_dispatching_by_executor_key() {
     Arc::get_mut(&mut chat.picker.rows)
         .unwrap()
         .startup
+        .ids
         .insert(id.to_owned(), 0);
     assert_ne!(id, state.executor.deployments[0].model_id);
     let request = serde_json::from_str(&format!(

@@ -11,6 +11,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 
 use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target};
@@ -20,6 +21,7 @@ use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::state::ServerState;
 
 #[rstest]
 #[case::explicit("model_info: {id: staging}, ", "model_info: {id: production}, ")]
@@ -60,7 +62,7 @@ async fn an_exact_executor_key_takes_precedence_over_a_generated_alias() {
     let state = installed("127.0.0.1:1".parse().unwrap());
     let mut chat = target(&state);
     let rows = Arc::get_mut(&mut chat.picker.rows).unwrap();
-    rows.startup.insert("dep-two".to_owned(), 0);
+    rows.startup.ids.insert("dep-two".to_owned(), 0);
     let request = attempt(r#","model_info":{"id":"dep-two"}"#);
     let picked = chat.picker.pick(&request).unwrap();
     assert_eq!(picked.model_id, "dep-two");
@@ -517,4 +519,101 @@ async fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
         .await
         .unwrap();
     assert_bearer(upstream, "real-key");
+}
+
+#[tokio::test]
+async fn selecting_the_implicit_mock_keeps_the_declared_upstream_idle() {
+    let upstream = answering();
+    let params = r#"{"model":"openai/gpt-4o","ssl_verify":false,"mock_response":"implicit-only"}"#;
+    let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
+    let source = format!(
+        "model_list:
+  - model_name: real
+    model_info: {{id: '{id}'}}
+    litellm_params: {{model: openai/gpt-4o, api_key: real-key, api_base: 'http://{}/v1'}}
+  - model_name: chat
+    litellm_params: {params}
+router_settings: {{num_retries: 0}}",
+        upstream.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let answer = router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the selected mock must answer without streaming");
+    };
+    assert!(
+        serde_json::to_string(&body)
+            .unwrap()
+            .contains("implicit-only")
+    );
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+fn real_rows_with_shared_id() -> (Arc<ServerState>, String) {
+    let params = r#"{"model":"openai/gpt-4o","api_base":"https://first.example/v1","ssl_verify":false,"request_timeout":0.1}"#;
+    let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    litellm_params: {params}
+  - model_name: chat
+    model_info: {{id: '{id}'}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'https://second.example/v1', request_timeout: 5}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    (state, id)
+}
+
+#[rstest]
+#[case::implicit(0, "0.1", "acompletion")]
+#[case::declared(1, "5.0", "acompletion")]
+#[case::alternate_metadata(0, "0.1", "_ageneric_api_call_with_fallbacks")]
+#[tokio::test]
+async fn a_shared_router_id_keeps_each_real_endpoint_and_deadline(
+    #[case] index: usize,
+    #[case] seconds: &str,
+    #[case] function: &str,
+) {
+    let (state, id) = real_rows_with_shared_id();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let row = &catalog.models[index];
+    assert_eq!(row.id(), Some(id.as_str()));
+    let deployment = Deployment {
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
+    };
+    let mut request = chat_request();
+    request.insert(
+        "original_function".to_owned(),
+        Json::Text(function.to_owned()),
+    );
+    let router = router_completion(&state).unwrap().completion;
+    router
+        .parts
+        .clients
+        .update(&deployment, &mut request)
+        .unwrap();
+    assert_eq!(
+        request.get("timeout"),
+        Some(&serde_json::from_str::<Json>(seconds).unwrap())
+    );
+    let startup = &state.executor.deployments;
+    assert_ne!(startup[0].model_id, startup[1].model_id);
+    assert_eq!(startup[1].model_id, id);
+    let picked = target(&state).picker.pick(&request).unwrap();
+    assert_eq!(picked.endpoint, startup[index].endpoint);
+    assert!(
+        state
+            .executor
+            .client
+            .deployments
+            .contains_key(&picked.model_id)
+    );
 }

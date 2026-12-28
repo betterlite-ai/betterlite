@@ -108,18 +108,8 @@ fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSet
     if !mocks.deployments.iter().any(Option::is_some) && !mocks.mock_timeouts.contains(&true) {
         return mock_settings(config, deployments);
     }
-    let declared = config
-        .model_list
-        .iter()
-        .filter_map(|row| row.model_info.id.as_deref())
-        .collect::<BTreeSet<_>>();
     let mut indexed = config.clone();
-    let rows = indexed.model_list.iter_mut().zip(deployments.iter_mut());
-    for (index, (row, deployment)) in rows.enumerate() {
-        // A declared ID must keep its own executor and TLS client regardless of file order.
-        while row.model_info.id.is_none() && declared.contains(deployment.model_id.as_str()) {
-            deployment.model_id = format!("mock:{index}:{}", deployment.model_id);
-        }
+    for (row, deployment) in indexed.model_list.iter_mut().zip(deployments.iter()) {
         row.model_info.id = Some(deployment.model_id.clone());
     }
     mock_settings(&indexed, deployments)
@@ -196,9 +186,26 @@ fn chat_deployments(
         let sections = EntrySections::of_config(config, index);
         resolved.push(resolve_entry(&inputs, deployment, sections)?);
     }
-    // the builder owns the only model-list zip; the pins fill the deployment seam by id
+    reserve_declared_ids(config, &mut resolved);
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
+}
+
+// TLS clients and mocks share executor keys, even when the router gives two rows the same public ID.
+fn reserve_declared_ids(config: &Config, deployments: &mut [ChatDeployment]) {
+    let declared = config
+        .model_list
+        .iter()
+        .filter_map(|row| row.model_info.id.as_deref())
+        .collect::<BTreeSet<_>>();
+    for (index, (row, deployment)) in config.model_list.iter().zip(deployments).enumerate() {
+        if row.model_info.id.is_some() {
+            continue;
+        }
+        while declared.contains(deployment.model_id.as_str()) {
+            deployment.model_id = format!("generated:{index}:{}", deployment.model_id);
+        }
+    }
 }
 
 fn unix_seconds() -> u64 {
