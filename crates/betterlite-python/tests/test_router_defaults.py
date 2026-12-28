@@ -1,12 +1,12 @@
 import asyncio
 import datetime as dt
 from contextlib import closing
-from typing import Final, Literal, NoReturn, Protocol
+from typing import Final, Literal, NoReturn, Protocol, runtime_checkable
 
 import httpx
 import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL, model_response
-from pydantic import JsonValue, TypeAdapter
+from pydantic import InstanceOf, JsonValue, TypeAdapter
 from test_native_router_call import deployment, generic_error_payload
 from test_router_calls import PROMPT
 from test_text_completion import TextServer
@@ -87,12 +87,9 @@ class MockEncoder(Protocol):
     def __call__(self, value: CallValue, model: str, provider: str) -> JsonValue: ...
 
 
+@runtime_checkable
 class MockDispatch(Protocol):
-    @property
-    def mock_response_value(self) -> MockEncoder: ...
-
-    @mock_response_value.setter
-    def mock_response_value(self, handler: MockEncoder) -> None: ...
+    mock_response_value: MockEncoder
 
 
 class MockRecorder(list[CallValue]):
@@ -101,11 +98,13 @@ class MockRecorder(list[CallValue]):
         raise BadRequestError("captured mock", model, provider)
 
 
-def check_stream_mock(entry: dict[str, JsonValue], *, dispatch: MockDispatch = calls) -> None:
+def check_stream_mock(entry: dict[str, JsonValue]) -> None:
     chunk = ModelResponseStream(id="default")
     replacement = ModelResponseStream(id="replacement")
     router = Router([entry], default_litellm_params={"mock_response": chunk})
     received = MockRecorder()
+    adapter: TypeAdapter[MockDispatch] = TypeAdapter(InstanceOf[MockDispatch])
+    dispatch = adapter.validate_python(calls)
     original = dispatch.mock_response_value
     dispatch.mock_response_value = received
     try:
