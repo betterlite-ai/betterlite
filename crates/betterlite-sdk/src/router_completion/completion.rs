@@ -96,23 +96,57 @@ async fn run_sync_attempt(
     context: &mut AttemptContext,
 ) -> Result<SyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
-    let arguments = sync_arguments(router, context).await?;
-    let target = parts.sync_target.as_ref();
-    let logging = context.scope.logging.as_ref();
-    let answered = timed_call(parts, target, SYNC_CALL, arguments, logging).await?;
-    let model_name = context.model_name.clone().unwrap_or_default();
+    let mut params = parts
+        .reasoning
+        .params(&context.deployment, &context.request);
+    for invocation in silent_mirrors(router, &mut params, context)? {
+        let _mirror = parts.silent.start_blocking(invocation);
+    }
+    context.model_name = Some(text_field(&params, "model")?.to_owned());
+    let arguments = finish_arguments(
+        &mut params,
+        parts.clients.as_ref(),
+        context,
+        ClientKind::Sync,
+        &router.settings,
+    )?;
+    let routing = parts.routing.as_ref();
+    if routing.model_names_contains(&context.group) || !routing.has_model_id(&context.group) {
+        routing
+            .check_sync(&context.deployment, &context.request)
+            .await?;
+    }
+    let answered = timed_call(
+        parts,
+        parts.sync_target.as_ref(),
+        SYNC_CALL,
+        arguments,
+        context.scope.logging.as_ref(),
+    )
+    .await?;
     let (outcome, hidden) = stamped(parts, context, answered).await;
-    match outcome {
+    sync_outcome(router, context, outcome, hidden)
+}
+
+fn sync_outcome(
+    router: &RouterCompletion,
+    context: &AttemptContext,
+    outcome: CallOutcome,
+    hidden: JsonObject,
+) -> Result<SyncAnswer, RouterError> {
+    let body = match outcome {
         CallOutcome::Response(response) => {
-            if parts
+            if router
+                .parts
                 .routing
                 .blocks(&context.group, &response, &context.request)
             {
                 return Err(content_policy_error(&context.group));
             }
-            Ok(SyncAnswer::Response(Box::new(response)))
+            response
         }
         CallOutcome::ChatStream(stream) => {
+            let model_name = context.model_name.clone().unwrap_or_default();
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let source = buffered_source(stream, model_name, provider, hidden);
             let fallback = completion_stream_fallback(
@@ -122,50 +156,11 @@ async fn run_sync_attempt(
                 context.messages.clone(),
                 context.scope.clone(),
             );
-            Ok(SyncAnswer::Stream(Box::new(fallback)))
+            return Ok(SyncAnswer::Stream(Box::new(fallback)));
         }
-        CallOutcome::ResponsesStream(body) => Ok(SyncAnswer::Response(Box::new(body))),
-    }
-}
-
-// litellm_params, the mirrors, the kwargs update, the gated pre-call checks and the final arguments.
-async fn sync_arguments(
-    router: &RouterCompletion,
-    context: &mut AttemptContext,
-) -> Result<RequestMap, RouterError> {
-    let parts = router.parts.as_ref();
-    let mut params = parts
-        .reasoning
-        .params(&context.deployment, &context.request);
-    start_sync_mirrors(router, &mut params, context)?;
-    let model_name = text_field(&params, "model")?.to_owned();
-    context.model_name = Some(model_name);
-    let cache = router.settings.cache_responses;
-    let arguments = finish_arguments(
-        &mut params,
-        parts.clients.as_ref(),
-        context,
-        ClientKind::Sync,
-        cache,
-    )?;
-    let routing = parts.routing.as_ref();
-    if routing.model_names_contains(&context.group) || !routing.has_model_id(&context.group) {
-        routing
-            .check_sync(&context.deployment, &context.request)
-            .await?;
-    }
-    Ok(arguments)
-}
-
-fn start_sync_mirrors(
-    router: &RouterCompletion,
-    params: &mut JsonObject,
-    context: &AttemptContext,
-) -> Result<(), RouterError> {
-    for invocation in silent_mirrors(router, params, context)? {
-        let _mirror = router.parts.silent.start_blocking(invocation);
-    }
-    Ok(())
+        CallOutcome::ResponsesStream(body) => body,
+    };
+    Ok(SyncAnswer::Response(Box::new(body)))
 }
 
 // _completion's buffered CustomStreamWrapper: the chunks the sync target read, with the wrapper's identity.
