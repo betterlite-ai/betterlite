@@ -205,3 +205,41 @@ fn endpoint_video_fallback_setup() {
     );
     assert!(matches!(args.get("litellm_trace_id"), Some(Json::Text(id)) if !id.is_empty()));
 }
+
+#[test]
+fn endpoint_video_list_fallback() {
+    Python::initialize();
+    // A JSON error dictionary is a valid video page, so force a decoding failure.
+    let primary = serve(reply("500 Server Error", &[], "{"), Duration::ZERO).unwrap();
+    let backup = serve(reply("200 OK", &[], r#"{"data":[]}"#), Duration::ZERO).unwrap();
+    let settings = format!(
+        r#"{{"num_retries":0,"fallbacks":[{{"public":["backup"]}}],"model_list":[
+        {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"api_base":"http://{}/v1","api_key":"sk-first"}}}},
+        {{"model_name":"backup","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":12,"tpm":200,"api_base":"http://{}/v1","api_key":"sk-second"}}}}
+    ]}}"#,
+        primary.address, backup.address
+    );
+    let (built, caches) = assemble_endpoints(&settings);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = arguments(r#"{"model":"public"}"#);
+    let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
+    let first = primary.finish().unwrap();
+    assert!(first.line.starts_with("GET /v1/videos "));
+    assert!(backup.finish().unwrap().line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(page) = result.unwrap() else {
+        panic!("expected a fallback video page");
+    };
+    let hidden = object_field(&page, "_hidden_params").unwrap();
+    let text = |name: &str| Json::Text(name.to_owned());
+    assert_eq!(object_field(hidden, "model_id"), Some(&text("west")));
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    let value = |key| object_field(headers, key).unwrap();
+    let number = |count: i64| Json::Number(Number::from(count));
+    assert_eq!(value("x-litellm-model-group"), &text("backup"));
+    assert_eq!(value("x-ratelimit-limit-requests"), &number(12));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(11));
+    assert_eq!(value("x-ratelimit-limit-tokens"), &number(200));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(200));
+    assert_eq!(value("x-litellm-attempted-fallbacks"), &number(1));
+}
