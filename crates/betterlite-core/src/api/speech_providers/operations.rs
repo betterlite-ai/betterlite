@@ -23,7 +23,7 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
-use super::live_reads::{AudioProvider, CallValues, provider_answers};
+use super::live_reads::{AudioProvider, CallValues, lookup, provider_answers};
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
@@ -224,18 +224,6 @@ fn extra_headers(extra: Option<&Object>) -> Result<HeaderMap, SpeechCallError> {
     });
     let headers = fields.collect::<Result<IndexMap<_, _>, SpeechCallError>>()?;
     transport::header_map(&headers)
-}
-
-async fn lookup(
-    secrets: &LiveSecrets,
-    names: &[&str],
-) -> Result<Option<SecretString>, SpeechCallError> {
-    secrets
-        .first_str(names)
-        .await
-        .map_err(|source| SpeechCallError::Internal {
-            message: format!("reading {} failed: {source}", names.join(" or ")),
-        })
 }
 
 fn call_key(operation: &SpeechOperation<'_>) -> Option<SecretString> {

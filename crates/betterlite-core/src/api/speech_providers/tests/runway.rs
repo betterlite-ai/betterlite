@@ -544,12 +544,18 @@ async fn speech_retry_exhausted() {
     assert_eq!(server.finish().unwrap().len(), 2);
 }
 
+#[rstest]
+#[case::secret(SECRET)]
+#[case::key(KEY)]
 #[tokio::test]
-async fn speech_uncached_vault() {
-    vault_key(RunwayML, SECRET).await;
+async fn speech_uncached_vault(#[case] name: &str) {
+    vault_key(RunwayML, name).await;
 }
 
+#[rstest]
+#[case::secret(SECRET)]
+#[case::key(KEY)]
 #[tokio::test]
-async fn speech_uncached_cyberark() {
-    cyberark_key(RunwayML, SECRET).await;
+async fn speech_uncached_cyberark(#[case] name: &str) {
+    cyberark_key(RunwayML, name).await;
 }
