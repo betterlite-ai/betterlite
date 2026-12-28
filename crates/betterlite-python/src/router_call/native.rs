@@ -11,13 +11,11 @@ use betterlite_router_ports::router_caches::generic_attempts::{
     ExecutorCallbacks, MessagesCallbacks,
 };
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
-use betterlite_sdk::call_wrapper::ports::WrapperClock;
-use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::call_wrapper::{ports::WrapperClock, target::CallTarget};
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
-use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_generic::messages_stream::MessagesStream;
+use betterlite_sdk::router_generic::{RouterGeneric, messages_stream::MessagesStream};
 use betterlite_sdk::router_single_calls::support::JsonStream;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
@@ -32,7 +30,8 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::endpoints::{Services, provider::relay::install, request::check_size};
+use super::endpoints::provider::{relay::install, text_stream::caller_error};
+use super::endpoints::{Services, request::check_size};
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
@@ -136,13 +135,15 @@ impl NativeRouter {
             "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "acreate_file" | "moderation"
         );
         let generic = Arc::clone(&self.generic);
+        let session = Arc::clone(&self.session);
         future_into_py(py, async move {
             let failed =
                 |error| native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk));
             let outcome = generic.generic_call(call).await.map_err(failed)?;
             if text && let GenericOutcome::Stream(stream) = outcome {
                 let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
-                let body = JsonStream::collect_text(answer).await.map_err(failed)?;
+                let result = JsonStream::collect_text(answer).await;
+                let body = result.map_err(|err| failed(caller_error(err, &session.redactor)))?;
                 return Python::attach(|ctx| generic_answer(ctx, GenericOutcome::Json(*body)));
             }
             Python::attach(|attached| generic_answer(attached, outcome))

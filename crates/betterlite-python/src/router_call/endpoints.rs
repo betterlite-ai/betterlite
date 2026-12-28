@@ -3,13 +3,14 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::{relay::Relay, text_reply};
+use self::provider::{relay::Relay, text_reply, text_stream::caller_error};
 use self::request::{Call, Request, Routed, check_size};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
 use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
@@ -78,6 +79,7 @@ pub(super) struct Services {
 #[pyclass(frozen, module = "betterlite._native")]
 struct NativeRouterEndpoints(Endpoints);
 struct Endpoints {
+    redactor: Redactor,
     completion: RouterCompletion,
     single: Arc<RouterSingleCalls>,
     blocking: RouterSingleCalls,
@@ -162,15 +164,13 @@ impl Endpoints {
         mut args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
+        let failed = |error| Error::Call(caller_error(error, &self.redactor));
         let (messages, complete_response) = if asynchronous {
             let scope = AttemptScope::default();
-            let answer = self
-                .single
-                .async_call(&model, TextCompletion(prompt), args.clone(), &scope)
-                .await
-                .map_err(Error::Call)?;
-            let finished = JsonStream::collect_text(answer).await;
-            let body = finished.map_err(Error::Call)?;
+            let call = TextCompletion(prompt);
+            let pending = self.single.async_call(&model, call, args.clone(), &scope);
+            let answer = pending.await.map_err(Error::Call)?;
+            let body = JsonStream::collect_text(answer).await.map_err(failed)?;
             if let Some(handoff) = chat_handoff(&body) {
                 handoff
             } else {
@@ -181,7 +181,7 @@ impl Endpoints {
                 .blocking
                 .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
                 .await
-                .map_err(Error::Call)?;
+                .map_err(failed)?;
             if let SyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {

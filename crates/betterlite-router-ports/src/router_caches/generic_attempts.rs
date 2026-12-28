@@ -173,20 +173,12 @@ impl Monitor {
         let Some(attempt) = self.attempt.take() else {
             return;
         };
-        let name = attempt.call_type.as_str();
         let bytes = match step {
             Ok(part) => part.as_deref(),
             Err(FailedChunk::Messages(e)) => return attempt.failure(&message_class(e), None).await,
-            // An SDK iteration error has no HTTP status or headers from the successful open.
-            Err(FailedChunk::Executor(error))
-                if matches!(name, "text_completion" | "atext_completion") =>
-            {
-                let raw = plain_error(&error.to_string());
-                return attempt.failure(&raw, None).await;
-            }
             Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
         };
-        let responses = matches!(name, "responses" | "aresponses");
+        let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
         for value in self.events(bytes, responses, &chunks) {
             if responses {
                 match response_terminal(&value, &attempt) {

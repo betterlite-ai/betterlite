@@ -111,6 +111,7 @@ impl Services {
             owners,
         )?;
         Ok(NativeRouterEndpoints(Endpoints {
+            redactor: router.session.redactor.clone(),
             completion: self.parts.completion.clone(),
             single,
             blocking,

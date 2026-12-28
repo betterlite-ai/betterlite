@@ -124,7 +124,7 @@ async fn generic_attempts_text_iteration(#[case] name: &str) {
         limited().class
     );
     assert_eq!(stream.next_chunk().await.unwrap(), None);
-    assert!(cooling(&target).await.is_empty());
+    assert_eq!(cooling(&target).await, [SECOND]);
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.failures_for_minute(SECOND), 1);
     assert_eq!(target.counters.read(&keys(SECOND).rpm), Some(1));

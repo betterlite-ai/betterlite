@@ -2,6 +2,7 @@ use super::{
     Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay,
     response_usage::ResponseTokens, text_reply,
 };
+use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch},
@@ -13,7 +14,7 @@ use betterlite_openai::{
     text_completion_stream::shaped_chunk,
     text_completion_transport::{
         call::TextCompletionRequest,
-        error::{ErrorStatus, TextCompletionError, TextCompletionFailure},
+        error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
         stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
     },
@@ -21,6 +22,9 @@ use betterlite_openai::{
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::router_call_contract::error::FailureCause;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use std::{cell::Cell, sync::Arc};
 
@@ -87,7 +91,33 @@ impl Errors {
     }
 
     fn iteration(&self, error: TextCompletionError, first: bool) -> GenericError {
-        let mapped = self.classify(error.message, None, None);
+        if let ErrorSource::Sdk(source) = *error.source {
+            if matches!(error.status, ErrorStatus::Code(_)) {
+                return self.send(TextCompletionFailure::Raw(*source));
+            }
+            let raw = context(
+                self.redactor.redact_string(&error.message),
+                Some(self.model.clone()),
+                Some(TEXT_COMPLETION_PROVIDER.to_owned()),
+            );
+            return GenericError::from(ErrorClass::Unclassified(Box::new(raw)));
+        }
+        if let ErrorSource::Chunk(ProviderChunkError::Shape {
+            source: StreamShapeError::Repetition { .. },
+        }) = *error.source
+        {
+            let message = self.redactor.redact_string(&error.message);
+            return GenericError::from(ErrorClass::InternalServer(Box::new(context(
+                message,
+                Some(self.model.clone()),
+                Some("openai".to_owned()),
+            ))));
+        }
+        self.mapped(error.message, first)
+    }
+
+    fn mapped(&self, message: String, first: bool) -> GenericError {
+        let mapped = self.classify(message, None, None);
         let caught = mid_stream_failure(
             mapped,
             String::new(),
@@ -101,6 +131,25 @@ impl Errors {
         let status = Some(caught.class.metadata().status_code);
         GenericError::from(self.classify(class_message(&caught.class), status, None))
     }
+}
+
+// Only the caller sees a status inferred from a raw SDK iteration error.
+pub(in crate::router_call) fn caller_error(
+    error: GenericError,
+    redactor: &Redactor,
+) -> GenericError {
+    if let GenericError::Failed(failure) = &error
+        && let FailureCause::Class(ErrorClass::Unclassified(raw)) = &failure.cause
+        && raw.provider.as_deref() == Some(TEXT_COMPLETION_PROVIDER)
+        && let Some(model) = &raw.model
+    {
+        let errors = Errors {
+            model: model.clone(),
+            redactor: redactor.clone(),
+        };
+        return errors.mapped(raw.message.clone(), false);
+    }
+    error
 }
 
 pub(super) async fn open(

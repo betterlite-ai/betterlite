@@ -30,6 +30,16 @@ enum TextReply {
     Complete,
 }
 
+async fn run_async_text(
+    (assembled, caches): (Assembled, RouterCaches),
+    args: &str,
+) -> (NativeRouter, PyResult<Py<PyAny>>) {
+    let router = from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let request = endpoints.0.parse("atext_completion", args).unwrap();
+    (router, endpoints.0.run(request).await)
+}
+
 #[rstest]
 #[case::reported(SHOW_USAGE, &[TEXT_USAGE], false, TextReply::Chunks(Some(12)), 12)]
 #[case::hidden("", &[TEXT_USAGE], false, TextReply::Chunks(None), 12)]
@@ -59,18 +69,15 @@ async fn endpoint_buffered_usage(
     )
     .unwrap();
     let model = "openai/gpt-3.5-turbo-instruct";
-    let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
-    let router = from_assembled(assembled, caches).unwrap();
-    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let assembly = endpoint_assembly(model, &format!("http://{}/v1", server.address));
     let complete = matches!(output, TextReply::Complete);
     let args = format!(
         r#"{{"model":"g","prompt":"cat","stream":true,"complete_response":{complete}{options}}}"#
     );
-    let request = endpoints.0.parse("atext_completion", &args).unwrap();
-    let result = endpoints.0.run(request).await.unwrap();
-    let encoded = Python::attach(|py| result.extract::<String>(py)).unwrap();
-    let fields = arguments(&encoded);
-    assert_text_reply(&fields, output, expected);
+    let (router, result) = run_async_text(assembly, &args).await;
+    let answer = result.unwrap();
+    let encoded = Python::attach(|py| answer.extract::<String>(py)).unwrap();
+    assert_text_reply(&arguments(&encoded), output, expected);
     let upstream = server.finish().unwrap();
     assert!(upstream.line.starts_with("POST /v1/completions "));
     assert_eq!(
@@ -208,6 +215,32 @@ async fn endpoint_text_stream_error(
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         None
     );
+}
+
+#[tokio::test]
+async fn endpoint_text_repetition() {
+    Python::initialize();
+    let delta = TEXT_DELTA.replace(r#""h""#, r#""repeat""#);
+    let body = format!("{delta}\n\n").repeat(110);
+    let headers = [("content-type", "text/event-stream")];
+    let server = serve(reply("200 OK", &headers, &body), Duration::ZERO).unwrap();
+    let settings = format!(
+        r#"{{"num_retries":0,"model_list":[{{
+            "model_name":"g",
+            "litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{}/v1","api_key":"sk-test"}},
+            "model_info":{{"id":"first","allowed_fails":3,"allowed_fails_policy":{{"InternalServerErrorAllowedFails":0}}}}
+        }}]}}"#,
+        server.address
+    );
+    let args = r#"{"model":"g","prompt":"cat","stream":true}"#;
+    let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+    server.finish().unwrap();
+    let payload = text_error_payload(&result.unwrap_err(), "repeating the same chunk");
+    assert_eq!(
+        payload.get("type"),
+        Some(&Json::Text("InternalServerError".to_owned()))
+    );
+    assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
 }
 
 #[rstest]
