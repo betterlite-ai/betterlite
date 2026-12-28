@@ -307,7 +307,7 @@ model_list:
     let original =
         serde_json::from_str(&format!(r#"{{"model":"bedrock/m","{field}":"1200"}}"#)).unwrap();
     let id = generate_model_id("aws", &original);
-    assert_eq!(startup_ids(&config).get(&id), Some(&0));
+    assert_eq!(startup_ids(&config)[&id].index, 0);
 }
 
 fn bedrock_timeout_catalog(config: &Config) -> (Arc<DeploymentCatalog>, String, String) {
@@ -354,8 +354,8 @@ model_list:
     let (catalog, first, second) = bedrock_timeout_catalog(&config);
     let aliases = startup_ids(&config);
     let rows = installed_rows(&config, &catalog, &aliases);
-    assert_eq!(rows.get(&first), Some(&0));
-    assert_eq!(rows.get(&second), Some(&1));
+    assert_eq!(rows[&first].index, 0);
+    assert_eq!(rows[&second].index, 1);
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let ids = &runtime.bedrock.as_ref().unwrap().ids;
     let deployments = &state.executor.deployments;
@@ -392,8 +392,8 @@ async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_co
     let router = ProxyRouter::build(parts).unwrap();
     let aliases = startup_ids(&state.config);
     let installed_ids = installed_rows(&state.config, &router.catalog_snapshot(), &aliases);
-    assert_eq!(installed_ids.get(&first), Some(&0));
-    assert_eq!(installed_ids.get(&second), Some(&1));
+    assert_eq!(installed_ids[&first].index, 0);
+    assert_eq!(installed_ids[&second].index, 1);
     assert!(state.shared.router.install(router));
     let picker = target(&state).picker;
     let request = |id: &str| attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
@@ -483,11 +483,11 @@ fn reserved_mock() -> (String, String) {
     let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
     let source = format!(
         "model_list:
-  - model_name: chat
-    litellm_params: {params}
   - model_name: other
     model_info: {{id: '{id}'}}
-    litellm_params: {{model: openai/gpt-4o-mini, rpm: 10}}"
+    litellm_params: {{model: openai/gpt-4o-mini, rpm: 10}}
+  - model_name: chat
+    litellm_params: {params}"
     );
     (source, id)
 }
@@ -499,8 +499,8 @@ fn reserved_mock() -> (String, String) {
 async fn chat_header_uses_the_generated_id_when_another_group_declares_it(#[case] stream: bool) {
     let (source, id) = reserved_mock();
     let (app, state) = Box::pin(booted(&source)).await;
-    assert_eq!(generated_ids(&state.config)[0].as_ref(), Some(&id));
-    assert_eq!(state.executor.deployments[0].model_id, id);
+    assert_eq!(generated_ids(&state.config)[1].as_ref(), Some(&id));
+    assert_eq!(state.executor.deployments[1].model_id, id);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .body(Body::from(format!(
@@ -530,16 +530,13 @@ async fn dynamic_rate_limiter_finds_the_mock_by_its_generated_id() {
     let answer = booted_proxy::chat(&proxy, r#"{"model":"chat","messages":[]}"#).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.headers["x-litellm-model-id"], id.as_str());
-    assert!(
-        answer
-            .headers
-            .contains_key("x-ratelimit-remaining-model-requests")
+    assert_eq!(answer.headers["x-litellm-model_group"], "chat");
+    assert_eq!(answer.headers["x-ratelimit-remaining-model-requests"], "9");
+    assert_eq!(
+        answer.headers["x-ratelimit-remaining-litellm-project-requests"],
+        "9"
     );
-    assert!(
-        answer
-            .headers
-            .contains_key("x-ratelimit-remaining-litellm-project-requests")
-    );
+    assert_eq!(booted_proxy::provider_calls(&proxy), 0);
     booted_proxy::stop(&proxy).await;
 }
 

@@ -24,6 +24,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -183,11 +184,11 @@ fn chat_deployments(
     let mut resolved = Vec::new();
     for (index, deployment) in config.model_list.iter().enumerate() {
         let sections = EntrySections::of_config(config, index);
-        let mut chat = resolve_entry(&inputs, deployment, sections)?;
+        let mut row = Cow::Borrowed(deployment);
         if let Some(Some(id)) = generated.get(index) {
-            chat.model_id.clone_from(id);
+            row.to_mut().model_info.id = Some(id.clone());
         }
-        resolved.push(chat);
+        resolved.push(resolve_entry(&inputs, &row, sections)?);
     }
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
