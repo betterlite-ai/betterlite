@@ -8,12 +8,14 @@ use betterlite_core::api::speech_chat_bridge::{
 };
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
 use betterlite_core::api::speech_providers::operations::ProviderSpeechOperations;
+use betterlite_core::api::speech_providers::operations::runway::map_failure;
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::HttpError;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::Redactor;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
@@ -53,7 +55,7 @@ pub(super) async fn speech(
     let audio = dispatch
         .speech(&request, &mut logging, &state.executor.redactor)
         .await
-        .map_err(|error| failure(error, &deployment.litellm_model))?;
+        .map_err(|error| failure(error, &deployment.litellm_model, &state.executor.redactor))?;
     Ok(served(audio, deployment))
 }
 
@@ -112,7 +114,13 @@ fn content_type(headers: &IndexMap<String, String>) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
-fn failure(exception: SpeechException, model: &str) -> AudioFailure {
+fn failure(mut exception: SpeechException, model: &str, redactor: &Redactor) -> AudioFailure {
+    if let Some(name) = model.strip_prefix("runwayml/")
+        && let SpeechFailure::Class { class } = &exception.failure
+    {
+        exception.failure =
+            SpeechFailure::Mapped(map_failure(class, &exception.message, name, redactor));
+    }
     let (status, error_type, param) = match &exception.failure {
         SpeechFailure::Mapped(class) => {
             let metadata = class.metadata();

@@ -1,7 +1,7 @@
 mod elevenlabs;
 mod minimax;
 mod polly;
-mod runway;
+pub mod runway;
 mod transport;
 
 use std::collections::BTreeMap;

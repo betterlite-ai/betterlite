@@ -1,11 +1,18 @@
 use std::collections::BTreeMap;
 
+use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::error::ErrorClass;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_redact::secret::Redactor;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use http::HeaderMap;
+use http::header::AUTHORIZATION;
 use secrecy::ExposeSecret as _;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 
 use super::{
     ProviderSpeechOperations, call_base, call_key, extra_headers, json_request, lookup,
@@ -26,6 +33,8 @@ use crate::api::runway::tasks::settings::RunwaySettings;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
+
+const KEY_NAMES: &[&str] = &["RUNWAYML_API_SECRET", "RUNWAYML_API_KEY"];
 
 pub(super) async fn send<T>(
     operations: &ProviderSpeechOperations<'_, T>,
@@ -58,6 +67,7 @@ where
         },
     };
     let mut handler = Handler {
+        secrets: operations.secrets,
         transport: operations.transport,
         settings: &settings,
     };
@@ -98,12 +108,13 @@ async fn live_settings<T>(
         .as_ref()
         .filter(|key| !key.expose_secret().is_empty());
     if call_key(operation).as_ref().or(global_key).is_none() {
-        settings.api_key = lookup(secrets, &["RUNWAYML_API_SECRET", "RUNWAYML_API_KEY"]).await?;
+        settings.api_key = lookup(secrets, KEY_NAMES).await?;
     }
     Ok(settings)
 }
 
 struct Handler<'deps, T> {
+    secrets: &'deps LiveSecrets,
     transport: &'deps T,
     settings: &'deps RunwaySettings,
 }
@@ -127,15 +138,33 @@ impl<T> Handler<'_, T>
 where
     T: SpeechTransport + TaskTransport + ArtifactTransport,
 {
+    async fn headers(&self, call: &HandlerRequest<'_>) -> Result<HeaderMap, SpeechCallError> {
+        // Validation repeats the lookup only when dispatch could not resolve a credential.
+        let retry = if call.api_key.is_none() {
+            lookup(self.secrets, KEY_NAMES).await?
+        } else {
+            None
+        };
+        let mut headers = self
+            .settings
+            .authenticate(
+                TaskKind::Speech,
+                &HeaderMap::new(),
+                call.api_key.or(retry.as_ref()),
+            )
+            .map_err(|error| failure(&RunwaySpeechError::Task(error)))?;
+        headers.extend(extra_headers(call.extra_headers)?);
+        if let Some(bearer) = headers.get_mut(AUTHORIZATION) {
+            bearer.set_sensitive(true);
+        }
+        Ok(headers)
+    }
+
     async fn synthesize(
         &self,
         call: &HandlerRequest<'_>,
     ) -> Result<BinaryContent, SpeechCallError> {
-        let extra = extra_headers(call.extra_headers)?;
-        let headers = self
-            .settings
-            .authenticate(TaskKind::Speech, &extra, call.api_key)
-            .map_err(|error| failure(&RunwaySpeechError::Task(error)))?;
+        let headers = self.headers(call).await?;
         let original = text_headers(&headers);
         let body = speech_request(call.model, call.input, call.optional_params, &original)
             .dict_body
@@ -146,7 +175,6 @@ where
             .settings
             .endpoint(TaskKind::Speech, Some(call.api_base));
         let request = json_request(call.timeout_seconds, &url, headers, &body)?;
-        let deadline = request.deadline;
         let submission = submit(self.transport, request).await?;
         let transform = RunwaySpeechTransform {
             transport: self.transport,
@@ -155,14 +183,11 @@ where
             },
             settings: self.settings,
             limits: ApiLimits::default(),
-            deadline,
+            deadline: TransportLimits::DEFAULT.read_timeout,
         };
-        timeout(deadline, transform.transform(&submission, &original))
+        transform
+            .transform(&submission, &original)
             .await
-            .map_err(|_elapsed| SpeechCallError::Sdk {
-                class: "TimeoutError",
-                message: String::from("RunwayML TTS task polling timed out"),
-            })?
             .map_err(|error| failure(&error))
     }
 }
@@ -170,11 +195,10 @@ where
 fn failure(error: &RunwaySpeechError) -> SpeechCallError {
     let message = error.to_string();
     let class = match error {
-        RunwaySpeechError::Submission { status, .. }
-        | RunwaySpeechError::DownloadStatus { status }
-        | RunwaySpeechError::Task(RunwayTaskError::HttpStatus { status }) => {
-            return provider_error(*status, message);
-        }
+        RunwaySpeechError::Submission { status, .. } => return provider_error(*status, message),
+        // Poll and download use raise_for_status outside the submission exception handler.
+        RunwaySpeechError::DownloadStatus { .. }
+        | RunwaySpeechError::Task(RunwayTaskError::HttpStatus { .. }) => "HTTPStatusError",
         RunwaySpeechError::Task(RunwayTaskError::TimedOut { .. }) => "TimeoutError",
         RunwaySpeechError::Download(_) | RunwaySpeechError::Task(RunwayTaskError::Transport(_)) => {
             "APIConnectionError"
@@ -200,4 +224,19 @@ fn failure(error: &RunwaySpeechError) -> SpeechCallError {
         ) => "ValueError",
     };
     SpeechCallError::Sdk { class, message }
+}
+
+#[must_use]
+pub fn map_failure(class: &str, message: &str, model: &str, redactor: &Redactor) -> ErrorClass {
+    let raw = RawException {
+        model: model.to_owned(),
+        custom_llm_provider: String::from("runwayml"),
+        error_str: message.to_owned(),
+        status_code: None,
+        status_code_is_synthesized: false,
+        message: None,
+        body: None,
+        exception_type: class.to_owned(),
+    };
+    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
 }
