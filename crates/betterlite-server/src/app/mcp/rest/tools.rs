@@ -3,6 +3,7 @@ mod guard;
 mod list;
 pub mod listing;
 pub mod search;
+mod startup;
 mod tests;
 mod tokens;
 use super::McpState;
@@ -64,6 +65,12 @@ pub(super) fn router(
         return Router::new();
     };
     let registry = &state.shared.mcp_registry;
+    let servers = Arc::clone(registry);
+    let listing = Arc::clone(&upstream.listing);
+    registry
+        .parts
+        .tasks
+        .spawn(async move { startup::install(&servers, &listing).await });
     mcp_rest_tools::mount(ToolListState {
         ports: Arc::clone(&ports),
         hook: Arc::clone(&ports),

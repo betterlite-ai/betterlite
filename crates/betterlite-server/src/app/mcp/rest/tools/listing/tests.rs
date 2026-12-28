@@ -41,11 +41,13 @@ use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::super::startup;
 use super::ServerListing;
 use crate::api::mcp_rest_tools::{
     error::ToolFetchError,
     ports::{FaultTag, ServerToolsRequest},
 };
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 
 struct Logging;
 
@@ -260,6 +262,20 @@ async fn rest_keeps_unprefixed_names() {
     let tools = Box::pin(input.list_server_tools(listing, &Logging))
         .await
         .unwrap();
+    let registry = &mcp.core.registry;
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *registry.servers.write().await =
+        ServerRegistry::new(settings, vec![server.clone()], Vec::new());
+    startup::install(registry, listing).await;
+    assert!(registry.lister.lister.initialized());
+    let names = registry.owners.read().unwrap().mapping.clone();
+    for name in ["serialize", "toolsrv-serialize"] {
+        assert_eq!(names.get(name).unwrap(), "toolsrv");
+    }
     tasks.shutdown().await;
     assert_eq!(tools.len(), 1);
     let tool = tools.first().unwrap();
