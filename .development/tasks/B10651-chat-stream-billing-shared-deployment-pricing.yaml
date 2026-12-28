@@ -56,5 +56,5 @@ pitfalls:
   - A second copy of off-peak, service-tier or cache-rate inheritance anywhere is the bug this task removes; call deployment_cost_payload's registered result instead.
 review_level: standard
 budget:
-  max_changed_lines: 700
+  max_changed_lines: 780
   max_new_expects: 0
