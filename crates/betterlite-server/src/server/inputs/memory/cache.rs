@@ -5,7 +5,10 @@ use std::time::Duration;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::redis_failure_policy::Settings as RedisFailureSettings;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as FailureSettings;
@@ -55,5 +58,7 @@ pub(super) fn cache_runtime(
         enable_redis_auth_cache: false,
         clock: wall_clock(),
     };
-    Ok(CacheRuntime::new(None, attach, env))
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
+    let deps = env.semantic_deps(ProxiedClient::outbound(&Arc::new(policy))?, None);
+    Ok(CacheRuntime::new(None, attach, env, deps))
 }

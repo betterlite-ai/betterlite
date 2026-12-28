@@ -205,16 +205,19 @@ impl ResponseCacheStep {
         kwargs_source: &KwargsSource<'_>,
         logging: Option<Arc<Mutex<LoggingState>>>,
     ) -> Result<Option<Box<CacheAttempt>>, ResponseCacheError> {
-        let Some(cache) = self.slot.get() else {
+        let Some((cache, semantic)) = self.slot.snapshot() else {
             return Ok(None);
         };
-        let facade = slot_facade(&cache, Arc::clone(&self.redactor))
+        let mut facade = slot_facade(&cache, Arc::clone(&self.redactor))
             .map_err(|source| ResponseCacheError::Facade { source })?;
         let cache_responses = self
             .router
             .get()
             .is_some_and(|router| router.cache_responses.load(Ordering::SeqCst));
         let (model, kwargs) = attempt_kwargs(call_type, kwargs_source, cache_responses)?;
+        if let Some(backend) = semantic {
+            facade.backend = Arc::new(backend.bind(&kwargs)?);
+        }
         let dependencies = HandlerDependencies {
             original_function: OriginalFunction {
                 name: call_type_name(call_type).to_owned(),
