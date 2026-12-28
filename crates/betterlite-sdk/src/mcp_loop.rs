@@ -47,3 +47,76 @@ fn enrich_call(call: &mut PreparedCall, request: &RequestMap) {
         }
     }
 }
+
+use self::runner::ChatMcpRunner;
+use crate::completion_call::error::CompletionCallError;
+use betterlite_config::sections::responses_mcp_execute::Settings;
+use betterlite_core::api::{
+    api_boundaries::ApiLimits,
+    chat_mcp_plans::ChatMcpPlanError,
+    responses_mcp_discovery::{McpToolListing, records::DiscoverySettings},
+};
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use std::time::Duration;
+
+// A gateway already owns the transport, cancellation and session cleanup.
+pub struct PortRunner<P: McpToolListing> {
+    service: P,
+    discovery: DiscoverySettings,
+    settings: Settings,
+    prefixes: PrefixPolicy,
+    counter: Option<CollectedCounter>,
+    limits: ApiLimits,
+    clock: fn() -> i64,
+    plan_timeout: Duration,
+    loop_timeout: Duration,
+    error: fn(ChatMcpPlanError<P::Error>) -> CompletionCallError,
+}
+impl ChatMcpRunner {
+    #[must_use]
+    pub fn with_ports<P: McpToolListing>(
+        service: P,
+        discovery: DiscoverySettings,
+        settings: Settings,
+        timeout: Duration,
+    ) -> PortRunner<P> {
+        let prefixes = PrefixPolicy {
+            separator: discovery.tags.separator.clone(),
+            short_prefix_enabled: discovery.tags.short_prefix_enabled,
+        };
+        PortRunner {
+            service,
+            discovery,
+            settings,
+            prefixes,
+            counter: CollectedCounter::bundled(),
+            limits: ApiLimits::default(),
+            clock: || chrono::Utc::now().timestamp(),
+            plan_timeout: timeout,
+            loop_timeout: timeout,
+            error: |failure| CompletionCallError::Conversion {
+                message: failure.to_string(),
+            },
+        }
+    }
+}
+use betterlite_core::api::{
+    chat_mcp_plans::records::{ChatMcpPlansResult, InitialCall},
+    responses_mcp_discovery::records::ResponsesMcpDiscoveryResult,
+};
+fn plan_calls(
+    plan: &ChatMcpPlansResult<Json>,
+) -> Result<(&InitialCall, &ResponsesMcpDiscoveryResult<Json>), CompletionCallError> {
+    let Some(follow_up) = plan.follow_up.as_ref() else {
+        return Err(CompletionCallError::Conversion {
+            message: "the MCP plan carries no follow-up call".to_owned(),
+        });
+    };
+    let Some(discovery) = plan.discovery.as_ref() else {
+        return Err(CompletionCallError::Conversion {
+            message: "the MCP plan discovered no servers".to_owned(),
+        });
+    };
+    Ok((follow_up, discovery))
+}
