@@ -25,8 +25,8 @@ pub struct ValidatedUpdate {
 }
 
 impl Debug for ValidatedUpdate {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ValidatedUpdate { .. }")
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("ValidatedUpdate { .. }")
     }
 }
 

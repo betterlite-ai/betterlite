@@ -53,11 +53,11 @@ fn publication_state(
     store: Arc<PostgresStore>,
     rows: Option<Arc<dyn ConfigFieldRows>>,
 ) -> Arc<ServerState> {
-    let stores = RoutedStores::writer_only(store);
+    let routed = RoutedStores::writer_only(store);
     let loaded = config();
     let (executor, mut shared) =
-        executor_and_shared(&loaded, BTreeMap::new(), Some(stores.clone()));
-    shared.mcp_registry.attach_database(stores).unwrap();
+        executor_and_shared(&loaded, BTreeMap::new(), Some(routed.clone()));
+    shared.mcp_registry.attach_database(routed).unwrap();
     if let Some(reader) = rows {
         let settings = Arc::get_mut(&mut shared.general_settings).unwrap();
         settings.state.database.as_mut().unwrap().rows = reader;

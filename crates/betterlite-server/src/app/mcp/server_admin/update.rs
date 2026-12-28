@@ -135,8 +135,8 @@ pub enum UpdateError {
 
 // Serde's data errors can contain credential values. Only expose the category and field path.
 impl Debug for UpdateError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, formatter)
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(self, f)
     }
 }
 

@@ -49,17 +49,16 @@ pub(super) async fn edit_mcp_server(
     validated: Option<Extension<ValidatedUpdate>>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<McpServerTable>), AdminError> {
-    let mut update = match validated {
-        Some(Extension(request)) => request,
-        None => {
-            // The standalone router also accepts requests without the gateway's validation layer.
-            let value = decode_body::<RequestJson>(&body)?;
-            let payload = UpdateMCPServerRequest::from_value(&value, &state.rules.stdio)?;
-            ValidatedUpdate {
-                payload: Box::new(payload),
-                fields_set: top_level_keys(&value),
-                oversized: None,
-            }
+    let mut update = if let Some(Extension(request)) = validated {
+        request
+    } else {
+        // The standalone router also accepts requests without the gateway's validation layer.
+        let value = decode_body::<RequestJson>(&body)?;
+        let payload = UpdateMCPServerRequest::from_value(&value, &state.rules.stdio)?;
+        ValidatedUpdate {
+            payload: Box::new(payload),
+            fields_set: top_level_keys(&value),
+            oversized: None,
         }
     };
     let updated = manage(caller, EDIT_SERVER, move |auth| async move {
@@ -113,7 +112,7 @@ async fn check_target(
     let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))
         .map_err(AdminError::Lookup)?;
     // The advisory snapshot may fail to decode unrelated metadata on an existing row.
-    let stored = db_find_mcp_server_row(&table, &payload.server_id)
+    let target_row = db_find_mcp_server_row(&table, &payload.server_id)
         .await
         .map_err(AdminError::Lookup)?;
     let alias = payload.alias.as_deref();
@@ -121,7 +120,7 @@ async fn check_target(
         && update.fields_set.contains("alias")
         && !update.fields_set.contains("server_name")
     {
-        stored
+        target_row
             .as_ref()
             .and_then(|row| text_field(row, "server_name"))
     } else {
@@ -135,7 +134,7 @@ async fn check_target(
             message: identifier_conflict_message(&conflict),
         });
     }
-    if stored.is_none() {
+    if target_row.is_none() {
         return Err(AdminError::NotFoundUpdate {
             server_id: payload.server_id.clone(),
         });

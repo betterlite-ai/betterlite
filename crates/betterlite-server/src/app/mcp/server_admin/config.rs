@@ -63,8 +63,8 @@ impl ProxyConfig {
             .database
             .as_ref()
             .filter(|_| self.proxy.store_model_in_db_enabled());
-        let row = match database {
-            Some(backing) => {
+        let row =
+            if let Some(backing) = database {
                 let value = backing
                     .rows
                     .config_param(SETTINGS)
@@ -73,9 +73,9 @@ impl ProxyConfig {
                 Some(object_entries(value.as_ref()).map_err(|_invalid| {
                     ConfigStateError::InvalidStoredSection { section: SETTINGS }
                 })?)
-            }
-            None => None,
-        };
+            } else {
+                None
+            };
         let mut live = self.live.lock().await;
         if live.snapshot.is_empty() {
             live.snapshot = self.proxy.snapshot();
