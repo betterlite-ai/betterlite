@@ -28,6 +28,7 @@ from betterlite._completion.completion import settle_outcome
 from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
+from betterlite._router.endpoint_table import endpoint_request, text_arguments
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
@@ -648,6 +649,17 @@ def test_build_response_format(
     assert settings["default_litellm_params"] == {"response_format": schema}
     assert sent["body"].get("response_format") == schema
     assert router.default_litellm_params["response_format"] is Answer
+
+
+def test_settings_text_format() -> None:
+    arguments = text_arguments({
+        "prompt": "hello", "response_format": Answer, "logit_bias": {12: -3},
+    })
+    assert arguments["response_format"] is Answer
+    request = JSON_OBJECT.validate_json(endpoint_request(arguments))
+    assert request["response_format"] == response_format_value(Answer)
+    assert request["logit_bias"] == {"12": -3}
+    assert request["prompt"] == "hello"
 
 
 def test_settings_models() -> None:

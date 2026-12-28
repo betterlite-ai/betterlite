@@ -110,6 +110,9 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():
+        if is_response_format_class(value):
+            arguments[key] = value
+            continue
         match value:
             case dict():
                 adapter = BIAS if key == "logit_bias" else JSON_OBJECT
