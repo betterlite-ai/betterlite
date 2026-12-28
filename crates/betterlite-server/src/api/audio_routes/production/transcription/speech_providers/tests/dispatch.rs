@@ -106,6 +106,7 @@ async fn executor_only_rejects_unavailable_providers() {
             input: "hello",
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
+            headers_supplied: false,
             options: &SpeechOptions::default(),
         })
         .await;
@@ -144,6 +145,7 @@ async fn an_unknown_model_names_the_model_param() {
             input: "hello",
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
+            headers_supplied: false,
             options: &SpeechOptions::default(),
         })
         .await;
@@ -178,6 +180,7 @@ async fn vertex_speech_propagates_missing_credentials() {
             input: "hello",
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
+            headers_supplied: !options.extra_headers.is_empty(),
             options: &options,
         })
         .await;
@@ -248,6 +251,7 @@ async fn speech_providers_live_speech(
             input: "hello",
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
+            headers_supplied: !options.extra_headers.is_empty(),
             options: &options,
         })
         .await

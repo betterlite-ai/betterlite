@@ -231,7 +231,7 @@ fn request(
     }
     let options = call.options;
     let mut kwargs = Object::new();
-    if !options.extra_headers.is_empty() {
+    if call.headers_supplied {
         let headers = serde_json::to_value(&options.extra_headers).map_err(|source| {
             AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
         })?;

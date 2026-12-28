@@ -429,3 +429,19 @@ async fn speech_header_limits(
         );
     }
 }
+
+#[rstest]
+#[case::absent("", false)]
+#[case::null(r#","extra_headers":null"#, false)]
+#[case::empty(r#","extra_headers":{}"#, true)]
+#[case::provided(r#","extra_headers":{"X-Provider":"caller"}"#, true)]
+#[tokio::test]
+async fn speech_header_presence(#[case] fields: &str, #[case] supplied: bool) {
+    let calls = FakeCalls::new();
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let state = audio_state(&config, None, &calls, None);
+    let body = format!(r#"{{"model":"tts","input":"a","voice":"alloy"{fields}}}"#);
+    let response = post_json(state, "/v1/audio/speech", &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(calls.last_speech().headers_supplied, supplied);
+}

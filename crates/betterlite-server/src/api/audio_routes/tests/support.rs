@@ -185,6 +185,7 @@ pub(super) struct SpeechRecord {
     pub(super) model: String,
     pub(super) input: String,
     pub(super) voice: String,
+    pub(super) headers_supplied: bool,
     pub(super) options: SpeechOptions,
 }
 
@@ -313,6 +314,7 @@ impl AudioCalls for FakeCalls {
             model: call.model.to_owned(),
             input: call.input.to_owned(),
             voice: call.named_voice()?.to_owned(),
+            headers_supplied: call.headers_supplied,
             options: call.options.clone(),
         });
         let mut plan = self.speech_plan.lock().unwrap();

@@ -110,7 +110,7 @@ async fn provider_call(
     };
     let voice = optional_field(data, "voice")?;
     let api_key = optional_field(data, "api_key")?;
-    let options = speech_options(data)?;
+    let (options, headers_supplied) = speech_options(data)?;
     state
         .calls
         .speech(SpeechCallInput {
@@ -118,6 +118,7 @@ async fn provider_call(
             input,
             voice,
             api_key,
+            headers_supplied,
             options: &options,
         })
         .await
@@ -155,14 +156,16 @@ async fn success_response(
     )
         .into_response()
 }
-fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
+fn speech_options(data: &JsonObject) -> Result<(SpeechOptions, bool), AudioFailure> {
     match data.get("ref_audio") {
         None | Some(Json::Null) => {}
         Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             return Err(unsupported_ref_audio());
         }
     }
-    let extra_headers = optional_field(data, "extra_headers")?.unwrap_or_default();
+    let supplied = optional_field(data, "extra_headers")?;
+    let headers_supplied = supplied.is_some();
+    let extra_headers = supplied.unwrap_or_default();
     check_extra_headers(&extra_headers).map_err(|error| {
         AudioFailure::Other(generic_failure(
             error.to_string(),
@@ -172,7 +175,7 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
             None,
         ))
     })?;
-    Ok(SpeechOptions {
+    let options = SpeechOptions {
         response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {
             Some(Json::Number(number)) => number.to_string().parse::<Decimal>().ok(),
@@ -181,7 +184,8 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
         extra_headers,
-    })
+    };
+    Ok((options, headers_supplied))
 }
 fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>
 where

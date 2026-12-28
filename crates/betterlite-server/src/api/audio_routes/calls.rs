@@ -24,6 +24,7 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) model: &'call str,
     pub(crate) input: &'call str,
     pub(crate) voice: Option<SpeechVoice>,
+    pub(crate) headers_supplied: bool,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) options: &'call SpeechOptions,
 }

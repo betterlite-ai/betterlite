@@ -737,3 +737,75 @@ async fn speech_tls_task_errors(#[case] stage: TaskFailure, #[case] status: u16)
     assert_eq!(failure.code, status.to_string());
     assert!(!failure.message.contains("No deployments available"));
 }
+
+#[rstest]
+#[case::minimax(MINIMAX, "", "female-yujie", Some("inherited"))]
+#[case::runway(RUNWAY, "", "Serene", Some("inherited"))]
+#[case::replace_minimax(
+    MINIMAX,
+    r#","voice":"echo","extra_headers":{"X-Provider":"caller"}"#,
+    "male-qn-jingying",
+    Some("caller")
+)]
+#[case::replace_runway(
+    RUNWAY,
+    r#","voice":"echo","extra_headers":{"X-Provider":"caller"}"#,
+    "James",
+    Some("caller")
+)]
+#[case::clear(RUNWAY, r#","extra_headers":{}"#, "Serene", None)]
+#[tokio::test]
+async fn speech_deployment_defaults(
+    #[case] model: &str,
+    #[case] fields: &str,
+    #[case] expected: &str,
+    #[case] header: Option<&str>,
+) {
+    let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
+    let base = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: unrelated\n    litellm_params: {{model: '{MINIMAX}', voice: alloy}}\n  - model_name: tts\n    litellm_params:\n      model: '{model}'\n      api_base: 'http://{base}'\n      api_key: deployed\n      voice: nova\n      extra_headers: {{X-Provider: inherited, X-Deployment: present}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let request = format!(r#"{{"model":"tts","input":"hello"{fields}}}"#);
+    let response = post_json(state, SPEECH, &request).await;
+    let calls = server.finish().unwrap();
+    let sent = calls.first().unwrap();
+    let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    let field = if model == MINIMAX {
+        assert_eq!(body_bytes(response).await, b"ID3");
+        "/voice_setting/voice_id"
+    } else {
+        assert_envelope(response, 500, &JsonValue::Null).await;
+        "/voice/presetId"
+    };
+    assert_eq!(
+        payload.pointer(field).and_then(JsonValue::as_str),
+        Some(expected)
+    );
+    let provider = sent
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix("x-provider: "));
+    assert_eq!(provider, header);
+    assert_eq!(
+        sent.head.contains("x-deployment: present"),
+        fields.is_empty()
+    );
+}
+
+#[tokio::test]
+async fn speech_deployment_limits() {
+    let large = "v".repeat(0xF000);
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params:\n      model: '{MINIMAX}'\n      api_base: 'http://127.0.0.1:9'\n      api_key: deployed\n      extra_headers: {{X-Provider: '{large}'}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/param").and_then(JsonValue::as_str),
+        Some("extra_headers")
+    );
+}

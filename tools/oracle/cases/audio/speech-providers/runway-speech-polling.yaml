@@ -7,6 +7,13 @@ config: |-
         model: runwayml/eleven_multilingual_v2
         api_base: "{{upstream}}"
         api_key: sk-runway
+    - model_name: runway-voice-configured
+      litellm_params:
+        model: runwayml/eleven_multilingual_v2
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+        voice: nova
+        extra_headers: {X-Provider: inherited, X-Deployment: present}
   general_settings:
     master_key: sk-test
   router_settings:
@@ -194,3 +201,51 @@ steps:
       headers: [content-type]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization, content-type, x-runway-version]
+  - name: inherit-deployment-voice-and-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice-configured, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-provider, x-deployment, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: replace-deployment-voice-and-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice-configured, input: Read the forecast., voice: echo, extra_headers: {X-Provider: caller}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-provider, x-deployment, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: clear-deployment-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice-configured, input: Read the forecast., extra_headers: {}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-provider, x-deployment, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
