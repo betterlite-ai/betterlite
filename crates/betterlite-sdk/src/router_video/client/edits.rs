@@ -16,8 +16,8 @@ use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_c
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_models::decisions::Json;
-use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::{decisions::Json, identity::provider_id::ProviderId};
+use std::mem;
 
 macro_rules! character {
     ($session:ident, $ty:ident, $call:ident, $unsupported:ident, $($key:ident: $value:expr),+ $(,)?) => {{
@@ -93,7 +93,7 @@ pub(super) async fn get_character(mut session: Session<'_>) -> Answer {
 }
 
 pub(super) async fn change(mut session: Session<'_>, job: Job) -> Answer {
-    let mut fields = std::mem::take(&mut session.fields);
+    let mut fields = mem::take(&mut session.fields);
     let transport = VideoTransport::new(session.provider.clients, &session, &SharedErrorConvert);
     if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
         let body = serde_json::from_str(raw).map_err(|_syntax| invalid("extra_body"))?;

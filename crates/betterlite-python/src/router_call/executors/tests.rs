@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::iter::once;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -48,7 +49,7 @@ use tokio_rustls::rustls::{
 fn video_names_follow_messages_once_each() {
     let client = outbound_client(&BTreeMap::new()).unwrap();
     let entries = generic_executors(&client, &[], &BTreeMap::new()).unwrap();
-    let names = std::iter::once(ANTHROPIC_MESSAGES)
+    let names = once(ANTHROPIC_MESSAGES)
         .chain(entries.additional.iter().map(|(name, _)| name.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(
