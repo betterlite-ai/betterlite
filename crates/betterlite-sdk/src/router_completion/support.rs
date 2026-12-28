@@ -64,14 +64,16 @@ pub(crate) fn finish_arguments(
     }
     context.request.shift_remove(SILENT_MODEL);
     let mut kwargs = context.request.clone();
-    router.update_kwargs_with_default_litellm_params(&mut kwargs, "metadata")?;
-    // The provider call can retry independently, so router controls must not become its defaults.
-    kwargs.retain(|name, _| {
-        context.request.contains_key(name)
-            || !ROUTER_CONTROLS
-                .split_ascii_whitespace()
-                .any(|key| key == name.as_str())
-    });
+    if !router.settings.default_litellm_params.is_empty() {
+        router.update_kwargs_with_default_litellm_params(&mut kwargs, "metadata")?;
+        // The provider can retry independently, so router controls must not become its defaults.
+        kwargs.retain(|name, _| {
+            context.request.contains_key(name)
+                || !ROUTER_CONTROLS
+                    .split_ascii_whitespace()
+                    .any(|key| key == name.as_str())
+        });
+    }
     apply_stream_deadline(router, context, &mut kwargs);
     let potential = match kind {
         ClientKind::Sync => clients.sync_client(&context.deployment, &kwargs),

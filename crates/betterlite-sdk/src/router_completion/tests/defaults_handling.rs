@@ -6,6 +6,7 @@ use rstest::rstest;
 
 use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
 use crate::call_setup::RequestMap;
+use crate::router_completion::completion::routed_target;
 use crate::router_completion::ports::DeploymentClients;
 use crate::router_completion::support::merge_metadata;
 use crate::router_completion::types::{Deployment, DeploymentSlot, RouterError, SyncAnswer};
@@ -19,6 +20,11 @@ impl DeploymentClients for MetadataClients {
             .get("api_base")
             .cloned()
             .unwrap_or(Json::Null);
+        if let Some(choice) = deployment.litellm_params.get("tool_choice") {
+            request
+                .entry(String::from("tool_choice"))
+                .or_insert_with(|| choice.clone());
+        }
         merge_metadata(request, "metadata", object(&[("api_base", base)]))
     }
 
@@ -61,6 +67,9 @@ fn defaults_harness(api_base: Option<&str>, deployment_deadline: Option<&str>) -
     picked
         .litellm_params
         .insert(String::from("timeout"), json("8"));
+    picked
+        .litellm_params
+        .insert(String::from("tool_choice"), Json::Null);
     if let Some(timeout) = deployment_deadline {
         picked
             .litellm_params
@@ -166,6 +175,23 @@ async fn stream_deadline_precedes_call_timeout(
     );
 }
 
+#[rstest]
+#[case::absent(None, r#""auto""#)]
+#[case::explicit_null(Some("null"), "null")]
+#[tokio::test]
+async fn default_choice_fills_only_missing_deployment_choice(
+    #[case] requested: Option<&str>,
+    #[case] expected: &str,
+) {
+    let harness = defaults_harness(None, None);
+    let mut request = chat_request("group");
+    if let Some(choice) = requested {
+        request.insert(String::from("tool_choice"), json(choice));
+    }
+    let arguments = capture_args(&harness, request, false).await;
+    assert_eq!(arguments.get("tool_choice"), Some(&json(expected)));
+}
+
 #[tokio::test]
 async fn mock_failure_skips_the_provider_target() {
     let harness = mock_harness(json(
@@ -181,6 +207,19 @@ async fn mock_failure_skips_the_provider_target() {
     assert!(matches!(error.class, ErrorClass::InternalServer(_)));
     assert!(error.to_string().contains("mock failure"));
     assert!(lock(&harness.async_target.seen).is_empty());
+}
+
+#[tokio::test]
+async fn mock_target_retries_with_the_same_error() {
+    let harness = mock_harness(json(
+        r#"{"kind":"failure","status":500,"message":"mock failure"}"#,
+    ));
+    let mut arguments = chat_request("openai/gpt-4o");
+    arguments.extend(harness.router.settings.default_litellm_params.clone());
+    let target = routed_target(harness.router.parts.sync_target.as_ref(), &arguments);
+    assert_eq!(target.name(), "completion");
+    let failure = target.retry(arguments, None).await.unwrap_err();
+    assert!(matches!(failure.class, ErrorClass::InternalServer(_)));
 }
 
 fn mock_harness(mock: Json) -> Harness {
