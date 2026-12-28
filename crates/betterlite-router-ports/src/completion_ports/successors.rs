@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-use std::ptr::from_ref;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -27,19 +25,16 @@ use betterlite_router::weighted_failover::FailoverInputs;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
-use super::chains::{ChainState, ParsedChains, resolve};
+use super::chains::{ChainCache, ChainState, ParsedChains, Targets, resolve};
 use super::errors::{integer, text};
-use super::fallback_helpers::{Source, retain_failure};
+use super::fallback_helpers::{AttemptKind, Source, retain_failure};
 use super::fallback_support::provider_failure;
 use crate::call_ports::fallbacks::WalkErrors;
-
-type Targets = Arc<[FallbackTarget]>;
 
 pub(super) struct Successors {
     pub(super) source: Arc<Source>,
     pub(super) errors: Arc<Mutex<WalkErrors>>,
-    pub(super) client_targets: Targets,
-    pub(super) groups: BTreeMap<usize, Targets>,
+    pub(super) cache: ChainCache,
 }
 
 enum Next {
@@ -53,12 +48,12 @@ struct Resolved<'chain> {
     window: ChainState<'chain>,
     policy: ChainState<'chain>,
     ordinary: ChainState<'chain>,
-    client: bool,
+    client: Option<&'chain Targets>,
 }
 
 impl<'chain> Resolved<'chain> {
     fn ordinary(&self) -> OrdinaryFallbacks<'_> {
-        if self.client {
+        if self.client.is_some() {
             return OrdinaryFallbacks::NonStandard(self.ordinary.chain());
         }
         match self.ordinary {
@@ -71,7 +66,7 @@ impl<'chain> Resolved<'chain> {
 
     // the external fallbacks an order walk appends: client fallbacks as given, a group chain as it resolved
     fn external(&self) -> OrderExternal<'_> {
-        if self.client {
+        if self.client.is_some() {
             return OrderExternal::ClientFallbacks;
         }
         match self.ordinary {
@@ -97,7 +92,7 @@ impl Successors {
     ) -> Resolved<'plan> {
         let names = walk.run.names;
         let attempted = &walk.state.attempted;
-        let ordinary = if chains.client_format {
+        let ordinary = if chains.client.is_some() {
             ChainState::Absent
         } else {
             resolve(chains.fallbacks.as_deref(), lookup, names, attempted)
@@ -106,7 +101,7 @@ impl Successors {
             window: resolve(chains.context_window.as_deref(), lookup, names, attempted),
             policy: resolve(chains.content_policy.as_deref(), lookup, names, attempted),
             ordinary,
-            client: chains.client_format,
+            client: chains.client.as_ref(),
         }
     }
 
@@ -136,7 +131,14 @@ impl Successors {
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let lookup = fallback_lookup_groups(&state, group);
-        let chains = Arc::clone(&self.source.chains);
+        let chains = if walk.state.in_fallback
+            && let AttemptKind::Async(attempt) = &self.source.kind
+            && attempt.delegate_nested_fallbacks()
+        {
+            self.cache.for_hop(&self.source.chains, failed.request)?
+        } else {
+            self.source.chains.as_ref().clone()
+        };
         let resolved = Self::resolved(&chains, &lookup, walk);
         let order_group = get_pre_routing_selection(&state)
             .or(group)
@@ -171,39 +173,23 @@ impl Successors {
             FallbackSuccessor::Stop(_) => Ok(Next::Stop),
             FallbackSuccessor::RunWeightedFailover { .. } => Ok(Next::WeightedFailover),
             FallbackSuccessor::RunClientFallbacks => {
-                Ok(Next::Run(Arc::clone(&self.client_targets)))
+                Ok(Next::Run(resolved.client.cloned().unwrap_or_default()))
             }
             FallbackSuccessor::RunTargets { source, .. } => {
-                Ok(Next::Run(self.shared(resolved.source(source))))
+                Ok(Next::Run(self.cache.shared(resolved.source(source))))
             }
             FallbackSuccessor::RunOrder {
                 targets,
                 client_fallbacks_after,
             } => {
                 let tail = if client_fallbacks_after {
-                    Arc::clone(&self.client_targets)
+                    resolved.client.cloned().unwrap_or_default()
                 } else {
-                    self.shared(&resolved.ordinary)
+                    self.cache.shared(&resolved.ordinary)
                 };
                 Ok(Next::Ordered(order_targets(&targets)?, tail))
             }
         }
-    }
-
-    fn shared(&mut self, state: &ChainState<'_>) -> Targets {
-        let ChainState::Resolved(found) = state else {
-            return Arc::default();
-        };
-        let Some(first) = state.targets().first() else {
-            return Arc::default();
-        };
-        // A resolved group supplies its entire list. The source keeps the plan addresses stable.
-        let key = from_ref(*first).addr();
-        let cached = self
-            .groups
-            .entry(key)
-            .or_insert_with(|| found.targets.iter().copied().cloned().collect());
-        Arc::clone(cached)
     }
 }
 

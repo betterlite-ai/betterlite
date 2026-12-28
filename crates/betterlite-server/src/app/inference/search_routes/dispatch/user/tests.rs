@@ -1,27 +1,27 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use betterlite_config::tls::TlsPolicy;
-use betterlite_context::core_settings::CoreSettings;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::class_message;
-use betterlite_http::proxy::pool::ClientPool;
 use betterlite_models::decisions::Json;
-use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource as _};
 use betterlite_router::router_predicates::mock_testing::raise_mock_rate_limit;
-use betterlite_router::routing_retries::attempt::AttemptDispatch as _;
+use betterlite_router::search_tool_routing::attempt::select_attempt;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolList};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, AsyncAttempt, RouterError};
+use rand::rngs::StdRng;
+use rand::{Rng as _, SeedableRng as _};
 use rstest::rstest;
 
 use super::super::prepare_tool;
-use super::{AuthorizedSearch, SearchHop, selection_failure};
-use crate::app::inference::search_routes::access::ServerTeams;
-use crate::app::inference::search_routes::provider::{SearchClient, ToolProvider};
-use crate::app::inference::user_router::UserRouterSource;
+use super::{SearchHop, selection_failure};
+use crate::app::inference::search_routes::pipeline::SearchSteps;
+use crate::app::inference::user_router::{UserRouter, UserRouterSource};
 use crate::auth_context::testing::master_caller;
 use crate::routes::tests::{empty_config, state_for};
 
@@ -50,35 +50,24 @@ async fn empty_tool_does_not_default_to_model() {
     );
 }
 
-async fn search_with_tools(config: &str) -> AuthorizedSearch {
+async fn search_with_tools(config: &str) -> UserRouter {
     let source = UserRouterSource {
         state: state_for(&empty_config()),
     };
-    let user = source
+    source
         .build_for_call(serde_json::from_str(config).unwrap())
         .await
-        .unwrap();
-    let state = source.state;
-    let shared = &state.shared;
-    let client = SearchClient {
-        server: Arc::clone(&state),
-        pool: ClientPool::new(1, shared.client.limits),
-        tls: TlsPolicy::resolve(&state.config, &shared.environment, None),
-        settings: CoreSettings::load(&state.config, &shared.environment),
-    };
-    AuthorizedSearch {
-        provider: ToolProvider {
-            caller: Arc::new(master_caller().principal.source_key.0.unwrap()),
-            authorized: None,
-            teams: Arc::new(ServerTeams { server: state }),
-            client: Arc::new(client),
-        },
-        tools: Arc::clone(&user.router.get().unwrap().search_tools),
-        hop: SearchHop {
-            search: Arc::clone(&user.calls.call_types.search),
-            denial: None,
-            provider_ran: Arc::default(),
-        },
+        .unwrap()
+}
+
+#[derive(Default)]
+struct Exhausted(AtomicUsize);
+
+#[async_trait]
+impl AsyncAttempt for Exhausted {
+    async fn call(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(RouterError::from("no retries left"))
     }
 }
 
@@ -87,15 +76,95 @@ async fn outer_walk_counts_configured_tools_but_has_no_retries_left() {
     let config = r#"{"search_tools":[
         {"search_tool_name":"web"},{"search_tool_name":"web"},{"search_tool_name":"other"}
     ]}"#;
-    let mut walk = search_with_tools(config).await;
-    let hop = HopRequest {
-        model_group: "web".to_owned(),
-        request: RequestMap::new(),
+    let source = UserRouterSource {
+        state: state_for(&empty_config()),
     };
-    assert_eq!(walk.model_group_size("absent"), 0);
-    let available = walk.dispatch(&hop).availability().await.unwrap();
-    assert_eq!(available.all_deployments, 2);
-    assert_eq!(available.healthy_deployments, 0);
+    let user = source
+        .build_for_call(serde_json::from_str(config).unwrap())
+        .await
+        .unwrap();
+    let router = user.router.get().unwrap();
+    assert_eq!(router.search_tools.matching("web").unwrap().len(), 2);
+    assert!(router.search_tools.matching("absent").is_err());
+    let request = serde_json::from_str(r#"{"model":"web","num_retries":2}"#).unwrap();
+    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
+    let run = SearchSteps::fallback_run(&user.calls.completion, request, caller);
+    let attempt = Arc::new(Exhausted::default());
+    let random = &source.state.executor.random;
+    let mut expected = StdRng::seed_from_u64(42);
+    *random.lock().unwrap() = expected.clone();
+    let result = user
+        .search_fallbacks
+        .run(Box::new(run), Arc::<Exhausted>::clone(&attempt))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(attempt.0.load(Ordering::Relaxed), 1);
+    let _fork = StdRng::from_rng(&mut expected);
+    assert_eq!(random.lock().unwrap().next_u64(), expected.next_u64());
+}
+
+struct EchoCaller(Arc<UserAPIKeyAuth>);
+
+#[async_trait]
+impl GenericCallExecutor for EchoCaller {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        assert!(Arc::ptr_eq(&request.caller.unwrap(), &self.0));
+        Ok(GenericOutcome::Json(Json::Object(request.args)))
+    }
+}
+
+#[tokio::test]
+async fn selected_tool_receives_the_authenticated_caller() {
+    let user = search_with_tools(
+        r#"{"search_tools":[
+        {"search_tool_name":"web","litellm_params":{"search_provider":"serper"}}
+    ]}"#,
+    )
+    .await;
+    let hop = SearchHop::from(&user);
+    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
+    let executor = Arc::new(EchoCaller(Arc::clone(&caller)));
+    let args = serde_json::from_str(r#"{"model":"web"}"#).unwrap();
+    hop.run(args, caller, executor).await.unwrap();
+}
+
+#[tokio::test]
+async fn search_draws_from_the_server_random_source() {
+    let state = state_for(&empty_config());
+    let source = UserRouterSource {
+        state: Arc::clone(&state),
+    };
+    let config = r#"{"search_tools":[
+        {"search_tool_name":"web","litellm_params":{"search_provider":"first"}},
+        {"search_tool_name":"web","litellm_params":{"search_provider":"second"}}
+    ]}"#;
+    let user = source
+        .build_for_call(serde_json::from_str(config).unwrap())
+        .await
+        .unwrap();
+    let hop = SearchHop::from(&user);
+    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
+    let executor = Arc::new(EchoCaller(Arc::clone(&caller)));
+    let mut expected = StdRng::seed_from_u64(42);
+    *state.executor.random.lock().unwrap() = expected.clone();
+    let args = serde_json::from_str(r#"{"model":"web"}"#).unwrap();
+    let AsyncAnswer::Response(body) = hop.run(args, caller, executor).await.unwrap() else {
+        panic!("expected a search response");
+    };
+    let Json::Object(fields) = *body else {
+        panic!("expected the selected tool's arguments");
+    };
+    let mut draw = StdRng::from_rng(&mut expected);
+    let router = user.router.get().unwrap();
+    let pick = select_attempt(&router.search_tools, "web", &RequestMap::new(), &mut draw).unwrap();
+    assert_eq!(
+        fields.get("search_provider"),
+        Some(&Json::Text(pick.search_provider))
+    );
+    assert_eq!(
+        state.executor.random.lock().unwrap().next_u64(),
+        expected.next_u64()
+    );
 }
 
 struct ThrottleFirst {
@@ -128,11 +197,10 @@ async fn retry_selecting_same_name_without_provider_supersedes_rate_limit() {
         {"search_tool_name":"web","litellm_params":{"search_provider":"serper"}},
         {"search_tool_name":"web"}
     ]}"#;
-    let AuthorizedSearch {
-        tools,
-        hop,
-        provider,
-    } = search_with_tools(config).await;
+    let user = search_with_tools(config).await;
+    let tools = Arc::clone(&user.router.get().unwrap().search_tools);
+    let hop = SearchHop::from(&user);
+    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
     let entries = tools.matching("web").unwrap();
     let [first, second] = entries.as_slice() else {
         panic!("expected both same-name tools");
@@ -143,7 +211,7 @@ async fn retry_selecting_same_name_without_provider_supersedes_rate_limit() {
         second: second.clone(),
     });
     let args = serde_json::from_str(r#"{"model":"web","num_retries":1}"#).unwrap();
-    let Err(failure) = hop.run(args, provider.caller, executor).await else {
+    let Err(failure) = hop.run(args, caller, executor).await else {
         panic!("the retry must fail before dispatch");
     };
     let class = hop.exhausted(failure.class);

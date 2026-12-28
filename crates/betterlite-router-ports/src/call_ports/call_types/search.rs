@@ -28,8 +28,7 @@ use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, error
 use betterlite_sdk::router_call_types::ports::{Answer, Executor, Search};
 use betterlite_sdk::router_completion::RouterSettings;
 use betterlite_sdk::router_completion::types::AttemptScope;
-use rand::rngs::{StdRng, SysRng};
-use rand::{Rng, SeedableRng as _};
+use rand::Rng;
 use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 
@@ -135,8 +134,7 @@ impl Search for SearchAdapter {
         let names = tables.provider_names();
         let mut run = walk.engine_run(&settings, &names, retry);
         run.caller = request.caller.as_deref();
-        let mut random =
-            StdRng::try_from_rng(&mut SysRng).map_err(|error| plain_error(&error.to_string()))?;
+        let mut random = walk.source.fallback_random().map_err(|error| error.class)?;
         let mut next = &plans;
         let mut args = request.args;
         let name = tool_name(&args).map_err(|reason| plain_error(&reason.to_string()))?;

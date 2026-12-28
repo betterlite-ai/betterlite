@@ -266,6 +266,7 @@ async fn parameterized_fallback_ignores_unrelated_metadata_with_matching_count()
     r#"{"model":"web","litellm_metadata":{"model_group":"allowed-tool","attempted_fallbacks":1}}"#
 )]
 #[case::nested(r#"{"model":"allowed-tool","fallbacks":["web"]}"#)]
+#[case::denied_then_allowed(r#""web",{"model":"allowed-tool","query":"later"}"#)]
 #[tokio::test]
 async fn user_fallback_cannot_bypass_tool_permissions(#[case] target: &str) {
     let user = upstream(SERPER);
@@ -325,6 +326,49 @@ async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
     let (status, bytes) = send(app, "/search/missing", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[rstest]
+#[case::mixed(r#"["missing",{"primary":["web"]}]"#)]
+#[case::nested(r#"[{"primary":[{"model":"secondary","fallbacks":[{"secondary":["web"]}]}]}]"#)]
+#[tokio::test]
+async fn request_mapping_resolves_the_selected_group(#[case] fallbacks: &str) {
+    let user = upstream(SERPER);
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"fallbacks":{fallbacks},
+            "user_config":{{"search_tools":[{WEB}]}}}}"#
+    );
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[tokio::test]
+async fn next_deployment_order_runs_after_a_rate_limit_without_retries() {
+    let user = serve_each(vec![
+        reply("429 Too Many Requests", &SEARCH_HEADERS, "try next order"),
+        reply("200 OK", &SEARCH_HEADERS, SERPER),
+    ])
+    .unwrap();
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{
+            "num_retries":0,"search_tools":[{WEB}],"model_list":[
+                {{"model_name":"web","litellm_params":{{"model":"openai/gpt-4o","order":1}}}},
+                {{"model_name":"web","litellm_params":{{"model":"openai/gpt-4o-mini","order":2}}}}
+            ]
+        }}}}"#
+    );
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/search/web", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let requests = user.finish().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests.last().unwrap().body.contains("_target_order"));
 }
 
 #[tokio::test]
@@ -453,17 +497,35 @@ async fn same_group_fallback_after_rate_limit(
 }
 
 #[rstest]
-#[case::absent("", r#""web""#, "Search tool 'primary' not found")]
-#[case::throttled_then_denied("", r#""web","denied""#, "Search tool 'primary' not found")]
+#[case::absent(
+    "",
+    r#""web""#,
+    StatusCode::BAD_REQUEST,
+    "Search tool 'primary' not found"
+)]
+#[case::throttled_then_denied(
+    "",
+    r#""web","denied""#,
+    StatusCode::TOO_MANY_REQUESTS,
+    "backup throttled"
+)]
+#[case::first_denial(
+    "",
+    r#""denied","another","web""#,
+    StatusCode::FORBIDDEN,
+    "search tool: denied"
+)]
 #[case::incomplete(
     r#"{"search_tool_name":"primary"},"#,
     r#""web""#,
+    StatusCode::BAD_REQUEST,
     "search_provider not found in litellm_params for search tool 'primary'"
 )]
 #[tokio::test]
 async fn failed_provider_fallback_preserves_primary_selection_error(
     #[case] primary: &str,
     #[case] targets: &str,
+    #[case] expected: StatusCode,
     #[case] detail: &str,
 ) {
     let wire = reply("429 Too Many Requests", &SEARCH_HEADERS, "backup throttled");
@@ -476,9 +538,9 @@ async fn failed_provider_fallback_preserves_primary_selection_error(
     let key = r#"{"api_key":"hashed-key","object_permission":{"object_permission_id":"perm-key","search_tools":["primary","web"]}}"#;
     let app = mounted(&state, caller_through_key_stage(key));
     let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    assert_eq!(status, expected, "{bytes:?}");
     let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer.error.code, "400");
+    assert_eq!(answer.error.code, expected.as_str());
     assert!(answer.error.message.contains(detail), "{bytes:?}");
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
 }

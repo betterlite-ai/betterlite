@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
@@ -29,15 +27,14 @@ use betterlite_sdk::router_completion::ports::FallbackRuns;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
-use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
+use rand::rngs::StdRng;
+use tokio::time::Instant;
 
-use super::chains::ParsedChains;
-use super::error_classes::timeout_error;
+use super::chains::{ChainCache, ParsedChains};
 use super::errors::text;
 use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source, WalkSource};
 use super::fallback_support::{
-    NameTables, answer_from_response, fallback_error, into_async, into_sync,
+    NameTables, answer_from_response, fallback_error, into_async, into_sync, routing_timeout,
 };
 use super::routing_helpers::stamped_attempts;
 use super::successors::Successors;
@@ -87,27 +84,17 @@ impl FallbacksAdapter {
             .and_then(into_async)
     }
 
-    fn settings_for(&self, chains: &ParsedChains) -> Settings {
-        Settings {
-            fallbacks: chains.fallbacks.clone().unwrap_or_default(),
-            context_window_fallbacks: chains.context_window.clone().unwrap_or_default(),
-            content_policy_fallbacks: chains.content_policy.clone().unwrap_or_default(),
-            max_fallbacks: self.config.max_fallbacks,
-            expose_router_debug_in_errors: false,
-        }
-    }
-
     pub(crate) fn timeout_plan(
         &self,
         applied: &AppliedSettings,
     ) -> Result<TimeoutPlan, RouterError> {
         TimeoutPlan::new(
-            Instant::now(),
+            Instant::now().into_std(),
             &applied.router_timeouts(self.config.timeouts),
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )
-        .map_err(|error| timeout_error(error.to_string(), error.status_code(), None, ""))
+        .map_err(routing_timeout)
     }
 
     // async_function_with_retries and _time_to_sleep_before_retry read num_retries and retry_after off the router on every call
@@ -154,7 +141,7 @@ impl FallbacksAdapter {
         let snapshot = router.catalog_snapshot();
         let applied = router.applied_settings();
         let chains = Arc::new(ParsedChains::new(&run)?);
-        let settings = self.settings_for(&chains);
+        let settings = chains.settings(self.config.max_fallbacks);
         let plan = self.timeout_plan(&applied)?;
         let policies = applied.retry_policies(&self.config.policies);
         let tables = NameTables::new(&snapshot);
@@ -171,35 +158,38 @@ impl FallbacksAdapter {
             services: Arc::clone(&self.config.services),
             chains,
         });
-        execute_walk(source, run.request, &engine, resumed, errors).await
+        let start = WalkStart {
+            random: self.source.fallback_random()?,
+            resumed,
+        };
+        execute_walk(source, run.request, &engine, start, errors).await
     }
+}
+
+struct WalkStart {
+    random: StdRng,
+    resumed: Option<Resumed>,
 }
 
 fn execute_walk<'walk>(
     source: Arc<Source>,
     mut request: RequestMap,
     engine: &'walk EngineRun<'_>,
-    resumed: Option<Resumed>,
+    start: WalkStart,
     errors: Option<Arc<Mutex<WalkErrors>>>,
 ) -> Pin<Box<dyn Future<Output = Result<Answer, RouterError>> + Send + 'walk>> {
     Box::pin(async move {
-        let client_targets = if source.chains.client_format {
-            source.chains.client_targets()
-        } else {
-            Vec::new()
-        };
         let retain_facts = errors.is_none();
         let mut next = Successors {
             source: Arc::clone(&source),
             errors: errors.unwrap_or_default(),
-            client_targets: Arc::from(client_targets),
-            groups: BTreeMap::new(),
+            cache: ChainCache::default(),
         };
         let mut dispatch = WalkSource {
             source,
             retain_facts,
         };
-        let outcome = walk_hops(&mut dispatch, &mut next, &mut request, engine, resumed).await;
+        let outcome = walk_hops(&mut dispatch, &mut next, &mut request, engine, start).await;
         let response = outcome.map_err(|mut error| {
             if retain_facts {
                 let mut selected = next.errors.lock().unwrap_or_else(PoisonError::into_inner);
@@ -227,18 +217,17 @@ async fn walk_hops(
     successors: &mut Successors,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
-    resumed: Option<Resumed>,
+    start: WalkStart,
 ) -> Result<Response, RouterError> {
+    let WalkStart {
+        mut random,
+        resumed,
+    } = start;
     let mut state = attempt_state(request, resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
         run: engine_run,
     };
-    let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
-        RouterError::from(format!(
-            "the router could not seed its random source: {error}"
-        ))
-    })?;
     let Some(known) = resumed else {
         let outcome =
             async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);

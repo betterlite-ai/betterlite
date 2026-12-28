@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
@@ -11,6 +13,9 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_timeouts::error::TimeoutError;
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
@@ -19,12 +24,13 @@ use betterlite_sdk::router_completion::types::{
 };
 use rstest::rstest;
 use serde_json::Number;
+use tokio::time::{Instant, advance};
 
 use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::{ParsedChains, resolve};
+use crate::completion_ports::chains::{ChainCache, ParsedChains, resolve};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
 use crate::proxy_router::router::ProxyRouter;
@@ -421,4 +427,50 @@ async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] fi
             .to_string()
             .starts_with(&format!("{field} is not a valid fallback list"))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fallback_deadline_uses_the_retry_clock() {
+    let adapter = cooled_walk(two_deployments(), Arc::new(Services));
+    advance(Duration::from_secs(3600)).await;
+    let plan = adapter.timeout_plan(&AppliedSettings::default()).unwrap();
+    let remaining = plan.remaining(Instant::now().into_std()).unwrap();
+    assert_eq!(remaining, Duration::from_secs(600));
+}
+
+#[test]
+fn fallback_deadline_preserves_the_typed_timeout_cause() {
+    let mut adapter = cooled_walk(two_deployments(), Arc::new(Services));
+    Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = Seconds(f64::MAX);
+    let error = adapter
+        .timeout_plan(&AppliedSettings::default())
+        .unwrap_err();
+    assert!(error.source().is_some());
+    assert!(matches!(
+        error.routing_timeout.as_deref(),
+        Some(TimeoutError::OutOfRange { .. })
+    ));
+}
+
+#[test]
+fn wildcard_groups_share_the_same_target_storage() {
+    let tables = NameTables::new(&with_backup().catalog_snapshot());
+    let run = run_of(
+        chat_request("chat"),
+        [r#"[{"*":["a","b","c"]}]"#, "null", "null"],
+    );
+    let chains = ParsedChains::new(&run).unwrap();
+    let mut cache = ChainCache::default();
+    let mut targets = |group: &str| {
+        let state = resolve(
+            chains.fallbacks.as_deref(),
+            &[group],
+            &tables.names(),
+            &AttemptedTargets::default(),
+        );
+        cache.shared(&state)
+    };
+    let initial = targets("chat");
+    assert_eq!(initial.len(), 3);
+    assert!(Arc::ptr_eq(&initial, &targets("a")));
 }

@@ -9,14 +9,12 @@ pub mod video;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Instant;
 
 use betterlite_auth::request_body_safety::banned::URL_DESTINATION_FIELDS;
 use betterlite_auth::request_body_safety::destination;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
@@ -24,21 +22,18 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::{RetryPolicies, RetryPolicy};
-use betterlite_router::routing_timeouts::error::TimeoutError;
-use betterlite_router::routing_timeouts::plan::{
-    DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
-};
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, search_tools_from_value};
+use betterlite_router_ports::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
+use betterlite_sdk::router_completion::ports::FallbackRuns;
+use rand::rngs::StdRng;
 use tokio::task::JoinSet;
 
 use self::admission::{load_config, router_parts};
 use self::error::UserRouterError;
-use crate::app::inference::router_calls::{RouterCalls, calls_over};
+use crate::app::inference::router_calls::{CallSource, RouterCalls, calls_over, draw_random};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam, assemble_completion};
 use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::proxy_router::handle::RouterHandle;
@@ -61,27 +56,7 @@ pub struct UserRouterSource {
 pub struct UserRouter {
     pub router: Arc<RouterHandle>,
     pub calls: Arc<RouterCalls>,
-    pub(super) search_fallbacks: Box<SearchFallbacks>,
-}
-
-pub(super) struct SearchFallbacks {
-    pub(super) settings: Settings,
-    pub(super) policies: RetryPolicies,
-    pub(super) backoff: BackoffSettings,
-    timeouts: RouterTimeouts,
-    pub(super) access: FallbackAccess,
-    pub(super) budget: FallbackBudget,
-}
-
-impl SearchFallbacks {
-    pub(super) fn plan(&self) -> Result<TimeoutPlan, TimeoutError> {
-        TimeoutPlan::new(
-            Instant::now(),
-            &self.timeouts,
-            &RequestTimeouts::default(),
-            &DeploymentTimeouts::default(),
-        )
-    }
+    pub(super) search_fallbacks: Arc<dyn FallbackRuns>,
 }
 
 // the user's Config with the deployments resolved by the same startup step as the proxy's
@@ -161,10 +136,12 @@ impl UserRouterSource {
         let environment = self.state.shared.environment.clone();
         let construction = RouterConstruction::read(&self.state.shared.secrets, &environment);
         let model_cost = Arc::clone(&self.state.shared.model_cost);
+        let random = draw_random(&self.state.executor);
         let mut blocking = JoinSet::new();
         // ConfigLoader joins its own load thread and chat_executor_over reads certificate files
-        blocking
-            .spawn_blocking(move || prepare(&environment, user_config, construction, model_cost));
+        blocking.spawn_blocking(move || {
+            prepare(&environment, user_config, construction, model_cost, random)
+        });
         let answer = blocking
             .join_next()
             .await
@@ -203,50 +180,62 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
     // its checks stay off litellm.callbacks: LiteLLM keeps the first logger of each check class there, so a later router's never logs
     let completion = assemble_completion(state, &seam)
         .map_err(|source| UserRouterError::Completion(Box::new(source)))?;
-    let fallbacks = search_fallbacks(state, &seam)
+    let fallbacks = search_fallbacks(state, &seam, completion.services)
         .map_err(|source| UserRouterError::Completion(Box::new(source)))?;
     let calls = calls_over(state, &seam, completion.assembled)
         .map_err(|source| UserRouterError::Calls(Box::new(source)))?;
     Ok(UserRouter {
         router,
         calls: Arc::new(calls),
-        search_fallbacks: Box::new(fallbacks),
+        search_fallbacks: Arc::new(fallbacks),
     })
 }
+
+const NO_RETRIES: RetryPolicy = RetryPolicy {
+    bad_request: None,
+    authentication: None,
+    timeout: None,
+    rate_limit: None,
+    content_policy: None,
+    internal_server: None,
+    service_unavailable: None,
+    not_found: None,
+    fallback: Some(0),
+};
 
 // Search retries use tool availability, so the outer walk must never repeat an exhausted group.
 fn search_fallbacks(
     state: &Arc<ServerState>,
     seam: &RouterSeam<'_>,
-) -> Result<SearchFallbacks, RouterPortError> {
+    services: Arc<dyn RouteServices>,
+) -> Result<FallbacksAdapter, RouterPortError> {
     let sections = &seam.config.sections;
     let timeouts = routing_timeouts::resolve(&sections.routing_timeouts)
         .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
     let policies = RetryPolicies {
-        global: Some(RetryPolicy {
-            bad_request: None,
-            authentication: None,
-            timeout: None,
-            rate_limit: None,
-            content_policy: None,
-            internal_server: None,
-            service_unavailable: None,
-            not_found: None,
-            fallback: Some(0),
-        }),
+        global: Some(NO_RETRIES),
         model_group: BTreeMap::new(),
     };
-    Ok(SearchFallbacks {
-        settings: sections.fallback_plans.clone(),
+    let config = FallbacksConfig {
         policies,
+        num_retries: 0,
         backoff: retry_policy::resolve(&sections.retry_policy).backoff,
         timeouts: timeouts.router,
-        access: FallbackAccess {
+        max_fallbacks: sections.fallback_plans.max_fallbacks,
+        access: Some(Arc::new(FallbackAccess {
             state: Arc::downgrade(state),
-        },
-        budget: FallbackBudget {
+        })),
+        budget: Some(Arc::new(FallbackBudget {
             state: Arc::downgrade(state),
-        },
+        })),
+        services,
+    };
+    Ok(FallbacksAdapter {
+        source: Arc::new(CallSource {
+            router: Arc::clone(&seam.router),
+            executor: Arc::clone(&state.executor),
+        }),
+        config: Arc::new(config),
     })
 }
 
@@ -255,11 +244,11 @@ fn prepare(
     mut user_config: Json,
     construction: RouterConstruction,
     model_cost: Arc<CatalogStore>,
+    random: StdRng,
 ) -> Result<LoadedConfig, UserConfigRefusal> {
     let search_tools = take_search_tools(&mut user_config)?;
     let (config, router_config, cache_responses, carried_construction) =
         load_config(environment, user_config, construction, &model_cost)?;
-    let random = StdRng::try_from_rng(&mut SysRng).map_err(UserRouterError::Random)?;
     let executor = chat_executor_over(&config, environment, random, model_cost)
         .map_err(|source| UserRouterError::Executor(Box::new(source)))?;
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock())
