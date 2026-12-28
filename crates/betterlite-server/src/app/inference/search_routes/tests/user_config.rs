@@ -156,6 +156,26 @@ async fn user_search_failure_never_uses_proxy_tools(#[case] config: &str, #[case
 }
 
 #[tokio::test]
+async fn metadata_fallbacks_are_not_routing_targets() {
+    let user = upstream(SERPER);
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let metadata = r#"{"fallbacks":["https://example.org"]}"#;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{
+            "default_litellm_params":{{"metadata":{metadata}}},
+            "fallbacks":[{{"primary":[{{"model":"web","metadata":{metadata}}}]}}],
+            "search_tools":[{WEB}]
+        }}}}"#
+    );
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = user.finish().unwrap();
+    assert!(sent.head.to_lowercase().contains("x-api-key: sk-user"));
+}
+
+#[tokio::test]
 async fn user_search_accepts_model_as_the_tool_name() {
     let user = upstream(SERPER);
     let state = state_for(&empty_config());

@@ -80,7 +80,7 @@ const FALLBACK_FIELDS: [&str; 4] = [
 ];
 
 // These routes use the proxy's provider credentials, so reject client destinations before building any calls.
-fn check_destinations(name: &str, value: &Json) -> Result<(), UserConfigRefusal> {
+fn check_destinations(name: &str, value: &Json, in_chain: bool) -> Result<(), UserConfigRefusal> {
     if URL_DESTINATION_FIELDS.contains(&name)
         || (matches!(name, "model" | "file_id")
             && matches!(value, Json::Text(text) if destination::reject(text).is_err()))
@@ -90,8 +90,8 @@ fn check_destinations(name: &str, value: &Json) -> Result<(), UserConfigRefusal>
             param: Some(name.to_owned()),
         });
     }
-    let visit = |item: &Json| check_destinations(name, item);
-    match (value, FALLBACK_FIELDS.contains(&name)) {
+    let visit = |item: &Json| check_destinations(name, item, in_chain);
+    match (value, in_chain) {
         (Json::List(items), _) => items.iter().try_for_each(visit),
         // Only a fallback chain can use a destination field name such as api_base as a group name.
         (Json::Object(groups), true)
@@ -99,10 +99,11 @@ fn check_destinations(name: &str, value: &Json) -> Result<(), UserConfigRefusal>
         {
             groups.values().try_for_each(visit)
         }
-        (Json::Object(fields), _) => fields
-            .iter()
-            .try_for_each(|(key, field)| check_destinations(key, field)),
-        (Json::Text(_), true) => check_destinations("model", value),
+        (Json::Object(fields), _) => fields.iter().try_for_each(|(key, field)| {
+            let nested_chain = in_chain && FALLBACK_FIELDS.contains(&key.as_str());
+            check_destinations(key, field, nested_chain)
+        }),
+        (Json::Text(_), true) => check_destinations("model", value, false),
         (Json::Text(_), false) | (Json::Null | Json::Bool(_) | Json::Number(_), _) => Ok(()),
     }
 }
@@ -117,7 +118,9 @@ impl UserRouterSource {
                 .into_iter()
                 .chain(FALLBACK_FIELDS)
                 .filter_map(|name| fields.get_key_value(name))
-                .try_for_each(|(name, value)| check_destinations(name, value))?;
+                .try_for_each(|(name, value)| {
+                    check_destinations(name, value, FALLBACK_FIELDS.contains(&name.as_str()))
+                })?;
         }
         self.build(document).await
     }
