@@ -1,7 +1,8 @@
 use super::error::{internal, status};
 use super::fields::argument;
+use super::text_stream::Output;
 use super::{GenericError, Json, RequestMap, convert};
-use crate::moderation::text::{StreamBudget, TextAnswer};
+use crate::moderation::text::StreamBudget;
 use crate::router_call::convert::NativeErrorPayload;
 use crate::router_call::endpoints::Error;
 use crate::router_call::error::native;
@@ -14,9 +15,8 @@ use betterlite_streaming::streamed_response_assembly::{
     response::{Response, TextUsage},
     stream_chunk_builder,
 };
-use betterlite_tokenizer::count::{Counter, request::Message};
+use betterlite_tokenizer::count::request::Message;
 use pyo3::PyResult;
-use serde_json::Number;
 
 pub(in crate::router_call::endpoints) fn take_complete_response(
     args: &mut RequestMap,
@@ -29,61 +29,39 @@ pub(in crate::router_call::endpoints) fn take_complete_response(
 }
 
 pub(super) async fn from_buffer(
-    chunks: Vec<String>,
-    prompt: Option<Vec<Json>>,
-    counter: &Counter,
-    complete: bool,
-    reported: Option<TextUsage>,
+    decoded: &mut [Chunk],
+    output: &Output,
+    reported: Option<&TextUsage>,
 ) -> Result<Json, GenericError> {
-    if !complete && let Some(usage) = &reported {
-        return buffered(chunks, Some(usage.total_tokens));
+    if let (false, Some(usage)) = (output.complete, reported) {
+        let fields = RequestMap::from([("usage".to_owned(), convert(usage)?)]);
+        return Ok(Json::Object(fields));
     }
-    let mut decoded = chunks
-        .iter()
-        .map(|chunk| serde_json::from_str(chunk).map_err(internal))
-        .collect::<Result<Vec<Chunk>, _>>()?;
-    // collect_stream attaches the wrapper's synthetic zero to the last chunk even when no usage was reported.
+    // A closing chunk may carry a synthetic zero even when the SDK got no report.
     if let Some(last) = decoded.last_mut() {
-        last.usage = reported.as_ref().map(convert).transpose()?;
+        last.usage = reported.map(convert).transpose()?;
     }
-    let messages: Option<Vec<Message>> = convert(&prompt)?;
+    let messages: Option<Vec<Message>> = convert(&output.prompt)?;
     let request = Request {
-        chunks: Some(&decoded),
+        chunks: Some(decoded),
         messages: messages.as_deref(),
         count_prompt_tokens: None,
         logging: None,
         costs: &NoCosts,
-        counter,
+        counter: &output.tokens.counter,
         metadata: None,
         now: chrono::Utc::now().timestamp(),
     };
     let hooks = silent_hooks().map_err(internal)?;
     let assembled = stream_chunk_builder(&request, &hooks).await;
-    if complete {
-        let response = assembled.map_err(internal)?.ok_or_else(|| {
-            status(
-                Some(500),
-                "text completion stream returned no chunks".to_owned(),
-            )
-        })?;
-        return convert(&response);
-    }
-    let total = assembled.ok().flatten().map(|response| match response {
-        Response::Chat(chat) => chat.usage.total_tokens,
-        Response::Text(text) => text.usage.total_tokens,
-    });
-    buffered(chunks, total)
-}
-
-fn buffered(chunks: Vec<String>, total: Option<i64>) -> Result<Json, GenericError> {
-    let mut fields: RequestMap = convert(&TextAnswer::Chunks { chunks })?;
-    if let Some(tokens) = total {
-        fields.insert(
-            "router_text_usage".to_owned(),
-            Json::Number(Number::from(tokens)),
-        );
-    }
-    Ok(Json::Object(fields))
+    let empty = || {
+        status(
+            Some(500),
+            "text completion stream returned no chunks".to_owned(),
+        )
+    };
+    let response = assembled.map_err(internal)?.ok_or_else(empty)?;
+    convert(&response)
 }
 
 pub(in crate::router_call::endpoints) async fn finish_chat(

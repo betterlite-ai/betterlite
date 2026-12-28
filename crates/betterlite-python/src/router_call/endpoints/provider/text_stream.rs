@@ -1,246 +1,172 @@
-mod tests;
-use super::error::openai;
-use std::future::ready;
-use std::sync::{Arc, Mutex, PoisonError};
-
-use crate::images::error::context;
-use async_trait::async_trait;
-use betterlite_error::error::{ErrorClass, class_message};
-use betterlite_openai::fireworks_ai_text_completion::request::project_completion_request;
-use betterlite_openai::stream::SseParser;
-use betterlite_openai::text_completion_execution::{
-    CompletionSend,
-    catalog::{CompletionCatalog, route_for},
-    http::{HttpCompletionConstructor, UpstreamFacts},
+use super::{
+    Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay,
+    response_usage::ResponseTokens, text_reply,
 };
-use betterlite_openai::text_completion_policy::transform_completion_request;
-use betterlite_openai::text_completion_transport::{
-    TextCompletionConfigs, TextCompletionTransport,
-    call::{SentCompletion, TextCompletionOutcome},
-    error::{ErrorStatus, TextCompletionFailure},
-    sdk::SdkError,
-    stream::{CompletionStream, TEXT_COMPLETION_PROVIDER},
+use crate::moderation::{session::TextSession, text::StreamBudget};
+use betterlite_error::{
+    dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch},
+    error::{ErrorClass, class_message},
 };
-use betterlite_openai::together_ai_completion;
+use betterlite_openai::{
+    chat::deployment::ChatDeployment,
+    text_completion_execution::{CompletionSend, http::open_stream, log::TracingCompletionLog},
+    text_completion_stream::shaped_chunk,
+    text_completion_transport::{
+        call::TextCompletionRequest,
+        error::{ErrorStatus, TextCompletionError, TextCompletionFailure},
+        sdk::SdkError,
+        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
+    },
+};
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
-use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
-use betterlite_streaming::streamed_response_assembly::response::TextUsage;
-use futures_util::{StreamExt as _, stream};
-use serde::Deserialize;
-use uuid::Uuid;
+use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use std::{cell::Cell, sync::Arc};
 
-use crate::moderation::{
-    session::TextSession,
-    text::{StreamBudget, StreamSender},
-};
-
-#[derive(Default)]
-pub(super) struct TextStream {
-    history: Arc<Mutex<History>>,
-    facts: Arc<Mutex<Option<UpstreamFacts>>>,
+pub(super) struct Output {
+    pub(super) complete: bool,
+    pub(super) prompt: Option<Vec<Json>>,
+    pub(super) tokens: Arc<ResponseTokens>,
 }
 
-#[derive(Default)]
-struct History {
-    parser: SseParser,
-    budget: StreamBudget,
-    counts: UsageCounts,
-    failure: Option<String>,
+struct Errors {
+    model: String,
+    redactor: Redactor,
 }
 
-#[derive(Deserialize)]
-struct Report {
-    error: Option<StreamError>,
-    usage: Option<TextUsage>,
-}
+impl Errors {
+    fn classify(
+        &self,
+        error_str: String,
+        status_code: Option<u16>,
+        body: Option<RawExceptionBody>,
+    ) -> ErrorClass {
+        let input = DispatchInput::Raw(Box::new(RawException {
+            model: self.model.clone(),
+            custom_llm_provider: "openai".to_owned(),
+            error_str,
+            status_code,
+            status_code_is_synthesized: false,
+            message: None,
+            body,
+            exception_type: String::new(),
+        }));
+        dispatch(&input, &self.redactor)
+    }
 
-#[derive(Deserialize)]
-struct StreamError {
-    message: Option<String>,
-}
-
-impl History {
-    fn record(&mut self, frames: Vec<Vec<u8>>, delimited: bool) -> Result<(), SdkError> {
-        for frame in frames {
-            if frame.trim_ascii() == b"[DONE]" {
-                self.parser = SseParser::default();
-                break;
+    fn send(&self, error: TextCompletionFailure) -> GenericError {
+        let (message, status, body, headers) = match error {
+            TextCompletionFailure::Wrapped(wrapped) => {
+                let code = match wrapped.status {
+                    ErrorStatus::Missing => Some(500),
+                    ErrorStatus::Null => None,
+                    ErrorStatus::Code(code) => Some(code),
+                };
+                let headers = wrapped.headers.map(|fields| fields.0.into_iter().collect());
+                (wrapped.message, code, None, headers)
             }
-            let report: Report = serde_json::from_slice(&frame).map_err(SdkError::Decode)?;
-            if delimited && let Some(error) = report.error {
-                let message = error
-                    .message
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| "text completion stream failed".to_owned());
-                self.failure = Some(message.clone());
-                return Err(SdkError::Other { message });
+            TextCompletionFailure::Raw(SdkError::Status(details)) => {
+                let headers = ResponseHeaders::from(&details.headers);
+                let body = RawExceptionBody {
+                    kind: details.error_type,
+                    param: details.param,
+                    code: details.code,
+                    message: None,
+                    error: None,
+                };
+                (details.message, details.status, Some(body), Some(headers))
             }
-            let Some(usage) = report.usage else {
-                continue;
-            };
-            // collect_stream bounds visible chunks separately, so a full buffer can still receive a usage report.
-            self.budget
-                .charge(frame.len())
-                .map_err(|error| SdkError::Other {
-                    message: error.to_string(),
-                })?;
-            let incoming = UsageCounts {
-                prompt: Some(usage.prompt_tokens),
-                completion: Some(usage.completion_tokens),
-                cache_creation: None,
-                cache_read: None,
-            };
-            self.counts = absorb_usage_counts(self.counts, incoming);
+            TextCompletionFailure::Raw(source) => (source.to_string(), None, None, None),
+        };
+        let failure = GenericError::from(self.classify(message, status, body));
+        match headers {
+            Some(fields) if !fields.0.is_empty() => failure.with_response_headers(fields),
+            _ => failure,
         }
-        Ok(())
+    }
+
+    fn iteration(&self, error: TextCompletionError, first: bool) -> GenericError {
+        let mapped = self.classify(error.message, None, None);
+        let caught = mid_stream_failure(
+            mapped,
+            String::new(),
+            first,
+            &self.model,
+            Some(TEXT_COMPLETION_PROVIDER),
+        );
+        if caught.original.is_none() {
+            return GenericError::from(caught.class);
+        }
+        let status = Some(caught.class.metadata().status_code);
+        GenericError::from(self.classify(class_message(&caught.class), status, None))
     }
 }
 
-pub(super) struct TextSender<'stream> {
-    pub(super) stream: &'stream TextStream,
-    pub(super) asynchronous: bool,
+pub(super) async fn open(
+    session: &TextSession,
+    deployment: &ChatDeployment,
+    request: TextCompletionRequest,
+    output: Output,
+) -> Answer {
+    let errors = Errors {
+        model: request.model.clone().unwrap_or_default(),
+        redactor: session.redactor.clone(),
+    };
+    let call = CompletionSend {
+        deployment,
+        request,
+        streamed: true,
+        redactor: &session.redactor,
+        logger: &mut TracingCompletionLog,
+    };
+    let pump = open_stream(&session.executor, call)
+        .await
+        .map_err(|error| errors.send(error))?;
+    let stream = TextStream {
+        pump: Some(pump),
+        output,
+        errors,
+        budget: StreamBudget::default(),
+        decoded: Vec::new(),
+        terminal: Cell::default(),
+    };
+    let relay = Relay::Text(Box::new(stream));
+    Ok(GenericOutcome::Stream(Box::new(relay)))
+}
+
+pub(in crate::router_call::endpoints) struct TextStream {
+    pump: Option<StreamState<TextCompletionError>>,
+    output: Output,
+    errors: Errors,
+    budget: StreamBudget,
+    decoded: Vec<Chunk>,
+    pub(super) terminal: Cell<Option<Json>>,
 }
 
 impl TextStream {
-    // The SDK wrapper removes usage-only chunks and synthesizes zero when usage is requested but absent.
-    fn observe(&self, sent: SentCompletion) -> SentCompletion {
-        let SentCompletion::Stream(stream) = sent else {
-            return sent;
+    pub(super) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        let Some(mut pump) = self.pump.take() else {
+            return Ok(None);
         };
-        let shared = Arc::clone(&self.history);
-        let source = stream.map(move |item| {
-            let bytes = item?;
-            let mut history = shared.lock().unwrap_or_else(PoisonError::into_inner);
-            let frames = history.parser.push(&bytes)?;
-            history.record(frames, true)?;
-            Ok(bytes)
-        });
-        // Keep trailing usage, but the SDK only raises errors on delimited events.
-        let tail = Arc::clone(&self.history);
-        let end = stream::once(async move {
-            let mut history = tail.lock().unwrap_or_else(PoisonError::into_inner);
-            let frames = history.parser.finish();
-            history.record(frames, false).err().map(Err)
-        });
-        SentCompletion::Stream(Box::pin(source.chain(end.filter_map(ready))))
-    }
-
-    pub(super) fn failure(&self, class: ErrorClass, redactor: &Redactor) -> GenericError {
-        let failure = self
-            .history
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .failure
-            .take();
-        if let Some(message) = failure {
-            // The SDK APIError has neither a status nor response headers when the stream opened successfully.
-            let raw = context(
-                redactor.redact_string(&message),
-                class.metadata().model,
-                None,
-            );
-            return GenericError::from(ErrorClass::Unclassified(Box::new(raw)));
-        }
-        let error = GenericError::from(class);
-        let facts = self
-            .facts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        match facts {
-            Some(upstream) => error.with_response_headers(ResponseHeaders::from(&upstream.headers)),
-            None => error,
-        }
-    }
-
-    pub(super) fn finish(self) -> Option<TextUsage> {
-        let counts = self
-            .history
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .counts;
-        counts
-            .prompt
-            .zip(counts.completion)
-            .map(|(prompt_tokens, completion_tokens)| TextUsage {
-                prompt_tokens,
-                completion_tokens,
-                total_tokens: prompt_tokens.saturating_add(completion_tokens),
-            })
-    }
-}
-
-// Only the caller sees the status from the stream wrapper. The callbacks observe the raw SDK error.
-pub(in crate::router_call) fn caller_error(mut error: GenericError) -> GenericError {
-    if let GenericError::Failed(failure) = &mut error
-        && let FailureCause::Class(ErrorClass::Unclassified(raw)) = &failure.cause
-        && raw.provider.is_none()
-        && let Some(model) = raw.model.as_deref()
-    {
-        let provider = TEXT_COMPLETION_PROVIDER;
-        let mapped = openai(model, provider, None, raw.message.clone(), None);
-        let wrapped = mid_stream_failure(mapped, String::new(), false, model, Some(provider));
-        let status = Some(wrapped.class.metadata().status_code);
-        let message = class_message(&wrapped.class);
-        failure.cause = FailureCause::Class(openai(model, "openai", status, message, None));
-    }
-    error
-}
-
-// The blocking handler defaults a missing SDK status to 500 when it wraps the send failure.
-fn opening_error(mut error: TextCompletionFailure) -> TextCompletionFailure {
-    if let TextCompletionFailure::Wrapped(wrapped) = &mut error
-        && wrapped.status == ErrorStatus::Missing
-    {
-        wrapped.status = ErrorStatus::Code(500);
-    }
-    error
-}
-
-#[async_trait]
-impl StreamSender for TextSender<'_> {
-    async fn send(
-        &self,
-        session: &TextSession,
-        mut call: CompletionSend<'_>,
-    ) -> Result<CompletionStream, TextCompletionFailure> {
-        let mut deployment = call.deployment.clone();
-        deployment.api_key.clone_from(&call.request.api_key);
-        let executor = &session.executor;
-        let catalog = executor
-            .catalog
-            .get(&executor.model_cost.load(), CompletionCatalog::grown);
-        let provider = route_for(&deployment, &catalog).text_provider();
-        let transport = TextCompletionTransport {
-            constructor: HttpCompletionConstructor {
-                client: executor.client.clone(),
-                authorization: deployment.credential(),
-                facts: Arc::clone(&self.stream.facts),
-            },
-            configs: TextCompletionConfigs {
-                open_ai: transform_completion_request,
-                fireworks_ai: project_completion_request,
-                together_ai: together_ai_completion::transform_completion_request,
-                text_completion_inception: transform_completion_request,
-            },
-            now: system_instant,
-            next_id: Uuid::new_v4,
-        };
-        call.request.acompletion = self.asynchronous;
-        let begun = transport.begin(call.request, provider, &mut *call.logger)?;
-        let sent = transport.send(&begun, None).await.map_err(opening_error)?;
-        let observed = self.stream.observe(sent);
-        match transport.finish(&begun, observed, &mut *call.logger)? {
-            TextCompletionOutcome::Stream(stream) => Ok(stream),
-            TextCompletionOutcome::Buffered(_) => {
-                Err(TextCompletionFailure::Raw(SdkError::Other {
-                    message: "expected a streamed text completion".to_owned(),
-                }))
+        while let Some(item) = read_chunk(&mut pump).await {
+            let chunk =
+                item.map_err(|error| self.errors.iteration(error, self.decoded.is_empty()))?;
+            let shaped = shaped_chunk(chunk, "").map_err(internal)?;
+            let text = serde_json::to_string(&shaped).map_err(internal)?;
+            self.budget.charge(text.len()).map_err(internal)?;
+            self.decoded
+                .push(serde_json::from_str(&text).map_err(internal)?);
+            if !self.output.complete {
+                self.pump = Some(pump);
+                return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
+        let usage = pump.usage();
+        let answer =
+            text_reply::from_buffer(&mut self.decoded, &self.output, usage.as_ref()).await?;
+        let result = self.output.complete.then(|| serde_json::to_vec(&answer));
+        self.terminal.set(Some(answer));
+        result.transpose().map_err(internal)
     }
 }

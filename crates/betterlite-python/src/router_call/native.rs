@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::responses::session::SessionState;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_core::api::compression_interception::cache::system_now;
@@ -16,10 +18,10 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_generic::messages_stream::MessagesStream;
+use betterlite_sdk::router_single_calls::support::JsonStream;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
-use std::sync::Arc;
 
 use crate::completion::ports::{SystemClock, TokioSleeper};
 use crate::completion::setup::outbound_client;
@@ -30,8 +32,7 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::endpoints::provider::{relay::install, text_stream::caller_error};
-use super::endpoints::{Services, request::check_size};
+use super::endpoints::{Services, provider::relay::install, request::check_size};
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
@@ -136,10 +137,14 @@ impl NativeRouter {
         );
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
-            let outcome = generic.generic_call(call).await.map_err(|error| {
-                let raised = if text { caller_error(error) } else { error };
-                native(NativeErrorPayload::from_endpoint_error(&raised, direct_sdk))
-            })?;
+            let failed =
+                |error| native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk));
+            let outcome = generic.generic_call(call).await.map_err(failed)?;
+            if text && let GenericOutcome::Stream(stream) = outcome {
+                let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
+                let body = JsonStream::collect_text(answer).await.map_err(failed)?;
+                return Python::attach(|ctx| generic_answer(ctx, GenericOutcome::Json(*body)));
+            }
             Python::attach(|attached| generic_answer(attached, outcome))
         })
     }
@@ -270,20 +275,14 @@ pub(super) fn from_assembled(
         .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
     let completion = with_callbacks(&assembled, &caches);
     assembled.endpoints.parts.completion = completion.clone();
-    let services = &mut assembled.endpoints;
-    let parts = &mut services.parts;
+    let parts = &mut assembled.endpoints.parts;
     let clock = &completion.parts.clock;
-    let source = &services.source;
-    let messages = MessagesCallbacks::new(
-        Arc::clone(&parts.messages),
-        source,
-        &caches,
-        clock,
-        AttemptLeg::Async,
-    );
+    let source = &assembled.endpoints.source;
+    let inner = Arc::clone(&parts.messages);
+    let messages = MessagesCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async);
     parts.messages = Arc::new(messages);
-    let entries = ExecutorCallbacks::wrap(&services.entries, |_, inner| {
-        ExecutorCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async)
+    let entries = ExecutorCallbacks::wrap(&assembled.endpoints.entries, |_, executor| {
+        ExecutorCallbacks::new(executor, source, &caches, clock, AttemptLeg::Async)
     });
     let generic = RouterGeneric::new(parts.clone(), entries)
         .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))?;

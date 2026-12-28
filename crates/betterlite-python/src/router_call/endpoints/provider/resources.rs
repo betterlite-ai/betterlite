@@ -10,10 +10,7 @@ use super::{
     relay::Relay,
     response_usage::ResponseTokens,
 };
-use super::{
-    RouteMetadata, RuntimeApiBase, media, text_options, text_reply,
-    text_stream::{TextSender, TextStream},
-};
+use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream};
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
     response::routed_answer,
@@ -121,23 +118,22 @@ impl Resources {
         let prompt = (input.stream == Some(true))
             .then(|| chat_messages(input, false, provider).ok())
             .flatten();
-        let history = TextStream::default();
-        let sender = TextSender {
-            stream: &history,
-            asynchronous,
-        };
         let globals = GlobalCredentials::default();
-        let answer = text::execute(&self.text, wire.arguments, &globals, None, Some(&sender))
+        let answer = text::prepare(&self.text, wire.arguments, &globals, None, true)
             .await
-            .map_err(|error| history.failure(*error.0, &self.text.redactor))?;
+            .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
-            TextAnswer::Chunks { chunks } => {
-                let counter = &self.tokens.counter;
-                let usage = history.finish();
-                text_reply::from_buffer(chunks, prompt, counter, complete, usage)
-                    .await
-                    .map(GenericOutcome::Json)
+            chunks @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&chunks)?)),
+            TextAnswer::Pending(pending) => {
+                let (deployment, mut request) = *pending;
+                request.acompletion = asynchronous;
+                let output = text_stream::Output {
+                    complete,
+                    prompt,
+                    tokens: Arc::clone(&self.tokens),
+                };
+                text_stream::open(&self.text, &deployment, request, output).await
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);

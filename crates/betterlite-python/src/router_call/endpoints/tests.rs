@@ -790,7 +790,7 @@ fn endpoint_text_streams(#[case] name: &str) {
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", server.address)),
     );
-    let GenericOutcome::Json(Json::Object(fields)) = dispatch(name, args).unwrap() else {
+    let Json::Object(fields) = *collected_text(name, args).unwrap() else {
         panic!("expected a buffered text stream")
     };
     assert!(

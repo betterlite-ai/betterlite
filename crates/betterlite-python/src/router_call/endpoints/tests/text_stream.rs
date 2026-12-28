@@ -349,6 +349,7 @@ fn endpoint_text_stream_timeout(#[values("atext_completion", "text_completion")]
     server.finish().unwrap();
     assert_eq!(payload.kind, "Timeout");
     assert_eq!(payload.status_code, Some(408));
+    assert_eq!(payload.response_headers, None);
 }
 
 #[rstest]
@@ -402,14 +403,18 @@ fn endpoint_text_stream_delta(#[case] error: &str, #[case] message: &str) {
     server.finish().unwrap();
 }
 
+fn text_deltas(count: u16) -> String {
+    let mut body = String::new();
+    for id in 0..count {
+        let frame = TEXT_DELTA.replace(r#""h""#, &format!(r#""{id}""#));
+        writeln!(&mut body, "{frame}\n").unwrap();
+    }
+    body
+}
+
 #[test]
 fn text_usage_after_full_buffer() {
-    let mut body: String = (0_u16..4095)
-        .map(|id| {
-            let frame = TEXT_DELTA.replace(r#""h""#, &format!(r#""{id}""#));
-            format!("{frame}\n\n")
-        })
-        .collect();
+    let mut body = text_deltas(4095);
     body.push_str(TEXT_USAGE);
     let (server, mut stream) = text_source(&body);
     let mut chunks = 0_usize;
@@ -428,21 +433,29 @@ fn text_usage_after_full_buffer() {
 }
 
 #[rstest]
-#[case::reports(4096, 0)]
-#[case::bytes(2048, 8192)]
-fn text_usage_history_limit(#[case] count: usize, #[case] size: usize) {
+#[case::reports(4096, 0, false)]
+#[case::too_many(4097, 0, true)]
+#[case::bytes(2048, 8192, false)]
+#[case::too_large(2048, 8193, true)]
+fn text_usage_history_limit(#[case] count: usize, #[case] size: usize, #[case] exceeds: bool) {
     let payload = TEXT_USAGE.strip_prefix("data: ").unwrap().trim_end();
     let pad = size.saturating_sub(payload.len());
     let report = format!("data: {payload}{}\n\n", " ".repeat(pad));
-    let body = format!("{TEXT_DELTA}\n\n{}{report}", report.repeat(count));
+    let body = format!("{TEXT_DELTA}\n\n{}", report.repeat(count));
     let (server, stream) = text_source(&body);
     let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
-    let error = get_runtime()
-        .block_on(JsonStream::collect_text(answer))
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("4096 chunks or 16 MiB"),
-        "{error}"
-    );
+    let result = get_runtime().block_on(JsonStream::collect_text(answer));
+    if exceeds {
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("4096 chunks or 16 MiB"),
+            "{error}"
+        );
+    } else {
+        let Json::Object(fields) = *result.unwrap() else {
+            panic!("missing text");
+        };
+        assert_text_reply(&fields, TextReply::Chunks(None), 12);
+    }
     server.finish().unwrap();
 }

@@ -5,6 +5,7 @@ use super::{
     async_trait,
     error::{internal, status},
     response_usage::BilledStream,
+    text_stream::TextStream,
 };
 use crate::completion::ports::SystemIds;
 use crate::router_call::assembly::Assembled;
@@ -57,6 +58,7 @@ pub(in crate::router_call::endpoints) enum Relay {
     Events(Box<dyn PayloadSource>),
     Synthetic(IntoIter<Vec<u8>>, Cell<Option<Box<Json>>>),
     Live(Box<BilledStream>),
+    Text(Box<TextStream>),
 }
 impl Relay {
     pub(in crate::router_call::endpoints) fn synthetic(
@@ -75,6 +77,7 @@ impl Relay {
 impl GenericStream for Relay {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let source: &mut dyn PayloadSource = match self {
+            Self::Text(stream) => return stream.next_chunk().await,
             Self::Events(stream) => stream.as_mut(),
             Self::Synthetic(items, _) => return Ok(items.next()),
             Self::Live(stream) => stream.as_mut(),
@@ -97,7 +100,7 @@ impl GenericStream for Relay {
     async fn close(&mut self) {
         match self {
             Self::Http(source) => source.aclose().await,
-            Self::Events(_) | Self::Live(_) | Self::Synthetic(_, _) => {
+            Self::Events(_) | Self::Live(_) | Self::Text(_) | Self::Synthetic(_, _) => {
                 *self = Self::Events(Box::new(PrefetchedSource::default()));
             }
         }
@@ -105,7 +108,9 @@ impl GenericStream for Relay {
     fn hidden_params(&self) -> HiddenParams {
         match self {
             Self::Http(source) => source.hidden_params.clone(),
-            Self::Events(_) | Self::Live(_) | Self::Synthetic(_, _) => HiddenParams::new(),
+            Self::Events(_) | Self::Live(_) | Self::Text(_) | Self::Synthetic(_, _) => {
+                HiddenParams::new()
+            }
         }
     }
     fn has_buffered_provider_output(&self) -> bool {
@@ -113,6 +118,7 @@ impl GenericStream for Relay {
     }
     fn chunks(&self) -> Option<Vec<Json>> {
         let terminal = match self {
+            Self::Text(stream) => stream.terminal.take()?,
             Self::Live(stream) => stream.terminal.take()?,
             Self::Synthetic(items, event) if items.as_slice().is_empty() => *event.take()?,
             Self::Synthetic(_, _) | Self::Events(_) | Self::Http(_) => return None,
