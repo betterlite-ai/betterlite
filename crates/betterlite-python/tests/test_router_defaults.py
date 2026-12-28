@@ -176,7 +176,7 @@ async def stream_deadlines() -> tuple[float, float]:
     return inherited, explicit
 
 
-@pytest.fixture
+@pytest.fixture(autouse=False)
 def restore_timeout() -> Iterator[None]:
     original = betterlite.request_timeout, betterlite.request_timeout_explicitly_set
     try:
