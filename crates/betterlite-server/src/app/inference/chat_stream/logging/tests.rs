@@ -457,12 +457,24 @@ async fn assembly_preserves_task_failure() {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (mut logging, _parking) = parked_logging(&server, None, false);
     logging.now = || panic!("assembly clock failed");
-    let chunk = serde_json::from_str(AUDIO_CHUNK).unwrap();
+    let chunks = [serde_json::from_str(AUDIO_CHUNK).unwrap()];
     let error = logging
-        .assemble_partial(&JsonObject::new(), &[chunk], None)
+        .assemble_partial(&JsonObject::new(), &chunks, None)
         .await
         .unwrap_err();
+    let retry = logging
+        .assemble_partial(&JsonObject::new(), &chunks, None)
+        .await
+        .unwrap_err();
+    let saved = error.clone();
+    assert_eq!(error, saved);
+    assert_ne!(error, retry);
+    assert_ne!(
+        error,
+        CleanupError::Port("assembly clock failed".to_owned())
+    );
     assert!(matches!(error, CleanupError::Join(source) if source.is_panic()));
+    assert!(matches!(retry, CleanupError::Join(source) if source.is_panic()));
 }
 
 #[tokio::test]
