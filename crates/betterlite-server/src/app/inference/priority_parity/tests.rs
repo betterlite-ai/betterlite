@@ -26,6 +26,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use chrono::{Local, Timelike as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use serde_json::Number;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
@@ -441,33 +442,50 @@ async fn dynamic_callback_shares_state() {
         .await;
 }
 
+#[rstest]
+#[case::team_over_key(
+    r#"{"team_id":"priority-team","team_metadata":{"priority":"high"},"metadata":{"priority":"low"}}"#,
+    "high",
+    "low",
+    "3"
+)]
+#[case::key_without_team_priority(
+    r#"{"team_id":"priority-team","team_metadata":{},"metadata":{"priority":"low"}}"#,
+    "low",
+    "high",
+    "1"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn team_priority_and_key_charge() {
+async fn team_priority_and_key_charge(
+    #[case] auth: &str,
+    #[case] priority: &str,
+    #[case] other_priority: &str,
+    #[case] rpm: &str,
+) {
     let config = include_str!("fixtures/team.yaml");
-    let auth = key(
-        r#"{"team_id":"priority-team","team_metadata":{"priority":"high"},"metadata":{"priority":"low"}}"#,
-    );
-    let proxy = Box::pin(boot(config, &[], auth, answering(ANSWER))).await;
+    let proxy = Box::pin(boot(config, &[], key(auth), answering(ANSWER))).await;
     install_model_router(&proxy.state);
     // The router supplies the logging group even when the caller tries to redirect usage.
     let body = r#"{"model":"limited-chat","messages":[{"role":"user","content":"Say hello."}],"metadata":{"model_group":"other"}}"#;
     let first = chat(&proxy, body).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text);
-    assert_eq!(header_text(&first, PRIORITY), Some("high"));
+    assert_eq!(header_text(&first, PRIORITY), Some(priority));
     assert_eq!(header_text(&first, VERSION), Some("v3"));
     assert_eq!(
         header_text(&first, "x-ratelimit-priority_model-limit-requests"),
-        Some("3")
+        Some(rpm)
     );
     wait_for_dynamic_success(&proxy.state).await;
-    let high_requests = count(&proxy, "{priority_model:limited-chat:high}:requests").await;
-    let low_requests = count(&proxy, "{priority_model:limited-chat:low}:requests").await;
-    assert_eq!(high_requests, Some(1_i64));
-    assert_eq!(low_requests, None);
-    let high_tokens = count(&proxy, "{priority_model:limited-chat:high}:tokens").await;
-    let low_tokens = count(&proxy, "{priority_model:limited-chat:low}:tokens").await;
-    assert_eq!(high_tokens, Some(0_i64));
-    assert_eq!(low_tokens, Some(7_i64));
+    let pool = format!("{{priority_model:limited-chat:{priority}}}");
+    let other = format!("{{priority_model:limited-chat:{other_priority}}}");
+    assert_eq!(
+        count(&proxy, &format!("{pool}:requests")).await,
+        Some(1_i64)
+    );
+    assert_eq!(count(&proxy, &format!("{other}:requests")).await, None);
+    // The intake merges team metadata into user_api_key_auth_metadata before the success logger reads it.
+    assert_eq!(count(&proxy, &format!("{pool}:tokens")).await, Some(7_i64));
+    assert_eq!(count(&proxy, &format!("{other}:tokens")).await, None);
     assert_eq!(count(&proxy, MODEL_TOKENS).await, Some(7_i64));
     assert_eq!(count(&proxy, DEFAULT_TOKENS).await, None);
     assert_eq!(provider_calls(&proxy), 1);

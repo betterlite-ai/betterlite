@@ -1,11 +1,14 @@
 use std::sync::PoisonError;
 
+use axum::http::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::routes::chat::call_hooks::Hooked;
 
 impl Hooked {
@@ -42,5 +45,17 @@ impl Hooked {
         state
             .model_call_details
             .insert("litellm_params".to_owned(), call_params);
+    }
+
+    // Deferred logging needs the metadata edits made by the post-call hook.
+    pub(crate) async fn post_call(
+        &mut self,
+        body: JsonValue,
+        headers: &mut HeaderMap,
+    ) -> Result<JsonValue, ProxyHookError> {
+        let before = metadata_snapshot(&self.data);
+        let answered = self.hooks.answer(&mut self.data, body, headers).await;
+        write_back_edits(&self.logging, &before, &self.data);
+        answered
     }
 }

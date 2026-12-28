@@ -130,10 +130,8 @@ impl CounterSink for SharedUsage<'_> {
     fn read(&self, key: &str) -> Option<i64> {
         match self.cache.get_cache(key, true)? {
             Json::Number(number) => number.as_i64().or_else(|| {
-                number
-                    .as_f64()
-                    .filter(|amount| amount.fract() == 0.0_f64)
-                    .and_then(|amount| amount.to_i64())
+                let amount = number.as_f64().filter(|amount| amount.fract() == 0.0_f64)?;
+                amount.to_i64()
             }),
             Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
         }
