@@ -30,9 +30,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{
-    ErrorEnvelope, MockEmbeddingReply, azure_composition, embedding_router, embedding_routes,
-};
+use super::{ErrorEnvelope, MockEmbeddingReply, embedding_routes};
 use crate::routes::tests::executor_and_shared;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
@@ -641,14 +639,15 @@ async fn configured_mock_bypasses_bedrock() {
 
 #[tokio::test]
 async fn bedrock_without_an_installed_runtime_is_unavailable() {
-    let source = "model_list:\n  - {model_name: emb, litellm_params: {model: bedrock/amazon.titan-embed-text-v1}}";
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .unwrap();
-    let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
-    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let mut state = paired([
+        "model: bedrock/amazon.titan-embed-text-v1, aws_region_name: us-east-1",
+        "model: bedrock/amazon.titan-embed-text-v1, aws_region_name: eu-west-1",
+    ]);
+    let runtime = state.anthropic_runtime.runtime.as_mut().unwrap();
+    Arc::get_mut(runtime).unwrap().bedrock = None;
+    let executor = Arc::clone(&state.executor);
+    let router = embedding_routes(executor, None, None, state.embedding_runtimes())
+        .layer(Extension(Arc::new(state)));
     let body = post(router, TEXT, StatusCode::NOT_IMPLEMENTED).await;
     assert_failure(&body, "501", "internal_server_error");
     let parsed: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
