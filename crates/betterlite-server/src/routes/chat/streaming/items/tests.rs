@@ -42,7 +42,7 @@ use serde::Deserialize;
 use std::io;
 use tokio_util::task::TaskTracker;
 
-use super::{UpstreamItems, next_batch, provider_failure, upstream_items};
+use super::{UpstreamItems, provider_failure, upstream_items};
 use crate::app::inference::chat_stream::{
     end_of_stream::StreamEnd,
     logged_request,
@@ -50,6 +50,7 @@ use crate::app::inference::chat_stream::{
     snapshot::ChunkLog,
     tests::{DONE, booted, config},
 };
+use crate::routes::chat::streaming::render::next_batch;
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
 use crate::routes::completions::streaming::chunks::Origin;
 use crate::server::error::STREAM_FAILURE_MESSAGE;

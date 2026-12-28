@@ -273,6 +273,7 @@ async fn end_of_stream_no_done_logs() {
         .await
         .expect("the items end with the upstream");
     drained(&run.end).await;
-    assert_eq!(collected.len(), 2, "{collected:?}");
+    assert_eq!(collected.len(), 3, "{collected:?}");
+    assert!(collected.iter().all(Result::is_ok));
     assert!(dispatched(&run.state));
 }

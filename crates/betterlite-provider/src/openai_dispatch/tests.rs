@@ -25,7 +25,7 @@ use std::fs;
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
-use crate::stream_frames::reported_usage::{Accumulator, Closing, ClosingError};
+use crate::stream_frames::reported_usage::{Accumulator, ClosingError};
 use async_trait::async_trait;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -124,7 +124,7 @@ fn replay_seed(bytes: &[u8]) {
     assert_eq!(closing, Some(expected));
 }
 
-fn finished(usage: &mut Accumulator) -> Vec<Closing> {
+fn finished(usage: &mut Accumulator) -> Vec<JsonObject> {
     let counter = CollectedCounter::bundled().unwrap();
     usage.finish(&counter).now_or_never().unwrap().unwrap()
 }
@@ -181,7 +181,7 @@ fn reports_after_stop_update_cost_and_counts_independently(
             .unwrap()
             .is_none()
     );
-    let closing = finished(&mut usage).pop().unwrap().body;
+    let closing = finished(&mut usage).pop().unwrap();
     let total = completion_tokens.saturating_add(8);
     let expected: JsonObject = serde_json::from_str(&format!(r#"{{
         "id":"c","object":"chat.completion.chunk","created":7,"model":"client",
@@ -205,7 +205,7 @@ fn empty_usage_does_not_invent_a_price(#[case] report: &str) {
             .unwrap()
             .is_none()
     );
-    let closed = serde_json::to_string(&finished(&mut usage).pop().unwrap().body).unwrap();
+    let closed = serde_json::to_string(&finished(&mut usage).pop().unwrap()).unwrap();
     assert!(closed.contains(r#""total_tokens":0"#));
     assert!(closed.contains(r#""model":"up""#));
     assert!(!closed.contains("cost"));
@@ -232,7 +232,7 @@ fn details_use_the_whole_stream_and_preserve_extensions() {
         .push(reasoning.as_bytes(), "m", UsageMode::Typed)
         .unwrap()
         .unwrap();
-    let closing = serde_json::to_string(&finished(&mut usage).pop().unwrap().body).unwrap();
+    let closing = serde_json::to_string(&finished(&mut usage).pop().unwrap()).unwrap();
     assert!(closing.contains(r#""reasoning_tokens":1"#), "{closing}");
     assert!(closing.contains(r#""text_tokens":4"#));
     assert!(!closing.contains("citations"));
@@ -262,7 +262,7 @@ fn grafted_usage_preserves_nested_cache_details() {
             .unwrap()
             .is_none()
     );
-    let closing = serde_json::to_string(&finished(&mut usage).pop().unwrap().body).unwrap();
+    let closing = serde_json::to_string(&finished(&mut usage).pop().unwrap()).unwrap();
     assert!(closing.contains(r#""cached_tokens_details":{"audio_tokens":2}"#));
     assert!(
         closing.contains(r#""audio_length_seconds":0.1234567890123456789"#),
@@ -298,7 +298,7 @@ fn replacing_prompt_details_drops_earlier_modalities() {
             .unwrap()
             .is_none()
     );
-    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap().body).unwrap();
+    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     let details = closing.pointer("/usage/prompt_tokens_details").unwrap();
     assert_eq!(details.get("cached_tokens").unwrap(), 3_i64);
     assert_eq!(details.get("web_search_requests").unwrap(), 1_i64);
@@ -336,7 +336,7 @@ async fn supplied_counts_skip_estimation() {
             .is_none()
     );
     let frames = usage.finish(&NoEstimates).await.unwrap();
-    let billed = serde_json::to_value(&frames.last().unwrap().body).unwrap();
+    let billed = serde_json::to_value(frames.last().unwrap()).unwrap();
     assert_eq!(billed.pointer("/usage/total_tokens").unwrap(), 7_i64);
     assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.2");
 }
@@ -392,7 +392,7 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
         "prompt_tokens_details":{"cache_write_tokens":3,"cache_creation_tokens":3,
         "cache_creation_token_details":{"ephemeral_5m_input_tokens":3},"web_search_requests":2,"google_maps_grounding_requests":1}}
     }"#).unwrap();
-    assert_eq!(finished(&mut usage).pop().unwrap().body, expected);
+    assert_eq!(finished(&mut usage).pop().unwrap(), expected);
 }
 
 #[rstest]
@@ -446,7 +446,7 @@ fn unpriced_content_still_has_estimated_usage() {
         .push(chunk.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
         .unwrap();
-    let estimated = serde_json::to_value(finished(&mut usage).pop().unwrap().body).unwrap();
+    let estimated = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(
         estimated.pointer("/usage/completion_tokens").unwrap(),
         1_i64
@@ -486,7 +486,7 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
             .unwrap()
             .is_none()
     );
-    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap().body).unwrap();
+    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(closing.pointer("/usage/cost").unwrap().to_string(), "0.25");
     assert_eq!(closing.get("service_tier").unwrap(), "priority");
     assert_eq!(closing.get("system_fingerprint").unwrap(), "new");
@@ -502,7 +502,7 @@ fn report_supplies_reasoning_and_cache_details() {
     usage
         .push(report.as_bytes(), "up", UsageMode::Typed)
         .unwrap();
-    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap().body).unwrap();
+    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(
         closing
             .pointer("/usage/completion_tokens_details/reasoning_tokens")
@@ -538,7 +538,7 @@ fn grafted_details_observe_the_delta(#[case] delta: &str, #[case] expected: Opti
     usage
         .push(report.as_bytes(), "up", UsageMode::Grafted)
         .unwrap();
-    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap().body).unwrap();
+    let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     let details = closing.pointer("/usage/completion_tokens_details");
     assert_eq!(
         details.map(|values| values.get("reasoning_tokens").unwrap().as_i64().unwrap()),
@@ -573,22 +573,20 @@ fn reasoning_is_bounded_across_individually_valid_events() {
 #[case::negative(-1,false)]
 #[case::positive(1, true)]
 fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: bool) {
-    let mut usage = Accumulator::new(false, &["message"], Some(Decimal::from(cost)));
+    let mut usage = Accumulator::new(true, &["message"], Some(Decimal::from(cost)));
     let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
     usage
         .push(stop.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
         .unwrap();
     let frames = finished(&mut usage);
+    let [report] = frames.as_slice() else {
+        panic!("expected exactly one closing report");
+    };
+    let closing = serde_json::to_value(report).unwrap();
+    assert_eq!(closing.pointer("/usage/cost").is_some(), expected);
     if expected {
-        let [report] = frames.as_slice() else {
-            panic!("expected one private report");
-        };
-        assert!(!report.visible);
-        let closing = serde_json::to_value(&report.body).unwrap();
         assert_eq!(closing.pointer("/usage/cost").unwrap(), cost);
-    } else {
-        assert!(frames.is_empty());
     }
 }
 
@@ -627,13 +625,7 @@ fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] repo
             .contains("finish_reason")
     );
     let frames = finished(&mut usage);
-    assert!(frames[0].visible);
-    let stop = serde_json::to_string(&frames[0].body).unwrap();
+    let stop = serde_json::to_string(&frames[0]).unwrap();
     assert!(stop.contains(r#""finish_reason":"length""#));
-    if !include_usage && report == "null" {
-        assert_eq!(frames.len(), 1);
-    } else {
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[1].visible, include_usage);
-    }
+    assert_eq!(frames.len(), if include_usage { 2 } else { 1 });
 }

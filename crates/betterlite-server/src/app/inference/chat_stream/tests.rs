@@ -713,8 +713,9 @@ async fn unrouted_usage_keeps_cost() {
     let usage = frame.usage.unwrap();
     assert_eq!(usage.total_tokens, 5);
     assert_eq!(usage.cost, Some(Decimal::new(4, 2)));
-    assert_eq!(chunks.len(), 3);
-    assert_eq!(log.collected().chunks.len(), 3);
+    assert_eq!(chunks.len(), 4);
+    // Both usage-only reports stay in the snapshot for disconnect cleanup.
+    assert_eq!(log.collected().chunks.len(), 6);
 }
 
 #[tokio::test]
@@ -731,7 +732,7 @@ async fn hidden_usage_is_billed() {
     let (items, _billing) =
         priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let client: Vec<_> = items.collect().await;
-    assert_eq!(client.len(), 2);
+    assert_eq!(client.len(), 3);
     let stored = log.collected();
     let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now())
         .await
@@ -796,7 +797,7 @@ async fn dropped_body_cleans_up_once() {
     drop(body);
     tracker.close();
     tracker.wait().await;
-    assert_eq!(*seen.lock().unwrap(), vec![(true, 1)]);
+    assert_eq!(*seen.lock().unwrap(), vec![(true, 2)]);
     assert_eq!(released.load(Ordering::SeqCst), 1);
     assert_disconnect_usage(&log);
 }
@@ -833,11 +834,17 @@ async fn chunk_log_keeps_chunk_order() {
         })
         .collect();
     let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
-    let expected = [
-        Some(Json::Text("c1".to_owned())),
-        Some(Json::Text("c2".to_owned())),
-    ];
-    assert_eq!(ids, expected);
+    assert_eq!(
+        ids,
+        ["c1", "c2", "c2"].map(|id| Some(Json::Text(id.to_owned())))
+    );
+    let events = serde_json::to_value(&bodies).unwrap();
+    assert_eq!(events.pointer("/1/choices/0/delta/content").unwrap(), "bye");
+    assert!(events.pointer("/1/choices/0/finish_reason").is_none());
+    assert_eq!(
+        events.pointer("/2/choices/0/finish_reason").unwrap(),
+        "stop"
+    );
     let collected = log.collected();
     let (terminal, deltas) = collected.chunks.split_last().unwrap();
     assert_eq!(deltas, bodies);
