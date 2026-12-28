@@ -18,6 +18,9 @@ deviations:
   - what: The shared router video client supports OpenAI and returns the SDK's unsupported-provider error for other transports.
     why: Other adapters are private to server routes. Forwarding their deployment credentials to OpenAI would be unsafe.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5387
+  - what: Python video arguments including base64 uploads are limited to 16 MiB and expanded query parameters to 64 KiB.
+    why: The bridge must bound allocations before decoding uploads or copying parameter names for list values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6835-L6935
 kept_bugs:
   - what: OpenAI avideo_content returns the raw response bytes even for an HTTP error status.
     why: Callers can read the original response body and rely on the same bytes as a direct download.

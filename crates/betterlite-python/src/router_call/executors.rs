@@ -5,15 +5,16 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::{Section as _, resource_sdk_settings::Raw};
+use betterlite_core::api::response_synthetic_events::chunks::payload_bytes;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router_ports::call_ports::MessagesDispatcher;
-use betterlite_sdk::router_call_contract::GenericCallExecutor;
-use betterlite_sdk::router_call_contract::GenericRequest;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
@@ -29,9 +30,12 @@ pub(super) struct Executors {
     pub(super) additional: Vec<(String, Arc<dyn GenericCallExecutor>)>,
 }
 
-pub(super) fn generic_executors(client: &ProxiedClient) -> Result<Executors, SessionError> {
+pub(super) fn generic_executors(
+    client: &ProxiedClient,
+    paths: &[&str],
+) -> Result<Executors, SessionError> {
     let messages = MessagesCore::build("{}")?;
-    let mut additional = video_executors(video_entries(client, &messages)?);
+    let mut additional = video_executors(video_entries(client, &messages, paths)?);
     for (_, executor) in &mut additional {
         *executor = Arc::new(PythonVideo(Arc::clone(executor)));
     }
@@ -44,10 +48,11 @@ pub(super) fn generic_executors(client: &ProxiedClient) -> Result<Executors, Ses
 fn video_entries(
     client: &ProxiedClient,
     messages: &MessagesCore,
+    paths: &[&str],
 ) -> Result<VideoEntries, SessionError> {
     let host = &messages.host;
     let environment = &host.environment;
-    let pool = Pool::new(&runtime_config(), environment, client, false)
+    let pool = Pool::new(&runtime_config(), environment, client, Some(paths))
         .map_err(|source| CompletionError::Tls { source })?;
     let snapshot = CatalogSnapshot::from(Arc::clone(&host.catalog));
     let mut catalog = CatalogTables::new(Arc::new(CatalogStore::from(Arc::new(snapshot))));
@@ -72,27 +77,48 @@ struct PythonVideo(Executor);
 impl GenericCallExecutor for PythonVideo {
     async fn call(&self, mut request: GenericRequest) -> Answer {
         request.args.shift_remove("_file_encoding");
+        let invalid = |key: &str, expected| {
+            GenericError::from(FailureCause::Argument {
+                key: key.to_owned(),
+                expected,
+            })
+        };
+        let limits = TransportLimits::DEFAULT;
+        if payload_bytes(&request.args) > limits.body_bytes {
+            return Err(invalid("args", "at most 16 MiB including encoded uploads"));
+        }
+        if let Some(Json::Object(query)) = request.args.get("extra_query")
+            && query_bytes(query) > limits.header_bytes
+        {
+            return Err(invalid("extra_query", "at most 64 KiB with repeated names"));
+        }
         if let Some(Json::Object(headers)) = request.args.get("extra_headers") {
-            let invalid = |expected| {
-                GenericError::from(FailureCause::Argument {
-                    key: "extra_headers".to_owned(),
-                    expected,
-                })
-            };
+            let bad_header = |expected| invalid("extra_headers", expected);
             if headers.len() > 256 {
-                return Err(invalid("at most 256 header fields"));
+                return Err(bad_header("at most 256 header fields"));
             }
-            let mut left = TransportLimits::DEFAULT.header_bytes;
+            let mut left = limits.header_bytes;
             for (name, value) in headers {
                 let Json::Text(text) = value else {
-                    return Err(invalid("a map of strings"));
+                    return Err(bad_header("a map of strings"));
                 };
                 left = left
                     .checked_sub(name.len())
                     .and_then(|bytes| bytes.checked_sub(text.len()))
-                    .ok_or_else(|| invalid("header names and values totaling at most 64 KiB"))?;
+                    .ok_or_else(|| bad_header("header names and values totaling at most 64 KiB"))?;
             }
         }
         self.0.call(request).await
     }
+}
+
+fn query_bytes(query: &RequestMap) -> usize {
+    let mut size = payload_bytes(query);
+    for (name, value) in query {
+        if let Json::List(items) = value {
+            let copies = items.len().saturating_sub(1);
+            size = size.saturating_add(name.len().saturating_mul(copies));
+        }
+    }
+    size
 }

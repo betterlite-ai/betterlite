@@ -47,7 +47,7 @@ use tokio_rustls::rustls::{
 #[rstest]
 fn video_names_follow_messages_once_each() {
     let client = outbound_client(&BTreeMap::new()).unwrap();
-    let entries = generic_executors(&client).unwrap();
+    let entries = generic_executors(&client, &[]).unwrap();
     let names = std::iter::once(ANTHROPIC_MESSAGES)
         .chain(entries.additional.iter().map(|(name, _)| name.as_str()))
         .collect::<Vec<_>>();
@@ -84,7 +84,7 @@ impl VideoEntry for Refused {
 async fn video_sdk_failure_keeps_class_and_message() {
     let client = outbound_client(&BTreeMap::new()).unwrap();
     let messages = MessagesCore::build("{}").unwrap();
-    let mut entries = video_entries(&client, &messages).unwrap();
+    let mut entries = video_entries(&client, &messages, &[]).unwrap();
     entries.status = Arc::new(Refused);
     let registered = GenericExecutors::new(video_executors(entries)).unwrap();
     let request =
@@ -157,7 +157,7 @@ async fn video_status_decodes_the_body_on_http_errors() {
 async fn video_get(name: &str, status: &str, body: &str) -> Result<VideoReply, ErrorClass> {
     let client = outbound_client(&BTreeMap::new()).unwrap();
     let messages = MessagesCore::build("{}").unwrap();
-    let entries = video_entries(&client, &messages).unwrap();
+    let entries = video_entries(&client, &messages, &[]).unwrap();
     let entry = if name == "avideo_status" {
         entries.status
     } else {
@@ -190,9 +190,9 @@ async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[cas
     let mut messages = MessagesCore::build("{}").unwrap();
     messages.host.environment = ca_environment(setting, &file);
     let client = outbound_client(&messages.host.environment).unwrap();
-    let entries = video_entries(&client, &messages).unwrap();
+    let entries = video_entries(&client, &messages, &[]).unwrap();
     file.close().unwrap();
-    let invalid = video_entries(&client, &messages).unwrap();
+    let invalid = video_entries(&client, &messages, &[]).unwrap();
     let (entry, missing) = if setting == "SSL_VERIFY" {
         (entries.content, invalid.content)
     } else {
@@ -388,21 +388,23 @@ async fn video_router_bounds_body_before_base64(#[case] key: &str) {
 }
 
 #[rstest]
-#[case::accepted(15, true)]
-#[case::expanded(16, false)]
-#[case::many_empty(22_000, false)]
+#[case::accepted(15, 4096, true)]
+#[case::expanded(16, 4096, false)]
+#[case::exact_limit(2, 32_762, true)]
+#[case::over_limit(2, 32_763, false)]
+#[case::many_empty(22_000, 1, false)]
 #[tokio::test]
-async fn video_router_bounds_expanded_query(#[case] count: usize, #[case] accepted: bool) {
+async fn video_router_bounds_expanded_query(
+    #[case] count: usize,
+    #[case] width: usize,
+    #[case] accepted: bool,
+) {
     let mut request = generic_request(
         r#"{"call_type":"avideo_list","args":{"custom_llm_provider":"openai","mock_response":[]}}"#,
     )
     .unwrap();
     let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
-    let name = if count > 16 {
-        "q".to_owned()
-    } else {
-        "q".repeat(4096)
-    };
+    let name = "q".repeat(width);
     let values = Json::List(vec![Json::Text(String::new()); count]);
     let query = Json::Object(RequestMap::from([(name, values)]));
     request.args.insert("extra_query".to_owned(), query);
@@ -524,9 +526,26 @@ fn global_content(path: &str, name: &str) -> Executor {
         .host
         .environment
         .insert("SSL_VERIFY".to_owned(), path.to_owned());
-    let entries = video_entries(&client, &messages).unwrap();
+    let entries = video_entries(&client, &messages, &[]).unwrap();
     GenericExecutors::new(video_executors(entries))
         .unwrap()
         .executor(name)
         .unwrap()
+}
+
+#[tokio::test]
+async fn video_router_accepts_exact_body_limit_for_decoding() {
+    let mut request = generic_request(r#"{"call_type":"avideo_generation","args":{}}"#).unwrap();
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
+    let empty = r#"{"input_reference":{"data_base64":""}}"#;
+    let size = 0x0100_0000_usize.checked_sub(empty.len()).unwrap();
+    let file = Json::Object(RequestMap::from([(
+        "data_base64".to_owned(),
+        Json::Text("!".repeat(size)),
+    )]));
+    request.args.insert("input_reference".to_owned(), file);
+    let Err(error) = executor.call(request).await else {
+        panic!("accepted invalid upload")
+    };
+    assert!(error.to_string().contains("data_base64"), "{error}");
 }

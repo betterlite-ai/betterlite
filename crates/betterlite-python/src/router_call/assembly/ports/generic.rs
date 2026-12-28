@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_router_ports::call_ports::controls::FallbackControlsAdapter;
 use betterlite_router_ports::call_ports::deployments::GenericDeploymentsAdapter;
@@ -112,11 +113,16 @@ pub(crate) fn build(
     completion: &RouterCompletion,
     mut entries: Vec<(String, Executor)>,
 ) -> Result<(Arc<RouterGeneric>, Services), BuildError> {
-    let mut executors = generic_executors(&wiring.client)
-        .map_err(|source| BuildError::Messages(Box::new(source)))?;
-    let parts = parts_of(wiring, completion, executors.messages);
     let catalog = wiring.router.catalog_snapshot();
     let deployments = catalog.models.iter().map(|model| &model.litellm_params);
+    let paths: Vec<_> = deployments
+        .clone()
+        .chain([&wiring.settings.default_litellm_params])
+        .filter_map(|params| as_text(params.get("ssl_verify")?))
+        .collect();
+    let mut executors = generic_executors(&wiring.client, &paths)
+        .map_err(|source| BuildError::Messages(Box::new(source)))?;
+    let parts = parts_of(wiring, completion, executors.messages);
     // Keep the endpoint registry's blocking aliases and use the SDK for the nine async calls.
     entries.retain(|(name, _)| !executors.additional.iter().any(|(video, _)| video == name));
     executors.additional.extend(entries);
