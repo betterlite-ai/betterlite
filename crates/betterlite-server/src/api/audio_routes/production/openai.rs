@@ -26,13 +26,14 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::ptr;
 use uuid::Uuid;
 
+use super::support::AudioContext;
 use super::{
     ConnectionBase, OPENAI_MAX_RETRIES, connection_base, speech_failure, transcription,
     transcription_failure,
 };
 use crate::api::audio_routes::calls::{
-    AudioCallType, AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure,
-    text_field,
+    AudioCallType, AudioFailure, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
+    generic_failure, text_field,
 };
 use crate::state::ServerState;
 
@@ -56,7 +57,7 @@ fn declared<'call>(
     (url, key)
 }
 
-pub(super) async fn connection(
+async fn connection(
     deployment: &ChatDeployment,
     state: Option<&ServerState>,
     index: Option<usize>,
@@ -101,11 +102,16 @@ pub(super) async fn connection(
     })
 }
 
-pub(super) async fn run_speech(
+pub(super) async fn run_speech<Context: AudioContext>(
+    context: &Context,
     request: SpeechRequest<'_>,
-    base: ConnectionBase,
-    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    index: Option<usize>,
+    call: &SpeechCallInput<'_>,
 ) -> Result<SpeechResponse, AudioFailure> {
+    let (executor, state) = context.resources();
+    let key = call.api_key.as_ref();
+    let base = connection(deployment, state, index, AudioCallType::Speech, key).await?;
     let mut logger = SilentSpeechLogger;
     let future = audio_speech(
         SpeechCall {

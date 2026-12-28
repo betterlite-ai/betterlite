@@ -10,11 +10,11 @@ pub(crate) mod upstream;
 mod vertex;
 
 use self::cached::Lookup;
-use self::openai::{connection, run_speech, serve_transcription};
+use self::openai::{run_speech, serve_transcription};
 use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
-    AudioCallType, AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
+    AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -88,9 +88,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
-                let key = call.api_key.as_ref();
-                let base = connection(deployment, state, index, AudioCallType::Speech, key).await?;
-                run_speech(request, base, executor).await?
+                run_speech(self.executor.as_ref(), request, deployment, index, &call).await?
             };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
