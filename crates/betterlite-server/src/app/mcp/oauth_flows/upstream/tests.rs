@@ -158,3 +158,44 @@ fn bridge_refresh_distinguishes_invalid_grants_from_protocol_errors() {
     let expected = r#"{"error":"server_error","error_description":"missing token"}"#;
     assert_eq!(body, serde_json::from_str::<Json>(expected).unwrap());
 }
+
+use crate::app::mcp::state::McpState;
+use betterlite_server_mcp::mcp::oauth_routes::ports::{OauthFlows as _, RequestParts, ResolveArgs};
+
+#[derive(serde::Deserialize)]
+struct Registration {
+    redirect_uris: Vec<String>,
+}
+
+#[tokio::test]
+async fn upstream_callback_includes_the_server_root() {
+    let seen = Seen::default();
+    let mut tasks = JoinSet::new();
+    let url = upstream(&mut tasks, &seen).await;
+    let input = format!(
+        r#"{{"server_id":"docs","name":"Docs","transport":"http","auth_type":"true_passthrough","authorization_url":"https://idp.test/authorize","registration_url":"{url}"}}"#
+    );
+    let server = serde_json::from_str(&input).unwrap();
+    let mut config = empty_config();
+    config.sections.request_root_paths.server_root_path = "/edge".to_owned();
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let request = RequestParts {
+        method: "GET".to_owned(),
+        uri: "https://gateway.test/authorize".parse().unwrap(),
+        headers: HeaderMap::new(),
+        client_ip: None,
+    };
+    let args = ResolveArgs {
+        request: &request,
+        server: &server,
+        redirect_uri: "http://127.0.0.1:8080/cb",
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+    };
+    let resolved = area.oauth.flows.resolve_ephemeral_dcr_client(args).await;
+    assert_eq!(resolved.unwrap().unwrap().client_id, "registered");
+    let requests = seen.lock().unwrap();
+    let sent: Registration = serde_json::from_str(&requests.first().unwrap().1).unwrap();
+    assert_eq!(sent.redirect_uris, ["https://gateway.test/edge/callback"]);
+}

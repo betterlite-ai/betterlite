@@ -1,0 +1,125 @@
+mod tests;
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Weak};
+
+use axum::{
+    Router,
+    extract::{ConnectInfo, Request, State},
+    middleware::{Next, from_fn_with_state},
+    response::Response,
+};
+use betterlite_auth::trusted_network::{
+    request::{NetworkRequest, is_request_from_trusted_proxy},
+    settings::TrustedNetworkSettings,
+};
+use betterlite_mcp::oauth_resource::base_url::{RequestOrigin, get_request_base_url};
+use betterlite_server_base::{
+    middleware::request_root_paths::get_request_root_path, request_host::RequestHost,
+};
+use betterlite_server_mcp::mcp::{auth_flows::RequestBase, oauth_routes::ports::RequestParts};
+use http::request::Parts;
+use opentelemetry::{Context, context::FutureExt as _};
+
+use super::ServerRoot;
+
+pub struct Root {
+    pub(super) server: ServerRoot,
+    pub(super) base: Arc<Base>,
+}
+
+impl Root {
+    pub fn router(self) -> Router {
+        self.server
+            .router()
+            .layer(from_fn_with_state(self.base, with_request_context))
+    }
+}
+
+pub struct Facts {
+    pub(super) parts: Parts,
+    pub(super) base_url: String,
+}
+
+pub type Current = fn() -> Option<Arc<Facts>>;
+
+pub(super) fn current() -> Option<Arc<Facts>> {
+    Context::map_current(|context| {
+        let request = context.get::<Weak<Facts>>()?;
+        request.upgrade()
+    })
+}
+
+pub struct Base {
+    pub(super) network: Arc<TrustedNetworkSettings>,
+    pub(super) proxy: String,
+    pub(super) scalar_root: String,
+    pub(super) current: Current,
+}
+
+impl Base {
+    fn resolve(&self, request: &Request) -> String {
+        let headers = request.headers();
+        let uri = request.uri();
+        let host = RequestHost::read(uri, headers);
+        let root = get_request_root_path(request.extensions(), &self.scalar_root);
+        let direct = host.base_url(&root);
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip().to_string());
+        let header = |name: &str| headers.get(name)?.to_str().ok();
+        let network = NetworkRequest {
+            peer: peer.as_deref(),
+            x_forwarded_for: header("x-forwarded-for"),
+            x_forwarded_proto: header("x-forwarded-proto"),
+            host: Some(host.authority),
+            scheme: host.scheme,
+        };
+        let origin = RequestOrigin {
+            base_url: &direct,
+            x_forwarded_proto: network.x_forwarded_proto,
+            x_forwarded_host: header("x-forwarded-host"),
+            x_forwarded_port: header("x-forwarded-port"),
+            from_trusted_proxy: is_request_from_trusted_proxy(&network, &self.network),
+        };
+        get_request_base_url(&self.proxy, &origin)
+            .unwrap_or_else(|_error| direct.trim_end_matches('/').to_owned())
+    }
+}
+
+// B7321 stores a single exchange context. Bind the current request only while its future is polled.
+pub async fn with_request_context(
+    State(base): State<Arc<Base>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let base_url = base.resolve(&request);
+    let (parts, body) = request.into_parts();
+    let facts = Arc::new(Facts {
+        parts: parts.clone(),
+        base_url,
+    });
+    // Context copies retained by tracing must never extend the life of credentials.
+    let context = Context::current_with_value(Arc::downgrade(&facts));
+    next.run(Request::from_parts(parts, body))
+        .with_context(context)
+        .await
+}
+
+impl RequestBase for Base {
+    fn request_base_url(&self, request: &RequestParts) -> String {
+        if let Some(facts) = (self.current)() {
+            return facts.base_url.clone();
+        }
+        // Direct port calls have no transport peer and cannot trust forwarding headers.
+        if self.proxy.is_empty() {
+            let host = RequestHost::read(&request.uri, &request.headers);
+            host.base_url(&self.scalar_root)
+                .trim_end_matches('/')
+                .to_owned()
+        } else {
+            self.proxy.clone()
+        }
+    }
+}

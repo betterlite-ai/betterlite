@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Bridge, JsonValue, Keys};
+use super::{Bridge, JsonValue, Keys, Users};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::{
+    bridge_mint::finish::BridgeMintReady,
     oauth_identity_binding::{EnforceCall, JsonGet as _, UserCredentialStore as _},
     oauth_state::sealed::{PassthroughCodeParts, seal_passthrough_code},
     server_record::MCPServer,
@@ -138,8 +139,6 @@ async fn binding_requires_identity_before_any_store() {
     assert_eq!(refresh.unwrap_err().status, 500);
     let policy = resolved.fields.oauth_identity_binding.as_ref().unwrap();
     let binding = &auth.binding.binding;
-    let bound = (auth.binding.clock)();
-    assert!(bound <= auth.clock.now().with_timezone(&Utc));
     let keys = Keys { policy, binding };
     let metadata = keys.get_json("discovery").await.unwrap();
     let json = r#"{"jwks_uri":"http://127.0.0.1:0"}"#;
@@ -220,21 +219,30 @@ async fn registered_server_access_for_admin_and_reloaded_user() {
     assert_eq!(admin.as_deref(), Some("default_user_id"));
     assert_eq!(users.authorize_credential_user(&req, id).await, admin);
     assert!(users.can_store_credential(&req, None, id).await);
+    let ready = flows
+        .auth
+        .bridge
+        .prepare_mint(&req, &server, None)
+        .await
+        .unwrap();
+    assert_bridge_tokens(users, &ready, &server);
+    drop(mcp);
+    drop(state);
+    db.close().await;
+}
+
+fn assert_bridge_tokens(users: &Users, ready: &BridgeMintReady, server: &MCPServer) {
     let bridge = Bridge {
         users: users.clone(),
         nonces: Nonces(AtomicU8::new(0)),
     };
-    let ready = bridge.prepare_mint(&req, &server, None).await.unwrap();
     let grant =
         serde_json::from_str(r#"{"access_token":"upstream","refresh_token":"renew"}"#).unwrap();
-    let body = bridge.finish_mint(&ready, &server, &grant, Utc::now());
+    let body = bridge.finish_mint(ready, server, &grant, Utc::now());
     let minted = body.unwrap();
     assert!(minted.expires_in > 0);
     assert!(minted.refresh_token.is_some());
     assert_eq!(bridge.nonces.0.load(Ordering::Relaxed), 2);
-    drop(mcp);
-    drop(state);
-    db.close().await;
 }
 
 struct Nonces(AtomicU8);

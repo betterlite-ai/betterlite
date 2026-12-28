@@ -45,6 +45,9 @@ impl McpState {
         identity.gateway.bind(state);
         let tokens = McpTokens::build(&core, &identity, &state.shared);
         let oauth = McpOauth::build(&core, &identity, &tokens, &state.config, &state.shared);
+        if oauth.route_auth.state.set(Arc::downgrade(state)).is_err() {
+            tracing::error!("MCP OAuth authentication already bound");
+        }
         let upstream = McpUpstream::build(&core, &tokens, state)
             .map(Arc::new)
             .map_err(Arc::new);

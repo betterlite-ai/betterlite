@@ -1,12 +1,14 @@
 pub mod cipher;
 pub mod gateway;
+pub mod request;
+pub mod shared_flows;
 pub mod store;
 mod tests;
 pub mod upstream;
 pub mod users;
 
 use crate::routes::team_create::engine::fresh_cipher;
-use betterlite_config::{sections::settings::JsonValue, types::Config};
+use betterlite_config::types::Config;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::{
     gateway_authorize::reply::{FlowTokenSource, RenderConsentPage},
@@ -17,7 +19,6 @@ use betterlite_mcp::{
     redirect_trust::{
         RedirectAllowlists, origins::parse_trusted_redirect_origins, shape::native_callbacks,
     },
-    server_record::MCPServer,
 };
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_redis::redis_cache::RedisCache;
@@ -27,13 +28,8 @@ use betterlite_server_mcp::mcp::{
     auth_flows::{AuthFlows, RequestBase},
     dcr_flows::{DcrFlows, mint::MintState},
     oauth_root::{OauthRoot, flows_impl::OauthFlowsImpl},
-    oauth_routes::ports::{
-        AuthorizeArgs, EphemeralDcrClient, FlowError, FlowReply, OauthFlows, RegisterArgs,
-        RequestParts, ResolveArgs, SealedCode, TokenArgs,
-    },
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use http::HeaderMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -41,14 +37,16 @@ use self::{
     cipher::StoredSealCipher,
     gateway::{
         OsEntropy, RedisClaims, SlotSigner, claim_authority,
-        ports::{Consent, Exchange},
+        ports::{Access, Consent, Exchange},
     },
+    request::{Base, Current, Root, current},
+    shared_flows::Flows,
     store::{Clients, Discovery, Tokens},
-    upstream::{Base, Faults, UpstreamOauthClient as Client},
+    upstream::{Faults, UpstreamOauthClient as Client},
     users::{Bridge, Proof, Users},
 };
 use super::core::McpCore;
-use super::identity::{Gateway, McpIdentity};
+use super::identity::McpIdentity;
 use super::tokens::McpTokens;
 use crate::state::{shared::Shared, trusted_network::Slot};
 
@@ -67,21 +65,23 @@ pub type ServerFlows = OauthFlowsImpl<
     Tokens,
     OsEntropy,
 >;
-pub type Root = OauthRoot<
+type ServerRoot = OauthRoot<
     Flows,
     SlotSigner,
     RedisClaims,
     Users,
     Users,
-    IdpTokenExchange<Exchange, Users>,
-    HeaderMap,
-    Gateway,
+    IdpTokenExchange<Exchange, Access>,
+    Current,
+    Access,
 >;
 
 pub struct McpOauth {
     // OauthRoot::router consumes the state when B8624 mounts it.
     pub root: Mutex<Option<Root>>,
     pub flows: Flows,
+    pub route_auth: Access,
+    pub base: Arc<Base>,
     pub redirect_allowlists: Arc<RedirectAllowlists>,
     pub tokens: Arc<dyn FlowTokenSource>,
     pub consent_page: Arc<dyn RenderConsentPage>,
@@ -104,7 +104,14 @@ impl McpOauth {
             origins: parse_trusted_redirect_origins(&trust.trusted_origins),
             native_callbacks: native_callbacks(&trust.native_redirect_uris),
         });
-        let flows = build_flows(core, tokens, config, shared, &redirect_allowlists);
+        let base = Arc::new(Base {
+            network: Slot::new(config, shared).settings,
+            proxy: core.settings.proxy_base_url.clone().unwrap_or_default(),
+            scalar_root: sections.request_root_paths.server_root_path.clone(),
+            current,
+        });
+        let dcr = registration(core, config, shared, &redirect_allowlists);
+        let flows = build_flows(core, identity, tokens, dcr, Arc::<Base>::clone(&base));
         let redis = shared.redis.usage.clone().or_else(|| {
             shared
                 .cache
@@ -113,10 +120,12 @@ impl McpOauth {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         });
-        let root = build_root(&flows, identity, config, shared, redis.as_ref());
+        let server = build_root(&flows, &base, config, shared, redis.as_ref());
         Self {
-            token_exchange_available: root.subject_tokens.inputs.0.refusal().is_none(),
-            root: Mutex::new(Some(root)),
+            token_exchange_available: server.subject_tokens.inputs.0.refusal().is_none(),
+            route_auth: server.route_auth.clone(),
+            base: Arc::clone(&base),
+            root: Mutex::new(Some(Root { server, base })),
             flows,
             redirect_allowlists,
             redis,
@@ -128,11 +137,11 @@ impl McpOauth {
 
 fn build_root(
     flows: &Flows,
-    identity: &McpIdentity,
+    base: &Base,
     config: &Config,
     shared: &Shared,
     redis: Option<&Arc<RedisCache>>,
-) -> Root {
+) -> ServerRoot {
     let sections = &config.sections;
     let users = &flows.0.auth.users;
     let inputs = Exchange(TokenExchangePrerequisites {
@@ -140,12 +149,15 @@ fn build_root(
         has_database: PrerequisiteSwitch(shared.db.is_some()),
         maps_jwts_to_virtual_keys: PrerequisiteSwitch(sections.jwt_settings.mapping_configured()),
     });
-    let paths = &sections.request_root_paths;
+    let access = Access {
+        state: Arc::default(),
+        current: base.current,
+    };
     OauthRoot {
         registry: Arc::clone(&flows.0.dcr.store.registry.servers),
         master_key: config.general_settings.master_key.clone(),
         signing: sections.mcp_bearer_credentials.clone(),
-        trusted_network: Slot::new(config, shared).settings,
+        trusted_network: Arc::clone(&base.network),
         seal_cipher: Arc::clone(&flows.0.cipher),
         cipher: fresh_cipher(&config.general_settings.cipher),
         guard: SingleUseGuard::from(claim_authority(redis)),
@@ -153,17 +165,17 @@ fn build_root(
         signer: SlotSigner {
             slot: Arc::clone(&shared.jwt_signer),
         },
-        route_auth: identity.gateway.clone(),
+        route_auth: access.clone(),
         reload_user: users.clone(),
         mint_proxy_credential: users.clone(),
         subject_tokens: IdpTokenExchange {
             inputs,
-            authorizer: users.clone(),
+            authorizer: access,
         },
-        exchange_context: HeaderMap::new(),
+        exchange_context: base.current,
         entropy: Arc::new(OsEntropy),
         clock: Arc::clone(&flows.0.auth.clock),
-        well_known_suffix: well_known_root_suffix(&paths.server_root_path).to_owned(),
+        well_known_suffix: well_known_root_suffix(&base.scalar_root).to_owned(),
     }
 }
 
@@ -202,16 +214,12 @@ fn registration(
 
 fn build_flows(
     core: &McpCore,
+    identity: &McpIdentity,
     tokens: &McpTokens,
-    config: &Config,
-    shared: &Shared,
-    lists: &Arc<RedirectAllowlists>,
+    dcr: Registration,
+    base_url: Arc<dyn RequestBase>,
 ) -> Flows {
-    let dcr = registration(core, config, shared, lists);
-    let users = Users(tokens.binding.users.clone());
-    let base_url: Arc<dyn RequestBase> = Arc::new(Base(
-        core.settings.proxy_base_url.clone().unwrap_or_default(),
-    ));
+    let users = Users(identity.callers.as_ref().ok().cloned());
     let cipher: Arc<dyn SealCipher + Send + Sync> = Arc::<StoredSealCipher>::clone(&core.decryptor);
     let clock = Arc::clone(&dcr.clock);
     let auth = AuthFlows {
@@ -237,7 +245,7 @@ fn build_flows(
         base_url: Arc::clone(&base_url),
         cipher: Arc::clone(&cipher),
         clock: Arc::clone(&dcr.clock),
-        redirect_allowlists: Arc::clone(lists),
+        redirect_allowlists: Arc::clone(&dcr.redirect_allowlists),
     };
     Flows(Arc::new(OauthFlowsImpl {
         dcr,
@@ -251,50 +259,5 @@ struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> DateTime<FixedOffset> {
         Utc::now().fixed_offset()
-    }
-}
-
-// All three routers own their port. Share the mint cache and per-server locks across them.
-#[derive(Clone)]
-pub struct Flows(pub Arc<ServerFlows>);
-
-impl OauthFlows for Flows {
-    fn resolve_ephemeral_dcr_client(
-        &self,
-        args: ResolveArgs<'_>,
-    ) -> impl Future<Output = Result<Option<EphemeralDcrClient>, FlowError>> + Send {
-        self.0.resolve_ephemeral_dcr_client(args)
-    }
-    fn authorize_with_server(
-        &self,
-        args: AuthorizeArgs<'_>,
-    ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.0.authorize_with_server(args)
-    }
-    fn exchange_token_with_server(
-        &self,
-        args: TokenArgs<'_>,
-    ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.0.exchange_token_with_server(args)
-    }
-    fn register_client_with_server(
-        &self,
-        args: RegisterArgs<'_>,
-    ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.0.register_client_with_server(args)
-    }
-    fn redeem_passthrough_code(
-        &self,
-        code: Option<&str>,
-        server: &MCPServer,
-        code_verifier: Option<&str>,
-    ) -> Result<Option<SealedCode>, FlowError> {
-        self.0.redeem_passthrough_code(code, server, code_verifier)
-    }
-    fn client_supplied_redirect_uris(&self, value: Option<&JsonValue>) -> Option<Vec<String>> {
-        self.0.client_supplied_redirect_uris(value)
-    }
-    fn request_base_url(&self, request: &RequestParts) -> String {
-        self.0.request_base_url(request)
     }
 }

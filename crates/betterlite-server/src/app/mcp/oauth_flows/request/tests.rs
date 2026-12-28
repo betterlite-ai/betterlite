@@ -1,0 +1,291 @@
+#![cfg(test)]
+
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
+use crate::state::ServerState;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    response::Response,
+};
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
+use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_mcp::gateway_dcr::{
+    contracts::{GATEWAY_DCR_CLIENT_ID_PREFIX, TOKEN_EXCHANGE_GRANT_TYPE},
+    models::GatewayDcrClient,
+    sealed::seal,
+};
+use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
+use form_urlencoded::Serializer;
+use http::{Request, StatusCode, header, request::Builder};
+use rstest::rstest;
+use secrecy::SecretString;
+use serde::Deserialize;
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
+use tower::ServiceExt as _;
+
+const TEAM: &str = "x-litellm-team-id";
+const SUBJECT: &str = include_str!("../../../../state/jwt_auth/fixtures/token.txt");
+const DOCUMENT: &str = "/.well-known/openid-configuration";
+const MASTER: &str = "sk-master";
+
+#[derive(Deserialize)]
+struct Discovery {
+    issuer: String,
+    token_endpoint: String,
+    jwks_uri: Option<String>,
+}
+
+fn app(state: &Arc<ServerState>) -> Router {
+    let area = McpState::shared(state);
+    let root = area.oauth.root.lock().unwrap().take().unwrap();
+    root.router()
+}
+
+async fn discovery(router: &Router, request: Request<Body>) -> Discovery {
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[rstest]
+#[case::configured(None, "https://gateway.test/edge")]
+#[case::stashed(Some("/tenant"), "https://gateway.test/tenant")]
+#[case::bare(Some(""), "https://gateway.test")]
+#[tokio::test]
+async fn discovery_uses_the_effective_request_root(
+    #[case] root: Option<&str>,
+    #[case] expected: &str,
+) {
+    let mut config = empty_config();
+    config.sections.request_root_paths.server_root_path = "/edge".to_owned();
+    config.sections.trusted_network.use_x_forwarded_for = true;
+    config.sections.trusted_network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    let state = state_for(&config);
+    let router = app(&state);
+    let key = JwtSigner::new(
+        &SignerOptions::default(),
+        &BTreeMap::new(),
+        state.shared.http.client.clone(),
+    )
+    .unwrap();
+    state.shared.jwt_signer.set(Arc::new(key));
+    let mut req = Request::get(format!("https://gateway.test{DOCUMENT}"))
+        .header("x-forwarded-host", "spoof.test")
+        .extension(ConnectInfo("203.0.113.1:80".parse::<SocketAddr>().unwrap()))
+        .body(Body::empty())
+        .unwrap();
+    if let Some(prefix) = root {
+        req.extensions_mut()
+            .insert(RequestRootPath(prefix.to_owned()));
+    }
+    let metadata = discovery(&router, req).await;
+    assert_eq!(metadata.issuer, expected);
+    assert_eq!(metadata.token_endpoint, format!("{expected}/token"));
+    assert_eq!(
+        metadata.jwks_uri.unwrap(),
+        format!("{expected}/.well-known/jwks.json")
+    );
+}
+
+fn ingress(builder: Builder) -> Builder {
+    builder
+        .extension(ConnectInfo("10.0.0.1:80".parse::<SocketAddr>().unwrap()))
+        .header(header::HOST, "private.test")
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-host", "public.test")
+        .header("x-forwarded-port", "4443")
+        .header("x-forwarded-for", "203.0.113.1")
+}
+
+fn exchange_app(db: &AgentDatabase, jwks_url: String) -> (Arc<ServerState>, Router, String) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.general_settings.cipher.signing_key = Some(SecretString::from("signing"));
+    let sections = &mut config.sections;
+    sections.auth_backend_dispatch.enable_jwt_auth.0 = true;
+    sections.jwt_verification.audience = Some("litellm-proxy".to_owned());
+    sections.jwt_keys.public_key_url = Some(jwks_url);
+    sections.jwt_team_authorization.enforce_rbac = false;
+    sections.jwt_settings.scopes.team_model_access = false;
+    sections.jwt_settings.teams.team_id_jwt_field = None;
+    sections.jwt_settings.claims.user_id_jwt_field = Some("sub".to_owned());
+    sections.jwt_settings.routing.fallback_to_db_teams = true;
+    sections
+        .jwt_settings
+        .routes
+        .team_allowed_routes
+        .push("/token".to_owned());
+    sections.trusted_network.use_x_forwarded_for = true;
+    sections.trusted_network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&config, Some(stores));
+    assert!(!state.shared.proxy_logging.premium_user());
+    let area = McpState::shared(&state);
+    assert!(area.oauth.token_exchange_available);
+    let root = area.oauth.root.lock().unwrap().take().unwrap();
+    let client = GatewayDcrClient {
+        redirect_uris: vec!["https://app.test/callback".to_owned()],
+        iat: 1_600_000_000,
+    };
+    let id = seal(GATEWAY_DCR_CLIENT_ID_PREFIX, &client, &root.server.cipher).unwrap();
+    (state, root.router(), id)
+}
+
+async fn exchange(router: &Router, client: &str, team: &str, resource: &str) -> Response {
+    let encoded = Serializer::new(String::new())
+        .append_pair("grant_type", TOKEN_EXCHANGE_GRANT_TYPE)
+        .append_pair("client_id", client)
+        .append_pair("resource", resource)
+        .append_pair("subject_token_type", "urn:ietf:params:oauth:token-type:jwt")
+        .append_pair("subject_token", SUBJECT)
+        .finish();
+    let request = ingress(Request::post("/token"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(TEAM, team)
+        .body(Body::from(encoded))
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap()
+}
+
+#[derive(Deserialize)]
+struct Exchanged {
+    team_id: String,
+    user_id: String,
+}
+
+async fn issued_team(response: Response) -> String {
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Exchanged = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.user_id, "user-1");
+    body.team_id
+}
+
+#[tokio::test]
+async fn signed_jwt_exchanges_select_the_requested_teams_behind_a_trusted_ingress() {
+    let db = AgentDatabase::start().await;
+    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES ('red','Red'),('blue','Blue'),('other','Other');
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red,blue}')"#).await;
+    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
+    let body = format!(r#"{{"keys":[{key}]}}"#);
+    let jwks = serve(
+        reply("200 OK", &[("content-type", "application/json")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address));
+    let request = ingress(Request::get(DOCUMENT)).body(Body::empty()).unwrap();
+    let advertised = discovery(&router, request).await.issuer;
+    assert_eq!(advertised, "https://public.test:4443");
+    let first = exchange(&router, &id, "red", &advertised).await;
+    assert_eq!(issued_team(first).await, "red");
+    let second = exchange(&router, &id, "blue", &advertised).await;
+    assert_eq!(issued_team(second).await, "blue");
+    let denied = exchange(&router, &id, "other", &advertised).await;
+    assert_refusal(denied, "invalid_request").await;
+    let wrong = exchange(&router, &id, "red", "http://private.test").await;
+    assert_refusal(wrong, "invalid_target").await;
+    assert!(super::current().is_none());
+    jwks.finish().unwrap();
+    drop(router);
+    drop(state);
+    db.close().await;
+}
+
+#[derive(Deserialize)]
+struct Refused {
+    error: String,
+    error_description: String,
+}
+
+async fn assert_refusal(response: Response, expected: &str) {
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Refused = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error, expected);
+}
+
+#[tokio::test]
+async fn jwks_outage_is_a_sanitized_temporary_failure() {
+    let db = AgentDatabase::start().await;
+    let refused = refused_port();
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", refused.address));
+    let response = exchange(&router, &id, "red", "https://public.test:4443").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Refused = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error, "temporarily_unavailable");
+    assert!(!body.error_description.contains(SUBJECT));
+    assert!(!body.error_description.contains("127.0.0.1"));
+    drop(router);
+    drop(state);
+    db.close().await;
+}
+
+#[rstest]
+#[case::custom_alone(None)]
+#[case::conflict(Some("Bearer sk-ignore"))]
+#[tokio::test]
+async fn introspection_honors_the_custom_header(#[case] alternative: Option<&str>) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.sections.auth_headers.custom_key_header_name = Some("x-custom-key".to_owned());
+    let state = state_for(&config);
+    let mut builder = Request::post("/introspect")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("x-custom-key", "Bearer sk-master");
+    if let Some(credential) = alternative {
+        builder = builder.header(header::AUTHORIZATION, credential);
+    }
+    let request = builder.body(Body::from("token=opaque")).unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[derive(Deserialize)]
+struct Denial {
+    error: Fields,
+}
+
+#[derive(Deserialize)]
+struct Fields {
+    #[serde(rename = "type")]
+    kind: String,
+    param: Option<String>,
+    code: String,
+}
+
+#[rstest]
+#[case::ordinary(false)]
+#[case::conflicting_master(true)]
+#[tokio::test]
+async fn introspection_keeps_the_no_database_exception(#[case] custom: bool) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let mut builder = Request::post("/introspect")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if custom {
+        config.sections.auth_headers.custom_key_header_name = Some("x-custom-key".to_owned());
+        builder = builder
+            .header(header::AUTHORIZATION, "Bearer sk-master")
+            .header("x-custom-key", "Bearer sk-unknown");
+    } else {
+        builder = builder.header(header::AUTHORIZATION, "Bearer sk-unknown");
+    }
+    let state = state_for(&config);
+    let response = app(&state)
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error.kind, "no_db_connection");
+    assert_eq!(body.error.code, "400");
+    assert_eq!(body.error.param, None);
+}

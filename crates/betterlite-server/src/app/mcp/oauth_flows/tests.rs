@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::{Base, Clock, build_flows, registration};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_core::api::request_destination::RequestData;
@@ -20,6 +21,7 @@ use betterlite_server_mcp::mcp::{
     oauth_root::JwtSigner as _,
     oauth_routes::ports::{OauthFlows as _, RequestParts, RouteAuth as _},
 };
+use chrono::{DateTime, FixedOffset, Utc};
 use http::{HeaderMap, HeaderValue};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +33,7 @@ async fn config_only_root_uses_live_slots_and_one_guard() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
     let oauth = &mcp.oauth;
-    let root = oauth.root.lock().unwrap().take().unwrap();
+    let root = oauth.root.lock().unwrap().take().unwrap().server;
     assert!(Arc::ptr_eq(&root.registry, &mcp.core.registry.servers));
     assert!(Arc::ptr_eq(&root.signer.slot, &state.shared.jwt_signer));
     assert_eq!(root.signer.jwks(), None);
@@ -105,13 +107,61 @@ async fn browser_uses_os_tokens_and_renders_the_client() {
     };
     let base = oauth.flows.request_base_url(&request);
     assert_eq!(base, "https://gateway.test");
-    let root = oauth.root.lock().unwrap().take().unwrap();
-    assert!(root.exchange_context.is_empty());
+    let root = oauth.root.lock().unwrap().take().unwrap().server;
+    assert!((root.exchange_context)().is_none());
     let auth = &root.subject_tokens.authorizer;
-    let proof = auth.authorize("invalid", &request.headers).await;
+    let proof = auth.authorize("invalid", &root.exchange_context).await;
     proof.unwrap_err();
     let gateway = &root.route_auth;
     let data = RequestData::new();
     let invalid = gateway.authenticate(&request, "bad\nkey", &data).await;
     invalid.unwrap_err();
+}
+
+struct FixedClock;
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        DateTime::<Utc>::UNIX_EPOCH.fixed_offset()
+    }
+}
+
+#[tokio::test]
+async fn binding_uses_the_injected_flow_clock() {
+    let config = empty_config();
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let mut dcr = registration(
+        &area.core,
+        &config,
+        &state.shared,
+        &area.oauth.redirect_allowlists,
+    );
+    dcr.clock = Arc::new(FixedClock);
+    let flows = build_flows(
+        &area.core,
+        &area.identity,
+        &area.tokens,
+        dcr,
+        Arc::<Base>::clone(&area.oauth.base),
+    );
+    assert_eq!((flows.0.auth.binding.clock)(), DateTime::<Utc>::UNIX_EPOCH);
+}
+
+#[tokio::test]
+async fn configured_proxy_url_wins_over_the_direct_callback_origin() {
+    let mut config = empty_config();
+    config.sections.proxy_base_url.proxy_base_url = Some("https://gateway.test/edge/".to_owned());
+    config.sections.request_root_paths.server_root_path = "/internal".to_owned();
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let req = RequestParts {
+        method: "GET".to_owned(),
+        uri: "http://internal.test/authorize".parse().unwrap(),
+        headers: HeaderMap::new(),
+        client_ip: None,
+    };
+    assert_eq!(
+        area.oauth.flows.request_base_url(&req),
+        "https://gateway.test/edge"
+    );
 }

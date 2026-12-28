@@ -5,11 +5,9 @@ use betterlite_mcp::faults::{
     render::{dcr_fault_detail, render_token_fault},
     types::{CredentialSource as Source, UpstreamOAuthFault},
 };
-use betterlite_mcp::oauth_resource::base_url::normalize_proxy_base_url;
-use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_mcp::mcp::{
     dcr_flows::{CredentialSource, FaultRenderer, TokenFaultOutcome},
-    oauth_routes::ports::{FlowBody, FlowReply, RequestParts},
+    oauth_routes::ports::{FlowBody, FlowReply},
 };
 use http::StatusCode;
 use indexmap::IndexMap;
@@ -20,7 +18,7 @@ use std::time::Duration;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
-use betterlite_server_mcp::mcp::auth_flows::{RequestBase, UpstreamForm};
+use betterlite_server_mcp::mcp::auth_flows::UpstreamForm;
 use betterlite_server_mcp::mcp::dcr_flows::{TransportFailure, UpstreamHttp, UpstreamReply};
 use form_urlencoded::Serializer;
 use http::Method;
@@ -196,17 +194,5 @@ fn token_reply(fault: &UpstreamOAuthFault) -> FlowReply {
         status: StatusCode::from_u16(rendered.status).unwrap_or(StatusCode::BAD_GATEWAY),
         body: FlowBody::Json(Json::Object(fields)),
         headers,
-    }
-}
-
-pub(super) struct Base(pub String);
-
-impl RequestBase for Base {
-    fn request_base_url(&self, request: &RequestParts) -> String {
-        // A resolved client IP cannot prove that the forwarding peer was trusted.
-        normalize_proxy_base_url(&self.0).unwrap_or_else(|| {
-            let host = RequestHost::read(&request.uri, &request.headers);
-            host.base_url("").trim_end_matches('/').to_owned()
-        })
     }
 }
