@@ -17,6 +17,7 @@ use betterlite_vertex::studio_files::urls::{decode_delete_response as deleted, t
 use betterlite_vertex::studio_files::{RequestParams, error::StudioFilesError, plan};
 use http::{HeaderMap, HeaderValue, Method};
 use std::collections::BTreeMap;
+use std::result::Result as StdResult;
 use std::time::{Duration, TryFromFloatSecsError};
 use thiserror::Error;
 use url::Url;
@@ -69,7 +70,7 @@ impl StudioFileError {
         }
     }
 }
-type Reply<T> = Result<T, StudioFileError>;
+type Result<T> = StdResult<T, StudioFileError>;
 impl StudioFiles<'_> {
     pub async fn upload(
         &self,
@@ -77,7 +78,7 @@ impl StudioFiles<'_> {
         params: &RequestParams,
         now: i64,
         local: &LocalTimeContext,
-    ) -> Reply<FileObject> {
+    ) -> Result<FileObject> {
         let base = params.api_base.as_deref();
         let start = plan::complete_upload_url(base, None, params, self.settings)?;
         let stages = plan::create_file_plan(Some(file), &start, now)?;
@@ -108,7 +109,7 @@ impl StudioFiles<'_> {
         operation: ReadOperation<'_>,
         params: &RequestParams,
         local: &LocalTimeContext,
-    ) -> Reply<FileObject> {
+    ) -> Result<FileObject> {
         let ReadOperation::Retrieve { file_id } = operation else {
             return Err(StudioFileError::List);
         };
@@ -117,13 +118,13 @@ impl StudioFiles<'_> {
         Ok(decode(&reply.body, MetadataShape::Retrieve, local)?)
     }
 
-    pub async fn delete(&self, file_id: &str, params: &RequestParams) -> Reply<FileDeleted> {
+    pub async fn delete(&self, file_id: &str, params: &RequestParams) -> Result<FileDeleted> {
         let address = target(file_id, params, self.settings, false)?;
         let reply = self.resource(Method::DELETE, &address.url, params).await?;
         Ok(deleted(reply.status, Some(&address.url), &reply.body)?)
     }
 
-    async fn resource(&self, method: Method, url: &str, auth: &RequestParams) -> Reply<Response> {
+    async fn resource(&self, method: Method, url: &str, auth: &RequestParams) -> Result<Response> {
         let key = auth.api_key.as_ref();
         let fields = plan::validate_environment(&BTreeMap::new(), key, self.settings)?;
         let headers = headers::header_map(&fields)?;
@@ -137,7 +138,7 @@ impl StudioFiles<'_> {
         url: Url,
         headers: HeaderMap,
         body: RequestBody,
-    ) -> Reply<Response> {
+    ) -> Result<Response> {
         let seconds = match self.timeout {
             FineTuningTimeout::Seconds(value) => Some(value),
             FineTuningTimeout::Structured(values) => values.read,

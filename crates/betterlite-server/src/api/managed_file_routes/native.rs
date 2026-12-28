@@ -20,6 +20,7 @@ use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_files::RequestParams;
 use chrono::{DateTime, FixedOffset, Utc};
 use jiff::tz::TimeZone;
+use std::result::Result as StdResult;
 use std::{sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
@@ -55,12 +56,12 @@ pub(in crate::api) struct NativeFiles<'call> {
     pub(in crate::api) params: RequestParams,
     pub(in crate::api) timeout: FineTuningTimeout,
 }
-type Answer<T> = Result<T, AdapterError>;
+type Result<T> = StdResult<T, AdapterError>;
 impl NativeFiles<'_> {
     pub(in crate::api) async fn content(
         &self,
         operation: ContentOperation<'_>,
-    ) -> Answer<ContentReply> {
+    ) -> Result<ContentReply> {
         let ContentOperation::Buffered { request } = operation else {
             return Err(AdapterError::Reply);
         };
@@ -90,7 +91,7 @@ impl NativeFiles<'_> {
         Some((studio, LocalTimeContext { zone }))
     }
 
-    pub(in crate::api) async fn upload(&self, data: FileCreate) -> Answer<FileObject> {
+    pub(in crate::api) async fn upload(&self, data: FileCreate) -> Result<FileObject> {
         let file = FileData::Tuple3 {
             filename: data.file.filename,
             content: FileBody::Bytes(data.file.data),
@@ -110,7 +111,7 @@ impl NativeFiles<'_> {
         Ok(*record)
     }
 
-    pub(in crate::api) async fn read(&self, operation: ReadOperation<'_>) -> Answer<ReadAnswer> {
+    pub(in crate::api) async fn read(&self, operation: ReadOperation<'_>) -> Result<ReadAnswer> {
         if let Some((studio, local)) = self.studio() {
             let item = studio.read(operation, &self.params, &local).await?;
             return Ok(ReadAnswer::File(Box::new(item)));
@@ -128,7 +129,7 @@ impl NativeFiles<'_> {
         }
     }
 
-    pub(super) async fn delete(&self, id: &str) -> Answer<FileDeleted> {
+    pub(super) async fn delete(&self, id: &str) -> Result<FileDeleted> {
         if let Some((studio, _local)) = self.studio() {
             return Ok(studio.delete(id, &self.params).await?);
         }
@@ -138,7 +139,7 @@ impl NativeFiles<'_> {
         Ok(result)
     }
 
-    async fn execute(&self, action: Action) -> Answer<Response> {
+    async fn execute(&self, action: Action) -> Result<Response> {
         let target = deployment(self.provider, &self.params, self.timeout)?;
         let limits = ApiLimits::default();
         let request = Request {
@@ -183,7 +184,7 @@ pub(super) fn deployment(
     config: Provider,
     params: &RequestParams,
     deadline: FineTuningTimeout,
-) -> Answer<ChatDeployment> {
+) -> Result<ChatDeployment> {
     let provider =
         native_name(config, true).ok_or_else(|| AdapterError::Unsupported(config.class_name()))?;
     let timeout = match deadline {
