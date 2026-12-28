@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod node;
+
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,14 +29,15 @@ use redis::{ValueCodec, from_redis_value};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
-use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::net::{TcpListener, UnixStream};
 use tokio::runtime::Builder;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, timeout};
 use tokio_util::codec::Framed;
 use tracing::Level;
 
+use self::node::redis_node;
 use super::support::{
     PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs, environment, params,
     settings, wiring,
@@ -442,47 +445,6 @@ async fn live_fallback_checks_the_response_timeout_even_with_a_connect_timeout()
         .err()
         .expect("an invalid response timeout fails before connecting");
     assert_invalid_timeout(&error, "socket_timeout", "51.25");
-}
-
-async fn serve_node(stream: TcpStream, port: u16, info_delay: Duration, mut discovery: Duration) {
-    sleep(Duration::from_millis(10)).await;
-    let mut frames = Framed::new(stream, ValueCodec::default());
-    let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
-    while let Some(Ok(frame)) = frames.next().await {
-        let args = from_redis_value::<Vec<String>>(frame).unwrap();
-        let reply = match args[0].as_str() {
-            "PING" => {
-                sleep(discovery).await;
-                b"+PONG\r\n".as_slice()
-            }
-            "CLUSTER" => {
-                sleep(discovery).await;
-                discovery = Duration::ZERO;
-                slots.as_bytes()
-            }
-            "INFO" => {
-                sleep(info_delay).await;
-                b"$21\r\nredis_version:8.1.0\r\n\r\n"
-            }
-            _ => b"+OK\r\n",
-        };
-        if frames.send(reply.to_vec()).await.is_err() {
-            break;
-        }
-    }
-}
-
-async fn redis_node(tasks: &mut JoinSet<()>, info_delay: Duration, discovery: Duration) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tasks.spawn(async move {
-        let mut sessions = JoinSet::new();
-        while let Ok((stream, _peer)) = listener.accept().await {
-            sessions.spawn(serve_node(stream, port, info_delay, discovery));
-        }
-        sessions.shutdown().await;
-    });
-    port
 }
 
 #[tokio::test]
