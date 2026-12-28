@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use super::dispatch::{ContentDispatch, DispatchError};
 use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
+use crate::auth::route_match::file_paths::{self, ProviderCheck};
 use crate::state::ServerState;
 
 pub(super) mod environment;
@@ -207,6 +208,7 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
         FileContentError::Dispatch(dispatch) => dispatch_failure(dispatch),
         FileContentError::Timeout(timeout) => OpenFailure::Failure(timeout.to_string()),
         FileContentError::UnknownProvider { provider } => {
+            file_paths::record(ProviderCheck::Rejected);
             OpenFailure::Failure(format!("{provider} is not a valid LlmProviders"))
         }
         FileContentError::Unsupported { provider } => OpenFailure::Failure(format!(

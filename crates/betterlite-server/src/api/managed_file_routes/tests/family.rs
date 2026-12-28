@@ -20,24 +20,32 @@ use crate::error_body::json_error;
 const FILE: &str = r#"{"id":"f","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
 pub(super) fn upload(provider: &str, purpose: &str) -> Request<Body> {
-    let parts = [
-        MultipartPart {
-            name: "purpose".to_owned(),
+    let mut request = multipart("/files", &[("purpose", purpose)]);
+    request
+        .headers_mut()
+        .insert("custom-llm-provider", provider.parse().unwrap());
+    request
+}
+
+fn multipart(path: &str, fields: &[(&str, &str)]) -> Request<Body> {
+    let mut parts = fields
+        .iter()
+        .map(|&(name, value)| MultipartPart {
+            name: name.to_owned(),
             file_name: None,
             content_type: None,
-            data: purpose.as_bytes().to_vec(),
-        },
-        MultipartPart {
-            name: "file".to_owned(),
-            file_name: Some("note.txt".to_owned()),
-            content_type: Some("text/plain".to_owned()),
-            data: b"hello".to_vec(),
-        },
-    ];
+            data: value.as_bytes().to_vec(),
+        })
+        .collect::<Vec<_>>();
+    parts.push(MultipartPart {
+        name: "file".to_owned(),
+        file_name: Some("note.txt".to_owned()),
+        content_type: Some("text/plain".to_owned()),
+        data: b"hello".to_vec(),
+    });
     let bytes = encode("example", &parts).unwrap();
-    Request::post("/files")
+    Request::post(path)
         .header("authorization", MASTER)
-        .header("custom-llm-provider", provider)
         .header("content-type", "multipart/form-data; boundary=example")
         .body(Body::from(bytes))
         .unwrap()
@@ -242,6 +250,11 @@ async fn unrelated_handler_failure() {
     PATH_ERROR,
     "/v1/files"
 )]
+#[case::multipart_model(
+    multipart("/unknown-provider/v1/files", &[("purpose", "assistants"), ("model", "m")]),
+    PATH_ERROR,
+    "/v1/files"
+)]
 #[tokio::test]
 async fn model_routed_provider_failure_is_preserved(
     #[case] request: Request<Body>,
@@ -249,8 +262,10 @@ async fn model_routed_provider_failure_is_preserved(
     #[case] path: &str,
 ) {
     let (base, seen, _tasks) = upstream(StatusCode::INTERNAL_SERVER_ERROR, failure).await;
-    let (state, _) = gateway(&deployment("m", "d", &base));
+    let settings = format!("{}files_settings: []", deployment("m", "d", &base));
+    let (state, _) = gateway(&settings);
     let app = router(state, Router::new(), Router::new());
+    let method = request.method().clone();
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(
@@ -261,7 +276,7 @@ async fn model_routed_provider_failure_is_preserved(
     assert_eq!(body.pointer("/error/message").unwrap(), failure);
     assert_eq!(
         seen_lines(&seen),
-        [format!("GET {path} Bearer sk-batch-read")]
+        [format!("{method} {path} Bearer sk-batch-read")]
     );
 }
 

@@ -24,7 +24,7 @@ use std::sync::Arc;
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
 mod credential_routes;
-mod file_paths;
+pub(crate) mod file_paths;
 mod inference;
 mod management;
 mod models;
@@ -121,7 +121,7 @@ async fn dispatch_admitted(
     let mut admitted = mark_admitted(request);
     retain_headers(&mut admitted, route);
     if let Some(path) = file_paths::unknown(&admitted, route) {
-        return path.resolve(next.run(admitted).await).await;
+        return path.run(admitted, next).await;
     }
     match (route, method) {
         _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,

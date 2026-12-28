@@ -1,5 +1,6 @@
 use super::{Failure, ServerState, internal};
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use crate::auth::route_match::file_paths::{self, ProviderCheck};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
@@ -61,6 +62,7 @@ impl FileWriteProviders for Providers<'_> {
     type Error = Failure;
 
     fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
+        file_paths::record(ProviderCheck::Selected);
         let selected = file_provider_selection::file_config_selection("", provider);
         selected.filter(|config| native_name(*config, false).is_some())
     }
