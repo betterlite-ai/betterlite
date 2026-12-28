@@ -1,6 +1,7 @@
 import asyncio
 import datetime as dt
 from collections import UserDict
+from collections.abc import Mapping
 from contextlib import closing
 from typing import Final, Literal, NoReturn, Protocol, runtime_checkable
 
@@ -63,26 +64,38 @@ class ChatRecorder(list[dict[str, JsonValue]]):
         return request
 
 
+def capture_chat(
+    defaults: Mapping[str, CallValue], *, deployed: Mapping[str, CallValue] | None = None,
+) -> tuple[Router, dict[str, JsonValue], dict[str, JsonValue]]:
+    with closing(TextServer()) as server:
+        entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
+        params: dict[str, CallValue] = {**JSON_OBJECT.validate_python(entry["litellm_params"])}
+        if deployed is not None:
+            params.update(deployed)
+        model: dict[str, CallValue] = {**entry, "litellm_params": params}
+        router = Router([model], num_retries=0, default_litellm_params=defaults)
+        request = ChatRecorder().dispatch(router)
+        (sent,) = server.calls
+    return router, request, sent["body"]
+
+
 def check_chat_mapping(*, asynchronous: bool) -> dict[str, str]:
     started = dt.datetime(2025, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=2)))
     metadata = UserDict({"started": started})
     fields = {"metadata": metadata, "litellm_metadata": metadata}
-    with closing(TextServer()) as server:
-        entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
-        params = JSON_OBJECT.validate_python(entry["litellm_params"])
-        model: dict[str, CallValue] = {**entry, "litellm_params": {**params, **fields}}
-        router = Router([model], default_litellm_params={**fields, "acompletion": asynchronous})
-        request = ChatRecorder().dispatch(router)
+    router, request, _body = capture_chat({**fields, "acompletion": asynchronous}, deployed=fields)
     deployed = router.model_list[0]["litellm_params"]
     encoded = {"started": started.isoformat()}
-    assert deployed["metadata"] == deployed["litellm_metadata"] == encoded
-    assert request["metadata"] == {**encoded, "caching_groups": None}
-    assert request["litellm_metadata"] == encoded
-    assert metadata == {"started": started}
-    assert router.default_litellm_params["metadata"].__class__ is UserDict
-    assert router.default_litellm_params["litellm_metadata"].__class__ is UserDict
-    assert router.chat.params["metadata"] == {"started": started, "caching_groups": None}
-    assert router.chat.params["litellm_metadata"] == {"started": started}
+    original = {"started": started}
+    extras: dict[str, dict[str, None]] = {"metadata": {"caching_groups": None}, "litellm_metadata": {}}
+    for key, extra in extras.items():
+        assert deployed[key] == encoded
+        assert request[key] == {**encoded, **extra}
+        copied = router.default_litellm_params[key]
+        assert copied.__class__ is UserDict
+        assert copied == {**original, **extra}
+        assert router.chat.params[key] is copied
+    assert metadata == original
     return encoded
 
 
@@ -91,16 +104,12 @@ def check_chat_params(
 ) -> tuple[JsonValue, JsonValue]:
     started = dt.datetime(2025, 6, 1, tzinfo=dt.UTC)
     local = started.astimezone(dt.timezone(dt.timedelta(hours=2)))
-    with closing(TextServer()) as server:
-        entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
-        defaults: dict[str, CallValue] = {
-            "acompletion": asynchronous, "logit_bias": {12: -3}, "model": "other",
-            "metadata": {"labels": {1: "first"}, "started": started},
-            "litellm_metadata": {"events": [local]},
-        }
-        router = Router([entry], num_retries=0, default_litellm_params=defaults)
-        request = ChatRecorder().dispatch(router)
-        (sent,) = server.calls
+    defaults: dict[str, CallValue] = {
+        "acompletion": asynchronous, "logit_bias": {12: -3}, "model": "other",
+        "metadata": {"labels": {1: "first"}, "started": started},
+        "litellm_metadata": {"events": [local]},
+    }
+    router, request, body = capture_chat(defaults)
     (settings,) = recorded
     params = JSON_OBJECT.validate_python(settings["default_litellm_params"])
     metadata = {"labels": {"1": "first"}, "started": "2025-06-01T00:00:00Z"}
@@ -116,7 +125,7 @@ def check_chat_params(
     }
     assert defaults["litellm_metadata"] == {"events": [local]}
     assert router.chat.params["litellm_metadata"] == defaults["litellm_metadata"]
-    return sent["body"]["model"], sent["body"]["logit_bias"]
+    return body["model"], body["logit_bias"]
 
 
 class MockEncoder(Protocol):
