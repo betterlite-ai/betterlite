@@ -9,6 +9,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
@@ -96,6 +97,7 @@ pub(crate) fn overlay_with_general(general: &JsonValue) -> OverlayState {
         .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(general)));
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
     OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,

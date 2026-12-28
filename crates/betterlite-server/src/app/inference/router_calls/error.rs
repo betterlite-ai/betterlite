@@ -37,6 +37,8 @@ pub enum RouterCallsError {
     Redactor(#[source] RedactionError),
     #[error("the decisions client's TLS settings could not be read: {0}")]
     Decisions(#[source] TlsPolicyError),
+    #[error("the video client's TLS settings could not be read: {0}")]
+    Videos(#[source] TlsPolicyError),
     #[error("the agent routes' TLS settings could not be read: {0}")]
     Agents(#[source] TlsPolicyError),
 }
