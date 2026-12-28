@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::future::pending;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +14,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_core::environment_validation::config_args::MAX_CONFIG_BYTES;
@@ -44,6 +45,9 @@ use crate::shared_ports::tests::support::AgentDatabase;
 use crate::state::ServerState;
 
 const PUBLISH: &str = r#"{"mcp_server_ids":["docs","docs"]}"#;
+const FILE_CONFIG: &str = "general_settings: {master_key: os.environ/PROXY_KEY}\n\
+    litellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n\
+    mcp_servers: {docs: {server_id: docs, transport: http, url: 'http://127.0.0.1:1/mcp'}}\n";
 
 fn publication_state(
     store: Arc<PostgresStore>,
@@ -540,31 +544,31 @@ async fn publication_keeps_unresolved_secrets_in_the_file(#[case] root: Option<&
     let folder = tempdir().unwrap();
     let path = folder.path().join("proxy.yaml");
     let child = folder.path().join("child.yaml");
-    let yaml = "general_settings: {master_key: os.environ/PROXY_KEY}\n\
-        litellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n\
-        mcp_servers: {docs: {url: 'https://docs.example/mcp'}}\n";
     if let Some(settings) = root {
         fs::write(&path, format!("include: [child.yaml]\n{settings}"))
             .await
             .unwrap();
-        fs::write(&child, yaml).await.unwrap();
+        fs::write(&child, FILE_CONFIG).await.unwrap();
     } else {
-        fs::write(&path, yaml).await.unwrap();
+        fs::write(&path, FILE_CONFIG).await.unwrap();
     }
-    let initial: StoredConfig = serde_saphyr::from_str(yaml).unwrap();
+    let initial: StoredConfig = serde_saphyr::from_str(FILE_CONFIG).unwrap();
     assert_eq!(file_values(&path).await.unwrap(), initial);
     let state = publication_file_state(path.clone());
+    state
+        .shared
+        .mcp_registry
+        .load_servers_from_config(&initial["mcp_servers"], None)
+        .await
+        .unwrap();
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let clear = r#"{"mcp_server_ids":[]}"#;
     send(&app, "POST", PUBLIC, clear, StatusCode::ACCEPTED).await;
-    let text = fs::read_to_string(&path).await.unwrap();
-    assert!(!text.contains("sk-mcp-master"));
-    let saved: StoredConfig = serde_saphyr::from_str(&text).unwrap();
-    let expected: StoredConfig = serde_saphyr::from_str(&yaml.replace("[docs]", "[]")).unwrap();
-    assert_eq!(saved, expected);
-    assert_eq!(file_values(&path).await.unwrap(), expected);
+    assert_publication_file(&path, "[]").await;
+    send(&app, "POST", PUBLIC, PUBLISH, StatusCode::ACCEPTED).await;
+    assert_publication_file(&path, "[docs, docs]").await;
     if root.is_some() {
-        assert_eq!(fs::read_to_string(child).await.unwrap(), yaml);
+        assert_eq!(fs::read_to_string(child).await.unwrap(), FILE_CONFIG);
     }
     let live = state.shared.config_sync.live_config.lock().await;
     assert_eq!(
@@ -573,9 +577,25 @@ async fn publication_keeps_unresolved_secrets_in_the_file(#[case] root: Option<&
     );
 }
 
+async fn assert_publication_file(path: &Path, list: &str) {
+    let text = fs::read_to_string(path).await.unwrap();
+    assert!(text.contains("os.environ/PROXY_KEY"));
+    assert!(!text.contains("sk-mcp-master"));
+    let saved: StoredConfig = serde_saphyr::from_str(&text).unwrap();
+    let expected: StoredConfig =
+        serde_saphyr::from_str(&FILE_CONFIG.replace("[docs]", list)).unwrap();
+    assert_eq!(saved, expected);
+    assert_eq!(file_values(path).await.unwrap(), expected);
+}
+
 fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
-    let loaded = config();
-    let (executor, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
+    let lookup = BTreeMap::from([
+        ("PROXY_KEY".to_owned(), "sk-mcp-master".to_owned()),
+        ("LITELLM_SALT_KEY".to_owned(), "test-salt".to_owned()),
+    ]);
+    let loader = ConfigLoader { lookup };
+    let loaded = loader.load(FILE_CONFIG).unwrap();
+    let (executor, mut shared) = executor_and_shared(&loaded, loader.lookup, None);
     let mut proxy = ProxyConfigState::new(path, false);
     proxy.snapshot = serde_json::from_str(
         r#"{"general_settings":{"master_key":"sk-mcp-master"},"litellm_settings":{"public_mcp_servers":["docs"]}}"#,
