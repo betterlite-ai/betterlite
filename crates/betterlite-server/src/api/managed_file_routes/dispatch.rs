@@ -1,4 +1,3 @@
-use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,10 +36,10 @@ mod tests;
 
 use self::resources::Resource;
 
-struct Providers<'state>(&'state ServerState, Runtime);
+struct Providers<'state>(&'state Arc<ServerState>, Runtime);
 
 pub(super) async fn execute(
-    server: &ServerState,
+    server: &Arc<ServerState>,
     runtime: Runtime,
     target: Target,
     data: &Fields,
@@ -57,15 +56,12 @@ pub(super) async fn execute(
         secrets: shared.live_secrets.clone(),
     };
     let request = input(target, data);
-    let result = service
-        .delete_file(ClientKind::Asynchronous, &request)
-        .await;
+    let mode = ClientKind::Asynchronous;
+    let result = service.delete_file(mode, &request).await;
     let file = result.map_err(|error| match error {
         FileWriteError::Provider(failure) => failure,
-        other => match other.bad_request() {
-            Some(_) => refused(400, &other),
-            None => refused(500, &other),
-        },
+        other if other.bad_request().is_some() => refused(400, &other),
+        other => refused(500, &other),
     })?;
     Ok(Deleted {
         file,
@@ -90,10 +86,8 @@ fn input(target: Target, data: &Fields) -> DeleteInput<(), ()> {
         credentials: target.trusted,
     };
     apply_kwargs(&mut params, data);
-    if let Some(key) = params
-        .credentials
-        .as_ref()
-        .and_then(|trusted| trusted.values.get("api_key"))
+    if let Some(trusted) = &params.credentials
+        && let Some(key) = trusted.values.get("api_key")
     {
         params.api_key = Some(key.clone());
     }
@@ -117,11 +111,8 @@ impl FileWriteProviders for Providers<'_> {
         file_config_selection("", provider)
     }
 
-    fn upload(
-        &self,
-        _target: UploadTarget<'_, Self>,
-    ) -> impl Future<Output = Result<FileObject, Failure>> + Send {
-        ready(Err(refused(500, &"the delete route cannot upload files")))
+    async fn upload(&self, _target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
+        Err(refused(500, &"the delete route cannot upload files"))
     }
 
     async fn delete(&self, target: DeleteTarget<'_, Self>) -> Result<FileDeleted, Failure> {
@@ -142,11 +133,10 @@ impl FileWriteProviders for Providers<'_> {
 
 impl Providers<'_> {
     async fn configured(&self, call: ConfigDelete<'_, Self>) -> Result<FileDeleted, Failure> {
+        use FileProviderConfig::{GoogleAiStudio, Mistral, Xai};
         let resource = Resource::for_delete(self.0, self.1.now, &call)?;
         match call.config {
-            FileProviderConfig::GoogleAiStudio
-            | FileProviderConfig::Mistral
-            | FileProviderConfig::Xai => {
+            GoogleAiStudio | Mistral | Xai => {
                 let files = NativeFiles {
                     runtime: self.1,
                     config: &self.0.config,
@@ -158,11 +148,8 @@ impl Providers<'_> {
                     },
                     timeout: call.timeout,
                 };
-                files
-                    .delete(call.file_id)
-                    .await
-                    .map_err(FilesError::from)
-                    .map_err(files_error)
+                let result = files.delete(call.file_id).await;
+                result.map_err(FilesError::from).map_err(files_error)
             }
             FileProviderConfig::VertexAi => cloud::vertex(&resource).await,
             FileProviderConfig::Bedrock => cloud::bedrock(&resource).await,
@@ -174,11 +161,9 @@ impl Providers<'_> {
     async fn openai(&self, call: ProviderCall, id: &str) -> Result<FileDeleted, FilesError> {
         let seconds = match call.timeout {
             FineTuningTimeout::Seconds(value) => Some(value),
-            FineTuningTimeout::Structured(values) => values
-                .read
-                .or(values.connect)
-                .or(values.write)
-                .or(values.pool),
+            FineTuningTimeout::Structured(parts) => {
+                parts.read.or(parts.connect).or(parts.write).or(parts.pool)
+            }
         };
         let args = ClientArgs {
             api_key: call.api_key,
