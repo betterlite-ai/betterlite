@@ -492,6 +492,15 @@ struct Parts<E> {
     source: Arc<Source>,
 }
 
+fn stream_parts<E>(items: VecDeque<Result<Vec<u8>, E>>) -> (Box<Parts<E>>, Arc<Source>) {
+    let source = Arc::new(Source::default());
+    let stream = Box::new(Parts {
+        items,
+        source: Arc::clone(&source),
+    });
+    (stream, source)
+}
+
 #[async_trait]
 impl MessagesExecuteStream for Parts<MessagesExecuteError> {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
@@ -534,12 +543,8 @@ async fn generic_stream(
     Box<dyn GenericStream>,
     Arc<Source>,
 ) {
-    let source = Arc::new(Source::default());
-    let parts = Parts {
-        items,
-        source: Arc::clone(&source),
-    };
-    let target = target_for(Ok(GenericOutcome::Stream(Box::new(parts))));
+    let (parts, source) = stream_parts(items);
+    let target = target_for(Ok(GenericOutcome::Stream(parts)));
     let outcome = target.call(call(SECOND, "aresponses")).await.unwrap();
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("stream")
@@ -655,20 +660,21 @@ async fn message_stream(
     Box<dyn MessagesExecuteStream>,
     Arc<dyn MessagesStreamSource>,
 ) {
-    let source = Arc::new(Source::default());
-    let stream = Parts {
-        items,
-        source: Arc::clone(&source),
-    };
+    let (stream, source) = stream_parts(items);
+    let original: Arc<dyn MessagesStreamSource> = source;
     let target = target_for(Ok(MessagesCallAnswer {
-        answer: MessagesEntryResult::Stream(Box::new(stream)),
-        source,
+        answer: MessagesEntryResult::Stream(stream),
+        source: Arc::clone(&original),
     }));
-    let answer = target.call(input(SECOND)).await.unwrap();
-    let MessagesEntryResult::Stream(wrapped) = answer.answer else {
+    let MessagesCallAnswer {
+        answer: MessagesEntryResult::Stream(wrapped),
+        source: live,
+    } = target.call(input(SECOND)).await.unwrap()
+    else {
         panic!("messages stream")
     };
-    (target, wrapped, answer.source)
+    assert!(Arc::ptr_eq(&original, &live));
+    (target, wrapped, live)
 }
 
 #[tokio::test]
