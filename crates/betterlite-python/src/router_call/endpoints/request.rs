@@ -8,6 +8,7 @@ use super::{
 };
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_core::api::batch_provider_create::timeout::HttpTimeout;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::sdk::{Timeout, TimeoutError, TimeoutPhases};
 use betterlite_sdk::call_setup::RequestMap;
@@ -43,8 +44,19 @@ pub(super) struct Request {
     pub(super) call: Call,
     pub(super) args: RequestMap,
 }
+pub(in crate::router_call) const fn check_size(body: &str) -> Result<(), ConvertError> {
+    if body.len() > TransportLimits::DEFAULT.body_bytes {
+        return Err(ConvertError::Field {
+            field: REQUEST,
+            expected: "at most 16 MiB",
+        });
+    }
+    Ok(())
+}
+
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
+        check_size(body)?;
         if matches!(name, "text_completion" | "atext_completion") {
             check_body(body)?;
         }
