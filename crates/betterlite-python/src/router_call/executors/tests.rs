@@ -411,8 +411,8 @@ async fn video_router_bounds_body_before_base64(#[case] key: &str) {
 #[rstest]
 #[case::accepted(15, 4096, true)]
 #[case::expanded(16, 4096, false)]
-#[case::exact_limit(2, 32_762, true)]
-#[case::over_limit(2, 32_763, false)]
+#[case::exact_limit(2, 0x7FFA, true)]
+#[case::over_limit(2, 0x7FFB, false)]
 #[case::many_empty(22_000, 1, false)]
 #[tokio::test]
 async fn video_router_bounds_expanded_query(

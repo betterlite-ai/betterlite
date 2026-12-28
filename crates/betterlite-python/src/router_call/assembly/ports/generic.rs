@@ -115,13 +115,13 @@ impl GenericDeployments for DeploymentTls {
 
 fn verification(wiring: &Wiring) -> RequestMap {
     let env = wiring.router.lookup.resolution().environment;
-    let setting = |v: &str| text_to_bool(v).map_or_else(|| Json::Text(v.to_owned()), Json::Bool);
+    let setting = |ca: &str| text_to_bool(ca).map_or_else(|| Json::Text(ca.to_owned()), Json::Bool);
     let mut resolved = RequestMap::new();
     for model in &wiring.router.catalog_snapshot().models {
         if let Some(Json::Text(raw)) = model.litellm_params.get("ssl_verify")
             && let Some(key) = raw.strip_prefix("os.environ/")
         {
-            let text = env.get(key).map(String::as_str).filter(|s| !s.is_empty());
+            let text = env.get(key).map(String::as_str).filter(|ca| !ca.is_empty());
             resolved.insert(raw.clone(), text.map_or(Json::Null, setting));
         }
     }
