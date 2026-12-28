@@ -82,7 +82,7 @@ async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMa
     let response = router.oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0100_0000).await.unwrap();
     assert_eq!(status, expected, "{bytes:?}");
     (headers, bytes.to_vec())
 }
@@ -116,7 +116,12 @@ async fn foundry_text_uses_deployment_and_projects_token_header() {
     let service = serve(
         reply(
             "200 OK",
-            &[("num_tokens", "7"), ("x-ratelimit-remaining-tokens", "37")],
+            &[
+                ("num_tokens", "7"),
+                ("x-ratelimit-remaining-tokens", "37"),
+                ("x-ratelimit-reset-tokens", "10"),
+                ("llm_provider-x-trace", "a"),
+            ],
             FOUNDRY,
         ),
         Duration::ZERO,
@@ -139,6 +144,21 @@ async fn foundry_text_uses_deployment_and_projects_token_header() {
     )
     .await;
     check_reply(&answer, (7, 0, 4));
+    check_projected(&headers);
+    let sent = service.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
+    assert!(sent.head.contains("authorization: Bearer own"));
+    check_body(
+        &sent.body,
+        r#"{"model":"org/embed","input":"hello","dimensions":2,"input_type":"query"}"#,
+    );
+}
+
+fn check_projected(headers: &HeaderMap) {
+    assert!(!headers.contains_key("x-ratelimit-reset-tokens"));
+    assert_eq!(headers["llm_provider-x-ratelimit-reset-tokens"], "10");
+    assert_eq!(headers["llm_provider-x-trace"], "a");
+    assert!(!headers.contains_key("llm_provider-llm_provider-x-trace"));
     assert_eq!(headers["llm_provider-num_tokens"], "7");
     assert_eq!(headers["x-ratelimit-remaining-tokens"], "37");
     assert_eq!(
@@ -149,13 +169,6 @@ async fn foundry_text_uses_deployment_and_projects_token_header() {
         1
     );
     assert_eq!(headers["llm_provider-x-ratelimit-remaining-tokens"], "37");
-    let sent = service.finish().unwrap();
-    assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
-    assert!(sent.head.contains("authorization: Bearer own"));
-    check_body(
-        &sent.body,
-        r#"{"model":"org/embed","input":"hello","dimensions":2,"input_type":"query"}"#,
-    );
 }
 
 #[tokio::test]
@@ -234,10 +247,15 @@ fn paired(params: [&str; 2]) -> ServerState {
     ServerState::new(&config, Arc::new(executor), Arc::new(shared))
 }
 
-async fn call_foundry_row(router: Router, state: &ServerState, index: usize) {
+async fn call_row(
+    router: Router,
+    state: &ServerState,
+    index: usize,
+    body: &str,
+    tokens: (u64, u64, u64),
+) {
     let executor = &state.executor;
     let row = &executor.deployments[index];
-    assert!(row.api_key.is_none());
     // Replay the seeded draw that selects this row without changing its credentials or weight.
     let draw = (0_u32..100)
         .find_map(|_| {
@@ -246,14 +264,60 @@ async fn call_foundry_row(router: Router, state: &ServerState, index: usize) {
         })
         .unwrap();
     *executor.random.lock().unwrap() = draw;
-    let (headers, answer) = exchange(
-        router,
-        r#"{"model":"emb","input":["hello"]}"#,
-        StatusCode::OK,
-    )
-    .await;
-    check_reply(&answer, (4, 0, 4));
+    let (headers, answer) = exchange(router, body, StatusCode::OK).await;
+    check_reply(&answer, tokens);
     assert_eq!(headers["x-litellm-model-id"], row.model_id.as_str());
+}
+
+async fn call_pair(server: ServerState, body: &str, tokens: (u64, u64, u64)) {
+    let state = Arc::new(server);
+    let router = embedding_routes(
+        Arc::clone(&state.executor),
+        None,
+        None,
+        state.embedding_runtimes(),
+    )
+    .layer(Extension(Arc::clone(&state)));
+    call_row(router.clone(), &state, 0, body, tokens).await;
+    call_row(router, &state, 1, body, tokens).await;
+}
+
+#[tokio::test]
+async fn inferred_titan_rows_sign_with_the_selected_credentials() {
+    let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
+    let service = serve_each(vec![reply("200 OK", &[], body); 2]).unwrap();
+    let params = ["first", "second"].map(|access| format!(
+        "model: amazon.titan-embed-text-v1, aws_region_name: eu-west-1, aws_access_key_id: {access}, aws_secret_access_key: secret, api_base: http://{}",
+        service.address
+    ));
+    let state = paired(params.each_ref().map(String::as_str));
+    call_pair(state, TEXT, (1, 0, 1)).await;
+    let requests = service.finish().unwrap();
+    assert!(requests[0].head.contains("Credential=first/"));
+    assert!(requests[1].head.contains("Credential=second/"));
+}
+
+#[tokio::test]
+async fn hub_rows_use_the_selected_request_defaults() {
+    let service = serve_each(vec![reply("200 OK", &[], "[[0.25,0.5]]"); 2]).unwrap();
+    let params = ["0.2", "0.7"].map(|value| {
+        format!(
+            "model: huggingface/org/embed, api_key: own, top_p: {value}, api_base: http://{}",
+            service.address
+        )
+    });
+    let state = paired(params.each_ref().map(String::as_str));
+    let body = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
+    call_pair(state, body, (1, 1, 1)).await;
+    let requests = service.finish().unwrap();
+    check_body(
+        &requests[0].body,
+        r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#,
+    );
+    check_body(
+        &requests[1].body,
+        r#"{"inputs":"hello","parameters":{"top_p":0.7}}"#,
+    );
 }
 
 fn check_foundry_request(sent: &CapturedRequest, token: &str) {
@@ -277,12 +341,15 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
             service.address
         )
     });
-    let state = Arc::new(paired(params.each_ref().map(String::as_str)));
-    let executor = &state.executor;
-    let router = embedding_routes(Arc::clone(executor), None, None, state.embedding_runtimes())
-        .layer(Extension(Arc::clone(&state)));
-    call_foundry_row(router.clone(), &state, 0).await;
-    call_foundry_row(router, &state, 1).await;
+    let state = paired(params.each_ref().map(String::as_str));
+    assert!(
+        state
+            .executor
+            .deployments
+            .iter()
+            .all(|row| row.api_key.is_none())
+    );
+    call_pair(state, r#"{"model":"emb","input":["hello"]}"#, (4, 0, 4)).await;
     let requests = service.finish().unwrap();
     assert_eq!(requests.len(), 2);
     check_foundry_request(&requests[0], "first");
@@ -470,16 +537,17 @@ async fn sagemaker_request(listener: TcpListener, response: Vec<u8>) -> (String,
     (headers, String::from_utf8(body).unwrap())
 }
 
-#[tokio::test]
-async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
+async fn sagemaker_gateway() -> (TcpListener, Router) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let params = format!("model: sagemaker/hf-endpoint, {AWS}, api_base: https://{SAGEMAKER}");
-    let router = gateway(
-        &params,
-        "",
-        BTreeMap::new(),
-        Some(listener.local_addr().unwrap()),
-    );
+    let address = listener.local_addr().unwrap();
+    let router = gateway(&params, "", BTreeMap::new(), Some(address));
+    (listener, router)
+}
+
+#[tokio::test]
+async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
+    let (listener, router) = sagemaker_gateway().await;
     let response = reply("200 OK", &[], "[[0.25,0.5]]");
     let upstream = timeout(
         Duration::from_secs(10),
@@ -505,17 +573,21 @@ async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
 #[case::foundry("azure_ai/embed", TEXT)]
 #[tokio::test]
 async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'static str) {
-    let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
+    let service = serve(
+        reply("429 Too Many Requests", &[("Retry-After", "7")], "{}"),
+        Duration::ZERO,
+    )
+    .unwrap();
     let params = format!(
         "model: {model}, api_base: http://{}, api_key: key",
         service.address
     );
     let router = gateway(&params, "", BTreeMap::new(), None);
-    let answer = post(router, body, StatusCode::TOO_MANY_REQUESTS).await;
-    let result: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(result.error.error_type, "throttling_error");
-    assert_eq!(result.error.code, "429");
-    assert_eq!(result.error.param, None);
+    let (headers, answer) = exchange(router, body, StatusCode::TOO_MANY_REQUESTS).await;
+    if model.starts_with("azure_ai/") {
+        assert_eq!(headers["llm_provider-retry-after"], "7");
+    }
+    assert_failure(&answer, "429", "throttling_error");
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
 
@@ -532,14 +604,7 @@ async fn sagemaker_refusal_keeps_status(
     #[case] expected: StatusCode,
     #[case] kind: &str,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let params = format!("model: sagemaker/hf-endpoint, {AWS}");
-    let router = gateway(
-        &params,
-        "",
-        BTreeMap::new(),
-        Some(listener.local_addr().unwrap()),
-    );
+    let (listener, router) = sagemaker_gateway().await;
     let response = reply(status, &[], r#"{"message":"private"}"#);
     let upstream = timeout(
         Duration::from_secs(10),
@@ -669,6 +734,7 @@ async fn hub_preserves_input_defaults_and_private_query(
 #[case::extra_bytes(1, 0xF000, "extra_headers")]
 #[case::merged_count(1024, 0, "both")]
 #[case::merged_size(1, 0xEFFE, "both")]
+#[case::replaced_size(1, 0xF000, "replaced")]
 #[tokio::test]
 async fn oversized_headers_rejected_locally(
     #[case] count: usize,
@@ -679,7 +745,9 @@ async fn oversized_headers_rejected_locally(
         .map(|index| (format!("h{index}"), "a".repeat(bytes)))
         .collect();
     let map = serde_json::to_string(&headers).unwrap();
-    let fields = if key == "both" {
+    let fields = if key == "replaced" {
+        format!(r#""headers":{map},"extra_headers":{{"h0":"x"}}"#)
+    } else if key == "both" {
         format!(r#""headers":{map},"extra_headers":{{"other":"extra"}}"#)
     } else {
         format!(r#""{key}":{map}"#)
@@ -775,6 +843,12 @@ async fn bedrock_inference_and_parameters(
     "throttling_error"
 )]
 #[case::timeout("200 OK", 500, StatusCode::REQUEST_TIMEOUT, "invalid_request_error")]
+#[case::throttled(
+    "400 Bad Request",
+    0,
+    StatusCode::TOO_MANY_REQUESTS,
+    "throttling_error"
+)]
 #[tokio::test]
 async fn bedrock_error_details(
     #[case] status: &str,
@@ -782,8 +856,13 @@ async fn bedrock_error_details(
     #[case] expected: StatusCode,
     #[case] kind: &str,
 ) {
+    let message = if status == "400 Bad Request" {
+        "ThrottlingException private"
+    } else {
+        "private"
+    };
     let service = serve(
-        reply(status, &[("Retry-After", "7")], "private"),
+        reply(status, &[("Retry-After", "7")], message),
         Duration::from_millis(pause),
     )
     .unwrap();
@@ -825,14 +904,7 @@ async fn bedrock_batch_rejected_before_expansion(#[case] count: usize, #[case] s
 
 #[tokio::test]
 async fn sagemaker_decodes_token_lists() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let params = format!("model: sagemaker/hf-endpoint, {AWS}");
-    let router = gateway(
-        &params,
-        "",
-        BTreeMap::new(),
-        Some(listener.local_addr().unwrap()),
-    );
+    let (listener, router) = sagemaker_gateway().await;
     let response = reply("200 OK", &[], "[[0.25,0.5]]");
     let upstream = timeout(
         Duration::from_secs(10),
@@ -852,14 +924,31 @@ async fn sagemaker_decodes_token_lists() {
 }
 
 #[tokio::test]
-async fn bedrock_batch_at_both_limits_reaches_the_provider() {
-    // At 2048 items, the input JSON consumes five bytes per item including the array delimiters.
-    let mut items = vec!["a".to_owned(); 2048];
-    items[0] = "a".repeat(2048);
-    let inputs = serde_json::to_string(&items).unwrap();
-    let extra = "a".repeat(8174);
-    let options = format!(r#"{{"custom":"{extra}"}}"#);
-    assert_eq!(inputs.len() + items.len() * options.len(), 0x0100_0000);
+async fn cohere_uses_the_full_response_limit_for_one_batch() {
+    let vector = vec![0.25_f64; 512];
+    let vectors = serde_json::to_string(&vec![vector.clone(); 96]).unwrap();
+    let body =
+        format!(r#"{{"embeddings":{vectors},"meta":{{"billed_units":{{"input_tokens":96}}}}}}"#);
+    let service = serve(reply("200 OK", &[], &body), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
+        service.address
+    );
+    let inputs = serde_json::to_string(&vec!["a"; 96]).unwrap();
+    let request = format!(r#"{{"model":"emb","input":{inputs},"input_type":"search_query"}}"#);
+    let router = gateway(&params, "", BTreeMap::new(), None);
+    let bytes = post(router, &request, StatusCode::OK).await;
+    let answer: MockEmbeddingReply = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.data.len(), 96);
+    assert_eq!(answer.data[95].embedding, vector);
+    assert_eq!(answer.usage.total, 96);
+    assert!(service.finish().unwrap().body.contains(&inputs));
+}
+
+#[tokio::test]
+async fn cohere_counts_the_options_once_at_the_item_limit() {
+    let inputs = serde_json::to_string(&vec!["a"; 2048]).unwrap();
+    let extra = "a".repeat(8192);
     let body = format!(r#"{{"model":"emb","input":{inputs},"custom":"{extra}"}}"#);
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
