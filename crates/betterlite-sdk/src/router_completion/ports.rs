@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
@@ -71,7 +72,11 @@ pub trait FallbackRuns: Send + Sync {
     }
 
     fn router_timeouts(&self) -> CompletionTimeouts {
-        CompletionTimeouts::default()
+        CompletionTimeouts {
+            timeout: Number::from_f64(RequestTimeout::DEFAULT_SECONDS),
+            stream_timeout: None,
+            request_timeout: None,
+        }
     }
 }
 

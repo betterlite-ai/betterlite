@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use serde_json::Number;
@@ -7,9 +8,12 @@ use serde_json::Number;
 use super::TestLookup;
 use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
 use crate::call_setup::RequestMap;
-use crate::router_completion::ports::{CompletionTimeouts, DeploymentClients};
+use crate::router_completion::ports::{CompletionTimeouts, DeploymentClients, FallbackRuns};
 use crate::router_completion::support::merge_metadata;
-use crate::router_completion::types::{Deployment, DeploymentSlot, RouterError};
+use crate::router_completion::types::{
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, RouterError, SyncAnswer,
+    SyncAttempt,
+};
 
 type Slot = Option<Box<dyn DeploymentSlot>>;
 
@@ -40,7 +44,7 @@ impl DeploymentClients for TestLookup {
 #[case::stream(STREAM, r#"{"stream":true,"timeout":5}"#, "7")]
 #[case::request_stream(STREAM, r#"{"stream":true,"stream_timeout":3}"#, "3")]
 #[case::router_stream(r#"{"timeout":5}"#, r#"{"stream":true}"#, "20")]
-#[case::default_timeout("{}", "{}", "12")]
+#[case::router_timeout("{}", "{}", "12")]
 #[tokio::test]
 async fn selected_defaults(
     #[case] params: &str,
@@ -88,6 +92,44 @@ const DEFAULTS: &str = r#"{
     "temperature":0.2,"timeout":30,"stream_timeout":10,"top_p":null,"metadata":{"team":"router"},
     "tools":[{"type":"function","function":{"name":"search"}}],"tool_choice":"auto"
 }"#;
+
+struct DirectWalk;
+
+#[async_trait]
+impl FallbackRuns for DirectWalk {
+    fn update(&self, _: &str, _: &mut RequestMap) -> Result<(), RouterError> {
+        Ok(())
+    }
+
+    async fn run(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn AsyncAttempt>,
+    ) -> Result<AsyncAnswer, RouterError> {
+        attempt.call(run.request).await
+    }
+
+    async fn run_sync(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn SyncAttempt>,
+    ) -> Result<SyncAnswer, RouterError> {
+        attempt.call(run.request).await
+    }
+}
+
+#[rstest]
+#[case::sync(true)]
+#[case::asynchronous(false)]
+#[tokio::test]
+async fn default_timeout_precedes_param_default(#[case] sync: bool) {
+    let mut options = settings();
+    options.default_litellm_params = object(&[("timeout", json("30"))]);
+    let mut harness = Harness::new(options, deployment("group", "dep-model"));
+    Arc::get_mut(&mut harness.router.parts).unwrap().fallbacks = Arc::new(DirectWalk);
+    let args = run(&harness, chat_request("group"), sync).await.unwrap();
+    assert_eq!(args["timeout"], json("6000.0"));
+}
 
 #[rstest]
 #[case::default_stream(Json::Bool(true), None, None, "10")]
