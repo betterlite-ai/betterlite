@@ -205,7 +205,24 @@ fn replay_retry(name: &str, bytes: &[u8]) {
     match name {
         "header_retry_date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
         "header_retry_decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
-        "header_retry_joined" | "header_retry_invalid" => assert!(matches!(
+        "header_retry_maximum" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
+        "header_retry_overflow" => assert!(matches!(
+            delay,
+            Err(UsernamePasswordError::Authentication {
+                status: 429,
+                sdk_status: None,
+                source: PasswordTokenError::RejectedReply {
+                    media_type: None,
+                    source: ReplyError::RetryNumber(_),
+                },
+            })
+        )),
+        "header_retry_joined"
+        | "header_retry_invalid"
+        | "header_retry_trailing_separator"
+        | "header_retry_double_separator"
+        | "header_retry_exponent_signs"
+        | "header_retry_leap_second" => assert!(matches!(
             delay,
             Err(UsernamePasswordError::Authentication {
                 status: 429,
