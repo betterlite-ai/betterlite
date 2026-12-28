@@ -443,8 +443,8 @@ def test_build_shared_cache() -> None:
     Router()
     disabled = betterlite.cache
     Router(cache_responses=True)
-    match disabled, betterlite.cache:
-        case None, Cache(type=LiteLLMCacheType.LOCAL):
+    match betterlite.cache:
+        case Cache(type=LiteLLMCacheType.LOCAL) if disabled is None:
             pass
         case object():
             pytest.fail("expected the local cache to be created when response caching is enabled")
