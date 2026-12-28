@@ -32,7 +32,7 @@ enum GrantScope {
     Team,
 }
 
-fn allowed(checks: &CheckCollaborators, scope: GrantScope, model: &str) -> bool {
+fn allowed(checks: &CheckCollaborators, scope: GrantScope, requested: &str) -> bool {
     let (models, team_id, object) = match scope {
         GrantScope::Key => (vec![String::from("chat")], None, ModelAccessObject::Key),
         GrantScope::Team => (
@@ -48,7 +48,7 @@ fn allowed(checks: &CheckCollaborators, scope: GrantScope, model: &str) -> bool 
         key_model_aliases: BTreeMap::new(),
     };
     can_object_call_model(
-        &RequestedModels::One(model.to_owned()),
+        &RequestedModels::One(requested.to_owned()),
         &grant,
         object,
         &access_context(checks),
