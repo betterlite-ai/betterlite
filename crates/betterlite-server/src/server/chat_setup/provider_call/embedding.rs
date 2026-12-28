@@ -2,10 +2,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
-use betterlite_config::types::Config;
+use betterlite_config::sections::azure_credentials::DeploymentSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
@@ -16,43 +15,12 @@ use betterlite_provider::operation::{
 };
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
-use betterlite_provider::provider::embedding::{Adapter, Context, Workers};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret as Secret;
+use sha2::{Digest as _, Sha256};
 
 use super::{CallError, Runtimes};
 use crate::server::chat_setup::legacy_providers::handler;
-use crate::state::{azure_runtime, shared::Shared};
-
-// Keep the embedding key fallbacks separate from the chat composition.
-pub(crate) fn runtime(
-    config: &Config,
-    executor: &ChatExecutor,
-    shared: &Shared,
-) -> azure_runtime::Slot {
-    let mut composition = azure_runtime::build(config);
-    composition.live_secrets = Some(shared.live_secrets.clone());
-    if let Some(key) = &config.sections.model_hub_credentials.inner.huggingface_key {
-        composition.environment.insert(
-            String::from("HUGGINGFACE_API_KEY"),
-            key.expose_secret().to_owned(),
-        );
-    }
-    let credentials = &config.sections.azure_credentials.deployments;
-    for (deployment, settings) in executor.deployments.iter().zip(credentials) {
-        if let Some((Adapter::Foundry, _)) = Adapter::select(deployment)
-            && let Some(token) = &settings.azure_ad_token
-        {
-            composition.environment.insert(
-                format!("AZURE_AD_TOKEN/{}", deployment.model_id),
-                token.expose_secret().to_owned(),
-            );
-        }
-    }
-    azure_runtime::Slot {
-        composition: Arc::new(composition),
-    }
-}
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
     let route = match error {
@@ -107,7 +75,6 @@ pub(crate) async fn provider_embedding(
             legacy: None,
             system_messages_first: false,
         },
-        &Workers::default(),
     )
     .await
 }
@@ -117,33 +84,6 @@ pub(crate) async fn provider_embedding_with(
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
     runtimes: Runtimes<'_>,
-    workers: &Workers,
-) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    let client = executor
-        .client
-        .deployments
-        .get(&deployment.model_id)
-        .unwrap_or(&executor.client);
-    if let Some((adapter, model)) = Adapter::select(deployment) {
-        let started = Instant::now();
-        let context = Context {
-            client,
-            shared: runtimes.anthropic.map(Arc::as_ref),
-            azure: runtimes.azure,
-            workers,
-        };
-        let response = Box::pin(adapter.embed(model, deployment, request, context)).await?;
-        return Ok((response, HeaderMap::new(), started.elapsed()));
-    }
-    prepared_embedding(executor, deployment, request, runtimes, client).await
-}
-
-async fn prepared_embedding(
-    executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    request: &EmbeddingRequest,
-    runtimes: Runtimes<'_>,
-    client: &ProxiedClient,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
     let provider = match Provider::from_deployment(deployment, runtimes.azure) {
         Ok(provider) => provider,
@@ -162,6 +102,11 @@ async fn prepared_embedding(
         .await
         .map_err(embedding_error)?;
     let started = Instant::now();
+    let client = executor
+        .client
+        .deployments
+        .get(&deployment.model_id)
+        .unwrap_or(&executor.client);
     let upstream = provider
         .execute(client, &prepared, &inputs)
         .await
@@ -195,4 +140,21 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
+pub(crate) fn foundry_id(base: &str, auth: &DeploymentSettings) -> String {
+    let mut hash = Sha256::new_with_prefix(base);
+    for field in [
+        auth.azure_ad_token.as_ref().map(Secret::expose_secret),
+        auth.client_secret.as_ref().map(Secret::expose_secret),
+        auth.azure_password.as_ref().map(Secret::expose_secret),
+        auth.tenant_id.as_deref(),
+        auth.client_id.as_deref(),
+        auth.azure_username.as_deref(),
+        Some(auth.azure_scope.as_str()),
+    ] {
+        let text = field.unwrap_or_default();
+        hash.update(text.len().to_be_bytes());
+        hash.update(text);
+    }
+    hex::encode(hash.finalize())
+}
 mod tests;

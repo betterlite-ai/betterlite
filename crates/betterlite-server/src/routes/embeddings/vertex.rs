@@ -9,7 +9,7 @@ use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::provider::embedding::Workers;
+use betterlite_provider::provider::embedding::{Adapter, Context, Workers};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
@@ -43,6 +43,31 @@ impl EmbeddingCall for EmbeddingCalls {
         if let Some(installed) = self.vertex_call(&call, mocked) {
             return installed.embed(call).await;
         }
+        if !mocked && let Some((adapter, model)) = Adapter::select(&call.deployment, &self.executor)
+        {
+            let client = &self.executor.client;
+            let context = Context {
+                client: client
+                    .deployments
+                    .get(&call.deployment.model_id)
+                    .unwrap_or(client),
+                shared: self.anthropic.as_deref(),
+                azure: &self.azure,
+                workers: &self.workers,
+            };
+            return Box::pin(adapter.embed(model, &call, context))
+                .await
+                .map_err(EmbeddingFailure::Route);
+        }
+        self.fallback(call, mocked).await
+    }
+}
+impl EmbeddingCalls {
+    async fn fallback(
+        &self,
+        call: EmbeddingCallInput<'_>,
+        mocked: bool,
+    ) -> Result<EmbeddingResult, EmbeddingFailure> {
         let answered = if mocked {
             provider_embed(
                 &self.executor,
@@ -67,7 +92,6 @@ impl EmbeddingCall for EmbeddingCalls {
                     legacy: self.legacy.as_ref(),
                     system_messages_first: false,
                 },
-                &self.workers,
             )
             .await
         };
