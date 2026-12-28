@@ -1,5 +1,4 @@
-use super::{Call, internal, refused, unavailable};
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use super::{Call, HeaderMap, Object, Reply, convert, internal, refused, unavailable};
 use crate::data_cloud_dispatch::call::EmbeddingCall;
 use crate::data_cloud_dispatch::context::EnvironmentSource;
 use crate::enterprise_ml_dispatch::embed::{EmbeddingContext, EmbeddingReply, dispatch};
@@ -7,16 +6,11 @@ use crate::enterprise_ml_dispatch::sagemaker::{SagemakerDeps, Tokenizer};
 use crate::enterprise_ml_dispatch::sap::SystemClock;
 use crate::enterprise_ml_dispatch::select::EmbeddingConfig;
 use crate::enterprise_ml_dispatch::transport::Pooled;
-use crate::prepared::body::convert;
 use betterlite_bedrock::sagemaker_runtime::runtime::SagemakerEnvironment;
-use betterlite_openai::embedding::{EmbeddingError, EmbeddingResponse};
-use betterlite_prompts::arguments::json::Object;
 
-pub(super) async fn embed(
-    call: Call<'_>,
-    shared: &AnthropicRuntime,
-) -> Result<EmbeddingResponse, EmbeddingError> {
-    let identity = call.credentials(shared)?;
+pub(super) async fn embed(call: Call<'_>) -> Reply {
+    let shared = call.shared;
+    let identity = call.credentials()?;
     let runtime = identity.runtime;
     let region = identity.settings.region_name.clone();
     let transport = Pooled {
@@ -51,11 +45,7 @@ pub(super) async fn embed(
     };
     send(call, &context).await
 }
-
-async fn send(
-    call: Call<'_>,
-    context: &EmbeddingContext<'_>,
-) -> Result<EmbeddingResponse, EmbeddingError> {
+async fn send(call: Call<'_>, context: &EmbeddingContext<'_>) -> Reply {
     let request = EmbeddingCall {
         model: call.model.to_owned(),
         input: convert(call.input).map_err(internal)?,
@@ -68,7 +58,12 @@ async fn send(
     };
     let reply = dispatch(&request, EmbeddingConfig::Sagemaker, context)
         .await
-        .map_err(|error| error.status().map_or_else(|| internal(error), refused))?;
+        .map_err(|error| {
+            error.status().map_or_else(
+                || internal(error),
+                |status| refused(if status == 500 { 503 } else { status }, HeaderMap::new()),
+            )
+        })?;
     let EmbeddingReply::Sagemaker(answer) = reply else {
         return Err(unavailable(call.deployment));
     };

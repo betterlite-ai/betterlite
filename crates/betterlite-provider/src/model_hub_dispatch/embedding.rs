@@ -48,6 +48,7 @@ pub struct EmbeddingDeps<'deps> {
     pub post: &'deps dyn PostTransport,
     pub encoder: &'deps (dyn OrdinaryEncoder + Sync),
     pub timeout: Duration,
+    pub scalar: bool,
 }
 
 impl<'deps> From<&'deps DispatchDeps<'_>> for EmbeddingDeps<'deps> {
@@ -59,6 +60,7 @@ impl<'deps> From<&'deps DispatchDeps<'_>> for EmbeddingDeps<'deps> {
             post: deps.post,
             encoder: deps.encoder,
             timeout: deps.timeout,
+            scalar: false,
         }
     }
 }
@@ -111,7 +113,7 @@ async fn prepare_call(
     )?;
     let params: Params = json::convert(call.optional_params)?;
     let tag = pipeline_tag(call, deps).await?;
-    let request = prepare(
+    let mut request = prepare(
         &PrepareRequest {
             model: call.model,
             input: call.input,
@@ -123,7 +125,15 @@ async fn prepare_call(
         },
         &*tag,
     )?;
-    let data = body_object(&request.body)?;
+    let mut data = body_object(&request.body)?;
+    if deps.scalar
+        && let Some(Json::List(values)) = data.get("inputs")
+        && let [single] = values.as_slice()
+    {
+        data.insert("inputs".to_owned(), single.clone());
+        request.body =
+            serde_json::to_string(&data).map_err(|source| HubDispatchError::Encode { source })?;
+    }
     let input = Json::List(call.input.iter().cloned().map(Json::Text).collect());
     Ok(PreparedCall {
         request,

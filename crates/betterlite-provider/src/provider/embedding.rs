@@ -1,33 +1,34 @@
-use std::{io, slice};
-use tokio::sync::OnceCell;
-
-use crate::anthropic_dispatch::gateway::{
-    logging::{self, TracingSink},
-    runtime::AnthropicRuntime,
-};
+use crate::anthropic_dispatch::gateway::{logging, runtime::AnthropicRuntime};
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
+use crate::enterprise_ml_dispatch::sagemaker::Tokenizer;
 use crate::enterprise_ml_dispatch::transport::AwsCredentials;
 use crate::prepared::body::convert;
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
-use betterlite_bedrock::credentials::error::CredentialError;
+use betterlite_bedrock::credentials::error::CredentialError as AwsError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_context::owned_parameter_names::owned_names;
+use betterlite_core::operation::embedding::{EmbeddingCallInput, EmbeddingResult};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::params::classification::RESERVED_PARAMETER_NAMES;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
-use betterlite_openai::embedding::{
-    EmbeddingError, EmbeddingInput, EmbeddingRequest, EmbeddingResponse,
+use betterlite_openai::chat::{
+    ChatRequest, deployment::request_params::merged_request, execution::ChatExecutor,
 };
+use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::embedding::{EmbeddingError as Error, EmbeddingInput, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
-use thiserror::Error;
+use std::{error::Error as Cause, io, slice, time::Instant};
+use thiserror::Error as ThisError;
+use tokio::sync::OnceCell;
+type Reply = Result<EmbeddingResponse, Error>;
 
 mod bedrock;
 mod foundry;
@@ -45,7 +46,6 @@ pub struct Context<'call> {
     pub azure: &'call Composition,
     pub workers: &'call Workers,
 }
-#[derive(Clone, Copy)]
 pub enum Adapter {
     Foundry,
     Bedrock,
@@ -53,6 +53,8 @@ pub enum Adapter {
     HuggingFace,
 }
 struct Call<'call> {
+    shared: &'call AnthropicRuntime,
+    aws: &'call BedrockRuntime,
     deployment: &'call ChatDeployment,
     client: &'call ProxiedClient,
     model: &'call str,
@@ -63,116 +65,119 @@ struct Call<'call> {
 }
 impl Adapter {
     #[must_use]
-    pub fn select(deployment: &ChatDeployment) -> Option<(Self, &str)> {
+    pub fn select<'a>(
+        deployment: &'a ChatDeployment,
+        executor: &ChatExecutor,
+    ) -> Option<(Self, &'a str)> {
         let DeploymentProvider::Unsupported { model } = &deployment.provider else {
             return None;
         };
-        let (slug, name) = model.split_once('/')?;
-        let adapter = match slug {
-            "azure_ai" => Self::Foundry,
-            "bedrock" => Self::Bedrock,
-            "sagemaker" => Self::Sagemaker,
-            "huggingface" => Self::HuggingFace,
-            _ => return None,
-        };
-        Some((adapter, name))
+        match model.split_once('/') {
+            Some(("azure_ai", name)) => Some((Self::Foundry, name)),
+            Some(("bedrock", name)) => Some((Self::Bedrock, name)),
+            Some(("sagemaker", name)) => Some((Self::Sagemaker, name)),
+            Some(("huggingface", name)) => Some((Self::HuggingFace, name)),
+            None if executor.model_cost.load().catalog.metadata(model)?.provider == "bedrock" => {
+                Some((Self::Bedrock, model))
+            }
+            _ => None,
+        }
     }
     pub async fn embed(
         self,
         model: &str,
-        deployment: &ChatDeployment,
-        request: &EmbeddingRequest,
+        input: &EmbeddingCallInput<'_>,
         context: Context<'_>,
-    ) -> Result<EmbeddingResponse, EmbeddingError> {
-        let call = prepare(model, deployment, request, context.client)?;
-        let shared = || context.shared.ok_or_else(|| unavailable(deployment));
-        match self {
-            Self::Foundry => foundry::embed(call, context.azure).await,
-            Self::Sagemaker => sagemaker::embed(call, shared()?).await,
-            Self::Bedrock | Self::HuggingFace => {
-                let services = shared()?;
-                let aws = services
-                    .bedrock
-                    .as_ref()
-                    .ok_or_else(|| unavailable(deployment))?;
-                let now = DateTime::<Utc>::from((aws.sources.now)()).fixed_offset();
-                let id = (services.new_id)();
-                let (mut state, env) =
-                    logging::state(&TracingSink, &services.redactor, model, &id, now)
-                        .map_err(internal)?;
-                "aembedding".clone_into(&mut state.call_type);
-                let mut log = LogContext {
-                    state: &mut state,
-                    env: &env,
-                };
-                if matches!(self, Self::Bedrock) {
-                    bedrock::embed(call, services, context.workers, &mut log).await
-                } else {
-                    huggingface::embed(call, services, context.azure, &mut log).await
-                }
-            }
+    ) -> Result<EmbeddingResult, Error> {
+        let started = Instant::now();
+        let mut call = prepare(model, input, &context)?;
+        let shared = call.shared;
+        let decoded;
+        if !matches!(self, Self::Foundry)
+            && let EmbeddingInput::TokenLists(lists) = call.input
+        {
+            let texts = lists
+                .iter()
+                .map(|ids| shared.engine.decode(ids))
+                .collect::<Result<_, _>>()
+                .map_err(|_error| invalid("input"))?;
+            decoded = EmbeddingInput::Texts(texts);
+            call.input = &decoded;
         }
+        let now = DateTime::<Utc>::from((call.aws.sources.now)()).fixed_offset();
+        let id = (shared.new_id)();
+        let logged = logging::state(&logging::TracingSink, &shared.redactor, model, &id, now);
+        let (mut state, env) = logged.map_err(internal)?;
+        "aembedding".clone_into(&mut state.call_type);
+        let mut log = LogContext {
+            state: &mut state,
+            env: &env,
+        };
+        let (response, upstream_headers) = match self {
+            Self::Sagemaker => (sagemaker::embed(call).await?, HeaderMap::new()),
+            Self::Bedrock => (
+                bedrock::embed(call, context.workers, &mut log).await?,
+                HeaderMap::new(),
+            ),
+            Self::HuggingFace => (huggingface::embed(call, &mut log).await?, HeaderMap::new()),
+            Self::Foundry => foundry::embed(call, context.azure).await?,
+        };
+        Ok(EmbeddingResult {
+            response,
+            upstream_headers,
+            upstream_time: started.elapsed(),
+        })
     }
 }
-
 fn prepare<'call>(
     model: &'call str,
-    deployment: &'call ChatDeployment,
-    request: &'call EmbeddingRequest,
-    client: &'call ProxiedClient,
-) -> Result<Call<'call>, EmbeddingError> {
-    let mut headers = Headers::new();
-    for key in ["headers", "extra_headers"] {
-        if let Some(value) = request.passthrough.get(key) {
-            let entries: Option<Headers> = serde_json::from_value(value.clone())
-                .map_err(|source| EmbeddingError::Body { source })?;
-            headers.extend(entries.unwrap_or_default());
-        }
+    input: &'call EmbeddingCallInput<'_>,
+    context: &Context<'call>,
+) -> Result<Call<'call>, Error> {
+    let deployment = &input.deployment;
+    let missing = || unavailable(deployment);
+    let shared = context.shared.ok_or_else(missing)?;
+    let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
+    let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
+    let mut fields: Object = convert(merged_request(deployment, &defaults)).map_err(internal)?;
+    defaults.passthrough.clone_from(&input.request.passthrough);
+    let headers = defaults
+        .supplied_headers()
+        .map_err(|source| Error::Body { source })?;
+    fields.extend(convert::<_, Object>(input.request).map_err(internal)?);
+    for name in owned_names() {
+        fields.shift_remove(&name);
     }
-    let mut fields: Object = convert(request).map_err(internal)?;
-    let excluded = "azure_ad_token mock_tool_calls default_headers deployment_id";
-    let owned = owned_names();
-    let reserved = RESERVED_PARAMETER_NAMES
-        .iter()
-        .copied()
-        .chain(excluded.split_whitespace());
-    for name in reserved.chain(owned.iter().map(String::as_str)) {
-        fields.shift_remove(name);
-    }
+    let controls = "azure_ad_token mock_tool_calls default_headers deployment_id stream headers";
     fields.retain(|name, value| {
-        !matches!(value, Json::Null) && !name.starts_with("_litellm_") && !name.starts_with("aws_")
+        !matches!(value, Json::Null)
+            && !name.starts_with("_litellm_")
+            && !name.starts_with("aws_")
+            && !RESERVED_PARAMETER_NAMES.contains(&name.as_str())
+            && !controls.split_whitespace().any(|key| key == name)
     });
     Ok(Call {
         deployment,
-        client,
+        shared,
+        aws: runtime,
+        client: context.client,
         model,
-        input: &request.input,
+        input: &input.request.input,
         base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
         options: fields,
-        headers,
+        headers: headers.unwrap_or_default(),
     })
 }
-
 impl<'call> Call<'call> {
-    fn texts(&self) -> Result<&'call [String], EmbeddingError> {
+    fn texts(&self) -> Result<&'call [String], Error> {
         match self.input {
             EmbeddingInput::Text(text) => Ok(slice::from_ref(text)),
             EmbeddingInput::Texts(texts) => Ok(texts),
-            EmbeddingInput::Tokens(_) | EmbeddingInput::TokenLists(_) => {
-                Err(EmbeddingError::Unsupported {
-                    name: String::from("input (expected text)"),
-                })
-            }
+            EmbeddingInput::Tokens(_) | EmbeddingInput::TokenLists(_) => Err(invalid("input")),
         }
     }
-    fn credentials<'aws>(
-        &self,
-        shared: &'aws AnthropicRuntime,
-    ) -> Result<Identity<'aws>, EmbeddingError> {
-        let runtime = shared
-            .bedrock
-            .as_ref()
-            .ok_or_else(|| unavailable(self.deployment))?;
+    fn credentials(&self) -> Result<Identity<'call>, Error> {
+        let runtime = self.aws;
         let settings = identity(&runtime.ids, Some(&self.deployment.model_id))
             .and_then(|index| runtime.settings.deployments.get(index))
             .ok_or_else(|| unavailable(self.deployment))?;
@@ -187,42 +192,37 @@ struct Identity<'aws> {
 // Only the selected deployment may supply signing credentials or choose the AWS endpoint.
 #[async_trait]
 impl AwsCredentials for Identity<'_> {
-    async fn resolve(
-        &self,
-        _settings: AwsSettings,
-        region: String,
-    ) -> Result<Credentials, CredentialError> {
+    async fn resolve(&self, _: AwsSettings, region: String) -> Result<Credentials, AwsError> {
         self.runtime
             .credentials
             .resolve_with_region(self.settings, Some(&region))
             .await
     }
 }
-
-fn unavailable(deployment: &ChatDeployment) -> EmbeddingError {
-    EmbeddingError::UnsupportedProvider {
+fn unavailable(deployment: &ChatDeployment) -> Error {
+    Error::UnsupportedProvider {
         model: deployment.litellm_model.clone(),
     }
 }
-
-fn refused(status: u16) -> EmbeddingError {
-    EmbeddingError::Provider {
+fn invalid(name: &str) -> Error {
+    Error::Unsupported {
+        name: name.to_owned(),
+    }
+}
+fn refused(status: u16, headers: HeaderMap) -> Error {
+    Error::Provider {
         response: Box::new(UpstreamResponse {
             status,
-            headers: HeaderMap::new(),
+            headers,
             body: Vec::new(),
         }),
     }
 }
-#[derive(Debug, Error)]
+#[derive(Debug, ThisError)]
 #[error("the embedding adapter failed")]
 struct Failure<E>(#[source] E);
-
-fn internal<E>(error: E) -> EmbeddingError
-where
-    E: std::error::Error + Send + Sync + 'static,
-{
-    EmbeddingError::Decode {
+fn internal<E: Cause + Send + Sync + 'static>(error: E) -> Error {
+    Error::Decode {
         source: serde_json::Error::io(io::Error::other(Failure(error))),
     }
 }

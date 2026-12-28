@@ -1,35 +1,36 @@
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
-
-use super::{Call, Identity, Workers, internal, refused};
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use super::{
+    Call, Error, HeaderMap, Identity, Json, LogContext as Log, ManagedRegionWorker, Object,
+    ProxiedClient, Reply, Tokenizer, UpstreamResponse, Workers, convert, header_map, internal,
+    invalid, refused,
+};
 use crate::bedrock_dispatch::runtime::Sources;
 use crate::bedrock_other_dispatch::BedrockOtherRequest;
 use crate::bedrock_other_dispatch::call::{
     BedrockOtherOperation, EmbeddingInput as Input, EmbeddingOperation,
 };
+use crate::bedrock_other_dispatch::error::BedrockOtherError;
 use crate::bedrock_other_dispatch::execute::{Services, dispatch_embedding};
 use crate::enterprise_ml_dispatch::call::signing_params;
-use crate::enterprise_ml_dispatch::sagemaker::Tokenizer;
 use crate::enterprise_ml_dispatch::transport::SharedCredentials;
 use crate::operation::OperationRequest;
-use crate::prepared::body::convert;
 use betterlite_bedrock::aws_endpoints::provider::{BedrockEmbeddingProvider, embedding_provider};
-use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
+use betterlite_bedrock::bedrock_embedding_io::error::EmbeddingIoError;
 use betterlite_bedrock::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, ReplyRequest, Timeout,
     TransferError,
 };
+use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_bedrock::embedding_call::{Clock, EmbeddingCallResponse, EmbeddingEnvironment};
+use betterlite_bedrock::marengo_embeddings::params::map_openai_params;
+use betterlite_bedrock::marengo_three::is_marengo_3_model;
 use betterlite_bedrock::titan_embeddings::{cohere, multimodal, v2};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers, text_request};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
-use betterlite_openai::embedding::{EmbeddingError, EmbeddingInput, EmbeddingResponse};
-use betterlite_prompts::arguments::json::{Json, Object};
 use http::Method;
+use std::mem;
+use std::sync::Arc;
+use std::{convert::Infallible, time::SystemTime};
 
 impl Clock for Sources {
     fn now(&self) -> SystemTime {
@@ -37,13 +38,9 @@ impl Clock for Sources {
     }
 }
 #[derive(Clone, Copy)]
-struct Client<'client> {
-    client: &'client ProxiedClient,
-    timeout: Duration,
-}
+struct Client<'client>(&'client ProxiedClient);
 impl ClientFactory for Client<'_> {
     type Client = Self;
-
     fn sync_client(&self, _timeout: Option<Timeout>) -> Self {
         *self
     }
@@ -53,22 +50,29 @@ impl ClientFactory for Client<'_> {
 }
 impl LegacyEmbeddingTransport for Client<'_> {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        LegacyEmbeddingTransport::send(self.client, request).await
+        LegacyEmbeddingTransport::send(self.0, request).await
     }
 }
 impl EmbeddingTransport for Client<'_> {
     async fn post(&self, request: EmbeddingRequest) -> Result<EmbeddingReply, TransferError> {
-        let http = &self.client.client;
+        let http = &self.0.client;
         let (url, headers) = text_request(http, &Method::POST, &request.url, &request.headers)?;
+        let elapsed = self.0.limits.read_timeout;
         let outbound = OutboundRequest {
             url,
             method: Method::POST,
             query: Vec::new(),
             headers,
             body: RequestBody::Json(request.body),
-            deadline: self.timeout,
+            deadline: elapsed,
         };
-        let reply = self.send(outbound).await?;
+        let reply = self.send(outbound).await.map_err(|error| {
+            if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = error {
+                TransferError::Timeout { elapsed }
+            } else {
+                TransferError::Failed(error)
+            }
+        })?;
         Ok(EmbeddingReply {
             status: reply.status,
             headers: text_headers(&reply.headers),
@@ -80,32 +84,33 @@ impl EmbeddingTransport for Client<'_> {
         })
     }
 }
-
-fn mapped(model: &str, options: Object) -> Object {
+fn mapped(model: &str, options: Object) -> Result<Object, Error> {
     let (typed, other) = options.into_iter().partition::<Object, _>(|(key, _)| {
         matches!(key.as_str(), "dimensions" | "encoding_format")
     });
-    match (model, embedding_provider(model)) {
+    Ok(match (model, embedding_provider(model)) {
+        (_, Some(BedrockEmbeddingProvider::Twelvelabs)) => {
+            let params = map_openai_params(
+                is_marengo_3_model(Some(model)),
+                &convert(typed).map_err(internal)?,
+                convert(other).map_err(internal)?,
+            );
+            return convert(params).map_err(internal);
+        }
         ("amazon.titan-embed-text-v2:0", _) => v2::map_openai_params(&typed, other),
         ("amazon.titan-embed-image-v1", _) => multimodal::map_openai_params(&typed, other),
         (_, Some(BedrockEmbeddingProvider::Cohere)) => cohere::map_openai_params(&typed, other),
         _ => typed.into_iter().chain(other).collect(),
-    }
+    })
 }
-
 fn operation<'call>(
     call: Call<'call>,
     identity: &Identity<'call>,
     headers: &'call [(String, String)],
-) -> Result<EmbeddingOperation<'call>, EmbeddingError> {
+) -> Result<EmbeddingOperation<'call>, Error> {
     let runtime = identity.runtime;
-    let input = match call.input {
-        EmbeddingInput::Text(text) => Input::Text(text),
-        EmbeddingInput::Texts(_) | EmbeddingInput::Tokens(_) | EmbeddingInput::TokenLists(_) => {
-            Input::Multiple(call.texts()?)
-        }
-    };
-    let mut options = mapped(call.model, call.options);
+    let input = Input::Multiple(call.texts()?);
+    let mut options = mapped(call.model, call.options)?;
     if let Some(region) = &identity.settings.region_name {
         options.insert(String::from("aws_region_name"), Json::Text(region.clone()));
     }
@@ -131,44 +136,57 @@ fn operation<'call>(
     })
 }
 
-pub(super) async fn embed(
-    mut call: Call<'_>,
-    shared: &AnthropicRuntime,
-    workers: &Workers,
-    log: &mut LogContext<'_, '_>,
-) -> Result<EmbeddingResponse, EmbeddingError> {
-    let identity = call.credentials(shared)?;
+pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
+    let identity = call.credentials()?;
     let region_worker = workers
         .region
         .get_or_try_init(|| async { ManagedRegionWorker::new() })
         .await
         .map_err(internal)?;
-    let client = Client {
-        client: call.client,
-        timeout: call.deployment.timeout,
-    };
+    let mut bounded = call.client.clone();
+    let count = call.texts()?.len();
+    let size = serde_json::to_vec(&call.options).map_err(internal)?.len();
+    let inputs = serde_json::to_vec(call.input).map_err(internal)?.len();
+    let limit = bounded.limits.body_bytes;
+    if count > 2048 || size.saturating_mul(count).saturating_add(inputs) > limit {
+        return Err(invalid("input batch size"));
+    }
+    bounded.limits.body_bytes = limit.checked_div(count).unwrap_or(limit);
+    bounded.limits.read_timeout = call.deployment.timeout;
     let services = Services {
-        secrets: &shared.secrets.lookup,
+        secrets: &call.shared.secrets.lookup,
         region_worker,
         source: &SharedCredentials { inner: &identity },
-        factory: &client,
-        transport: call.client,
+        factory: &Client(&bounded),
+        transport: &bounded,
         encoding: &Tokenizer {
-            engine: shared.engine.clone(),
+            engine: call.shared.engine.clone(),
         },
         signing: &workers.signing,
         clock: Arc::new(identity.runtime.sources),
         files: &(),
     };
-    let headers: Vec<_> = std::mem::take(&mut call.headers).into_iter().collect();
+    let headers: Vec<_> = mem::take(&mut call.headers).into_iter().collect();
     let request = OperationRequest::BedrockOther(BedrockOtherRequest);
     let op = BedrockOtherOperation::Embedding(operation(call, &identity, &headers)?);
-    let reply = dispatch_embedding(request, op, &services, log)
-        .await
-        .map_err(|error| error.status().map_or_else(|| internal(error), refused))?;
-    match reply {
+    let reply = dispatch_embedding(request, op, &services, log).await;
+    match reply.map_err(failure)? {
         EmbeddingCallResponse::Batch(answer) => convert(answer),
         EmbeddingCallResponse::Legacy(answer) => convert(answer),
     }
     .map_err(internal)
+}
+fn failure(error: BedrockOtherError<Infallible>) -> Error {
+    let Some(status) = error.status() else {
+        return internal(error);
+    };
+    let status_code = if status == 500 { 503 } else { status };
+    if let BedrockOtherError::Embedding(EmbeddingCallError::Embedding(
+        EmbeddingIoError::Provider { error: source, .. },
+    )) = error
+    {
+        return header_map(&source.response_headers.into_iter().collect())
+            .map_or_else(internal, |headers| refused(status_code, headers));
+    }
+    refused(status_code, HeaderMap::new())
 }
