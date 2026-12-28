@@ -17,6 +17,7 @@ fn offline_redis_source_uses_the_supplied_environment() {
     let ports = Ports::default();
     let env = BTreeMap::from([("REDIS_HOST".to_owned(), "redis.test".to_owned())]);
     assert!(ports.secrets().is_none());
+    assert_eq!(ports.source(None, false, &BTreeMap::new()), None);
     assert_eq!(ports.source(None, false, &env), Some("environment"));
     assert_eq!(ports.source(None, true, &env), Some("cache_backend"));
 }

@@ -58,6 +58,7 @@ pub enum SettingsFailure {
 
 pub struct LiveSettings<'view> {
     pub config: &'view Mutex<ProxyConfigState>,
+    pub backend: CacheBackendKind,
 }
 
 // Every settings helper the route reads from B1652, so this crate never reimplements its semantics.
@@ -96,10 +97,10 @@ pub trait CoordinationSettings: Send + Sync {
         cache_is_redis: bool,
         secrets: &LiveSecrets,
     ) -> Result<Option<&'static str>, SettingsFailure> {
-        let backend = if cache_is_redis {
-            CacheBackendKind::Redis
-        } else {
-            CacheBackendKind::Other
+        let backend = match self.live() {
+            Some(current) => current.backend,
+            None if cache_is_redis => CacheBackendKind::Redis,
+            None => CacheBackendKind::Other,
         };
         let source = live_source(settings, backend, secrets)
             .await

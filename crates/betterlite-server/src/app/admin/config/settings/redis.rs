@@ -19,7 +19,7 @@ use betterlite_server_ops::coordination_redis_settings::{
     catalog::fields,
     decode::{DecodeError, decode_coordination_settings},
     projection::{Redaction, merge_over_saved, redact, scrub_credentials},
-    source::{CacheBackendKind, CoordinationRedisSource, live_source},
+    source::CacheBackendKind,
     store::{DatabaseGeneralSettingsStore, GeneralSettingsStore, current_settings},
     validate::{ValidationError, validated_params},
 };
@@ -65,31 +65,20 @@ struct Settings {
 #[async_trait]
 impl CoordinationSettings for Settings {
     fn live(&self) -> Option<LiveSettings<'_>> {
-        Some(LiveSettings {
-            config: &self.shared.config_sync.live_config,
-        })
-    }
-
-    fn secrets(&self) -> Option<&LiveSecrets> {
-        Some(&self.shared.live_secrets)
-    }
-
-    async fn live_source(
-        &self,
-        settings: Option<&JsonValue>,
-        _cache_is_redis: bool,
-        secrets: &LiveSecrets,
-    ) -> Result<Option<&'static str>, SettingsFailure> {
         let response = self.shared.response_cache.get();
         let backend = if response.is_some_and(|cache| matches!(cache.backend, Backend::Redis(_))) {
             CacheBackendKind::Redis
         } else {
             CacheBackendKind::Other
         };
-        let source = live_source(settings, backend, secrets)
-            .await
-            .map_err(|error| SettingsFailure::Secret(error.to_string()))?;
-        Ok(source.map(CoordinationRedisSource::as_str))
+        Some(LiveSettings {
+            config: &self.shared.config_sync.live_config,
+            backend,
+        })
+    }
+
+    fn secrets(&self) -> Option<&LiveSecrets> {
+        Some(&self.shared.live_secrets)
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {

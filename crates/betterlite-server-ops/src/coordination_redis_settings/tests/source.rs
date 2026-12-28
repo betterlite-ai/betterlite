@@ -1,73 +1,79 @@
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::support::{environment, live, object};
-use crate::coordination_redis_settings::source::live_source;
 use crate::coordination_redis_settings::source::{
-    CacheBackendKind, CoordinationRedisSource, coordination_redis_source,
+    CacheBackendKind, CoordinationRedisSource, live_source,
 };
 
-#[test]
-fn a_nonempty_block_wins_over_the_cache_and_the_environment() {
+#[tokio::test]
+async fn a_nonempty_block_wins_over_the_cache_and_the_environment() {
     let settings = object(r#"{"host": "h"}"#);
     assert_eq!(
-        coordination_redis_source(
+        live_source(
             Some(&settings),
             CacheBackendKind::Redis,
-            &environment(&[("REDIS_HOST", "env-host")]),
-        ),
+            &live(&[("REDIS_HOST", "env-host")]),
+        )
+        .await
+        .unwrap(),
         Some(CoordinationRedisSource::CoordinationRedis),
     );
 }
 
-#[test]
-fn an_empty_block_falls_back_to_the_plain_redis_cache() {
+#[tokio::test]
+async fn an_empty_block_falls_back_to_the_plain_redis_cache() {
     let settings = object("{}");
     assert_eq!(
-        coordination_redis_source(
+        live_source(
             Some(&settings),
             CacheBackendKind::Redis,
-            &environment(&[("REDIS_HOST", "env-host")]),
-        ),
+            &live(&[("REDIS_HOST", "env-host")]),
+        )
+        .await
+        .unwrap(),
         Some(CoordinationRedisSource::CacheBackend),
     );
 }
 
-#[test]
-fn an_empty_block_without_a_redis_cache_falls_back_to_the_environment() {
+#[tokio::test]
+async fn an_empty_block_without_a_redis_cache_falls_back_to_the_environment() {
     let settings = object("{}");
     assert_eq!(
-        coordination_redis_source(
+        live_source(
             Some(&settings),
             CacheBackendKind::Other,
-            &environment(&[("REDIS_URL", "redis://cache:6379")]),
-        ),
+            &live(&[("REDIS_URL", "redis://cache:6379")]),
+        )
+        .await
+        .unwrap(),
         Some(CoordinationRedisSource::Environment),
     );
 }
 
-#[test]
-fn without_a_block_a_redis_cache_or_the_environment_there_is_no_source() {
+#[tokio::test]
+async fn without_a_block_a_redis_cache_or_the_environment_there_is_no_source() {
     assert_eq!(
-        coordination_redis_source(None, CacheBackendKind::Other, &BTreeMap::new()),
+        live_source(None, CacheBackendKind::Other, &live(&[]))
+            .await
+            .unwrap(),
         None,
     );
     assert_eq!(
-        coordination_redis_source(
-            Some(&object("{}")),
-            CacheBackendKind::Other,
-            &BTreeMap::new()
-        ),
+        live_source(Some(&object("{}")), CacheBackendKind::Other, &live(&[]))
+            .await
+            .unwrap(),
         None,
     );
 }
 
-#[test]
-fn a_block_whose_only_value_is_null_is_still_nonempty() {
+#[tokio::test]
+async fn a_block_whose_only_value_is_null_is_still_nonempty() {
     let settings = object(r#"{"host": null}"#);
     assert_eq!(
-        coordination_redis_source(Some(&settings), CacheBackendKind::Other, &BTreeMap::new()),
+        live_source(Some(&settings), CacheBackendKind::Other, &live(&[]))
+            .await
+            .unwrap(),
         Some(CoordinationRedisSource::CoordinationRedis),
     );
 }
