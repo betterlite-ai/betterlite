@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
@@ -31,14 +32,15 @@ impl CompletionLogging for Prepared<'_> {
         };
         let mut params = RequestMap::new();
         let call = prepared.litellm_params;
+        if let Some(base) = &call.api_base {
+            params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
+        }
+        // The logging handle merges updates, so an absent ID must clear the previous attempt's value.
         for (key, value) in [
-            ("api_base", &call.api_base),
             ("litellm_session_id", &call.litellm_session_id),
             ("litellm_trace_id", &call.litellm_trace_id),
         ] {
-            if let Some(text) = value {
-                params.insert(key.to_owned(), Json::Text(text.clone()));
-            }
+            params.insert(key.to_owned(), value.clone().map_or(Json::Null, Json::Text));
         }
         if let Some(flag) = call.no_log {
             params.insert("no-log".to_owned(), Json::Bool(flag));

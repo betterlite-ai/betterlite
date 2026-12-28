@@ -9,6 +9,7 @@ use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -201,18 +202,27 @@ pub(in crate::app::inference) fn record_attempt(
         return Err(field_error("model", "a string"));
     };
     let mut environment = setup_environment(model.clone(), request);
-    for key in ["model_info", "api_base", "no-log", "acompletion"] {
+    let params = &mut environment.litellm_params;
+    for key in ["model_info", "no-log", "acompletion"] {
         if let Some(value) = request.get(key) {
-            environment
-                .litellm_params
-                .insert(key.to_owned(), value.clone());
+            params.insert(key.to_owned(), value.clone());
+        }
+    }
+    if let Some(Json::Text(base)) = request.get("api_base") {
+        params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
+    }
+    for key in ["metadata", "litellm_metadata"] {
+        if let Some(Json::Object(fields)) = params.get_mut(key)
+            && let Some(Json::Text(base)) = fields.get_mut("api_base")
+        {
+            *base = mask_api_base(base);
         }
     }
     let mut state = handle
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
+    update_environment_variables(&mut state, params, environment.update)
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 

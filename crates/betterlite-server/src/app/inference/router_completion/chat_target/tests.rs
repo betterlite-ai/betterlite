@@ -65,6 +65,7 @@ use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
 const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o","object":"chat.completion","created":1,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
+const LIMITED: &str = r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#;
 const FAILURE: &str = r#"{"error":{"message":"upstream exploded","type":"server_error"}}"#;
 
 fn config(address: SocketAddr) -> String {
@@ -359,18 +360,14 @@ async fn retry_logs_only_the_first_failed_deployment(#[case] status: &str, #[cas
     assert_retry_log(&handle, before, after);
 }
 
-fn failing() -> Serving {
+fn provider_error(status: &str, body: &str) -> Serving {
     let headers = [("content-type", "application/json")];
-    serve(
-        reply("500 Internal Server Error", &headers, FAILURE),
-        Duration::ZERO,
-    )
-    .unwrap()
+    serve(reply(status, &headers, body), Duration::ZERO).unwrap()
 }
 
 #[tokio::test]
 async fn user_failure_does_not_cool_a_proxy_row_with_the_same_id() {
-    let limited = failing();
+    let limited = provider_error("500 Internal Server Error", FAILURE);
     let users = UserRouterSource {
         state: installed(limited.address),
     };
@@ -405,7 +402,7 @@ async fn user_failure_does_not_cool_a_proxy_row_with_the_same_id() {
 
 #[tokio::test]
 async fn blocking_failure_leaves_the_route_nothing_to_log() {
-    let upstream = failing();
+    let upstream = provider_error("500 Internal Server Error", FAILURE);
     let state = installed(upstream.address);
     let delivered = delivery(&state);
     let seen = record_failures(&state);
@@ -414,8 +411,18 @@ async fn blocking_failure_leaves_the_route_nothing_to_log() {
     let request = attempt(r#","model_info":{"id":"dep-one"},"litellm_trace_id":"caller-trace""#);
     let leg = &router.parts.sync_target;
     assert_eq!(leg.name(), "completion");
+    let earlier = attempt(
+        r#","model_info":{"id":"dep-one"},"mock_response":"ok","litellm_session_id":"earlier""#,
+    );
+    leg.call(earlier, Some(&handle)).await.unwrap();
+    let params = handle.state.lock().unwrap().litellm_params.clone();
+    let session = Json::Text("earlier".to_owned());
+    assert_eq!(params.get("litellm_session_id"), Some(&session));
+    assert_eq!(params.get("litellm_trace_id"), Some(&Json::Null));
     let error = leg.call(request, Some(&handle)).await.unwrap_err();
     assert_eq!(error.class.metadata().status_code, 500);
+    let updated = handle.state.lock().unwrap().litellm_params.clone();
+    assert_eq!(updated.get("litellm_session_id"), Some(&Json::Null));
     assert_eq!(delivered.sync.lock().unwrap().len(), 1);
     assert_eq!(
         delivered.asynchronous.lock().unwrap()[0].trace_id,
@@ -453,7 +460,7 @@ async fn a_streaming_request_keeps_the_failure_handlers_available() {
 
 #[tokio::test]
 async fn failure_without_a_handle_returns_the_error_without_logging() {
-    let upstream = failing();
+    let upstream = provider_error("500 Internal Server Error", FAILURE);
     let state = installed(upstream.address);
     let seen = record_failures(&state);
     let router = router_completion(&state).unwrap().completion;
@@ -483,13 +490,8 @@ async fn a_request_without_model_info_resolves_from_its_own_model_and_credential
     .unwrap();
     let picked = target(&state).pick(&request).unwrap();
     assert_eq!(picked.model_group, "openai/gpt-4o");
-    assert!(
-        !state
-            .executor
-            .client
-            .deployments
-            .contains_key(&picked.model_id)
-    );
+    let clients = &state.executor.client.deployments;
+    assert!(!clients.contains_key(&picked.model_id));
     let outcome = target(&state).call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
     assert_bearer(upstream, "direct-key");
@@ -504,10 +506,8 @@ async fn an_unresolvable_provider_logs_the_rows_bad_request() {
         r#"{"model":"nope-xyz","model_info":{"id":"unknown"},"messages":[{"role":"user","content":"hi"}]}"#,
     )
     .unwrap();
-    let error = target(&state)
-        .call(request, Some(&handle))
-        .await
-        .unwrap_err();
+    let chat = target(&state);
+    let error = chat.call(request, Some(&handle)).await.unwrap_err();
     assert_eq!(class_name(&error.class), "BadRequestError");
     assert_eq!(error.class.metadata().status_code, 400);
     assert!(error.response_headers.is_none());
@@ -524,22 +524,21 @@ async fn no_log_also_applies_before_provider_resolution() {
     let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
     let seen = delivery(&state);
     let handle = logging(0.0);
-    let request = attempt(r#","model_info":{"id":"unknown"},"api_base":"invalid","no-log":true"#);
-    target(&state)
-        .call(request, Some(&handle))
-        .await
-        .unwrap_err();
+    let request = attempt(
+        r#","model_info":{"id":"unknown"},"api_base":"invalid?key=hidden1234","litellm_metadata":{"api_base":"invalid?key=hidden5678"},"no-log":true"#,
+    );
+    let chat = target(&state);
+    chat.call(request, Some(&handle)).await.unwrap_err();
     assert!(seen.sync.lock().unwrap().is_empty());
     assert!(seen.asynchronous.lock().unwrap().is_empty());
     let current = handle.state.lock().unwrap();
-    assert_eq!(
-        current.litellm_params.get("no-log"),
-        Some(&Json::Bool(true))
-    );
-    assert_eq!(
-        current.litellm_params.get("acompletion"),
-        Some(&Json::Bool(true))
-    );
+    let params = &current.litellm_params;
+    let recorded = serde_json::to_string(params).unwrap();
+    assert!(recorded.contains("invalid?key=*****1234"));
+    assert!(recorded.contains("invalid?key=*****5678"));
+    assert!(!recorded.contains("key=hidden"));
+    assert_eq!(params.get("no-log"), Some(&Json::Bool(true)));
+    assert_eq!(params.get("acompletion"), Some(&Json::Bool(true)));
     assert!(!should_run_logging(&current, LoggingEvent::AsyncFailure));
 }
 
@@ -667,16 +666,6 @@ fn delivery(state: &ServerState) -> Arc<Delivery> {
     capture
 }
 
-fn rate_limited_provider() -> Serving {
-    let body = r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#;
-    let headers = [("content-type", "application/json")];
-    serve(
-        reply("429 Too Many Requests", &headers, body),
-        Duration::ZERO,
-    )
-    .unwrap()
-}
-
 struct PreparedFailure;
 
 #[async_trait]
@@ -690,7 +679,7 @@ impl DeploymentFailureListener for PreparedFailure {
 
 #[tokio::test]
 async fn async_failure_delivers_only_prepared_async_event() {
-    let upstream = rate_limited_provider();
+    let upstream = provider_error("429 Too Many Requests", LIMITED);
     let state = installed(upstream.address);
     let seen = delivery(&state);
     let handle = logging(0.0);
@@ -725,7 +714,7 @@ async fn async_failure_delivers_only_prepared_async_event() {
 
 #[tokio::test]
 async fn no_log_skips_external_callbacks_and_keeps_proxy_bookkeeping() {
-    let upstream = rate_limited_provider();
+    let upstream = provider_error("429 Too Many Requests", LIMITED);
     let state = installed(upstream.address);
     let seen = delivery(&state);
     let router = router_completion(&state).unwrap().completion;
@@ -750,7 +739,7 @@ async fn no_log_skips_external_callbacks_and_keeps_proxy_bookkeeping() {
 #[case::blocking(false)]
 #[tokio::test]
 async fn provider_headers_rate_limit_preserves_the_classified_error(#[case] asynchronous: bool) {
-    let upstream = rate_limited_provider();
+    let upstream = provider_error("429 Too Many Requests", LIMITED);
     let state = installed(upstream.address);
     let handle = logging(0.0);
     let router = router_completion(&state).unwrap().completion;
@@ -868,18 +857,10 @@ async fn merged_key_overrides_only_one_attempt_at_the_configured_endpoint() {
         .await
         .unwrap();
     let sent = upstream.finish().unwrap();
-    assert!(
-        sent[0]
-            .head
-            .to_lowercase()
-            .contains("authorization: bearer allowed-key")
-    );
-    assert!(
-        sent[1]
-            .head
-            .to_lowercase()
-            .contains("authorization: bearer startup-key")
-    );
+    let first_head = sent[0].head.to_lowercase();
+    let second_head = sent[1].head.to_lowercase();
+    assert!(first_head.contains("authorization: bearer allowed-key"));
+    assert!(second_head.contains("authorization: bearer startup-key"));
 }
 
 #[tokio::test]
@@ -953,4 +934,22 @@ async fn prepared_logging_records_the_provider_default_base() {
         logged.litellm_params.get("api_base"),
         Some(&Json::Text("https://api.groq.com/openai/v1".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn failure_callback_masks_the_provider_resolved_base() {
+    let upstream = provider_error("500 Internal Server Error", FAILURE);
+    let base = format!("http://{}/v1?key=", upstream.address);
+    let env = BTreeMap::from([("GROQ_API_BASE".to_owned(), format!("{base}hidden1234"))]);
+    let state = state_from(&config(upstream.address), &env);
+    let seen = delivery(&state);
+    let handle = logging(0.0);
+    let request = serde_json::from_str(r#"{"model":"groq/llama-3","api_key":"test-key","messages":[{"role":"user","content":"hi"}]}"#).unwrap();
+    let chat = target(&state);
+    chat.call(request, Some(&handle)).await.unwrap_err();
+    let events = seen.asynchronous.lock().unwrap();
+    let failed = &events[0];
+    assert_eq!(failed.api_base, format!("{base}*****1234"));
+    let payload = serde_json::to_string(failed.as_ref()).unwrap();
+    assert!(!payload.contains("hidden1234"));
 }
