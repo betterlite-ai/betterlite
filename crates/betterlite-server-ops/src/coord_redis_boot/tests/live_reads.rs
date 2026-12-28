@@ -408,21 +408,39 @@ async fn live_buffer_propagates_the_manager_connect_timeout() {
     );
 }
 
+fn assert_invalid_timeout(error: &CoordRedisError, expected: &str, value: &str) {
+    assert!(matches!(
+        error,
+        CoordRedisError::Build(RedisCacheWiringError::Connect(RedisCacheError::LiveClient(
+            LiveClientError::InvalidSetting { field }
+        ))) if *field == expected
+    ));
+    assert!(!error.client_diagnostic().contains(value));
+    assert!(!format!("{error:?}").contains(value));
+}
+
 #[tokio::test]
 async fn live_usage_rejects_a_negative_manager_deadline_without_echoing_it() {
     let reader = manager(&[("REDIS_SOCKET_CONNECT_TIMEOUT", "-723.5")]);
     let secrets = live_with_reader(reader, None, Arc::default());
     let config = params(r#"{"host":"cache"}"#);
     let error = usage_reads(&config, &secrets).await.unwrap_err();
-    assert!(matches!(
-        error,
-        CoordRedisError::Build(RedisCacheWiringError::Connect(RedisCacheError::LiveClient(
-            LiveClientError::InvalidSetting {
-                field: "socket_connect_timeout"
-            }
-        )))
-    ));
-    assert!(!error.client_diagnostic().contains("723.5"));
+    assert_invalid_timeout(&error, "socket_connect_timeout", "723.5");
+}
+
+#[tokio::test]
+async fn live_fallback_checks_the_response_timeout_even_with_a_connect_timeout() {
+    let reader = manager(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_SOCKET_CONNECT_TIMEOUT", "0.1"),
+        ("REDIS_SOCKET_TIMEOUT", "-51.25"),
+    ]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let error = fallback_request(&secrets)
+        .await
+        .err()
+        .expect("an invalid response timeout fails before connecting");
+    assert_invalid_timeout(&error, "socket_timeout", "51.25");
 }
 
 async fn serve_node(stream: TcpStream, port: u16, info_delay: Duration) {
@@ -477,6 +495,59 @@ async fn live_standalone_info_uses_the_longer_response_timeout() {
     );
     assert_eq!(cache.redis_major_version, 8);
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_fallback_attaches_after_info_outlasts_the_connect_timeout() {
+    let mut tasks = JoinSet::new();
+    let port = redis_node(&mut tasks, Duration::from_millis(200)).await;
+    let reader = manager(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", &port.to_string()),
+        ("REDIS_SOCKET_CONNECT_TIMEOUT", "0.1"),
+        ("REDIS_SOCKET_TIMEOUT", "5"),
+    ]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let caches = RecordingCaches::default();
+    let attach = UsageAttach {
+        caches: caches.usage(),
+        default_redis_ttl: None,
+    };
+    let cache = init_env_fallback(
+        &CoordinationLitellmSettings::default(),
+        &wiring(),
+        &secrets,
+        &AdminPing,
+        &attach,
+    )
+    .await
+    .expect("INFO has its own response timeout");
+    assert_eq!(
+        cache.transport.settings.socket_connect_timeout,
+        Some(0.1_f64)
+    );
+    assert_eq!(cache.transport.settings.socket_timeout, Some(5.0_f64));
+    assert_eq!(cache.redis_major_version, 8);
+    assert!(Arc::ptr_eq(&cache, &caches.spend.caches()[0]));
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_standalone_health_failure_keeps_the_configured_client() {
+    let refused = RefusedPort::bind().unwrap();
+    let port = refused.address.port();
+    let config = params(&format!(r#"{{"host":"127.0.0.1","port":{port}}}"#));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let wire = wiring();
+    let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
+    let cache = result.unwrap();
+    assert_eq!(cache.redis_major_version, wire.default_major_version);
+    assert!(lines.iter().any(|line| {
+        line.level == Level::ERROR
+            && line
+                .message
+                .contains("Error connecting to Sync Redis client")
+    }));
 }
 
 #[tokio::test]
