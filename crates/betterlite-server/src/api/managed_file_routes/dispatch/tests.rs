@@ -11,11 +11,16 @@ use betterlite_vertex::studio_files::RequestParams;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::super::native::SYSTEM;
 use super::super::native::{AdapterError, deployment};
 use super::super::tests::gateway;
+use super::{ClientKind, Fields, ProviderCall, Providers, Target, UploadTarget, execute};
 use super::{FileProviderConfig, FineTuningTimeout, Resource, cloud};
+use betterlite_core::api::file_provider_write::FileWriteProviders as _;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_openai::files::error::FilesError;
+use betterlite_openai::files::records::{CreatePurpose, FileCreate, FileUpload};
+use indexmap::IndexMap;
 
 #[tokio::test]
 async fn vertex_uses_deployment_credentials() {
@@ -174,4 +179,55 @@ async fn signing_uses_injected_time() {
             .unwrap()
             .contains("Credential=akid/19700101/us-east-1/s3/aws4_request")
     );
+}
+
+#[rstest]
+#[case::unsupported("cohere", "400")]
+#[case::unknown("not-a-provider", "500")]
+#[tokio::test]
+async fn invalid_delete_provider(#[case] provider: &str, #[case] code: &str) {
+    let (server, _) = gateway("");
+    let target = Target {
+        file_id: "f".to_owned(),
+        provider: provider.to_owned(),
+        trusted: None,
+    };
+    let Err(failure) = execute(&server, SYSTEM, target, &Fields::new()).await else {
+        panic!("this provider cannot delete files")
+    };
+    assert_eq!(failure.code, code);
+    assert!(failure.message.contains(provider));
+}
+
+#[tokio::test]
+async fn delete_provider_refuses_upload() {
+    let (server, _) = gateway("");
+    let providers = Providers(&server, SYSTEM);
+    let call = ProviderCall {
+        api_base: None,
+        api_version: None,
+        api_key: None,
+        mode: ClientKind::Asynchronous,
+        organization: None,
+        timeout: FineTuningTimeout::Seconds(10.0),
+        max_retries: None,
+    };
+    let data = FileCreate {
+        file: FileUpload {
+            filename: None,
+            content_type: None,
+            data: Vec::new(),
+        },
+        purpose: CreatePurpose::Batch,
+        expires_after: None,
+        extra_headers: IndexMap::new(),
+        extra_body: IndexMap::new(),
+        timeout: None,
+    };
+    let error = providers
+        .upload(UploadTarget::OpenAi { call, data })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "500");
+    assert!(error.message.contains("cannot upload"));
 }

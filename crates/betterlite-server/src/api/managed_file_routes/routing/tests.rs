@@ -73,3 +73,56 @@ async fn catalog_grants_and_secrets() {
     );
     assert!(!trusted.values.contains_key("allow_legacy_cloud_file_ids"));
 }
+
+#[tokio::test]
+async fn selected_secrets_only() {
+    let (server, _) = gateway(
+        "model_list:
+  - model_name: deploy
+    model_info: {id: active}
+    litellm_params: {model: bedrock/files, litellm_credential_name: current}
+credential_list:
+  - credential_name: current
+    credential_info: {}
+    credential_values:
+      api_key: selected-key
+      allow_legacy_cloud_file_ids: true
+      aws_session_tags: [{Key: team, Value: files}]
+  - credential_name: other
+    credential_info: {}
+    credential_values: {azure_ad_token: other-token}
+",
+    );
+    let router = server.shared.router.get().unwrap();
+    let original = router.catalog_snapshot();
+    let catalog = DeleteCatalog {
+        view: ConfigCatalog { router },
+        server: &server,
+        original: Some(&original),
+        provider: None,
+        trusted: OnceLock::new(),
+    };
+    let fields = catalog
+        .credentials_with_provider("deploy", None)
+        .unwrap()
+        .unwrap();
+    assert!(!fields.contains_key("api_key"));
+    let trusted = catalog.trusted.into_inner().unwrap();
+    let values = &trusted.values;
+    assert!(!values.contains_key("azure_ad_token"));
+    assert_eq!(
+        values.get("api_key").unwrap().expose_secret(),
+        "selected-key"
+    );
+    assert_eq!(
+        values
+            .get("allow_legacy_cloud_file_ids")
+            .unwrap()
+            .expose_secret(),
+        "true"
+    );
+    let tags = values.get("aws_session_tags").unwrap().expose_secret();
+    assert!(tags.starts_with('['));
+    assert!(tags.contains("files"));
+    assert!(!format!("{trusted:?}").contains("selected-key"));
+}
