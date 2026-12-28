@@ -10,17 +10,19 @@ use betterlite_config::sections::speech_call::Settings;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag::Minimax;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::SecretString;
 
 use super::live_reads::http::Store;
-use super::providers::{client, globals, managed_key, mapped_call, submission_timeout};
+use super::providers::{
+    client, globals, managed_key, mapped_call, refused_client, submission_timeout,
+};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperations as _;
@@ -53,7 +55,6 @@ async fn speech_dict_voices(#[case] fields: &str, #[case] expected: &str) {
     call.api_key = Some(SecretString::from("given"));
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -95,7 +96,6 @@ async fn speech_live_key_rotation() {
     ]);
     let configs = SpeechProviderConfigs::default();
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -136,7 +136,6 @@ async fn speech_key_tiers(#[case] record: &str, #[case] key: &str) {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -164,7 +163,6 @@ async fn speech_missing_key() {
         .unwrap()
         .insert(KEY.to_owned(), String::new());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -195,7 +193,6 @@ async fn speech_reply_errors(#[case] body: &str, #[case] status: u16, #[case] de
     call.api_key = Some(SecretString::from("given"));
     call.api_base = Some(format!("http://{}", server.address));
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -224,7 +221,6 @@ async fn speech_invalid_options(#[case] params: &str, #[case] field: &str) {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -252,7 +248,6 @@ async fn speech_record_base_and_status() {
     call.api_base = Some(String::new());
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -279,41 +274,37 @@ async fn speech_record_base_and_status() {
 #[case::body(true)]
 #[tokio::test]
 async fn speech_post_timeout(#[case] partial: bool) {
-    submission_timeout(Minimax, partial).await;
+    submission_timeout(Minimax, partial, 1).await;
 }
 
 #[tokio::test]
-async fn speech_retries_disconnect() {
-    let server = serve_each(vec![
-        Vec::new(),
+async fn speech_retries_connect() {
+    let refused = RefusedPort::bind().unwrap();
+    let server = serve(
         reply("200 OK", &[], r#"{"audio_file":"YWJj"}"#),
-    ])
+        Duration::ZERO,
+    )
     .unwrap();
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, Minimax, None, "{}");
     call.api_base = Some(format!("http://{}", server.address));
     let transport = SpeechClients {
-        shared: &client(),
+        shared: &refused_client(&refused),
         tasks: &client(),
         deployment: Some("voice"),
-        fresh: |source: &TransportError| {
-            assert!(matches!(source, TransportError::Request(_)));
-            ready(Some(client()))
-        },
+        fresh: || ready(Some(client())),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
         credentials: None,
     };
     assert_eq!(operations.execute(call).await.unwrap().body, b"abc");
-    let requests = server.finish().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].line, requests[1].line);
-    assert_eq!(requests[0].body, requests[1].body);
-    assert!(requests[1].head.contains("authorization: Bearer global"));
+    let sent = server.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/t2a_v2 HTTP/1.1");
+    assert!(sent.head.contains("authorization: Bearer global"));
+    assert_eq!(object(&sent.body)["text"], "hello");
 }
 
 fn deployment_clients() -> ProxiedClient {
@@ -345,7 +336,7 @@ async fn speech_uses_deployment_tls() {
         shared: &shared,
         tasks: &client(),
         deployment: Some("voice"),
-        fresh: |_: &TransportError| -> Ready<Option<ProxiedClient>> {
+        fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("the deployment client must handle this submission")
         },
     };
@@ -358,7 +349,6 @@ async fn speech_uses_deployment_tls() {
     let mut call = mapped_call(&configs, Minimax, None, "{}");
     call.api_base = Some(format!("http://{}", server.address));
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),

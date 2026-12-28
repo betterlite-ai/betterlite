@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::{Future, poll_fn};
+use std::future::{Future, poll_fn, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::join;
 use http::HeaderMap;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -35,6 +36,7 @@ use crate::api::speech_call::error::{SpeechCallError, SpeechFailure, exception};
 use crate::api::speech_call::operations::{
     SpeechConfigSource as _, SpeechOperation, SpeechOperationKind, SpeechOperations as _,
 };
+use crate::api::speech_providers::operations::SpeechClients;
 
 pub(super) fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
@@ -127,36 +129,60 @@ pub(super) fn assert_submission_error(
     assert_eq!(metadata.param, WireField::Null);
 }
 
-pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool) {
+pub(super) fn refused_client(proxy: &RefusedPort) -> ProxiedClient {
+    let environment = BTreeMap::from([(String::from("HTTP_PROXY"), proxy.address.to_string())]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool, attempts: usize) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, tag, None, "{}");
     call.timeout_seconds = 0.25_f64;
     call.api_base = Some(format!("http://{}", listener.local_addr().unwrap()));
     let provider = call.provider.clone();
+    let refused = (attempts == 2).then(|| RefusedPort::bind().unwrap());
+    let transport = SpeechClients {
+        shared: &refused.as_ref().map_or_else(client, refused_client),
+        tasks: &client(),
+        deployment: Some("voice"),
+        fresh: || ready(Some(client())),
+    };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
-        transport: &client(),
+        transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
         credentials: None,
     };
-    let slow = async {
-        let (mut socket, _address) = listener.accept().await.unwrap();
-        let mut buffer = [0_u8; 2048];
-        assert_ne!(socket.read(&mut buffer).await.unwrap(), 0);
-        if partial {
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")
-                .await
-                .unwrap();
-        }
-        sleep(Duration::from_millis(500)).await;
-    };
+    let slow = stall_post(listener, partial);
     let (result, ()) = timeout(Duration::from_secs(5), join(operations.execute(call), slow))
         .await
         .unwrap();
-    assert_submission_error(&result.unwrap_err(), &provider, 408, &WireField::Null);
+    if attempts == 2 {
+        assert_submission_error(
+            &result.unwrap_err(),
+            &provider,
+            500,
+            &WireField::Text(String::from("internal_server_error")),
+        );
+    } else {
+        assert_submission_error(&result.unwrap_err(), &provider, 408, &WireField::Null);
+    }
+}
+
+async fn stall_post(listener: TcpListener, partial: bool) {
+    let (mut socket, _address) = listener.accept().await.unwrap();
+    let mut buffer = [0_u8; 2048];
+    let size = socket.read(&mut buffer).await.unwrap();
+    assert!(buffer.get(..size).unwrap().starts_with(b"POST "));
+    if partial {
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")
+            .await
+            .unwrap();
+    }
+    sleep(Duration::from_millis(500)).await;
 }
 
 pub(super) async fn managed_key(tag: TextToSpeechConfigTag, store: Store, key: &str) {
@@ -165,7 +191,6 @@ pub(super) async fn managed_key(tag: TextToSpeechConfigTag, store: Store, key: &
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &Settings::default(),
         secrets: &secrets,

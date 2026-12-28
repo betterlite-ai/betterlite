@@ -6,4 +6,7 @@ deviations:
   - what: MiniMax and Runway speech errors use a status-based message after classification, including in the failure hook.
     why: A provider can echo a deployment or secret manager credential in its response. The original text stays inside error classification.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6077-L6111
+  - what: Each HTTP hop of a Runway speech poll or artifact download has a 6000-second total deadline in addition to the configured per-read timeout and five-second connect timeout.
+    why: A peer sending occasional data could otherwise keep the request open indefinitely. The shared HTTP transport also starts its first read timer when the request starts, so a short read timeout can expire during connection setup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L170-L175
 kept_bugs: []

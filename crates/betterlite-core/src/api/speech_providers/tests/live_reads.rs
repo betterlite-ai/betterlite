@@ -4,7 +4,6 @@ pub(super) mod http;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
@@ -263,7 +262,6 @@ async fn live_provider_requests() {
         request: Mutex::new(None),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -321,7 +319,6 @@ async fn live_explicit_polly_region(
         request: Mutex::new(None),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -369,7 +366,6 @@ async fn live_settings_stop_speech_read() {
     .load("litellm_settings: {openai_key: configured}")
     .unwrap();
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &config.sections.speech_call,
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),

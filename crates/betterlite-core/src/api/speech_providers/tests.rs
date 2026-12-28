@@ -7,7 +7,6 @@ mod runway;
 
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
@@ -121,7 +120,6 @@ async fn speech_providers_elevenlabs_pcm_output_format_uses_query_only() {
     };
     let settings = Settings::default();
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &settings,
         secrets: &LiveSecrets {

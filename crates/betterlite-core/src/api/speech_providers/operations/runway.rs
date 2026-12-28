@@ -38,6 +38,8 @@ use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
 
 const KEY_NAMES: &[&str] = &["RUNWAYML_API_SECRET", "RUNWAYML_API_KEY"];
+// Bound a continuously trickling response separately from the client's resettable read timeout.
+const GET_DEADLINE: Duration = Duration::from_mins(100);
 
 pub(super) async fn send<T>(
     operations: &ProviderSpeechOperations<'_, T>,
@@ -72,7 +74,6 @@ where
     let mut handler = Handler {
         secrets: operations.secrets,
         transport: operations.transport,
-        deadline: operations.task_deadline,
         settings: &settings,
     };
     dispatch_text_to_speech(call, &mut handler)
@@ -124,7 +125,6 @@ struct Handler<'deps, T> {
     secrets: &'deps LiveSecrets,
     transport: &'deps T,
     settings: &'deps RunwaySettings,
-    deadline: Duration,
 }
 
 impl<T> TextToSpeechHandler for Handler<'_, T>
@@ -191,7 +191,7 @@ where
             },
             settings: self.settings,
             limits: ApiLimits::default(),
-            deadline: self.deadline,
+            deadline: GET_DEADLINE,
         };
         transform
             .transform(&submission, &original)
@@ -260,7 +260,7 @@ where
             query: Vec::new(),
             headers,
             body: RequestBody::Empty,
-            deadline: self.tasks.limits.read_timeout,
+            deadline: GET_DEADLINE,
         };
         self.fetch(request, self.tasks.limits.body_bytes).await
     }

@@ -7,7 +7,6 @@ mod transport;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::mem;
-use std::time::Duration;
 
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_http::error::HttpError;
@@ -42,7 +41,7 @@ pub struct SpeechClients<'call, Fresh> {
 
 impl<Fresh, Retry> SpeechTransport for SpeechClients<'_, Fresh>
 where
-    Fresh: Fn(&TransportError) -> Retry + Sync,
+    Fresh: Fn() -> Retry + Sync,
     Retry: Future<Output = Option<ProxiedClient>> + Send,
 {
     async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
@@ -62,16 +61,16 @@ where
             body: RequestBody::Json(data.clone()),
             deadline: request.deadline,
         };
-        match post(client, first).await {
-            Err(error) => {
-                let Some(fresh) = (self.fresh)(&error).await else {
-                    return Err(error);
-                };
-                // LiteLLM's timeout handler only surrounds the initial attempt.
-                post(&fresh, request).await.map_err(retry_error)
-            }
-            Ok(reply) => Ok(reply),
-        }
+        let result = post(client, first).await;
+        // A disconnect or malformed response can follow a billable submission.
+        let Err(error @ TransportError::Connect(_)) = result else {
+            return result;
+        };
+        let Some(fresh) = (self.fresh)().await else {
+            return Err(error);
+        };
+        // LiteLLM's timeout handler only surrounds the initial attempt.
+        post(&fresh, request).await.map_err(retry_error)
     }
 }
 
@@ -102,7 +101,6 @@ async fn post(
 
 pub struct ProviderSpeechOperations<'deps, T> {
     pub transport: &'deps T,
-    pub task_deadline: Duration,
     pub settings: &'deps Settings,
     pub secrets: &'deps LiveSecrets,
     pub credentials: Option<&'deps dyn CredentialResolver>,

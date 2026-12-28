@@ -1,4 +1,3 @@
-use std::error::Error as _;
 use std::fmt::Display;
 use std::future::{Future, ready};
 use std::sync::Arc;
@@ -17,7 +16,6 @@ use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperation
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -26,7 +24,6 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
 use futures_util::StreamExt as _;
 use futures_util::stream;
-use hyper::Error as HyperError;
 use indexmap::IndexMap;
 
 use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
@@ -49,11 +46,10 @@ pub(super) async fn speech(
         tasks: &tasks,
         deployment: has_slug(&deployment.litellm_model, &["minimax", "runwayml"])
             .then_some(deployment.model_id.as_str()),
-        fresh: |error: &TransportError| fresh_client(state, deployment, retryable(error)),
+        fresh: || fresh_client(state, deployment),
     };
     let operations = ProviderSpeechOperations {
         transport: &clients,
-        task_deadline: tasks.limits.read_timeout,
         settings,
         secrets: &state.shared.live_secrets,
         credentials: Some(&state.shared.aws_credentials),
@@ -86,31 +82,7 @@ async fn task_client(state: &ServerState, model: &str) -> Result<ProxiedClient, 
     build_client(state, None, limits).await
 }
 
-fn retryable(error: &TransportError) -> bool {
-    let TransportError::Request(source) = error else {
-        return matches!(error, TransportError::Connect(_));
-    };
-    let mut cause = source.source();
-    while let Some(current) = cause {
-        if current
-            .downcast_ref::<HyperError>()
-            .is_some_and(|protocol| protocol.is_incomplete_message() || protocol.is_parse())
-        {
-            return true;
-        }
-        cause = current.source();
-    }
-    false
-}
-
-async fn fresh_client(
-    state: &ServerState,
-    deployment: &ChatDeployment,
-    retry: bool,
-) -> Option<ProxiedClient> {
-    if !retry {
-        return None;
-    }
+async fn fresh_client(state: &ServerState, deployment: &ChatDeployment) -> Option<ProxiedClient> {
     let index = state
         .executor
         .deployments

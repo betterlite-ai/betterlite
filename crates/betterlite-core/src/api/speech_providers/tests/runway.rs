@@ -12,7 +12,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, base_builder};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
@@ -23,9 +23,14 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_test_ports::refused_port::RefusedPort;
+use futures_util::future::join;
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout};
 use url::Url;
 
 use super::live_reads::http::Store;
@@ -63,14 +68,12 @@ impl SpeechTransport for LocalRunway {
 }
 
 impl LocalRunway {
-    fn clients(
-        &self,
-    ) -> SpeechClients<'_, impl Fn(&TransportError) -> Ready<Option<ProxiedClient>>> {
+    fn clients(&self) -> SpeechClients<'_, impl Fn() -> Ready<Option<ProxiedClient>>> {
         SpeechClients {
             shared: &self.http,
             tasks: &self.http,
             deployment: Some("voice"),
-            fresh: |_: &TransportError| ready(None),
+            fresh: || ready(None),
         }
     }
 }
@@ -91,16 +94,14 @@ impl ArtifactTransport for LocalRunway {
         max_bytes: usize,
     ) -> Result<UpstreamResponse, TransportError> {
         assert!(request.headers.is_empty());
-        assert_eq!(request.deadline, self.http.limits.read_timeout);
+        assert_eq!(request.deadline, Duration::from_secs(6000));
         self.clients().fetch(request, max_bytes).await
     }
 }
 
 fn local_transport(server: &Serving<Vec<Request>>) -> LocalRunway {
-    let mut http = client();
-    http.limits = configured_limits("{}");
     LocalRunway {
-        http,
+        http: task_client("{}"),
         base: format!("http://{}", server.address),
     }
 }
@@ -128,8 +129,7 @@ fn local_servers() -> (Serving, Serving<Vec<Request>>) {
 #[tokio::test]
 async fn speech_polls_and_downloads() {
     let (audio, server) = local_servers();
-    let mut shared = client();
-    shared.limits = configured_limits("{}");
+    let mut shared = task_client("{}");
     shared.deployments = Arc::new(BTreeMap::from([(String::from("voice"), client())]));
     let transport = LocalRunway {
         http: shared,
@@ -151,7 +151,6 @@ async fn speech_polls_and_downloads() {
     call.api_key = Some(SecretString::from("given"));
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -226,7 +225,6 @@ async fn speech_failed_task(#[case] poll: &str, #[case] message: &str) {
         (KEY.to_owned(), String::from("fallback")),
     ]);
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -267,7 +265,6 @@ async fn speech_secret_stops_lookup() {
         String::from("2030-01-01"),
     );
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &Settings::default(),
         secrets: &secrets,
@@ -295,7 +292,6 @@ async fn speech_no_key() {
     call.api_base = Some(String::from("http://127.0.0.1:9"));
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -330,7 +326,6 @@ async fn speech_credential_precedence(#[case] params: &str, #[case] key: &str, #
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -365,7 +360,6 @@ async fn speech_poll_budget() {
         .await
         .insert(String::from("RUNWAYML_POLLING_TIMEOUT"), String::from("1"));
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &secrets,
@@ -392,7 +386,6 @@ async fn speech_requires_task_id() {
     call.api_base = Some(format!("http://{}", server.address));
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -442,7 +435,6 @@ async fn speech_key_during_validation() {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &Settings::default(),
         secrets: &secrets,
@@ -465,7 +457,6 @@ async fn task_error(poll: Vec<u8>) -> SpeechCallError {
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
     call.api_base = Some(transport.base.clone());
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -528,30 +519,29 @@ async fn speech_artifact_error(#[case] status: &str) {
 }
 
 #[rstest]
-#[case::headers(false)]
-#[case::body(true)]
+#[case::headers(false, 1)]
+#[case::body(true, 1)]
+#[case::retry_headers(false, 2)]
+#[case::retry_body(true, 2)]
 #[tokio::test]
-async fn speech_post_timeout(#[case] partial: bool) {
-    submission_timeout(RunwayML, partial).await;
+async fn speech_post_timeout(#[case] partial: bool, #[case] attempts: usize) {
+    submission_timeout(RunwayML, partial, attempts).await;
 }
 
 #[tokio::test]
 async fn speech_retry_exhausted() {
-    let server = serve_each(vec![Vec::new(), Vec::new()]).unwrap();
+    let refused = RefusedPort::bind().unwrap();
+    let retry = Mutex::new(Some(client()));
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
-    call.api_base = Some(format!("http://{}", server.address));
+    call.api_base = Some(format!("http://{}", refused.address));
     let transport = SpeechClients {
         shared: &client(),
         tasks: &client(),
         deployment: Some("voice"),
-        fresh: |source: &TransportError| {
-            assert!(matches!(source, TransportError::Request(_)));
-            ready(Some(client()))
-        },
+        fresh: || ready(Some(retry.lock().unwrap().take().expect("only one retry"))),
     };
     let operations = ProviderSpeechOperations {
-        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -564,7 +554,44 @@ async fn speech_retry_exhausted() {
         500,
         &WireField::Text(String::from("internal_server_error")),
     );
-    assert_eq!(server.finish().unwrap().len(), 2);
+    assert!(retry.lock().unwrap().is_none());
+}
+
+#[rstest]
+#[case::disconnect(b"")]
+#[case::malformed(b"HTTP/1.1 200 OK\r\nno-colon\r\n\r\n")]
+#[case::truncated(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")]
+#[tokio::test]
+async fn speech_no_replay(#[case] response: &[u8]) {
+    let server = serve(response.to_vec(), Duration::ZERO).unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.api_base = Some(format!("http://{}", server.address));
+    let transport = SpeechClients {
+        shared: &client(),
+        tasks: &client(),
+        deployment: Some("voice"),
+        fresh: || -> Ready<Option<ProxiedClient>> {
+            panic!("the provider already received the submission")
+        },
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert_eq!(
+        server.finish().unwrap().line,
+        "POST /v1/text_to_speech HTTP/1.1"
+    );
+    assert_submission_error(
+        &error,
+        "runwayml",
+        500,
+        &WireField::Text(String::from("internal_server_error")),
+    );
 }
 
 #[rstest]
@@ -589,6 +616,11 @@ fn configured_limits(yaml: &str) -> TransportLimits {
     };
     let config = loader.load(yaml).unwrap();
     task_limits(config.sections.routing_timeouts.global).unwrap()
+}
+
+fn task_client(yaml: &str) -> ProxiedClient {
+    let limits = configured_limits(yaml);
+    ProxiedClient::build(base_builder(), &client().policy, limits).unwrap()
 }
 
 #[rstest]
@@ -621,12 +653,11 @@ async fn speech_slow_get(#[case] poll: bool) {
     if poll {
         transport.base = format!("http://{}", slow.address);
     }
-    transport.http.limits = configured_limits("litellm_settings: {request_timeout: 0.2}");
+    transport.http = task_client("litellm_settings: {request_timeout: 0.2}");
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
     call.api_base = Some(format!("http://{}", server.address));
     let operations = ProviderSpeechOperations {
-        task_deadline: transport.http.limits.read_timeout,
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -643,4 +674,76 @@ async fn speech_slow_get(#[case] poll: bool) {
     let path = if poll { "/v1/tasks/job-1" } else { "/content" };
     assert_eq!(slow.finish().unwrap().line, format!("GET {path} HTTP/1.1"));
     assert_eq!(server.finish().unwrap().len(), if poll { 1 } else { 2 });
+}
+
+const POLL: &str = "/v1/tasks/job-1";
+const CLIP: &str = "/clip.mp3";
+
+async fn paced_get(listener: &TcpListener, path: &str, body: &[u8], stall: bool) {
+    let (mut socket, _address) = listener.accept().await.unwrap();
+    let mut buffer = Vec::new();
+    while !buffer.ends_with(b"\r\n\r\n") {
+        assert!(buffer.len() < 8192);
+        assert_ne!(socket.read_buf(&mut buffer).await.unwrap(), 0);
+    }
+    assert!(buffer.starts_with(format!("GET {path} HTTP/1.1\r\n").as_bytes()));
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    if stall {
+        socket.write_all(b"x").await.unwrap();
+        // Keep the body open until the client's idle timer closes its end of the connection.
+        assert_eq!(socket.read(&mut [0_u8; 1]).await.unwrap(), 0);
+        return;
+    }
+    // Four reads fit the idle budget separately but exceed it together.
+    for chunk in body.chunks(body.len().div_ceil(4)) {
+        sleep(Duration::from_millis(100)).await;
+        socket.write_all(chunk).await.unwrap();
+    }
+}
+
+#[rstest]
+#[case::progress(None)]
+#[case::stalled_poll(Some(POLL))]
+#[case::stalled_download(Some(CLIP))]
+#[tokio::test]
+async fn speech_get_progress(#[case] stall: Option<&str>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let done = format!(r#"{{"status":"SUCCEEDED","output":["{base}{CLIP}"]}}"#);
+    let serve_gets = async {
+        paced_get(&listener, POLL, done.as_bytes(), stall == Some(POLL)).await;
+        if stall != Some(POLL) {
+            paced_get(&listener, CLIP, b"ID3-data", stall == Some(CLIP)).await;
+        }
+    };
+    let transport = LocalRunway {
+        http: task_client("litellm_settings: {request_timeout: 0.25}"),
+        base,
+    };
+    let server = serve(reply("200 OK", &[], CREATE), Duration::ZERO).unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.api_base = Some(format!("http://{}", server.address));
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let (result, ()) = timeout(
+        Duration::from_secs(5),
+        join(operations.execute(call), serve_gets),
+    )
+    .await
+    .unwrap();
+    assert!(server.finish().unwrap().line.starts_with("POST "));
+    if stall.is_some() {
+        assert_task_error(result.unwrap_err(), 500, &WireField::Null);
+    } else {
+        assert_eq!(result.unwrap().body, b"ID3-data");
+    }
 }
