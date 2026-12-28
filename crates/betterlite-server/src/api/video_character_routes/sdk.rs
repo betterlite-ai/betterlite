@@ -95,7 +95,7 @@ impl Calls {
             filename.as_deref(),
         )?;
         let character = self.send(&provider, &name, fields, bytes).await?;
-        response(&character, deployment, &name, provider.base.as_deref())
+        response(&character, deployment, provider.base.as_deref())
     }
 
     fn config_index(&self, id: &str, fields: &Arguments) -> Option<usize> {
@@ -200,12 +200,7 @@ impl Arguments {
     }
 }
 
-fn response(
-    character: &CharacterObject,
-    deployment: Option<&str>,
-    provider: &str,
-    base: Option<&str>,
-) -> Answer {
+fn response(character: &CharacterObject, deployment: Option<&str>, base: Option<&str>) -> Answer {
     let mut body: Object = transcode(character).map_err(|_error| invalid("invalid character"))?;
     let mut hidden: Object =
         transcode(&character.hidden_params).map_err(|_error| invalid("invalid metadata"))?;
@@ -213,9 +208,6 @@ fn response(
         hidden
             .entry("model_id")
             .or_insert_with(|| JsonValue::from(id));
-        hidden
-            .entry("custom_llm_provider")
-            .or_insert_with(|| JsonValue::from(provider));
     }
     if let Some(url) = base {
         hidden.insert("api_base".to_owned(), JsonValue::from(url));
