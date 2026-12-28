@@ -96,7 +96,9 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
-                run_speech(request, speech_connection(deployment), executor).await?
+                let key = call.api_key.as_ref();
+                let connection = speech_connection(deployment, state, index, key).await?;
+                run_speech(request, connection, executor).await?
             };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
@@ -161,7 +163,7 @@ impl<Context> ProductionCalls<Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return openai_transcription(executor, deployment, model, call).await;
+            return openai_transcription(executor, state, deployment, model, call).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await
@@ -191,17 +193,20 @@ async fn build_client(
 
 async fn openai_transcription(
     executor: &ChatExecutor,
+    state: Option<&ServerState>,
     deployment: &ChatDeployment,
     model: &str,
     call: TranscriptionCallInput<'_>,
 ) -> Result<ServedTranscription, AudioFailure> {
     let request = transcription_request(model, &call);
+    let rows = &executor.deployments;
+    let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
     let reply = run_transcription(
         executor,
         &TranscriptionCall {
             input: call.upload.filename.clone(),
             file: call.upload,
-            connection: transcription_connection(deployment),
+            connection: transcription_connection(deployment, state, index).await?,
             boundary: Uuid::new_v4(),
         },
         &request,

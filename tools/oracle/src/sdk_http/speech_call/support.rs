@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -25,10 +26,13 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Serialize;
+use tokio::sync::Mutex;
 
 use super::super::error::SdkHttpError;
 use super::super::result::{Failure, Nullable};
@@ -95,6 +99,7 @@ pub(super) fn credentials(globals: &Globals, api_base: &str) -> GlobalCredential
 
 // the resolution context a case runs with: no catalog entries and no custom providers
 pub(super) struct Fixture {
+    pub(super) secrets: LiveSecrets,
     catalog: ModelCatalog,
     names: BTreeSet<String>,
     environment: BTreeMap<String, String>,
@@ -107,6 +112,10 @@ impl Fixture {
         globals: GlobalCredentials,
     ) -> Result<Self, SdkHttpError> {
         Ok(Self {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(environment.clone())),
+            },
             catalog: ModelCatalog::parse(b"{}", UnknownFields::Reject)
                 .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
             names: BTreeSet::new(),

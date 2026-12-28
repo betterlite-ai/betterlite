@@ -105,6 +105,7 @@ where
     };
     let dispatch = SpeechDispatch {
         settings,
+        secrets: &state.shared.live_secrets,
         resolution: context,
         transport: &state.shared.client,
         completions: &NoCompletions,

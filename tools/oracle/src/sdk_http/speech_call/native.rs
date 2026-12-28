@@ -152,6 +152,7 @@ pub(super) async fn execute(
         };
         let dispatch = Dispatch {
             settings: &settings,
+            secrets: &fixture.secrets,
             resolution: &context,
             transport: &transport,
             completions: &completions,
