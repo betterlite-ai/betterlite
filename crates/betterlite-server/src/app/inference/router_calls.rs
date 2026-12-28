@@ -83,8 +83,8 @@ pub struct RouterCalls {
     pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
     // The cache has a single-text executor and shares the live router's clients and limits.
-    semantic: Arc<dyn RoutedEmbeddings>,
-    embedding: Arc<dyn GenericCallExecutor>,
+    pub semantic: Arc<dyn RoutedEmbeddings>,
+    pub embedding: Arc<dyn GenericCallExecutor>,
 }
 
 // built once per process, so every route shares one router with its counters and scheduler

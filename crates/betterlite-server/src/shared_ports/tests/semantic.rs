@@ -28,6 +28,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use super::support::cache_params;
@@ -66,7 +67,7 @@ async fn record(
     let path = uri.path();
     inspect_embedding(path, &headers, &body);
     if path == "/embeddings" && body.contains("slow embedding") {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        sleep(Duration::from_millis(250)).await;
     }
     if path == "/direct/embeddings" {
         assert_eq!(headers["authorization"], "Bearer direct-key");
@@ -157,8 +158,7 @@ async fn gateway_with_timeout(startup_timeout: f64) -> Gateway {
 }
 
 fn router_source(base: &str, startup_timeout: f64) -> String {
-    let azure = azure_row(base);
-    let mock_id = direct_mock_id();
+    let extra_rows = additional_embedding_rows(base);
     format!(
         "
 model_list:
@@ -185,13 +185,7 @@ model_list:
   - model_name: backup
     model_info: {{id: spare}}
     litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup', default_headers: {{X-ApiKey: distinctive-cache-test-default-key}}}}
-  - model_name: unrelated
-    model_info: {{id: '{mock_id}'}}
-    litellm_params: {{model: openai/other, mock_response: [9.5]}}
-{azure}
-  - model_name: nim-embed
-    model_info: {{id: nim-embedding}}
-    litellm_params: {{model: nvidia_nim/nvidia/nv-embedqa-e5-v5, api_base: '{base}/nim', api_key: nim-embed-key, input_type: query, truncate: END}}
+{extra_rows}
 router_settings:
   routing_strategy: simple-shuffle
   fallbacks: [{{embed: [backup]}}]
@@ -202,9 +196,13 @@ litellm_settings:
     )
 }
 
-fn azure_row(base: &str) -> String {
+fn additional_embedding_rows(base: &str) -> String {
+    let mock_id = direct_mock_id();
     format!(
-        "  - model_name: azure-embed
+        "  - model_name: unrelated
+    model_info: {{id: '{mock_id}'}}
+    litellm_params: {{model: openai/other, mock_response: [9.5]}}
+  - model_name: azure-embed
     model_info: {{id: azure-embedding}}
     litellm_params:
       model: azure/embed-up
@@ -215,7 +213,10 @@ fn azure_row(base: &str) -> String {
       api_version: '2024-10-21'
       headers: {{ocp-apim-subscription-key: original, X-ApiKey: distinctive-azure-header}}
       default_headers: {{X-ApiKey: distinctive-azure-default-header}}
-      extra_headers: {{Ocp-Apim-Subscription-Key: overridden, X-Extra: extra-value}}"
+      extra_headers: {{Ocp-Apim-Subscription-Key: overridden, X-Extra: extra-value}}
+  - model_name: nim-embed
+    model_info: {{id: nim-embedding}}
+    litellm_params: {{model: nvidia_nim/nvidia/nv-embedqa-e5-v5, api_base: '{base}/nim', api_key: nim-embed-key, input_type: query, truncate: END}}"
     )
 }
 

@@ -50,7 +50,7 @@ impl GenericCallExecutor for CacheEmbedding {
         let (mut deployment, calls) = self.target(&request.args)?;
         set_cache_timeout(&mut deployment, &request.args);
         let body = client_request(&request.args).map_err(|error| {
-            embedding_failure(route_error(&error, &self.redactor), &self.redactor)
+            embedding_failure(&route_error(&error, &self.redactor), &self.redactor)
         })?;
         let operation = DispatchEmbeddingRequest {
             call_id: resolve_call_id(None),
@@ -113,14 +113,14 @@ fn set_cache_timeout(deployment: &mut ChatDeployment, args: &RequestMap) {
 
 fn dispatch_failure(failure: CallFailure<DispatchError>, redactor: &Redactor) -> GenericError {
     match failure {
-        CallFailure::Call(error) => embedding_failure(failed_route(error, redactor), redactor),
+        CallFailure::Call(error) => embedding_failure(&failed_route(error, redactor), redactor),
         CallFailure::Hook(error) => GenericError::from(plain_error(
             &redactor.redact_internal_details(&error.to_string()),
         )),
     }
 }
 
-fn embedding_failure(route: EmbeddingRoute, redactor: &Redactor) -> GenericError {
+fn embedding_failure(route: &EmbeddingRoute, redactor: &Redactor) -> GenericError {
     let facts = extract_facts(&[], Some(route.failure.status));
     let message = redactor.redact_internal_details(&route.message);
     GenericError::from(

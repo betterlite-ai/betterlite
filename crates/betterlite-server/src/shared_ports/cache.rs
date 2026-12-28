@@ -14,13 +14,10 @@ use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::handler::retrieve::ReplacedRead;
-use betterlite_config::types::Config;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::{CatalogSnapshot, merged_model_info};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use betterlite_server_ops::semantic_cache::tokenizer::selector;
 use betterlite_server_ops::semantic_cache::{EmbeddingRouter, SemanticBackend, SemanticDeps};
 
 use crate::cache_routes::live::LiveCache;
@@ -175,23 +172,6 @@ impl EmbeddingRouter for RouterHandle {
     }
 }
 
-impl CacheRuntimeEnv {
-    #[must_use]
-    pub fn semantic_deps(&self, client: ProxiedClient, config: Option<&Config>) -> SemanticDeps {
-        SemanticDeps {
-            embedding: Arc::default(),
-            routing: Arc::default(),
-            selector: selector(&client, config),
-            vertex: None,
-            router: Arc::<RouterHandle>::clone(&self.router),
-            factory: Arc::clone(&self.wiring.factory),
-            cloud_target: Arc::default(),
-            env: self.environment.clone(),
-            client,
-        }
-    }
-}
-
 pub struct ResponseCacheReinit {
     pub deps: SemanticDeps,
     pub slot: Arc<ResponseCacheSlot>,
@@ -199,7 +179,7 @@ pub struct ResponseCacheReinit {
     pub redis_ttl: Arc<Mutex<Option<f64>>>,
     // Startup publishes its selected usage Redis. Cache settings replace only the attached caches.
     pub attach: CacheAttachTargets,
-    pub(crate) settings_config: Arc<dyn ConfigCacheSlot + Send + Sync>,
+    pub settings_config: Arc<dyn ConfigCacheSlot + Send + Sync>,
     pub env: CacheRuntimeEnv,
 }
 
