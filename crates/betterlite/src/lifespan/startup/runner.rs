@@ -292,7 +292,6 @@ async fn runtime(
         ModelInfoRefresh::Disabled => None,
         other @ (ModelInfoRefresh::Proxy | ModelInfoRefresh::Private(_)) => Some(other),
     };
-    // register_jobs runs only with a database, so a scheduler here meets both of LiteLLM's conditions
     if let Some(live) = registration.scheduler.as_deref() {
         let roi = &jobs.assembled.shared.roi;
         startup.roi_scheduled_sync(live, Arc::clone(roi)).await?;
