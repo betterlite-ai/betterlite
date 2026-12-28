@@ -184,6 +184,11 @@ const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 #[case::chat("openai/gpt-4o", INVALID_AFFINITY, Some("BadRequestError"))]
 #[case::together_mock("together_ai/model", LOCAL_MOCK, None)]
 #[case::together_affinity("together_ai/model", INVALID_AFFINITY, Some("BadRequestError"))]
+#[case::inception_count(
+    "text-completion-inception/mercury-coder",
+    r#"{"n":2,"mock_response":"local"}"#,
+    Some("UnsupportedParamsError")
+)]
 fn endpoint_text_rejects_before_mock_or_affinity(
     #[case] model: &str,
     #[case] options: &str,
@@ -372,8 +377,8 @@ fn endpoint_text_parse_nodes(#[case] count: usize, #[case] accepted: bool) {
 
 #[test]
 fn endpoint_text_parse_boundary() {
-    let paths = vec!["x".repeat(256); 256];
-    let encoded = serde_json::to_string(&paths).unwrap();
+    let escaped_path = format!(r#""{}""#, r"\u0078".repeat(256));
+    let encoded = format!("[{}]", vec![escaped_path; 256].join(","));
     let body = format!(r#"{{"model":"m","prompt":"cat","additional_drop_params":{encoded}}}"#);
     Request::parse("text_completion", &body).unwrap();
 }
