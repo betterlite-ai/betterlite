@@ -1,4 +1,4 @@
-mod assembly;
+pub(crate) mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;
@@ -43,7 +43,7 @@ use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
-use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
+use crate::routes::chat::streaming::items::{UpstreamItems, priced_items};
 use crate::server::ServerError;
 use crate::sse_data_generator::types::{StreamSnapshot, StreamSource};
 use crate::state::ServerState;
@@ -232,7 +232,7 @@ fn stream_source(
         },
     };
     let generated = StreamSource {
-        items: upstream_items(source, input.deployment),
+        items: priced_items(source, input.deployment, input.caller.server),
         hidden,
         snapshot: Some(snapshot),
     };

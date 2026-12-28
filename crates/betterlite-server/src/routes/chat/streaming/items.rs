@@ -10,12 +10,14 @@ use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
+use crate::app::inference::chat_stream::assembly::StreamBilling;
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
+use crate::state::ServerState;
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 type Item = Result<StreamItem, StreamFailure>;
@@ -51,11 +53,38 @@ enum Decoded {
 
 // the generator writes its own [DONE], so the provider's never becomes an item
 pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
-    let mut reader = Reader {
+    relay(Reader {
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
+        billing: None,
+    })
+}
+
+pub(crate) fn priced_items(
+    source: UpstreamItems,
+    deployment: &ChatDeployment,
+    server: Arc<ServerState>,
+) -> ItemStream {
+    // The chat route clones its pick before dispatch, so only its deployment id survives.
+    let rows = &server.executor.deployments;
+    let id = &deployment.model_id;
+    let Some(slot) = rows.iter().position(|row| &row.model_id == id) else {
+        return upstream_items(source, deployment);
     };
+    relay(Reader {
+        source,
+        origin: Origin::from(deployment),
+        parser: SseParser::default(),
+        billing: Some(StreamBilling {
+            server,
+            slot,
+            tier: None,
+        }),
+    })
+}
+
+fn relay(mut reader: Reader) -> ItemStream {
     async_stream::stream! {
         loop {
             let read = reader.read().await;
@@ -83,6 +112,7 @@ struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
+    billing: Option<StreamBilling>,
 }
 
 impl Reader {
@@ -95,7 +125,7 @@ impl Reader {
             Some(Err(error)) => return failed_read(&error),
             None => {
                 let rest = self.parser.finish();
-                let last = self.decoded(rest);
+                let last = self.decoded(rest).await;
                 let ending = match last.ending {
                     Ending::Open | Ending::Finished => Ending::Finished,
                     Ending::Failed => Ending::Failed,
@@ -106,13 +136,13 @@ impl Reader {
                 };
             }
         };
-        self.decoded(events)
+        self.decoded(events).await
     }
 
-    fn decoded(&self, events: Vec<Vec<u8>>) -> Read {
+    async fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
         let mut items = Vec::with_capacity(events.len());
         for event in events {
-            match self.decode(&event) {
+            match self.decode(&event).await {
                 Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
                 Decoded::Skipped => {}
                 Decoded::Done => {
@@ -136,7 +166,7 @@ impl Reader {
         }
     }
 
-    fn decode(&self, event: &[u8]) -> Decoded {
+    async fn decode(&mut self, event: &[u8]) -> Decoded {
         if event == b"[DONE]" {
             return Decoded::Done;
         }
@@ -147,19 +177,26 @@ impl Reader {
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        match client_frame(
+        let mut body = match client_frame(
             &sanitized,
             &source.model,
             source.include_usage,
             &self.origin,
         ) {
-            Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
+            Ok(Some(Json::Object(body))) => body,
             Ok(
                 Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
                 | None,
-            ) => Decoded::Skipped,
-            Err(error) => Decoded::Failed(relay_failure(&error)),
+            ) => return Decoded::Skipped,
+            Err(error) => return Decoded::Failed(relay_failure(&error)),
+        };
+        if let Some(billing) = &mut self.billing {
+            let params = &self.source.end.request_data;
+            billing
+                .stamp(&mut body, &sanitized, params, &self.source.hidden)
+                .await;
         }
+        Decoded::Chunk(body)
     }
 
     fn logged_chunk(&self, body: JsonObject) -> StreamItem {

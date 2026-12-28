@@ -26,18 +26,22 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
+use betterlite_streaming::streamed_response_assembly::cost::StreamLogging as _;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use super::assembly::Charge;
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
 use super::snapshot::{ChunkLog, chunk_log};
@@ -131,46 +135,38 @@ const USAGE: &str = concat!(
     "\n\n"
 );
 
+#[test]
+fn charge_keeps_provider() {
+    assert_eq!(Charge("xai", Decimal::ZERO).provider(), Some("xai"));
+}
+
 const WITH_USAGE: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
 
+#[derive(Deserialize)]
+struct UsageFrame {
+    usage: Option<Usage>,
+}
+
 fn usage_cost(text: &str) -> Option<Decimal> {
-    let usage = text
-        .lines()
+    text.lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .filter(|data| *data != "[DONE]")
-        .find_map(|data| {
-            let mut chunk: JsonObject = serde_json::from_str(data).unwrap();
-            chunk.shift_remove("usage")
-        });
-    let Some(Json::Object(fields)) = usage else {
-        panic!("missing usage in {text}");
-    };
-    fields.get("cost").map(|value| {
-        let Json::Number(number) = value else {
-            panic!("expected numeric cost in {text}");
-        };
-        number.to_string().parse().unwrap()
-    })
+        .find_map(|data| serde_json::from_str::<UsageFrame>(data).unwrap().usage)
+        .expect("a usage chunk")
+        .cost
 }
 
 // The router has the full model_info that a database sync would have registered, distinct from the YAML rates.
-async fn registered_call(path: &str, body: &'static str, mime: &str, answer: &str) -> Response {
-    let upstream = serve(
-        reply("200 OK", &[("content-type", mime)], answer),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let yaml = config(
-        &upstream.address.to_string(),
-        "      input_cost_per_token: 7\n      output_cost_per_token: 8\n    model_info: {id: priced}\n",
-    );
-    let (app, server) = booted(&yaml).await;
+async fn send(path: &str, body: &'static str, mime: &str, answer: &str) -> Response {
+    let fixture = reply("200 OK", &[("content-type", mime)], answer);
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let rates = "      input_cost_per_token: 7\n      output_cost_per_token: 8\n    model_info: {id: priced}\n";
+    let (app, server) = booted(&config(&upstream.address.to_string(), rates)).await;
     let entries = serde_json::from_str(
         r#"[{
         "model_name":"chat","litellm_params":{"model":"openai/gpt-4o-mini"},
         "model_info":{"id":"priced","input_cost_per_token":0.1,"output_cost_per_token":0.2,
-                      "cache_read_input_token_cost":0.01,"input_cost_per_token_priority":0.3,
-                      "output_cost_per_token_priority":0.4}
+            "input_cost_per_token_priority":0.3,"output_cost_per_token_priority":0.4}
     }]"#,
     )
     .unwrap();
@@ -186,16 +182,11 @@ async fn registered_call(path: &str, body: &'static str, mime: &str, answer: &st
     response
 }
 
-async fn registered_chat(usage: &str, request: &'static str) -> Option<Decimal> {
-    let answer = format!("{FIRST}{LAST}{usage}{DONE}");
-    let response = registered_call(
-        "/v1/chat/completions",
-        request,
-        "text/event-stream",
-        &answer,
-    )
-    .await;
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+async fn chat_cost(usage: &str, request: &'static str) -> Option<Decimal> {
+    let frames = format!("{FIRST}{usage}{DONE}");
+    let path = "/v1/chat/completions";
+    let response = send(path, request, "text/event-stream", &frames).await;
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = str::from_utf8(&bytes).unwrap();
     assert!(text.ends_with(DONE), "{text}");
     usage_cost(text)
@@ -205,34 +196,38 @@ async fn registered_chat(usage: &str, request: &'static str) -> Option<Decimal> 
 async fn chat_matches_responses_cost() {
     let answer = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-mini","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
     let request = r#"{"model":"chat","input":"hi"}"#;
-    let response = registered_call("/v1/responses", request, "application/json", answer).await;
+    let response = send("/v1/responses", request, "application/json", answer).await;
     let header = response.headers().get("x-litellm-response-cost").unwrap();
     let cost: Decimal = header.to_str().unwrap().parse().unwrap();
     assert_eq!(cost, Decimal::new(8, 1));
-    assert_eq!(registered_chat(USAGE, WITH_USAGE).await, Some(cost));
+    let stream = chat_cost(&format!("{LAST}{USAGE}"), WITH_USAGE).await;
+    assert_eq!(stream, Some(cost));
 }
 
 #[rstest]
 #[case::reported_zero(r#""cost":0"#, Decimal::ZERO)]
 #[case::reported_fraction(r#""cost":0.0375"#, Decimal::new(375, 4))]
 #[case::missing_cost(r#""cost":null"#, Decimal::new(8, 1))]
-#[case::cache_read(r#""prompt_tokens_details":{"cached_tokens":1}"#, Decimal::new(71, 2))]
+#[case::cache_read(
+    r#""prompt_tokens_details":{"cached_tokens":1}"#,
+    Decimal::new(700_000_075, 9)
+)]
 #[tokio::test]
 async fn deployment_usage_cost(#[case] field: &str, #[case] expected: Decimal) {
-    let usage = USAGE.replace(
-        r#""total_tokens":5"#,
-        &format!(r#""total_tokens":5,{field}"#),
-    );
-    assert_eq!(registered_chat(&usage, WITH_USAGE).await, Some(expected));
+    let counts = format!(r#""total_tokens":5,{field}"#);
+    let usage = format!("{LAST}{USAGE}").replace(r#""total_tokens":5"#, &counts);
+    assert_eq!(chat_cost(&usage, WITH_USAGE).await, Some(expected));
 }
 
+#[rstest]
+#[case::requested("", Decimal::new(18, 1))]
+#[case::served_default(r#","service_tier":"default""#, Decimal::new(8, 1))]
 #[tokio::test]
-async fn requested_priority_cost() {
+async fn priority_cost(#[case] tier: &str, #[case] expected: Decimal) {
     let request = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"service_tier":"priority","stream":true,"stream_options":{"include_usage":true}}"#;
-    assert_eq!(
-        registered_chat(USAGE, request).await,
-        Some(Decimal::new(18, 1))
-    );
+    let last = LAST.replace(r#""created":7"#, &format!(r#""created":7{tier}"#));
+    let stream = chat_cost(&format!("{last}{USAGE}"), request).await;
+    assert_eq!(stream, Some(expected));
 }
 
 #[rstest]
@@ -243,6 +238,11 @@ async fn requested_priority_cost() {
 #[case::unpriced(
     "      input_cost_per_token: 0\n      output_cost_per_token: 0\n",
     None
+)]
+#[case::base("    model_info: {base_model: gpt-4o}\n", Some(Decimal::new(35, 6)))]
+#[case::schedule(
+    "    model_info: {off_peak_pricing: {hours_utc: '00:00-00:00', input_cost_per_token: 1, output_cost_per_token: 2}}\n",
+    Some(Decimal::from(8_i32))
 )]
 #[case::catalog("", Some(Decimal::new(21, 7)))]
 #[tokio::test]
