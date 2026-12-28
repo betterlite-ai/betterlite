@@ -5,6 +5,7 @@ mod files;
 mod media;
 pub(in crate::router_call) mod relay;
 mod resources;
+mod response_usage;
 pub(super) mod text_options;
 pub(super) mod text_reply;
 mod vector;

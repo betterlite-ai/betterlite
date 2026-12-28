@@ -291,6 +291,61 @@ const RELAY_STREAM: &str = concat!(
 );
 
 #[rstest]
+#[case::complete("response.completed", "null", 9)]
+#[case::partial("response.incomplete", "null", 9)]
+#[case::reported(
+    "response.completed",
+    r#"{"input_tokens":2,"output_tokens":5,"total_tokens":7}"#,
+    7
+)]
+#[tokio::test]
+async fn endpoint_response_usage(#[case] event: &str, #[case] usage: &str, #[case] total: i64) {
+    let delta = r#"{"type":"response.output_text.delta","delta":"Hi"}"#;
+    let body = format!(
+        "data: {delta}\n\ndata: {{\"type\":\"{event}\",\"response\":{{\"id\":\"r1\",\"usage\":{usage}}}}}\n\n"
+    );
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (assembled, caches) =
+        endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
+    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let request = GenericRequest {
+        call_type: "aresponses".to_owned(),
+        args: arguments(r#"{"model":"g","input":"hello","stream":true}"#),
+        logging: None,
+        caller: None,
+    };
+    let GenericOutcome::Stream(mut stream) = router.generic.generic_call(request).await.unwrap()
+    else {
+        panic!("missing Responses stream")
+    };
+    assert_eq!(
+        stream.next_chunk().await.unwrap().unwrap(),
+        delta.as_bytes()
+    );
+    assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
+    let chunk = stream.next_chunk().await.unwrap().unwrap();
+    let terminal: RequestMap = serde_json::from_slice(&chunk).unwrap();
+    assert_eq!(terminal.get("type"), Some(&Json::Text(event.to_owned())));
+    stream.close().await;
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/responses ")
+    );
+    assert_endpoint_attempt(&router, CHAT_MODEL, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
+        Some(total)
+    );
+}
+
+#[rstest]
 #[case::full("azure/gpt-4o", false, CHAT_BODY, Some(12))]
 #[case::stream("azure/gpt-4o", true, RELAY_STREAM, Some(12))]
 #[case::unprojected("hosted_vllm/meta-llama/Llama-3-8B", false, CHAT_BODY, None)]

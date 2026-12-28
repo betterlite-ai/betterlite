@@ -7,7 +7,7 @@ use super::{
     error::{EndpointError, internal, status},
     fields::take_text_map,
     files,
-    relay::Relay,
+    response_usage::ResponseTokens,
 };
 use super::{RouteMetadata, RuntimeApiBase, media, text_options, text_reply};
 use crate::embeddings::{
@@ -43,6 +43,7 @@ pub(super) struct Resources {
     embeddings: EmbeddingSession,
     images: ImageSession,
     batches: Batches,
+    tokens: Arc<ResponseTokens>,
 }
 impl Resources {
     pub(super) fn build(settings: &str, state: &SessionState) -> Result<Self, GenericError> {
@@ -62,6 +63,7 @@ impl Resources {
             embeddings,
             images,
             batches,
+            tokens: Arc::new(ResponseTokens::build(state).map_err(internal)?),
         })
     }
     pub(super) async fn invoke(
@@ -72,7 +74,7 @@ impl Resources {
     ) -> Answer {
         match name {
             "text_completion" | "atext_completion" => self.text(args).await,
-            "responses" | "aresponses" => responses(state, args).await,
+            "responses" | "aresponses" => responses(state, args, &self.tokens).await,
             "aimage_edit" => files::edit(state, &self.images, args).await,
             "acreate_file" => files::upload(state, args).await,
             "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "alist_batches" => {
@@ -152,7 +154,11 @@ fn embedding_wire(
         },
     })
 }
-async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
+async fn responses(
+    state: &Arc<SessionState>,
+    args: RequestMap,
+    tokens: &Arc<ResponseTokens>,
+) -> Answer {
     let request = RequestMap::from([("request".to_owned(), Json::Object(args))]);
     let text = serde_json::to_string(&request).map_err(EndpointError::Invalid)?;
     let call = CallPayload::read(&text).map_err(|error| status(Some(400), error.to_string()))?;
@@ -166,7 +172,7 @@ async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
             Ok(GenericOutcome::Json(Json::Object(fields)))
         }
         Created::Raw(raw) => Ok(GenericOutcome::Json(convert(&raw)?)),
-        Created::Live(live) => Ok(GenericOutcome::Stream(Box::new(Relay::Events(live.source)))),
+        Created::Live(live) => Ok(tokens.stream(live.setup, live.source)),
         Created::Synthetic(mut answer) => {
             let events =
                 build_unstamped_events(&mut answer.response, CHUNK_SIZE).map_err(internal)?;
@@ -177,9 +183,7 @@ async fn responses(state: &Arc<SessionState>, args: RequestMap) -> Answer {
                 ));
             }
             let source = PrefetchedSource::new(items);
-            Ok(GenericOutcome::Stream(Box::new(Relay::Events(Box::new(
-                source,
-            )))))
+            Ok(tokens.stream(answer.setup, Box::new(source)))
         }
         Created::Chat(_) => Err(status(
             Some(500),
