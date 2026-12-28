@@ -1,4 +1,5 @@
 mod creation;
+#[cfg(test)]
 mod deployments;
 mod openai;
 mod provider_headers;
@@ -23,7 +24,6 @@ use secrecy::SecretString;
 use tokio::sync::OnceCell;
 
 use self::creation::HostedVllm;
-use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
 use self::sdk::Calls;
 use super::with_request_timeout;
@@ -33,25 +33,37 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::video_runtime::studio::{Prepared, Providers, Session};
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError};
 use crate::pre_call::step_port::PreCallOutput;
-use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_openai::videos::VideoOptions;
 
 type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
 
-pub(super) fn services(state: &Arc<ServerState>) -> Routes {
+fn services(
+    state: &Arc<ServerState>,
+    runtime: &Result<Option<VideoRuntime>, VideoRuntimeError>,
+) -> Routes {
     let server = Arc::clone(state);
-    let sdk = caller(state);
+    let sdk = runtime.is_ok().then(|| caller(state)).flatten();
+    let handle = runtime.as_ref().ok().and_then(Option::as_ref).cloned();
+    let resolver = handle.clone();
     Routes {
         server: Arc::clone(state),
         step: pre_call_step(state),
-        resolve: Arc::new(|_id| Ok(None)),
+        resolve: Arc::new(move |id| {
+            resolver
+                .as_ref()
+                .map_or(Ok(None), |active| active.resolve(id))
+        }),
         bind: Arc::new(move |output, key| {
             let Some(caller) = sdk.as_ref() else {
                 return Err(Box::new(internal_error()));
             };
-            Ok(bind(&server, caller, None, output, key))
+            let mut request = bind(&server, caller, output, key);
+            if let Some(active) = &handle {
+                active.bind_jobs(&mut request);
+            }
+            Ok(request)
         }),
     }
 }
@@ -60,29 +72,9 @@ pub(super) fn startup(
     state: &Arc<ServerState>,
     runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
 ) -> Arc<Startup> {
-    let build = move |server: &Arc<ServerState>| {
-        let mut routes = services(server);
-        let Ok(active) = &runtime else {
-            routes.bind = Arc::new(|_output, _key| Err(Box::new(internal_error())));
-            return routes;
-        };
-        if let Some(resolver) = active.clone() {
-            routes.resolve = Arc::new(move |id| resolver.resolve(id));
-        }
-        let direct = routes.bind;
-        let handle = active.clone();
-        routes.bind = Arc::new(move |output, key| {
-            let mut request = direct(output, key)?;
-            if let Some(runtime_ref) = &handle {
-                runtime_ref.bind_jobs(&mut request);
-            }
-            Ok(request)
-        });
-        routes
-    };
     Arc::new(Startup {
         server: Arc::clone(state),
-        build: Box::new(build),
+        build: Box::new(move |server| services(server, &runtime)),
         ready: OnceCell::new(),
     })
 }
@@ -132,7 +124,6 @@ impl Session for Calls {
 fn bind(
     state: &Arc<ServerState>,
     caller: &Arc<Caller>,
-    router: Option<Arc<ProxyRouter>>,
     output: PreCallOutput,
     key: &UserAPIKeyAuth,
 ) -> VideoContentRequest {
@@ -150,7 +141,7 @@ fn bind(
         },
     });
     let team = team_id(key).map(str::to_owned);
-    let mut request = VideoContentRequest {
+    VideoContentRequest {
         fields: output.data,
         uploads: Vec::new(),
         admin_without_team: team.is_none() && auth_is_proxy_admin(key),
@@ -158,30 +149,11 @@ fn bind(
         user_model: None,
         direct: Arc::new(Providers {
             state: Arc::clone(state),
-            other: Arc::<Calls>::clone(&direct),
+            other: direct,
         }),
         view: None,
         router: None,
-    };
-    if let Some(loaded) = router {
-        bind_deployment(&mut request, loaded, direct);
     }
-    request
-}
-
-fn bind_deployment(
-    request: &mut VideoContentRequest,
-    router: Arc<ProxyRouter>,
-    direct: Arc<Calls>,
-) {
-    let calls = Arc::new(DeploymentCalls {
-        router,
-        direct,
-        team: request.team_id.clone(),
-    });
-    let view = Arc::clone(&calls);
-    request.view = Some(view);
-    request.router = Some(calls);
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {

@@ -18,7 +18,6 @@ use betterlite_http::interactions::base::{ErrorClasses, Params, RequestHeaders, 
 use betterlite_http::proxy::{UpstreamResponse, multipart::MultipartPart};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::hosted_vllm_media::videos::HostedVllmVideoError;
 use betterlite_openai::hosted_vllm_media::{resolved_api_key, videos};
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
@@ -32,43 +31,41 @@ use betterlite_openai::video_edits::{error::VideoEditError, response::decode_cha
 use betterlite_openai::videos::config::{self, VideoCredentials};
 use indexmap::IndexMap;
 
-enum Backend<'call> {
-    OpenAi(Option<&'call SecretString>),
+enum Backend {
+    OpenAi(Option<SecretString>),
     Hosted(SecretString),
-    Azure(RequestHeaders, Option<&'call str>),
+    Azure(RequestHeaders),
 }
 
 pub(super) struct Provider<'call> {
     server: &'call ServerState,
     filename: Option<&'call str>,
-    base: Option<&'call str>,
-    backend: Backend<'call>,
+    pub(super) base: Option<String>,
+    backend: Backend,
 }
 
 impl<'call> Provider<'call> {
     pub(super) fn resolve(
         server: &'call ServerState,
-        args: &Arguments,
-        deployment: Option<&'call ChatDeployment>,
+        args: &mut Arguments,
+        (name, deployment, index): (&str, Option<&str>, Option<usize>),
         filename: Option<&'call str>,
     ) -> Result<Self, VideoRouterError> {
-        let name = args.custom_llm_provider.as_str();
         let id = name.parse().map_err(|error| failed(server, name, error))?;
-        let key = deployment.and_then(|row| row.api_key.as_ref());
+        let (key, base) = if deployment.is_some() {
+            (args.api_key.take(), args.api_base.take())
+        } else {
+            (None, None)
+        };
         let backend = match get_provider_video_config(None, id) {
             Ok(Some(Tag::OpenAi)) => Backend::OpenAi(key),
             Ok(Some(Tag::HostedVllm(_))) => {
-                let key_text = resolved_api_key(key, &server.shared.environment);
+                let key_text = resolved_api_key(key.as_ref(), &server.shared.environment);
                 Backend::Hosted(SecretString::from(key_text))
             }
             Ok(Some(Tag::Azure)) => {
-                let rows = &server.executor.deployments;
-                let index = deployment
-                    .and_then(|item| rows.iter().position(|row| row.model_id == item.model_id));
-                let version = index
-                    .and_then(|slot| server.config.model_list.get(slot))
-                    .and_then(|row| row.litellm_params.api_version.as_deref());
-                Backend::Azure(azure::headers(server, index, key, &args.extra)?, version)
+                let azure_key = key.as_ref().or(args.api_key.as_ref());
+                Backend::Azure(azure::headers(server, index, azure_key, &args.extra)?)
             }
             Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
                 let source = VideoSelectionError::Unavailable {
@@ -81,7 +78,7 @@ impl<'call> Provider<'call> {
         Ok(Self {
             server,
             filename,
-            base: deployment.map(|item| item.api_base.as_str()),
+            base,
             backend,
         })
     }
@@ -143,11 +140,11 @@ impl CharacterConfig for Provider<'_> {
         let settings = &self.server.config.sections.resource_sdk_settings;
         let mut headers = environment.headers;
         let key = match &self.backend {
-            Backend::Azure(auth, _) => {
+            Backend::Azure(auth) => {
                 headers.extend(auth.clone());
                 return headers;
             }
-            Backend::OpenAi(key) => *key,
+            Backend::OpenAi(key) => key.as_ref(),
             Backend::Hosted(key) => Some(key),
         };
         let credentials = VideoCredentials {
@@ -167,19 +164,20 @@ impl CharacterConfig for Provider<'_> {
         litellm_params: &Params,
     ) -> Result<String, Failure> {
         let env = &self.server.shared.environment;
-        let version = match &self.backend {
-            Backend::Azure(_, version) => *version,
-            Backend::OpenAi(_) => return Ok(config::complete_url(self.base)),
-            Backend::Hosted(_) => return Ok(videos::get_complete_url(self.base, env)?),
-        };
+        let base = self.base.as_deref();
+        match &self.backend {
+            Backend::OpenAi(_) => return Ok(config::complete_url(base)),
+            Backend::Hosted(_) => return Ok(videos::get_complete_url(base, env)?),
+            Backend::Azure(_) => {}
+        }
         let settings = &self.server.config.sections.resource_sdk_settings;
         let api_version = match litellm_params.get("api_version") {
             Some(JsonValue::Text(text)) => Some(text.as_str()),
-            Some(_) | None => version,
+            Some(_) | None => None,
         };
         let fallback = settings.api_base.as_deref();
         let request = UrlRequest {
-            api_base: self.base,
+            api_base: base,
             fallback_api_base: fallback.or(settings.azure_api_base.as_deref()),
             api_version,
         };

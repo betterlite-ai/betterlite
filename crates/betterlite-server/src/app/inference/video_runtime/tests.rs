@@ -79,9 +79,19 @@ async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
 #[rstest]
 #[case::edit(VideoCallKind::Edit, "old")]
 #[case::rotation(VideoCallKind::Extension, "fixed")]
+#[case::character_create(VideoCallKind::CreateCharacter, "old")]
+#[case::character_get(VideoCallKind::GetCharacter, "fixed")]
 #[tokio::test]
 async fn shared_view_reload(#[case] kind: VideoCallKind, #[case] original_id: &str) {
-    let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
+    let result = if matches!(
+        kind,
+        VideoCallKind::CreateCharacter | VideoCallKind::GetCharacter
+    ) {
+        CHARACTER
+    } else {
+        JOB
+    };
+    let answer = reply("200 OK", &[("content-type", "application/json")], result);
     let stale = serve(answer.clone(), Duration::ZERO).unwrap();
     let next = serve(answer, Duration::ZERO).unwrap();
     let original = format!("http://{}", stale.address);
@@ -358,7 +368,7 @@ mod all_video_entries {
     use betterlite_http_fixture::error::FixtureError;
     use betterlite_http_fixture::reply::reply;
     use betterlite_http_fixture::server::Serving;
-    use betterlite_http_fixture::server::serve;
+    use betterlite_http_fixture::server::{serve, serve_each};
     use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
     use rstest::rstest;
     use std::time::Duration;
@@ -453,6 +463,76 @@ mod all_video_entries {
         let sent = captured(server).await.unwrap();
         assert_eq!(sent.line, "POST /videos HTTP/1.1");
         assert!(sent.body.contains("sky"));
+    }
+
+    #[tokio::test]
+    async fn job_reply_tail() {
+        let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let (app, _state) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
+        let response = app
+            .oneshot(request(VideoCallKind::Generation))
+            .await
+            .unwrap();
+        let (parts, stream) = response.into_parts();
+        assert_eq!(parts.status, StatusCode::OK);
+        assert_eq!(parts.headers.get("x-litellm-model-id").unwrap(), "fixed");
+        assert_eq!(
+            parts.headers.get("x-litellm-attempted-retries").unwrap(),
+            "0"
+        );
+        assert_eq!(
+            parts.headers.get("x-litellm-attempted-fallbacks").unwrap(),
+            "0"
+        );
+        let bytes = to_bytes(stream, 8192).await.unwrap();
+        let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["model"], "cinema");
+        assert_eq!(
+            body["id"],
+            encode_video_id_with_provider("video_out", "openai", Some("fixed"))
+        );
+        assert!(body.get("_hidden_params").is_none());
+        captured(server).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn character_retry() {
+        let failed = reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"retry character"}}"#,
+        );
+        let answer = reply("200 OK", &[("content-type", "application/json")], CHARACTER);
+        let server = serve_each(vec![failed, answer]).unwrap();
+        let base = format!("http://{}", server.address);
+        let mut source = config(&base, Deployment::OpenAi("cinema"), "");
+        source.router_settings.num_retries = Some(1);
+        let (app, _state) = boot(&source).await;
+        let response = app
+            .oneshot(request(VideoCallKind::CreateCharacter))
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{bytes:?}");
+        let calls = tokio::task::spawn_blocking(move || server.finish())
+            .await
+            .unwrap()
+            .unwrap();
+        let [first, retried] = calls.as_slice() else {
+            panic!("expected exactly two character calls");
+        };
+        assert_eq!(first.line, "POST /videos/characters HTTP/1.1");
+        assert_eq!(retried.line, first.line);
+        assert!(
+            retried
+                .head
+                .to_ascii_lowercase()
+                .contains("authorization: bearer cinema-key")
+        );
+        assert!(retried.body.contains("filename=\"sky.mp4\""));
     }
 
     const STUDIO: &str = "veo-3.1-generate-preview";

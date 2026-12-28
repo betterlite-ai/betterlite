@@ -629,6 +629,7 @@ fn for_test(parts: Option<RouterParts>) -> Routes {
         server,
         runtime: Ok(None),
         pre_call: Arc::new(Inspect),
+        config_ids: Arc::default(),
         standby: parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap())),
         dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
     }

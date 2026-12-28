@@ -17,14 +17,14 @@ use betterlite_core::dispatch::{
 };
 use betterlite_core::operation::video_generation::Job;
 use betterlite_core::operation::video_remix::VideoRemixRequest;
-use betterlite_error::envelope::allowed_response_headers;
+use betterlite_error::envelope::{allowed_response_headers, is_unsafe_header_name};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object;
 use uuid::Uuid;
 
 use super::{Endpoint, Routes};
 use crate::api::anthropic_messages_routes::restamp;
-use crate::api::response_tail::{header_input, logging_view};
+use crate::api::response_tail::{finish_body, header_cost, header_input, logging_view};
 use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::auth::auth_context_sources::rewrite::Markers;
@@ -56,6 +56,7 @@ pub(crate) async fn run(
         deadline: None,
         privacy: false,
     });
+    let response_data = prepared.data.clone();
     let mut job = match (routes.bind)(prepared, key) {
         Ok(bound) => bound,
         Err(response) => return *response,
@@ -77,8 +78,14 @@ pub(crate) async fn run(
         Endpoint::Remix => None,
         Endpoint::Call(call) => Some(call),
     };
-    match restamped(call, job, &context, requested.as_deref()).await {
-        Ok(result) => (headers, Json(result)).into_response(),
+    match json_result(call, job, &context).await {
+        Ok(result) => finish_json(
+            routes,
+            key,
+            result,
+            &response_data,
+            (requested.as_deref(), headers),
+        ),
         Err(error) => failure(routes, request, &headers, &BTreeMap::new(), error),
     }
 }
@@ -100,28 +107,50 @@ const fn route_type(route: Endpoint) -> RouteType {
     }
 }
 
-// The remix route has no call of its own; every JSON reply gets the public model name back
-async fn restamped(
+async fn json_result(
     call: Option<Job>,
     job: VideoRemixRequest,
     context: &CallContext<'_>,
-    requested: Option<&str>,
 ) -> Result<JsonValue, DispatchError> {
-    let metadata = ["metadata", "litellm_metadata"]
-        .into_iter()
-        .filter_map(|key| job.fields.get_key_value(key))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    let mut result = match call {
-        None => video_remix::execute(job, context).await?,
-        Some(Job::Generation) => video_generation::execute(job, context).await?,
-        Some(Job::List) => video_list::execute(job, context).await?,
-        Some(Job::Status) => video_status::execute(job, context).await?,
-    };
-    if let Some(body) = result.as_object_mut() {
-        restamp::override_model(body, &Object::new(), &metadata, requested);
+    match call {
+        None => video_remix::execute(job, context).await,
+        Some(Job::Generation) => video_generation::execute(job, context).await,
+        Some(Job::List) => video_list::execute(job, context).await,
+        Some(Job::Status) => video_status::execute(job, context).await,
     }
-    Ok(result)
+}
+
+fn finish_json(
+    routes: &Routes,
+    key: &UserAPIKeyAuth,
+    mut result: JsonValue,
+    data: &Object,
+    (requested, mut headers): (Option<&str>, HeaderMap),
+) -> Response {
+    if let Some(body) = result.as_object_mut() {
+        let hidden = match body.remove("_hidden_params") {
+            Some(JsonValue::Object(fields)) => fields,
+            Some(_) | None => Object::new(),
+        };
+        restamp::override_model(body, &hidden, data, requested);
+        finish_body(body, data);
+        let Ok(view) = KeyHeaderView::from_key(key) else {
+            return internal_error();
+        };
+        let mut input = header_input(
+            view,
+            None,
+            &hidden,
+            &Object::new(),
+            header_cost(&hidden, data),
+        );
+        input.extra.retain(|(name, _)| !is_unsafe_header_name(name));
+        headers.extend(custom_headers(
+            &input,
+            routes.server.config.sections.detailed_timing,
+        ));
+    }
+    (headers, Json(result)).into_response()
 }
 
 async fn prepare_call(

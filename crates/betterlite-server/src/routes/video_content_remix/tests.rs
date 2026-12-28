@@ -127,7 +127,7 @@ fn installed_router_reads_no_secrets() {
         hosted_keys: None,
         writer: None,
     }));
-    let _routes = services(&state);
+    let _routes = services(&state, &Ok(None));
     let reads = recorder.0.lock().unwrap();
     assert!(reads.is_empty(), "services read secrets: {reads:?}");
 }
@@ -152,13 +152,15 @@ async fn job(name: &str) -> VideoContentRequest {
         skip_guardrails: false,
     };
     let output = pre_call_step(&server).pre_call(input).await.unwrap();
-    bind(
-        &server,
-        &caller(&server).unwrap(),
-        server.shared.router.get(),
-        output,
-        &identity,
-    )
+    let mut request = bind(&server, &caller(&server).unwrap(), output, &identity);
+    let calls = Arc::new(DeploymentCalls {
+        router: server.shared.router.get().unwrap(),
+        direct: Arc::clone(&request.direct),
+        team: request.team_id.clone(),
+    });
+    request.view = Some(Arc::<DeploymentCalls>::clone(&calls));
+    request.router = Some(calls);
+    request
 }
 
 #[tokio::test]

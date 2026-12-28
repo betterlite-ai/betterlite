@@ -11,6 +11,7 @@ use betterlite_core::api::video_router_calls::types::VideoCallArgs;
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
 use betterlite_core::operation::video_content::Direct;
 use betterlite_core::operation::video_generation::Job;
+use betterlite_http::proxy::limits::check_headers;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
@@ -97,13 +98,7 @@ impl Providers {
     }
 
     fn checked_headers(&self, values: Headers) -> Result<HeaderMap, VideoRouterError> {
-        let limit = self.state.shared.http.limits.header_bytes;
-        let size = values.iter().try_fold(0_usize, |total, (name, value)| {
-            total
-                .checked_add(name.len())?
-                .checked_add(value.expose_secret().len())
-        });
-        if values.len() > 100 || size.is_none_or(|bytes| bytes > limit) {
+        if values.len() > 100 {
             return Err(self.failure(
                 "extra_headers exceeds the header limit",
                 "ValueError",
@@ -124,6 +119,8 @@ impl Providers {
                 return Err(self.failure("duplicate extra_headers", "ValueError", Some(400)));
             }
         }
+        check_headers(&headers, self.state.shared.http.limits.header_bytes)
+            .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
         Ok(headers)
     }
 
