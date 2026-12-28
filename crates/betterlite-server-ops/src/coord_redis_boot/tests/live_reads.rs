@@ -12,6 +12,7 @@ use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{
     ENVIRONMENT_KWARGS, read_through_manager,
 };
+use betterlite_redis::redis_live_client::LiveClientError;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -24,7 +25,7 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use redis::{ValueCodec, from_redis_value};
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
-use tokio::net::{TcpListener, UnixStream};
+use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
@@ -307,16 +308,10 @@ async fn live_usage_copy_keeps_the_manager_selected_cluster_nodes() {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
 }
 
-#[tokio::test]
-async fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let config = params(&format!(
-        r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_timeout":0.5}}"#
-    ));
-    let secrets = live_with_reader(manager(&[]), None, Arc::default());
-    let wire = wiring();
-    let build = build_usage_redis(&config, &wire, &secrets);
+async fn assert_build_deadline<F, T>(listener: TcpListener, build: F)
+where
+    F: Future<Output = Result<T, CoordRedisError>>,
+{
     let seed = async {
         let (socket, _peer) = listener.accept().await.unwrap();
         let mut connection = Framed::new(socket, ValueCodec::default());
@@ -344,9 +339,118 @@ async fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered() {
 }
 
 #[tokio::test]
+async fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = params(&format!(
+        r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_timeout":0.5}}"#
+    ));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    assert_build_deadline(listener, build_usage_redis(&config, &wiring(), &secrets)).await;
+}
+
+#[tokio::test]
+async fn live_buffer_propagates_the_manager_connect_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
+    let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes), ("CONNECT_SECONDS", "0.5")]);
+    let env = environment(&[("REDIS_SOCKET_CONNECT_TIMEOUT", "os.environ/CONNECT_SECONDS")]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![
+            "REDIS_CLUSTER_NODES".to_owned(),
+            "CONNECT_SECONDS".to_owned(),
+        ]),
+        Arc::new(Mutex::new(env)),
+    );
+    let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
+    let wire = wiring();
+    let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
+    assert_build_deadline(listener, build).await;
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [
+            "REDIS_CLUSTER_NODES",
+            "REDIS_CLUSTER_NODES",
+            "CONNECT_SECONDS"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_usage_rejects_a_negative_manager_deadline_without_echoing_it() {
+    let reader = manager(&[("REDIS_SOCKET_CONNECT_TIMEOUT", "-723.5")]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let config = params(r#"{"host":"cache"}"#);
+    let error = usage_reads(&config, &secrets).await.unwrap_err();
+    assert!(matches!(
+        error,
+        CoordRedisError::Build(RedisCacheWiringError::Connect(RedisCacheError::LiveClient(
+            LiveClientError::InvalidSetting {
+                field: "socket_connect_timeout"
+            }
+        )))
+    ));
+    assert!(!error.client_diagnostic().contains("723.5"));
+}
+
+async fn serve_node(stream: TcpStream, port: u16) {
+    let mut frames = Framed::new(stream, ValueCodec::default());
+    let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
+    while let Some(Ok(frame)) = frames.next().await {
+        let args = from_redis_value::<Vec<String>>(frame).unwrap();
+        let reply = match args[0].as_str() {
+            "PING" => b"+PONG\r\n".as_slice(),
+            "CLUSTER" => slots.as_bytes(),
+            "INFO" => b"$21\r\nredis_version:8.1.0\r\n\r\n",
+            _ => b"+OK\r\n",
+        };
+        if frames.send(reply.to_vec()).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn cluster_node(tasks: &mut JoinSet<()>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tasks.spawn(async move {
+        let mut sessions = JoinSet::new();
+        while let Ok((stream, _peer)) = listener.accept().await {
+            sessions.spawn(serve_node(stream, port));
+        }
+        sessions.shutdown().await;
+    });
+    port
+}
+
+#[tokio::test]
+async fn live_cluster_only_fallback_builds_from_the_manager_nodes() {
+    let mut tasks = JoinSet::new();
+    let port = cluster_node(&mut tasks).await;
+    let name = "REDIS_CLUSTER_NODES";
+    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
+    let reader = manager(&[(name, &nodes)]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![name.to_owned()]),
+        Arc::default(),
+    );
+    let cache = build_from_live_environment(&wiring(), &secrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
+    assert!(cache.admin.ping(None).await.unwrap());
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
 async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
+    let mut tasks = JoinSet::new();
+    let port = cluster_node(&mut tasks).await;
     let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
     let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes)]);
     let env = environment(&[
@@ -364,6 +468,7 @@ async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout()
         .unwrap();
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
     assert_eq!(cache.transport.settings.socket_timeout, Some(1.5_f64));
+    tasks.shutdown().await;
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         ["REDIS_CLUSTER_NODES"]
