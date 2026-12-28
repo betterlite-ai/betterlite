@@ -233,7 +233,7 @@ pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), StageFailure> {
         },
         body_safety: Some(safety),
     };
-    pre_db_read_auth_checks(&request, &slot.settings)
+    pre_db_read_auth_checks(&request, &slot.settings.current())
         .map_err(|error| StageFailure::AuthRequestPolicy(Box::new(error.into_proxy_exception())))
 }
 pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {

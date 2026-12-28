@@ -5,6 +5,7 @@ use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server::state::shared::SharedConfigSync;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -21,11 +22,14 @@ use super::model_sync::ModelSyncParts;
 use super::runner::Booting;
 use super::shared::Shared;
 use crate::background_jobs::bodies::ports::ReloadRowsPort;
+use crate::background_jobs::register::reloads::storage_override;
+use crate::db_config_overlay::environ::SettingsSecrets;
 use crate::db_config_overlay::route_installer::decode_endpoints;
 use crate::db_config_overlay::runtime_sink::redaction::AlertRedactor;
 use crate::db_config_overlay::runtime_sink::{
     DatabaseConfigRows, LiveRuntimeSink, ProxyLoggingFailureSink,
 };
+use crate::db_object_sync::DbObjectSync;
 use crate::db_object_sync::prompts::Prompts;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::config_load::non_llm::LoadedNonLlm;
@@ -33,6 +37,7 @@ use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::Env;
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::sync_wiring::error::SyncWiringError;
+use crate::lifespan::sync_wiring::object_store::DatabaseObjectStore;
 use crate::lifespan::sync_wiring::object_sync::{ObjectSyncInputs, build_object_sync};
 use crate::lifespan::sync_wiring::overlay::{OverlayBuild, OverlayInputs, build_overlay};
 use crate::lifespan::sync_wiring::values::SyncValues;
@@ -61,7 +66,6 @@ pub(super) async fn step(
     model: &ModelSyncParts,
 ) -> Result<ConfigSync, LifespanError> {
     let inputs = &*booting.runner.inputs;
-    let settings = &inputs.config.sections.model_public_settings;
     let database = booting.opened.as_ref().map(|open| &open.handle);
     let loaders = Loaders {
         inputs,
@@ -74,15 +78,16 @@ pub(super) async fn step(
     let feed = FileOverlay {
         values: &loaded.values,
         read,
-        store_model_in_db: settings.store_model_in_db,
+        store_model_in_db: loaded.proxy_config.store_model_in_db
+            || (database.is_some() && storage_override(model.config_params.as_ref()).await),
         secrets: &shared.secrets,
         python_hooks: &shared.python_hooks,
         logging: &shared.proxy_logging,
         environment: &shared.environment,
         database,
     };
-    let runtime_overrides = Arc::new(RuntimeOverrides::default());
-    let overlay = file_overlay(feed, &non_llm.pass_through, &runtime_overrides)?;
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let overlay = file_overlay(feed, &non_llm.pass_through, &overrides)?;
     install_routes(
         &overlay,
         &non_llm.pass_through,
@@ -90,14 +95,10 @@ pub(super) async fn step(
         config_path.as_deref(),
     )
     .await?;
-    let live_config = overlay.state.lock().await.live_config();
-    Ok(build_sync(
-        &loaders,
-        database,
-        overlay,
-        runtime_overrides,
-        live_config,
-    ))
+    let state = overlay.state.lock().await;
+    let live = (state.live_config(), Arc::clone(&state.policy));
+    drop(state);
+    Ok(build_sync(&loaders, database, overlay, overrides, live))
 }
 
 fn build_sync(
@@ -105,10 +106,9 @@ fn build_sync(
     database: Option<&DatabaseHandle>,
     overlay: OverlayBuild,
     runtime_overrides: Arc<RuntimeOverrides>,
-    live_config: Arc<AsyncMutex<ProxyConfigState>>,
+    (live_config, policy): (Arc<AsyncMutex<ProxyConfigState>>, Arc<RunningSettings>),
 ) -> ConfigSync {
-    let (prompts, values) = (&loaders.loaded.prompts, &loaders.loaded.values);
-    let router = loaders.shared.router.get();
+    let values = &loaders.loaded.values;
     let store = database.map(|handle| loaders.store(handle, &overlay));
     // DbObjectSync keeps the store as a trait object, so the routes take the timer's rows before it does
     let rows = store
@@ -118,24 +118,18 @@ fn build_sync(
         .clone()
         .map(|shared| -> Arc<dyn ReloadConfigStore> { shared });
     let reload_rows = rows.map(|shared| -> Arc<dyn ReloadRowsPort> { shared });
-    let object_sync = build_object_sync(ObjectSyncInputs {
-        overlay: &overlay.state,
-        environment: &loaders.shared.environment,
-        agents: &loaders.non_llm.agents,
-        vector_stores: &loaders.non_llm.vector_stores,
-        prompts: Prompts {
-            registry: Arc::clone(&prompts.registry),
-            callbacks: Arc::clone(&prompts.callbacks),
-        },
-        search_tool_router: router.map(|installed| Arc::clone(&installed.search_tools)),
-        reconcile_lock: &loaders.shared.model_reconcile_lock,
-        store,
-    });
+    let object_sync = sync_objects(loaders, &overlay, store);
     ConfigSync {
         overlay: overlay.state,
         route_installer: overlay.installer,
-        object_sync,
+        object_sync: Arc::clone(&object_sync),
         shared: SharedConfigSync {
+            policy,
+            settings_secrets: Arc::new(SettingsSecrets {
+                lookup: Arc::clone(&loaders.shared.secrets),
+                workers: Arc::clone(&values.workers),
+            }),
+            search_reload: Some(object_sync),
             pass_through: Arc::clone(&loaders.non_llm.pass_through),
             config_overlay: overlay.port,
             runtime_overrides,
@@ -147,6 +141,28 @@ fn build_sync(
         reload_config,
         reload_rows,
     }
+}
+
+fn sync_objects(
+    loaders: &Loaders<'_>,
+    overlay: &OverlayBuild,
+    store: Option<DatabaseObjectStore>,
+) -> Arc<DbObjectSync> {
+    let prompts = &loaders.loaded.prompts;
+    let router = loaders.shared.router.get();
+    build_object_sync(ObjectSyncInputs {
+        overlay: &overlay.state,
+        environment: &loaders.shared.environment,
+        agents: &loaders.non_llm.agents,
+        vector_stores: &loaders.non_llm.vector_stores,
+        prompts: Prompts {
+            registry: Arc::clone(&prompts.registry),
+            callbacks: Arc::clone(&prompts.callbacks),
+        },
+        search_tool_router: router.map(|installed| Arc::clone(&installed.search_tools)),
+        reconcile_lock: &loaders.shared.model_reconcile_lock,
+        store,
+    })
 }
 
 async fn install_routes(

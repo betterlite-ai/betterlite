@@ -1,21 +1,34 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::{
+    Router,
+    body::Body,
+    http::{HeaderMap, Request, StatusCode, header},
+    routing,
+};
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
+use rstest::rstest;
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
+use tower::ServiceExt as _;
 
 use super::support::{
     Journal, OnceOidc, RecordingInstaller, RecordingRuntime, blocking_oidc, database,
@@ -23,9 +36,10 @@ use super::support::{
 };
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
-use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
+use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter, settings_changed};
 use crate::db_config_overlay::runtime_sink::rows::into_db_error;
 use crate::db_config_overlay::state::{OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS};
+use crate::lifespan::production::tests::config_admin::Gateway;
 
 pub(super) const CONFIG: &str =
     "model_list:\n  - model_name: gpt\ngeneral_settings:\n  master_key: os.environ/MASTER\n";
@@ -386,4 +400,172 @@ async fn port_exports_the_row_when_the_environment_changes_while_the_state_lock_
     );
     let published = served.environment.lock().await;
     assert_eq!(published.get("SHARED").map(String::as_str), Some("old"));
+}
+
+async fn policy_port(app: &Gateway, database: OverlayDatabase) -> OverlayPortAdapter {
+    let sync = &app.started.config_sync;
+    let source = file_source(&sync.shared.live_config.lock().await.config_file_path);
+    OverlayPortAdapter::start(OverlayParts {
+        state: Arc::clone(&sync.overlay),
+        source,
+        database: Some(database),
+        environment: Arc::clone(&app.started.environment),
+        installer: Arc::new(RecordingInstaller::default()),
+        workers: Arc::clone(&app.started.stop.config_workers),
+        tracebacks: watch::Sender::new(TracebackPolicy::default()),
+    })
+}
+
+async fn check_live_allowlist(app: &Gateway) {
+    // A concurrent UI sync can republish the live stores before the overlay worker finishes.
+    let sync = &app.started.config_sync.shared;
+    let config = sync.live_config.lock().await;
+    sync.policy.publish(&config);
+    drop(config);
+    app.check_ip_policy("10.0.0.1", "10.0.0.2").await;
+}
+
+#[tokio::test]
+async fn port_keeps_db_allowlist_while_fetching_replacement() {
+    let app = Gateway::with_db_allowlist().await;
+    let (rows, started, gate) =
+        gated_database(&[("general_settings", json!({"allowed_ips": ["10.0.0.2"]}))]);
+    let adapter = policy_port(&app, rows).await;
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { adapter.reload_config().await });
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    check_live_allowlist(&app).await;
+    gate.add_permits(1);
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    app.check_ip_policy("10.0.0.2", "10.0.0.1").await;
+    app.stop().await;
+}
+
+#[rstest]
+#[case::changed_allowlist("10.0.0.2", "10.0.0.1")]
+#[case::identical_field_write("10.0.0.1", "10.0.0.2")]
+#[tokio::test]
+async fn port_keeps_allowlist_from_field_write_during_secret_resolution(
+    #[case] allowed: &str,
+    #[case] blocked: &str,
+) {
+    let app = Gateway::with_db_allowlist().await;
+    app.update_with_allowlist("10.0.0.1").await;
+    let row = r#"{"litellm_key_header_name":"os.environ/oidc/google/audience"}"#;
+    app.set_general_row(row).await;
+    let (oidc, started, release) = blocking_oidc();
+    let sync = &app.started.config_sync;
+    let live = &sync.shared.live_config;
+    let before = live.settings_snapshot().await;
+    sync.overlay.lock().await.secrets.lookup.oidc_http = oidc;
+    let update = async {
+        timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap();
+        app.update_with_allowlist(allowed).await;
+        let current = live.lock().await;
+        assert_eq!(settings_changed(&current, &before), allowed != "10.0.0.1");
+        drop(current);
+        app.check_ip_policy(allowed, blocked).await;
+        release.send(()).unwrap();
+    };
+    let (reload, ()) = tokio::join!(sync.shared.config_overlay.reload_config(), update);
+    let finished = reload.unwrap();
+    app.check_ip_policy(allowed, blocked).await;
+    let general = &finished.values["general_settings"];
+    let ips = general["allowed_ips"].as_array().unwrap();
+    assert_eq!(ips, &[JsonValue::from(allowed)]);
+    assert_eq!(general["max_parallel_requests"], json!(5));
+    app.stop().await;
+}
+
+#[rstest]
+#[case::storage(|current: &mut ProxyConfigState| {
+    current.store_model_in_db = true;
+})]
+#[case::config_file(|current: &mut ProxyConfigState| {
+    current.config_file_path = PathBuf::from("replacement.yaml");
+})]
+#[case::settings_row(|current: &mut ProxyConfigState| {
+    current.general_settings.load_yaml(BTreeMap::from([(
+        "allowed_ips".to_owned(),
+        json!(["10.0.0.2"]),
+    )]));
+})]
+#[case::snapshot(|current: &mut ProxyConfigState| {
+    current.snapshot.insert("general_settings".to_owned(), json!({}));
+})]
+fn reload_detects_each_live_config_change(#[case] change: fn(&mut ProxyConfigState)) {
+    let before = ProxyConfigState::new(PathBuf::new(), false);
+    let mut current = ProxyConfigState::new(PathBuf::new(), false);
+    assert!(!settings_changed(&current, &before));
+    change(&mut current);
+    assert!(settings_changed(&current, &before));
+}
+
+#[tokio::test]
+async fn port_keeps_db_allowlist_after_failed_fetch() {
+    let app = Gateway::with_db_allowlist().await;
+    let adapter = policy_port(&app, failing_database(acquisition_timeout)).await;
+    let error = adapter.reload_config().await.unwrap_err();
+    assert_eq!(error, ConfigOverlayPortError::DatabaseUnavailable);
+    check_live_allowlist(&app).await;
+    app.stop().await;
+}
+
+async fn plugin_server() -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let plugin = Router::new().route(
+        "/health",
+        routing::get(|headers: HeaderMap| async move {
+            assert!(!headers.contains_key("x-current"));
+            assert_eq!(headers.get("x-forward").unwrap(), "visible");
+            StatusCode::NO_CONTENT
+        }),
+    );
+    let mut servers = JoinSet::new();
+    servers.spawn(async move { axum::serve(listener, plugin).await.unwrap() });
+    (url, servers)
+}
+
+#[tokio::test]
+async fn port_publishes_policy_only_after_database_environment_references_resolve() {
+    let (url, mut servers) = plugin_server().await;
+    let app = Gateway::plugin_reload(&url, OIDC_CONFIG).await;
+    let (oidc, started, release) = blocking_oidc();
+    let sync = &app.started.config_sync;
+    sync.overlay.lock().await.secrets.lookup.oidc_http = oidc;
+    let policy = &sync.shared.policy;
+    assert_eq!(
+        policy.litellm_key_header_name().as_deref(),
+        Some("x-current")
+    );
+    let overlay = Arc::clone(&sync.shared.config_overlay);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { overlay.reload_config().await.map(|_config| ()) });
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let _settings = app.ui_settings().await;
+    let during = policy.litellm_key_header_name();
+    let request = Request::get("/plugin-proxy/docs/health")
+        .header(header::AUTHORIZATION, "Bearer sk-config-master")
+        .header("x-current", "current")
+        .header("x-forward", "visible")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    release.send(()).unwrap();
+    tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(during.as_deref(), Some("x-current"));
+    assert_eq!(policy.litellm_key_header_name().as_deref(), Some("x-live"));
+    app.stop().await;
+    servers.shutdown().await;
 }
