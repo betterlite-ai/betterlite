@@ -102,6 +102,7 @@ deviations:
   - what: "The other public Router helpers (for example `get_model_group_usage`, `arefresh_model_info`, `get_deployment_credentials`, `async_get_fully_unhealthy_model_names`, `validate_fallbacks`) are not on the betterlite Router, so calling one raises `AttributeError`."
     why: They are proxy internals with Rust owners; each needs its own native bridge, and this task exposes the methods LiteLLM's routing docs show.
 out_of_scope:
+  - "Which model name RouterRateLimitError.model carries when selection fails through an alias, a default fallback or a routing group (router.py:14179-14186, 14291-14299): B10671."
   - "The logic behind every method: B844 (model list, names, ids, deployment lookup), B845 (model info), B846 (group info), B847 (access groups), B368 (set, add, upsert and delete), B016 (deployment selection), B9711 (settings). B9710 prices an added deployment, called by B368."
   - "B8356 owns the Router class, its constructor and its attributes; B5078 and B8355 the call methods; B6022 `NativeRouter`."
   - "The `router` argument of the vector store search helpers stays refused with `UnsupportedCallArgument` (B7875); this task gives that code no native handle."
