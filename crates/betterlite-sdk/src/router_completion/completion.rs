@@ -153,7 +153,7 @@ enum PythonMock {
     },
 }
 
-fn python_mock(arguments: &RequestMap) -> Option<&Json> {
+fn mock_payload(arguments: &RequestMap) -> Option<&Json> {
     if let Some(Json::Object(fields)) = arguments.get("mock_response") {
         fields.get("_betterlite_router_mock")
     } else {
@@ -165,7 +165,7 @@ pub(super) fn routed_target<'call>(
     target: &'call dyn CallTarget,
     arguments: &RequestMap,
 ) -> &'call dyn CallTarget {
-    if python_mock(arguments).is_some() {
+    if mock_payload(arguments).is_some() {
         &PythonMockTarget
     } else {
         target
@@ -185,8 +185,8 @@ impl CallTarget for PythonMockTarget {
         arguments: RequestMap,
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let payload =
-            python_mock(&arguments).ok_or_else(|| field_error("mock_response", "a router mock"))?;
+        let payload = mock_payload(&arguments)
+            .ok_or_else(|| field_error("mock_response", "a router mock"))?;
         let mock = serde_json::to_value(payload)
             .and_then(serde_json::from_value)
             .map_err(|_error| field_error("mock_response", "a router mock"))?;

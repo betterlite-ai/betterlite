@@ -747,11 +747,12 @@ def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, databa
     }
     if database:
         terms["db_model"] = True
+    per_second = 3
     entries: list[dict[str, JsonValue]] = [
         {
             "model_name": name,
             "litellm_params": {
-                "model": "gpt-4o", "input_cost_per_token": price, "cost_per_second": 3,
+                "model": "gpt-4o", "input_cost_per_token": price, "cost_per_second": per_second,
             },
             "model_info": {
                 "id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode,
@@ -776,7 +777,7 @@ def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, databa
                 assert "input_cost_per_token_priority" not in entry
             else:
                 assert entry["input_cost_per_token"] == price
-                assert entry["cost_per_second"] == 3
+                assert entry["cost_per_second"] == per_second
                 assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
         shared = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
         theirs = JSON_OBJECT.validate_python(REFERENCE_COST.model_cost[backend])

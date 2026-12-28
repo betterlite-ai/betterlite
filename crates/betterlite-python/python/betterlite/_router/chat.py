@@ -66,11 +66,12 @@ def _wire_mock(mock: CallValue) -> CallValue:
         case ModelResponseStream():
             return _wire_stream(mock)
         case Exception() as error:
+            status = 500
             match error:
                 case _MockStatus():
                     status = error.status_code
                 case Exception():
-                    status = 500
+                    pass
             return {_PYTHON_MOCK: {"kind": "failure", "status": status, "message": str(error)}}
         case object():
             return mock

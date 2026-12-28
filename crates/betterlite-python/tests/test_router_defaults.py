@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Final, Literal, Protocol, overload
 
 import pytest
+import test_native_router_cooldown as cooldown
 from completion_server import (
     BROKEN_MODEL,
     CHAT_PATH,
@@ -17,7 +18,6 @@ from endpoint_server import GOOD_KEY, RESPONSES, EndpointServer
 from pydantic import JsonValue, TypeAdapter
 from test_model_info import REFERENCE_COST
 from test_native_router_cooldown import deployment
-from test_native_router_cooldown import provider as provider
 from test_router_calls import PROMPT, drain, reply, stream_of
 from test_router_class import DEFAULT_TIMEOUT, REFERENCE, DeadlineRouter, ReferenceSets
 from typing_extensions import TypedDict
@@ -38,6 +38,7 @@ REQUEST_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name
 ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
 GLOBAL_DEADLINE: Final = 23.5
 PROBE_LIMIT: Final = 30
+provider = cooldown.provider
 
 
 class ToolOverrides(TypedDict, total=False):
@@ -49,11 +50,13 @@ OVERRIDES: Final[ToolOverrides] = {"tools": REQUEST_TOOLS, "tool_choice": "none"
 
 
 @pytest.fixture(autouse=True)
-def restore_model_costs() -> Iterator[None]:
+def restore_router_globals() -> Iterator[None]:
     costs = betterlite.model_cost.copy()
     reference = deepcopy(REFERENCE_COST.model_cost)
     models = betterlite.open_ai_chat_completion_models.copy()
     suppress_debug = betterlite.suppress_debug_info
+    timeout = betterlite.request_timeout
+    timeout_set = betterlite.request_timeout_explicitly_set
     try:
         yield
     finally:
@@ -63,6 +66,8 @@ def restore_model_costs() -> Iterator[None]:
         REFERENCE_COST.model_cost.update(reference)
         betterlite.open_ai_chat_completion_models.intersection_update(models)
         betterlite.suppress_debug_info = suppress_debug
+        betterlite.request_timeout = timeout
+        betterlite.request_timeout_explicitly_set = timeout_set
 
 
 @pytest.fixture(autouse=False)
@@ -127,8 +132,10 @@ def test_build_chat_tool_defaults(tool_server: EndpointServer, *, asynchronous: 
     entry["litellm_params"] = {
         **params, "tools": DEPLOYMENT_TOOLS, "tool_choice": "required", "timeout": 8,
     }
+    chat_timeout = 2
     defaults: dict[str, CallValue] = {
-        "tools": DEFAULT_TOOLS, "tool_choice": "auto", "timeout": 2, "acompletion": asynchronous,
+        "tools": DEFAULT_TOOLS, "tool_choice": "auto",
+        "timeout": chat_timeout, "acompletion": asynchronous,
     }
     router = DeadlineRouter([entry], num_retries=0, default_litellm_params=defaults)
     asyncio.run(settle_outcome(router.chat.completions.create(PROMPT, model="group")))
@@ -136,7 +143,7 @@ def test_build_chat_tool_defaults(tool_server: EndpointServer, *, asynchronous: 
     body = JSON_OBJECT.validate_json(sent["body"])
     assert body["tools"] == DEPLOYMENT_TOOLS + DEFAULT_TOOLS
     assert body["tool_choice"] == "auto"
-    assert router.attempt_timeout == 2
+    assert router.attempt_timeout == chat_timeout
 
 
 class SilentProvider:
@@ -175,13 +182,13 @@ async def stream_deadlines() -> tuple[float, float]:
 
 @pytest.mark.parametrize("source", ["package", "environment"])
 def test_build_stream_timeout(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
-    monkeypatch.setattr(betterlite, "request_timeout_explicitly_set", False)
+    betterlite.request_timeout_explicitly_set = False
     if source == "environment":
-        monkeypatch.setattr(betterlite, "request_timeout", DEFAULT_TIMEOUT)
+        betterlite.request_timeout = DEFAULT_TIMEOUT
         monkeypatch.setenv("REQUEST_TIMEOUT", str(GLOBAL_DEADLINE))
     else:
         monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
-        monkeypatch.setattr(betterlite, "request_timeout", GLOBAL_DEADLINE)
+        betterlite.request_timeout = GLOBAL_DEADLINE
     inherited, explicit = asyncio.run(stream_deadlines())
     assert inherited == pytest.approx(7, abs=1)
     assert explicit == pytest.approx(GLOBAL_DEADLINE, abs=1)
@@ -235,10 +242,11 @@ def test_build_mock_selects_first(
     )
     router = Router([entry], num_retries=0, default_litellm_params={"mock_response": mock})
     error, status = (BadRequestError, 400) if group == "unknown" else (InternalServerError, 500)
-    with pytest.raises(error) as caught:
-        if asynchronous:
+    if asynchronous:
+        with pytest.raises(error) as caught:
             _ = asyncio.run(router.acompletion(group, PROMPT, stream=True))
-        else:
+    else:
+        with pytest.raises(error) as caught:
             _ = router.completion(group, PROMPT, stream=True)
     assert caught.value.status_code == status
     assert not tool_server.calls
@@ -305,9 +313,10 @@ def test_build_mock_defaults(tool_server: EndpointServer, *, asynchronous: bool)
         assert plain.object == ref_plain.object == "chat.completion"
     finally:
         upstream.discard()
-    assert len(chunks) == len(ref_chunks) == 2
-    assert chunks[0].choices[0].delta.content == ref_chunks[0].choices[0].delta.content == "hello"
-    assert chunks[1].choices[0].finish_reason == ref_chunks[1].choices[0].finish_reason == "stop"
+    first, last = chunks
+    ref_first, ref_last = ref_chunks
+    assert first.choices[0].delta.content == ref_first.choices[0].delta.content == "hello"
+    assert last.choices[0].finish_reason == ref_last.choices[0].finish_reason == "stop"
     assert all(chunk.model == f"openai/{GOOD_MODEL}" for chunk in chunks)
     assert not tool_server.calls
 
@@ -332,7 +341,7 @@ def test_build_priced_orgs() -> None:
         reference.discard()
 
 
-def test_build_openrouter_registration() -> None:
+def test_build_openrouter() -> None:
     sets: ReferenceSets = importlib.import_module("litellm")
     backend, stripped = "openrouter/tenant/llm-test", "tenant/llm-test"
     entry: dict[str, JsonValue] = {

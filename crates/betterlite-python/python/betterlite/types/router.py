@@ -143,7 +143,7 @@ def _inherit_rates(
             pass
 
 
-def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> dict[str, JsonValue]:
+def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> dict[str, JsonValue]:
     model = _TEXT.validate_python(params["model"])
     provider = params.get("custom_llm_provider")
     prefix = _TEXT.validate_python(provider) if provider is not None else None
@@ -262,7 +262,7 @@ class DeploymentCatalog:
         if "id" not in info:
             info["id"] = _deployment_id(group, params)
         for expanded in _organizations(params):
-            row_info, info = info, _register_pricing(info, expanded)
+            row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):
                 continue
             for key in ("rpm", "tpm"):

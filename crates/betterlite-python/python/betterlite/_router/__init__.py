@@ -150,9 +150,9 @@ class Router(RouterCalls, RouterEndpoints):
             default_priority=default_priority, num_retries=retries,
             max_fallbacks=betterlite.max_fallbacks if max_fallbacks is None else max_fallbacks,
             timeout=native_timeout,
-            stream_timeout=stream_timeout,
-            default_litellm_params=native_defaults(
-                default_litellm_params, stream_default if stream_timeout is None else stream_timeout,
+            stream_timeout=stream_timeout, default_litellm_params=native_defaults(
+                default_litellm_params,
+                stream_default if stream_timeout is None else stream_timeout,
             ),
             default_fallbacks=default_fallbacks, fallbacks=self.fallbacks,
             context_window_fallbacks=self.context_window_fallbacks,
