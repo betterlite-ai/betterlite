@@ -30,6 +30,7 @@ use crate::vertex_dispatch::VertexAi;
 use crate::xai_mistral::{XAI_MISTRAL_SLUGS, XaiMistral};
 
 pub mod credentials;
+pub mod embedding;
 pub mod media_providers;
 pub mod speech_providers;
 pub mod subscription;
