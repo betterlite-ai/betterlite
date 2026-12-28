@@ -148,7 +148,7 @@ pub(crate) async fn open_index_client(
     };
     let opened = factory.open_async(&target(use_cloud), None).await;
     // A missing source is detected before connecting. Never fall back on an authentication or network failure.
-    if let Err(LiveClientError::CredentialSourceMissing) = opened {
+    if matches!(opened, Err(LiveClientError::CredentialSourceMissing)) {
         return factory.open_async(&target(false), None).await;
     }
     opened
