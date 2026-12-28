@@ -33,7 +33,7 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_tokenizer::engine::selection::Selector;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use thiserror::Error;
 use url::{Origin, Url};
 
