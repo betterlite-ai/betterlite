@@ -21,14 +21,14 @@ use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, Multipar
 use betterlite_openai::video_edits::error::VideoEditError;
 use betterlite_openai::videos::config::{VideoCredentials, validate_environment};
 use betterlite_openai::videos::error::VideoError;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret as _, SecretString as Key};
 
 use super::{Provider, SuppliedMedia, Transport};
 
 macro_rules! base_url {
     ($method:ident, $failure:ty) => {
-        fn $method(&self, _: &str, base: Option<&str>, _: &Params) -> Result<String, $failure> {
-            Ok(complete_url(base))
+        fn $method(&self, _: &str, api_base: Option<&str>, _: &Params) -> Result<String, $failure> {
+            Ok(complete_url(api_base))
         }
     };
 }
@@ -62,28 +62,23 @@ mod generation;
 mod retrieve;
 
 impl Provider<'_> {
-    fn credentials(&self, key: Option<&SecretString>, param: Option<&str>) -> VideoCredentials {
+    fn credentials(&self, key: Option<&Key>, param: Option<&str>) -> VideoCredentials {
         let settings = &self.sdk.settings;
         VideoCredentials {
             api_key: key.cloned(),
-            params_api_key: param.map(|value| SecretString::from(value.to_owned())),
+            params_api_key: param.map(|value| Key::from(value.to_owned())),
             global_api_key: settings.api_key.clone(),
             openai_key: settings.openai_key.clone(),
             environment_api_key: settings.openai_api_key.clone(),
         }
     }
 
-    fn headers(
-        &self,
-        src: &Headers,
-        key: Option<&SecretString>,
-        params: Option<&Params>,
-    ) -> Headers {
+    fn headers(&self, src: &Headers, key: Option<&Key>, params: Option<&Params>) -> Headers {
         let param = params.and_then(|fields| as_text(fields.get("api_key")?));
         let credentials = self.credentials(key, param);
         let input = src
             .iter()
-            .map(|(name, value)| (name.clone(), SecretString::from(value.clone())))
+            .map(|(name, value)| (name.clone(), Key::from(value.clone())))
             .collect();
         validate_environment(input, &credentials)
             .into_iter()
@@ -112,9 +107,9 @@ impl Provider<'_> {
     }
 
     fn file(&self, part: MultipartPart<'_>) -> io::Result<RequestFile> {
-        let mut file = request_file(part, None)?;
+        let name = self.upload.as_ref().map(|upload| upload.filename.clone());
+        let mut file = request_file(part, name)?;
         if let Some(upload) = &self.upload {
-            file.filename = Some(upload.filename.clone());
             file.content_type = upload.content_type.clone().or(file.content_type);
         }
         Ok(file)

@@ -1,36 +1,44 @@
-mod calls;
-mod edits;
 pub mod pool;
 mod provider;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
+use betterlite_core::api::video_generation_call::VideoGenerationRequest;
 use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
-use betterlite_core::api::video_router_calls::types::VideoUpload;
+use betterlite_core::api::video_router_calls::types::{VideoCallKind as Kind, VideoUpload};
 use betterlite_core::operation::video_edit::Job;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ResponseDetails;
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
+use betterlite_logging::logging_pre_post::env::TracingSink;
+use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_redact::secret::Redactor;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 
 use self::pool::{Pool, Transport};
 use super::executor::{VideoEntries, VideoEntry};
-use super::{
-    Arc, JsonValue, RequestMap, VideoCallArgs, VideoCallKind, VideoReply, async_trait, plain_error,
-};
+use super::{Arc, JsonValue, RequestMap, VideoCallArgs, VideoReply, async_trait, plain_error};
 use crate::call_wrapper::ports::{IdSource, WrapperClock};
 use crate::router_container::stack::logging_state;
+
+// Pull the optional fields named by each SDK signature before forwarding the remaining kwargs.
+macro_rules! read_args {
+    ($fields:expr, $ty:ident, $rest:ident; $($named:ident),+; $($key:ident: $value:expr),+ $(,)?) => {
+        $ty {
+            $($key: $value,)+
+            $($named: $fields.take(stringify!($named))?,)+
+            $rest: $fields.kwargs()?,
+        }
+    };
+}
+
+mod calls;
+mod edits;
 
 pub struct VideoClient {
     pub pool: Pool,
@@ -46,29 +54,29 @@ pub struct VideoClient {
 
 struct Entry {
     sdk: Arc<VideoClient>,
-    kind: VideoCallKind,
+    kind: Kind,
 }
 
 impl VideoClient {
     #[must_use]
     pub fn entries(self) -> VideoEntries {
         let sdk = Arc::new(self);
-        let entry = |kind| -> Arc<dyn VideoEntry> {
+        let entry = |kind| {
             Arc::new(Entry {
                 sdk: Arc::clone(&sdk),
                 kind,
             })
         };
         VideoEntries {
-            generation: entry(VideoCallKind::Generation),
-            list: entry(VideoCallKind::List),
-            status: entry(VideoCallKind::Status),
-            content: entry(VideoCallKind::Content),
-            remix: entry(VideoCallKind::Remix),
-            create_character: entry(VideoCallKind::CreateCharacter),
-            get_character: entry(VideoCallKind::GetCharacter),
-            edit: entry(VideoCallKind::Edit),
-            extension: entry(VideoCallKind::Extension),
+            generation: entry(Kind::Generation),
+            list: entry(Kind::List),
+            status: entry(Kind::Status),
+            content: entry(Kind::Content),
+            remix: entry(Kind::Remix),
+            create_character: entry(Kind::CreateCharacter),
+            get_character: entry(Kind::GetCharacter),
+            edit: entry(Kind::Edit),
+            extension: entry(Kind::Extension),
         }
     }
 }
@@ -98,29 +106,27 @@ pub(super) struct Provider<'sdk> {
 #[async_trait]
 impl VideoEntry for Entry {
     async fn call(&self, mut args: VideoCallArgs) -> Answer {
-        // The transport reapplies extra headers after OpenAI validates the deployment key.
         if let Some(JsonValue::Object(headers)) = args.fields.get_mut("extra_headers") {
+            // The transport reapplies extras after OpenAI validates the deployment key.
             headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
         }
         let session = self.prepare(args)?;
         match self.kind {
-            VideoCallKind::Generation | VideoCallKind::List => {
+            Kind::Generation | Kind::List => {
                 let snapshot = self.sdk.catalog.model_cost.load();
                 let context = self.sdk.catalog.context(&snapshot);
-                if self.kind == VideoCallKind::Generation {
+                if self.kind == Kind::Generation {
                     session.generation(&context).await
                 } else {
                     session.list(&context).await
                 }
             }
-            VideoCallKind::Status | VideoCallKind::Content => {
-                session.retrieve(self.kind == VideoCallKind::Content).await
-            }
-            VideoCallKind::Remix => session.remix().await,
-            VideoCallKind::CreateCharacter => session.create_character().await,
-            VideoCallKind::GetCharacter => session.get_character().await,
-            VideoCallKind::Edit => session.change(Job::Edit).await,
-            VideoCallKind::Extension => session.change(Job::Extension).await,
+            Kind::Status | Kind::Content => session.retrieve(self.kind == Kind::Content).await,
+            Kind::Remix => session.remix().await,
+            Kind::CreateCharacter => edits::create_character(session).await,
+            Kind::GetCharacter => edits::get_character(session).await,
+            Kind::Edit => edits::change(session, Job::Edit).await,
+            Kind::Extension => edits::change(session, Job::Extension).await,
         }
     }
 }
@@ -149,7 +155,7 @@ impl Entry {
             now: clock.now(),
         };
         let timeout = Duration::try_from_secs_f64(sdk.timeout_seconds)
-            .map_err(|_| invalid("request_timeout"))?;
+            .map_err(|_invalid| invalid("request_timeout"))?;
         let provider = Provider {
             sdk,
             clients: sdk.pool.select(fields.get("ssl_verify"))?,
@@ -166,14 +172,29 @@ impl Entry {
     }
 }
 
-// Pull only the named arguments for this signature. The rest travel as kwargs, including deployment settings.
 pub(super) struct Fields(pub(super) VideoOptions);
 
 impl Fields {
-    fn take<T: DeserializeOwned>(&mut self, key: &'static str) -> Result<Option<T>, ErrorClass> {
+    pub(super) fn generation_request(
+        mut self,
+        provider: &Provider<'_>,
+    ) -> Result<VideoGenerationRequest, ErrorClass> {
+        Ok(read_args!(self, VideoGenerationRequest, kwargs;
+            model, size, user, custom_llm_provider, extra_headers, extra_body, extra_query;
+            prompt: self.required("prompt")?,
+            seconds: self.seconds()?,
+            timeout: Some(self.timeout_seconds()?),
+            input_reference: self.media("input_reference", provider)?,
+        ))
+    }
+
+    fn take<T>(&mut self, key: &'static str) -> Result<Option<T>, ErrorClass>
+    where
+        T: DeserializeOwned,
+    {
         match self.0.remove(key) {
             None => Ok(None),
-            Some(value) => serde_json::from_value(value).map_err(|_| invalid(key)),
+            Some(value) => serde_json::from_value(value).map_err(|_invalid| invalid(key)),
         }
     }
 
@@ -189,7 +210,7 @@ impl Fields {
         self.take("timeout")?
             .map(Duration::try_from_secs_f64)
             .transpose()
-            .map_err(|_| invalid("timeout"))
+            .map_err(|_invalid| invalid("timeout"))
     }
 
     // The SDK treats None as the configured timeout, while these signatures default to 600.
@@ -230,7 +251,10 @@ fn invalid(key: &str) -> ErrorClass {
     ErrorClass::BadRequest(Box::new(details))
 }
 
-fn json<T: Serialize>(value: &T) -> Answer {
+fn json<T>(value: &T) -> Answer
+where
+    T: Serialize,
+{
     serde_json::to_value(value)
         .map(VideoReply::Json)
         .map_err(|error| plain_error(&error.to_string()))

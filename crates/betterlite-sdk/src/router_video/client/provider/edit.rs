@@ -5,7 +5,7 @@ use betterlite_core::api::video_edit_transport::config::{
 };
 use betterlite_core::api::video_edit_transport::error::BoxError;
 use betterlite_core::api::video_records::VideoObject;
-use betterlite_openai::error::ProviderError;
+use betterlite_openai::error::ProviderError as Error;
 use betterlite_openai::video_edits::edit::{VideoEditRequest, transform_video_edit_request};
 // ast-grep-ignore: no-long-names
 use betterlite_openai::video_edits::extension::transform_video_extension_request as extension;
@@ -60,12 +60,12 @@ impl BaseVideoConfig for Provider<'_> {
 
     fn transform_video_edit_response(
         &self,
-        response: VideoReply<'_>,
+        reply: VideoReply<'_>,
         _data: Option<&Params>,
     ) -> Result<VideoObject, BoxError> {
         let video = transform_video_response(&Reply {
-            body: &response.raw_response.body,
-            custom_llm_provider: response.custom_llm_provider,
+            body: &reply.raw_response.body,
+            custom_llm_provider: reply.custom_llm_provider,
             request_data: None,
         })?;
         Ok(transcode(&video)?)
@@ -87,12 +87,13 @@ impl BaseVideoConfig for Provider<'_> {
     // ast-grep-ignore: no-long-names
     fn transform_video_extension_response(
         &self,
-        response: VideoReply<'_>,
+        reply: VideoReply<'_>,
     ) -> Result<VideoObject, BoxError> {
-        self.transform_video_edit_response(response, None)
+        self.transform_video_edit_response(reply, None)
     }
 
-    fn get_error_class(&self, message: &str, status: u16, headers: &Headers) -> ProviderError {
-        get_error_class(message, status, headers.clone().into_iter().collect())
+    fn get_error_class(&self, error_message: &str, status_code: u16, headers: &Headers) -> Error {
+        let pairs = headers.clone().into_iter().collect();
+        get_error_class(error_message, status_code, pairs)
     }
 }

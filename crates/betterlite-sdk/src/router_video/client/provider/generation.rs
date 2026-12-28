@@ -43,17 +43,17 @@ impl VideoHttpConfig for Provider<'_> {
         &self,
         model: &str,
         prompt: &str,
-        options: &Params,
+        optional_params: &Params,
         context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), TransformError> {
-        let reference = if let Some(Json::Text(text)) = options.get("input_reference") {
+        let reference = if let Some(Json::Text(text)) = optional_params.get("input_reference") {
             Some(MediaBody::Text(text))
         } else {
             self.upload
                 .as_ref()
                 .map(|upload| MediaBody::Bytes(&upload.bytes))
         };
-        let fields = transcode(options)?;
+        let fields = transcode(optional_params)?;
         let form = create_request(model, prompt, context.api_base, &fields, reference);
         let files = form
             .files
@@ -77,20 +77,20 @@ impl VideoHttpConfig for Provider<'_> {
     // ast-grep-ignore: no-long-names
     fn transform_video_content_request(
         &self,
-        id: &str,
+        video_id: &str,
         variant: Option<&str>,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params), TransformError> {
-        let (url, query) = content_request(id, context.api_base, variant)?;
+        let (url, query) = content_request(video_id, context.api_base, variant)?;
         Ok((url, transcode(&query)?))
     }
 
     // ast-grep-ignore: no-long-names
     fn transform_video_content_response(
         &self,
-        reply: &UpstreamResponse,
+        raw_response: &UpstreamResponse,
         _log: &mut VideoLogging,
     ) -> Result<Vec<u8>, TransformError> {
-        Ok(reply.body.clone())
+        Ok(raw_response.body.clone())
     }
 }

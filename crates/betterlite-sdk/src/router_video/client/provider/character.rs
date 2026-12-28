@@ -35,25 +35,25 @@ impl ErrorClasses for Provider<'_> {
     fn get_error_class(
         &self,
         message: &str,
-        status: u16,
+        status_code: u16,
         _headers: &ResponseHeaders,
     ) -> Self::Error {
         TransformError::Response {
-            status,
+            status: status_code,
             message: message.to_owned(),
         }
     }
 }
 
 impl CharacterConfig for Provider<'_> {
-    fn validate_environment(&self, env: CharacterEnvironment<'_>) -> RequestHeaders {
-        let param = if let Some(JsonValue::Text(text)) = env.litellm_params.get("api_key") {
+    fn validate_environment(&self, environment: CharacterEnvironment<'_>) -> RequestHeaders {
+        let param = if let Some(JsonValue::Text(text)) = environment.litellm_params.get("api_key") {
             Some(text.as_str())
         } else {
             None
         };
-        let credentials = self.credentials(env.api_key, param);
-        validate_environment(env.headers, &credentials)
+        let credentials = self.credentials(environment.api_key, param);
+        validate_environment(environment.headers, &credentials)
     }
     base_url!(complete_url, Self::Error);
     fn transform_create_request(
@@ -89,10 +89,10 @@ impl CharacterConfig for Provider<'_> {
 
     fn transform_get_request(
         &self,
-        id: &str,
+        character_id: &str,
         context: CharacterContext<'_>,
     ) -> Result<LookupRequest, Self::Error> {
-        Ok((get(id, context.api_base)?, Vec::new()))
+        Ok((get(character_id, context.api_base)?, Vec::new()))
     }
 
     fn transform_create_response(
@@ -106,8 +106,8 @@ impl CharacterConfig for Provider<'_> {
     fn transform_get_response(
         &self,
         reply: &UpstreamResponse,
-        log: &mut LoggingState,
+        logging: &mut LoggingState,
     ) -> Result<CharacterObject, Self::Error> {
-        self.transform_create_response(reply, log)
+        self.transform_create_response(reply, logging)
     }
 }

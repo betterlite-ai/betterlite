@@ -1,7 +1,3 @@
-use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use std::sync::PoisonError;
-
 use betterlite_core::api::video_character_calls::error::{CharacterCallError, failure};
 use betterlite_core::api::video_character_calls::{
     CharacterCallDeps, CreateCharacterCall, DEFAULT_PROVIDER, GetCharacterCall,
@@ -18,26 +14,23 @@ use betterlite_core::api::video_extension_call::{
     VideoExtensionCall, VideoExtensionDeps, avideo_extension,
 };
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
+use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 
-use super::{Answer, EditLog, Job, JsonValue, Session, invalid, json};
+use super::{Answer, EditLog, Job, JsonValue, PoisonError, RequestMap, Session, invalid, json};
 
 macro_rules! character {
     ($session:ident, $ty:ident, $call:ident, $unsupported:ident, $($key:ident: $value:expr),+ $(,)?) => {{
-        let request = $ty {
+        let request = read_args!($session.fields, $ty, extra;
+            extra_headers, extra_body, extra_query, mock_response, litellm_call_id;
             $($key: $value,)+
             custom_llm_provider: $session.fields.take("custom_llm_provider")?.unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
-            extra_headers: $session.fields.take("extra_headers")?,
-            extra_body: $session.fields.take("extra_body")?,
-            extra_query: $session.fields.take("extra_query")?,
-            mock_response: $session.fields.take("mock_response")?,
-            litellm_call_id: $session.fields.take("litellm_call_id")?,
             timeout: Some($session.fields.timeout_seconds()?),
             is_async: true,
-            extra: $session.fields.kwargs()?,
-        };
+        );
         let provider = &request.custom_llm_provider;
         if request.mock_response.is_none()
             && let Ok(id) = provider.parse::<ProviderId>()
@@ -89,47 +82,42 @@ macro_rules! invoke {
     }};
 }
 
-impl Session<'_> {
-    pub(super) async fn create_character(mut self) -> Answer {
-        let media = self
-            .fields
-            .media("video", &self.provider)?
-            .ok_or_else(|| invalid("video"))?;
-        character!(self, CreateCharacterCall, avideo_create_character, CreateUnsupported,
-            name: self.fields.required("name")?, video: media,
-        )
-    }
+pub(super) async fn create_character(mut session: Session<'_>) -> Answer {
+    let media = session.fields.media("video", &session.provider)?;
+    character!(session, CreateCharacterCall, avideo_create_character, CreateUnsupported,
+        name: session.fields.required("name")?, video: media.ok_or_else(|| invalid("video"))?,
+    )
+}
 
-    pub(super) async fn get_character(mut self) -> Answer {
-        character!(self, GetCharacterCall, avideo_get_character, GetUnsupported,
-            character_id: self.fields.required("character_id")?,
-        )
-    }
+pub(super) async fn get_character(mut session: Session<'_>) -> Answer {
+    character!(session, GetCharacterCall, avideo_get_character, GetUnsupported,
+        character_id: session.fields.required("character_id")?,
+    )
+}
 
-    pub(super) async fn change(self, job: Job) -> Answer {
-        let log = EditLog {
-            state: &self.logging,
-            env: &self.env,
-        };
-        let transport = VideoTransport::new(self.provider.clients, &log, &SharedErrorConvert);
-        let mut fields = self.fields;
-        if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
-            let body = serde_json::from_str(raw).map_err(|_| invalid("extra_body"))?;
-            fields.0.insert("extra_body".to_owned(), body);
+pub(super) async fn change(session: Session<'_>, job: Job) -> Answer {
+    let log = EditLog {
+        state: &session.logging,
+        env: &session.env,
+    };
+    let transport = VideoTransport::new(session.provider.clients, &log, &SharedErrorConvert);
+    let mut fields = session.fields;
+    if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
+        let body = serde_json::from_str(raw).map_err(|_syntax| invalid("extra_body"))?;
+        fields.0.insert("extra_body".to_owned(), body);
+    }
+    let extra_body = fields.take("extra_body")?;
+    fields
+        .0
+        .insert("litellm_logging_obj".to_owned(), JsonValue::Bool(true));
+    match job {
+        Job::Edit => {
+            let video = fields.media("video", &session.provider)?;
+            invoke!(session, transport, fields, extra_body, VideoEditDeps, VideoEditCall, avideo_edit, video: video.as_ref())
         }
-        let extra_body = fields.take("extra_body")?;
-        fields
-            .0
-            .insert("litellm_logging_obj".to_owned(), JsonValue::Bool(true));
-        match job {
-            Job::Edit => {
-                let video = fields.media("video", &self.provider)?;
-                invoke!(self, transport, fields, extra_body, VideoEditDeps, VideoEditCall, avideo_edit, video: video.as_ref())
-            }
-            Job::Extension => {
-                let seconds = fields.required("seconds")?;
-                invoke!(self, transport, fields, extra_body, VideoExtensionDeps, VideoExtensionCall, avideo_extension, seconds: &seconds)
-            }
+        Job::Extension => {
+            let seconds = fields.required("seconds")?;
+            invoke!(session, transport, fields, extra_body, VideoExtensionDeps, VideoExtensionCall, avideo_extension, seconds: &seconds)
         }
     }
 }
@@ -141,6 +129,7 @@ impl VideoLoggingHandle for EditLog<'_, '_> {
             .iter()
             .map(|(key, value)| (key.clone(), Json::Text(value.clone())))
             .collect();
+        let id = Json::Text(call.video_id.to_owned());
         let request = PreCall {
             input: Json::Text(call.input.to_owned()),
             model: None,
@@ -148,11 +137,8 @@ impl VideoLoggingHandle for EditLog<'_, '_> {
                 api_base: Some(call.api_base.to_owned()),
                 headers: Some(headers),
                 complete_input_dict: Some(RawBody::Object(call.complete_input_dict.clone())),
-                passthrough: [("video_id".to_owned(), Json::Text(call.video_id.to_owned()))]
-                    .into_iter()
-                    .collect(),
-                request_str: None,
-                openai_sdk: None,
+                passthrough: RequestMap::from([("video_id".to_owned(), id)]),
+                ..AdditionalArgs::default()
             },
         };
         let mut logging = self.state.lock().unwrap_or_else(PoisonError::into_inner);
