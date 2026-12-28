@@ -21,10 +21,13 @@ const REDIS_SENTINEL_NODES: &str = "REDIS_SENTINEL_NODES";
 const REDIS_SOCKET_TIMEOUT: &str = "REDIS_SOCKET_TIMEOUT";
 
 // litellm only branches on cluster mode for a non-empty node list; an empty or absent REDIS_CLUSTER_NODES keeps the plain client.
-pub fn usage_family(
+pub fn usage_family<E>(
     params: &CoordinationRedisParams,
-    env: &BTreeMap<String, String>,
-) -> Result<RedisCacheFamily, CoordRedisError> {
+    env: &E,
+) -> Result<RedisCacheFamily, CoordRedisError>
+where
+    E: EnvironmentLookup + ?Sized,
+{
     match params.startup_nodes.as_ref() {
         Some(nodes) if nodes.is_empty() => Ok(RedisCacheFamily::Standalone),
         Some(_) => Ok(RedisCacheFamily::Cluster),
@@ -68,15 +71,30 @@ where
         .filter(|text| text_to_bool(text.as_str()).is_none())
 }
 
+pub async fn usage_reads(
+    params: &CoordinationRedisParams,
+    secrets: &LiveSecrets,
+) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
+    let (environment, resolved) = read_through_manager(secrets, |probe| {
+        let family = usage_family(params, probe)?;
+        let request = usage_cache_request(params, family)?;
+        // Wiring validates the client settings with the cache defaults after all the lazy reads.
+        let _settings = resolve_redis_kwargs(request.overrides, ClientKind::Async, probe);
+        Ok::<_, CoordRedisError>(family)
+    })
+    .await?;
+    Ok((environment, resolved?))
+}
+
 pub async fn build_usage_redis(
     params: &CoordinationRedisParams,
     wiring: &RedisCacheWiring,
-    env: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let family = usage_family(params, env)?;
+    let (environment, family) = usage_reads(params, secrets).await?;
     let request = usage_cache_request(params, family)?;
     wiring
-        .build(request, env)
+        .build(request, &environment)
         .await
         .map_err(CoordRedisError::from)
 }

@@ -192,6 +192,13 @@ pub(super) fn no_agents() -> Arc<AgentRegistry> {
     Arc::new(AgentRegistry::default())
 }
 
+pub(super) fn live_secrets(env: Env) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(secret_lookup()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    }
+}
+
 pub(super) fn secret_lookup() -> SecretLookup {
     SecretLookup::environment_only()
 }

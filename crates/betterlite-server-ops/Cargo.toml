@@ -112,6 +112,7 @@ betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
