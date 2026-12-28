@@ -13,15 +13,15 @@ use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use futures_util::FutureExt as _;
+use pyo3::exceptions::PyNotImplementedError;
 use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Bound, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 
-use super::edits::Live;
 use super::request::Request;
 use super::selection::Picker;
-use super::{NativeRouterCatalog, decode};
+use super::{NativeRouterCatalog, decode, invalid};
 use crate::completion::error::NativeError;
 use crate::responses::tool_calls::NativeToolCalls;
 use crate::router_call::native::NativeRouter;
@@ -56,7 +56,7 @@ fn catalog_reads() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         assert_eq!(catalog.model_names("null").unwrap(), r#"["red"]"#);
         assert_eq!(catalog.model_ids(r#""red""#, "false").unwrap(), r#"["a"]"#);
         assert_eq!(catalog.has_model_id(r#""a""#).unwrap(), "true");
@@ -83,30 +83,57 @@ fn catalog_edits() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
-        let other = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
-        let added = catalog.add_deployment(ROW).unwrap();
+        let class = py.get_type::<NativeRouterCatalog>();
+        let catalog = class
+            .call1((&handle,))
+            .unwrap()
+            .cast_into::<NativeRouterCatalog>()
+            .unwrap();
+        let other = class
+            .call1((&handle,))
+            .unwrap()
+            .cast_into::<NativeRouterCatalog>()
+            .unwrap();
+        let added = catalog.borrow_mut().add_deployment(ROW).unwrap();
         assert_eq!(values(&added).get("tag"), Some(&parse(r#""pool""#)));
-        assert_eq!(other.deployment(r#""b""#).unwrap(), added);
-        assert_eq!(catalog.add_deployment(ROW).unwrap(), "null");
-        assert_eq!(catalog.upsert_deployment(ROW).unwrap(), "null");
+        assert_eq!(other.borrow().deployment(r#""b""#).unwrap(), added);
+        assert_eq!(catalog.borrow_mut().add_deployment(ROW).unwrap(), "null");
+        assert_eq!(catalog.borrow_mut().upsert_deployment(ROW).unwrap(), "null");
         let changed = catalog
+            .borrow_mut()
             .upsert_deployment(&ROW.replace("blue", "new"))
             .unwrap();
-        assert_eq!(other.model_names("null").unwrap(), r#"["red","new"]"#);
-        assert_eq!(catalog.delete_deployment(r#""b""#).unwrap(), changed);
-        assert_eq!(catalog.delete_deployment(r#""b""#).unwrap(), "null");
-        assert_eq!(catalog.set_model_list(&format!("[{ROW}]")).unwrap(), "null");
-        assert_eq!(other.model_names("null").unwrap(), r#"["blue"]"#);
-        assert_eq!(other.has_model_id(r#""a""#).unwrap(), "false");
+        assert_eq!(
+            other.borrow().model_names("null").unwrap(),
+            r#"["red","new"]"#
+        );
+        assert_eq!(
+            catalog.borrow_mut().delete_deployment(r#""b""#).unwrap(),
+            changed
+        );
+        assert_eq!(
+            catalog.borrow_mut().delete_deployment(r#""b""#).unwrap(),
+            "null"
+        );
+        assert_eq!(
+            catalog
+                .borrow_mut()
+                .set_model_list(&format!("[{ROW}]"))
+                .unwrap(),
+            "null"
+        );
+        assert_eq!(other.borrow().model_names("null").unwrap(), r#"["blue"]"#);
+        assert_eq!(other.borrow().has_model_id(r#""a""#).unwrap(), "false");
         assert_eq!(
             other
+                .borrow()
                 .model_access_groups("null", r#""all""#, "null")
                 .unwrap(),
             r#"{"all":["blue"]}"#
         );
         let selected = values(
             &other
+                .borrow()
                 .available_deployment(py, r#"{"model":"blue","input":"hello"}"#)
                 .unwrap(),
         );
@@ -115,11 +142,47 @@ fn catalog_edits() {
 }
 
 #[test]
+fn catalog_shared_settings() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let class = py.get_type::<NativeRouterCatalog>();
+        let first = class.call1((&handle,)).unwrap();
+        let other = class.call1((&handle,)).unwrap();
+        let changes = r#"[["num_retries",9],["routing_strategy","lar1"],["model_group_alias",{"nick":"red"}]]"#;
+        first.call_method1("update_settings", (changes,)).unwrap();
+        let settings: String = other
+            .call_method0("get_settings")
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert_eq!(values(&settings).get("num_retries"), Some(&parse("9")));
+        let args = (r#"[["timeout",17]]"#,);
+        other.call_method1("update_settings", args).unwrap();
+        let updated: String = first
+            .call_method0("get_settings")
+            .unwrap()
+            .extract()
+            .unwrap();
+        let result = values(&updated);
+        assert_eq!(result.get("timeout"), Some(&parse("17")));
+        assert_eq!(result.get("num_retries"), Some(&parse("9")));
+        assert_eq!(result.get("routing_strategy"), Some(&parse(r#""lar1""#)));
+        assert_eq!(
+            result.get("model_group_alias"),
+            Some(&parse(r#"{"nick":"red"}"#))
+        );
+        let same = handle.borrow().endpoints.source.current().unwrap();
+        assert_eq!(same.applied_settings().num_retries, Some(9));
+    });
+}
+
+#[test]
 fn catalog_settings() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         let initial = values(&catalog.get_settings().unwrap());
         assert_eq!(initial.get("num_retries"), Some(&parse("4")));
         let pairs = r#"[["num_retries","3"],["timeout",30.5],["retry_policy",{"DefaultRetries":1}],["optional_pre_call_checks",["prompt_caching"]]]"#;
@@ -148,7 +211,7 @@ fn catalog_bad_input(#[case] method: &str, #[case] input: &str) {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let instance = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let instance = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         let catalog = Bound::new(py, instance).unwrap();
         let error = catalog.call_method1(method, (input,)).unwrap_err();
         assert!(error.is_instance_of::<NativeError>(py));
@@ -165,7 +228,7 @@ fn catalog_aliases_and_groups() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         let edits = r#"[["model_group_alias",{"nick":"red","secret":{"model":"red","hidden":true}}],["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]]]"#;
         catalog.update_settings(edits).unwrap();
         assert_eq!(
@@ -204,7 +267,7 @@ fn catalog_selectors() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         catalog.update_settings(r#"[["routing_strategy","latency-based-routing"],["routing_strategy_args",{"ttl":42}]]"#).unwrap();
         let settings = values(&catalog.get_settings().unwrap());
         let Some(Json::Text(args)) = settings.get("routing_strategy_args") else {
@@ -237,7 +300,7 @@ fn catalog_lar1() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","type":"cloud-smart"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"b","type":"deep"}}]"#;
         catalog.set_model_list(rows).unwrap();
         catalog.update_settings(r#"[["routing_strategy","lar1"],["routing_strategy_args",{"confidence_threshold_high":0.9}]]"#).unwrap();
@@ -249,7 +312,7 @@ fn catalog_lar1() {
                 .block_on(
                     Picker::new(&catalog, decode(request).unwrap())
                         .unwrap()
-                        .select()
+                        .select(false)
                 )
                 .unwrap(),
             catalog.deployment(r#""a""#).unwrap()
@@ -262,7 +325,7 @@ fn catalog_lar1() {
                 .block_on(
                     Picker::new(&catalog, decode(request).unwrap())
                         .unwrap()
-                        .select()
+                        .select(false)
                 )
                 .unwrap(),
             catalog.deployment(r#""b""#).unwrap()
@@ -275,8 +338,8 @@ fn catalog_registration() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
-        let shared = Arc::clone(&catalog.target.router);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let shared = Arc::clone(&catalog.target.live.router);
         let before = shared.live_snapshot();
         let groups = catalog.model_access_groups("null", "null", "null").unwrap();
         assert_eq!(groups, r#"{"staff":["red"]}"#);
@@ -315,7 +378,8 @@ fn catalog_live_groups() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "8").unwrap();
+        let mut catalog =
+            NativeRouterCatalog::new(&handle.borrow(), r#"{"allowed_fails":8}"#).unwrap();
         let groups = r#"[["routing_groups",[{"group_name":"blue","models":["red"],"routing_strategy":"simple-shuffle"}]]]"#;
         catalog.update_settings(groups).unwrap();
         let before = catalog.get_settings().unwrap();
@@ -338,7 +402,7 @@ fn catalog_alias_shadowing() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         let pairs = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]],["model_group_alias",{"pool":"red"}]]"#;
         catalog.update_settings(pairs).unwrap();
         assert_eq!(catalog.model_names("null").unwrap(), r#"["pool","red"]"#);
@@ -383,7 +447,7 @@ fn catalog_fallback_and_wildcard() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         catalog
             .update_settings(r#"[["fallbacks",[{"*":["red"]}]]]"#)
             .unwrap();
@@ -414,7 +478,8 @@ fn catalog_registration_metadata() {
     Python::attach(|py| {
         let handle = router(py);
         let shared = handle.borrow().endpoints.source.current().unwrap();
-        let live = Live::new(&shared);
+        let catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let live = &catalog.target.live;
         let snapshot = shared.live_snapshot();
         let record = shared.model_info("gpt-4o", None).unwrap();
         assert!(record.contains_key("max_input_tokens"));
@@ -442,7 +507,7 @@ fn catalog_rejections() {
     Python::initialize();
     Python::attach(|py| {
         let handle = router(py);
-        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "3").unwrap();
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
         let strategy = catalog
             .update_settings(r#"[["routing_strategy","bad"]]"#)
             .unwrap_err();
@@ -457,5 +522,128 @@ fn catalog_rejections() {
         let environment = catalog.set_model_list(malformed).unwrap_err();
         assert!(environment.is_instance_of::<NativeError>(py));
         assert_eq!(catalog.model_names("null").unwrap(), r#"["red"]"#);
+    });
+}
+
+#[test]
+fn catalog_priority_settings() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let groups = r#"[{"group_name":"pool","models":["red"],"routing_strategy":"priority","model_priorities":{"red":1},"routing_strategy_args":null}]"#;
+        let update = format!(r#"[["routing_groups",{groups}]]"#);
+        catalog.update_settings(&update).unwrap();
+        let settings = values(&catalog.get_settings().unwrap());
+        assert_eq!(settings.get("routing_groups"), Some(&parse(groups)));
+    });
+}
+
+#[test]
+fn catalog_usage_limit() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"a"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini","tpm":1000},"model_info":{"id":"b"}}]"#;
+        catalog.set_model_list(rows).unwrap();
+        let change = r#"[["routing_strategy","usage-based-routing"]]"#;
+        catalog.update_settings(change).unwrap();
+        let request = r#"{"model":"red","input":"a request with many words"}"#;
+        let answer = catalog.available_deployment(py, request).unwrap();
+        assert_eq!(answer, catalog.deployment(r#""b""#).unwrap());
+        let empty = catalog
+            .available_deployment(py, r#"{"model":"red"}"#)
+            .unwrap();
+        assert_eq!(empty, catalog.deployment(r#""a""#).unwrap());
+    });
+}
+
+#[test]
+fn catalog_async_tags() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let rows = r#"[{"model_name":"multi","litellm_params":{"model":"openai/gpt-4o","tags":["red"],"order":1},"model_info":{"id":"a"}},{"model_name":"multi","litellm_params":{"model":"openai/gpt-4o-mini","tags":["green"],"order":2},"model_info":{"id":"b"}}]"#;
+        catalog.set_model_list(rows).unwrap();
+        catalog
+            .update_settings(r#"[["enable_tag_filtering",true],["tag_routing_prefix","route:"]]"#)
+            .unwrap();
+        let input = r#"{"model":"multi","request_kwargs":{"metadata":{"tags":["route:green"]}}}"#;
+        let picker = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+        let chosen = get_runtime().block_on(picker.select(false)).unwrap();
+        assert_eq!(chosen, catalog.deployment(r#""b""#).unwrap());
+    });
+}
+
+#[rstest]
+#[case::missing("missing", "BadRequestError", "400")]
+#[case::paused("a", "ServiceUnavailableError", "503")]
+#[case::exhausted("red", "RouterRateLimitError", "null")]
+fn catalog_route_errors(#[case] model: &str, #[case] kind: &str, #[case] status: &str) {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let paused = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","blocked":true}}]"#;
+        catalog.set_model_list(paused).unwrap();
+        let input = format!(r#"{{"model":"{model}"}}"#);
+        let failure = catalog.available_deployment(py, &input).unwrap_err();
+        assert!(failure.is_instance_of::<NativeError>(py));
+        let payload = values(&failure.value(py).str().unwrap().to_string());
+        assert_eq!(payload.get("type"), Some(&Json::Text(kind.to_owned())));
+        assert_eq!(payload.get("status_code"), Some(&parse(status)));
+    });
+}
+
+#[test]
+fn catalog_sync_restrictions() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let input = r#"{"model":"red"}"#;
+        catalog
+            .update_settings(r#"[["routing_strategy","lar1"]]"#)
+            .unwrap();
+        let refusal = catalog.available_deployment(py, input).unwrap_err();
+        assert!(refusal.is_instance_of::<PyNotImplementedError>(py));
+        catalog
+            .update_settings(r#"[["routing_strategy","cost-based-routing"]]"#)
+            .unwrap();
+        let limit = catalog.available_deployment(py, input).unwrap_err();
+        let payload = values(&limit.value(py).str().unwrap().to_string());
+        assert_eq!(
+            payload.get("type"),
+            Some(&parse(r#""RouterRateLimitError""#))
+        );
+        let Some(Json::Text(message)) = payload.get("message") else {
+            panic!("missing cooldown details");
+        };
+        let details: (String, f64, bool, Vec<String>, Vec<String>) = decode(message).unwrap();
+        assert_eq!(details.0, "red");
+        assert!(!details.2);
+        assert!(details.3.is_empty());
+        assert_eq!(details.4, ["a"]);
+    });
+}
+
+#[test]
+fn catalog_dependencies() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let live = Arc::get_mut(&mut catalog.target.live).unwrap();
+        live.new_id = || "generated".to_owned();
+        live.random = || Err(invalid("random source unavailable"));
+        let row = r#"{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"}}"#;
+        let added = catalog.add_deployment(row).unwrap();
+        assert_eq!(catalog.deployment(r#""generated""#).unwrap(), added);
+        let failure = catalog
+            .available_deployment(py, r#"{"model":"red"}"#)
+            .unwrap_err();
+        assert!(failure.to_string().contains("random source unavailable"));
     });
 }

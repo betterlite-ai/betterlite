@@ -1,13 +1,23 @@
+use std::sync::Arc;
+
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_prompts::arguments::json::{Json as Field, Object};
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
-use betterlite_router::model_catalog_lookup::fields::text;
-use betterlite_router::static_eligibility::request::RequestFacts;
+use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::static_eligibility::error::EligibilityError;
+use betterlite_router::static_eligibility::request::RequestFacts as Facts;
+use betterlite_router::static_eligibility::tokens::{TokenPayload, count_request_tokens};
+use betterlite_router::tag_matchers::tokens::strip_routing_prefix;
+use betterlite_router::tag_routing::request::{metadata_variable_name, tags_from_request_kwargs};
+use betterlite_router_ports::proxy_router::pre_call_inputs::RouterTokenCounter;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use pyo3::PyErr;
 use serde::Deserialize;
 
-use super::invalid;
+use super::{NativeErrorPayload, encode, invalid, native};
+use crate::completion::setup::runtime_config;
+use crate::responses::session::SessionState as Session;
 
 #[derive(Deserialize)]
 pub(super) struct Request {
@@ -35,32 +45,41 @@ pub(super) struct Options {
     #[serde(default, rename = "_retry_skipped_deployment_ids")]
     pub(super) skipped: Vec<String>,
     pub(super) routing_strategy: Option<String>,
-    metadata: Option<JsonObject>,
-    litellm_metadata: Option<JsonObject>,
+    #[serde(flatten)]
+    pub(super) prompt: Object,
 }
 
 impl Options {
+    pub(super) fn prefix(&mut self, prefix: &str) {
+        let name = metadata_variable_name(&self.prompt);
+        let tags = tags_from_request_kwargs(Some(&self.prompt), Some(name));
+        if let Some(Field::Object(fields)) = self.prompt.get_mut(name) {
+            let (rewritten, _) = strip_routing_prefix(&tags, prefix);
+            let tagged = rewritten.into_iter().map(Field::Text).collect();
+            fields.insert("tags".to_owned(), Field::List(tagged));
+        }
+    }
+
     pub(super) fn team(&self) -> Option<&str> {
-        self.metadata
-            .iter()
-            .chain(&self.litellm_metadata)
-            .find_map(|fields| text(fields, "user_api_key_team_id").filter(|id| !id.is_empty()))
+        ["metadata", "litellm_metadata"].iter().find_map(|name| {
+            let fields = self.prompt.get(*name)?.as_object()?;
+            fields
+                .get("user_api_key_team_id")?
+                .as_str()
+                .filter(|id| !id.is_empty())
+        })
     }
 
     pub(super) fn metadata(&self) -> Result<Lar1Metadata, PyErr> {
-        let lar1 = self.metadata.as_ref().and_then(|fields| fields.get("lar1"));
+        let fields = self.prompt.get("metadata").and_then(Field::as_object);
+        let lar1 = fields.and_then(|metadata| metadata.get("lar1"));
         let bytes = lar1.map(serde_json::to_vec).transpose().map_err(invalid)?;
-        Ok(bytes
-            .as_deref()
-            .map_or_else(Lar1Metadata::default, Lar1Metadata::from_request_metadata))
+        let metadata = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
+        Ok(metadata.unwrap_or_default())
     }
 
-    pub(super) fn inputs(
-        &mut self,
-        messages: Option<Vec<Json>>,
-        input: Option<Json>,
-    ) -> RequestFacts {
-        RequestFacts {
+    pub(super) fn inputs(&mut self, messages: Option<Vec<Json>>, input: Option<Json>) -> Facts {
+        Facts {
             messages,
             input: input.or_else(|| self.input.take()),
             instructions: self.instructions.take(),
@@ -73,4 +92,48 @@ impl Options {
             compaction_pending: false,
         }
     }
+}
+
+pub(super) async fn count(session: &Session, facts: &Facts) -> Result<Option<usize>, PyErr> {
+    if facts.input.is_none() && facts.messages.is_none() {
+        return Ok(None);
+    }
+    let payload = TokenPayload {
+        messages: facts.messages.as_deref(),
+        input: facts.input.as_ref(),
+        instructions: facts.instructions.as_deref(),
+        system: facts.system.as_ref(),
+        tools: &facts.tools,
+        tool_calls: &session.tool_calls,
+    };
+    let client = Arc::new(session.client.clone());
+    let counter = runtime_counter(&runtime_config(), &client, &session.catalog).map_err(invalid)?;
+    let tokens = RouterTokenCounter {
+        counter: Arc::new(counter),
+    };
+    let counted = count_request_tokens(&payload, &tokens).await;
+    counted.map(Some).map_err(invalid)
+}
+
+pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {
+    let (kind, status) = if let RoutingError::NoDeployment(limit) = error {
+        let group = &limit.model;
+        let time = limit.cooldown_time;
+        let checks = limit.enable_pre_call_checks;
+        let details = (group, time, checks, &limit.cooldown_list, &limit.model_ids);
+        return match encode(&details) {
+            Ok(text) => native(NativeErrorPayload::plain("RouterRateLimitError", text)),
+            Err(failure) => failure,
+        };
+    } else if let RoutingError::Eligibility(EligibilityError::Blocked { .. }) = error {
+        ("ServiceUnavailableError", 503)
+    } else if let RoutingError::Catalog(_) | RoutingError::TagRouting(_) = error {
+        ("BadRequestError", 400)
+    } else {
+        return invalid(error);
+    };
+    let mut payload = NativeErrorPayload::plain(kind, error.to_string());
+    payload.model = Some(model.to_owned());
+    payload.status_code = Some(status);
+    native(payload)
 }

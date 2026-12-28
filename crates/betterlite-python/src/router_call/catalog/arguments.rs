@@ -6,161 +6,108 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::lar1_routing::thresholds::ThresholdArgs;
 use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
-use betterlite_router::routing_groups::group::{PRIORITY_STRATEGY, RoutingGroup};
+use betterlite_router::routing_groups::group::RoutingGroup;
 use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::groups::GroupStrategy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::settings_target::failure;
 
-const ARGS: &str = "routing_strategy_args";
+pub(super) const ARGS: &str = "routing_strategy_args";
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct Latency {
-    ttl: Option<f64>,
-    lowest_latency_buffer: Option<f64>,
-    max_latency_list_size: Option<u32>,
+#[serde(remote = "LatencyArgs", default)]
+struct Latency {
+    #[serde(rename = "ttl")]
+    ttl_seconds: f64,
+    lowest_latency_buffer: f64,
+    max_latency_list_size: u32,
     ttft_percentile: Option<f64>,
 }
 
-impl From<LatencyArgs> for Latency {
-    fn from(args: LatencyArgs) -> Self {
-        Self {
-            ttl: Some(args.ttl_seconds),
-            lowest_latency_buffer: Some(args.lowest_latency_buffer),
-            max_latency_list_size: Some(args.max_latency_list_size),
-            ttft_percentile: args.ttft_percentile,
-        }
-    }
-}
+#[derive(Serialize)]
+pub(super) struct LatencyView(#[serde(with = "Latency")] pub(super) LatencyArgs);
 
 #[derive(Deserialize)]
+#[serde(remote = "UsageArgs", default)]
 struct Usage {
-    ttl: Option<i64>,
+    #[serde(rename = "ttl")]
+    ttl_seconds: i64,
 }
 
 pub(super) fn selector_args(
     strategy: RoutingStrategy,
     args: &JsonValue,
 ) -> Result<Option<SelectorArgs>, RouterSettingsError> {
-    match strategy {
-        RoutingStrategy::LatencyBasedRouting => {
-            let mut active = LatencyArgs::default();
-            let supplied: Option<Latency> =
-                serde_json::from_value(args.clone()).map_err(|error| failure(ARGS, error))?;
-            if let Some(fields) = supplied {
-                active.ttl_seconds = fields.ttl.unwrap_or(active.ttl_seconds);
-                active.lowest_latency_buffer = fields
-                    .lowest_latency_buffer
-                    .unwrap_or(active.lowest_latency_buffer);
-                active.max_latency_list_size = fields
-                    .max_latency_list_size
-                    .unwrap_or(active.max_latency_list_size);
-                active.ttft_percentile = fields.ttft_percentile;
-            }
-            Ok(Some(SelectorArgs::Latency(active)))
-        }
-        RoutingStrategy::UsageBasedRouting | RoutingStrategy::UsageBasedRoutingV2 => {
-            let mut active = UsageArgs::default();
-            let supplied: Option<Usage> =
-                serde_json::from_value(args.clone()).map_err(|error| failure(ARGS, error))?;
-            if let Some(ttl) = supplied.and_then(|fields| fields.ttl) {
-                active.ttl_seconds = ttl;
-            }
-            Ok(Some(SelectorArgs::Usage(active)))
-        }
-        RoutingStrategy::SimpleShuffle
-        | RoutingStrategy::Lar1
-        | RoutingStrategy::CostBasedRouting
-        | RoutingStrategy::LeastBusy
-        | RoutingStrategy::ProviderBudgetRouting => Ok(None),
+    if args.is_null() {
+        return Ok(None);
     }
+    let decoded = match SelectorArgs::defaults_for(strategy) {
+        SelectorArgs::Latency(_) => Latency::deserialize(args).map(SelectorArgs::Latency),
+        SelectorArgs::Usage(_) => Usage::deserialize(args).map(SelectorArgs::Usage),
+        SelectorArgs::Fixed => return Ok(None),
+    };
+    decoded.map(Some).map_err(|error| failure(ARGS, error))
 }
 
-#[derive(Deserialize, Default)]
-struct Confidence {
-    confidence_threshold_low: Option<Decimal>,
-    confidence_threshold_medium: Option<Decimal>,
-    confidence_threshold_high: Option<Decimal>,
+#[derive(Deserialize)]
+#[serde(remote = "ThresholdArgs")]
+pub(super) struct Confidence {
+    #[serde(rename = "confidence_threshold_low")]
+    low: Option<Decimal>,
+    #[serde(rename = "confidence_threshold_medium")]
+    medium: Option<Decimal>,
+    #[serde(rename = "confidence_threshold_high")]
+    high: Option<Decimal>,
 }
 
-pub(super) fn thresholds(args: Option<&JsonValue>) -> Result<ThresholdArgs, RouterSettingsError> {
-    let fields = args
-        .map(|value| serde_json::from_value::<Option<Confidence>>(value.clone()))
-        .transpose()
-        .map_err(|error| failure(ARGS, error))?
-        .flatten()
-        .unwrap_or_default();
-    Ok(ThresholdArgs {
-        low: fields.confidence_threshold_low,
-        medium: fields.confidence_threshold_medium,
-        high: fields.confidence_threshold_high,
-    })
+#[derive(Deserialize)]
+#[serde(remote = "AliasTarget", untagged)]
+enum Alias {
+    Name(String),
+    Item {
+        model: Option<Json>,
+        hidden: Option<Json>,
+    },
+    Unsupported(Json),
 }
+
+#[derive(Deserialize)]
+struct Entry(#[serde(with = "Alias")] AliasTarget);
 
 pub(super) fn aliases(value: &JsonValue) -> Result<AliasMap, RouterSettingsError> {
-    let entries: Option<JsonObject> = serde_json::from_value(value.clone())
+    let entries = Option::<IndexMap<String, Entry>>::deserialize(value)
         .map_err(|error| failure("model_group_alias", error))?;
-    let mut result = AliasMap::new();
-    for (name, target) in entries.unwrap_or_default() {
-        let item = match target {
-            Json::Text(text) => AliasTarget::Name(text),
-            Json::Object(fields) => AliasTarget::Item {
-                model: fields.get("model").cloned(),
-                hidden: fields.get("hidden").cloned(),
-            },
-            other @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_)) => {
-                AliasTarget::Unsupported(other)
-            }
-        };
-        result.insert(name, item);
-    }
-    Ok(result)
+    let items = entries.unwrap_or_default().into_iter();
+    Ok(items.map(|(key, entry)| (key, entry.0)).collect())
 }
 
 pub(super) fn resolved(aliases: &AliasMap) -> BTreeMap<String, String> {
-    aliases
+    let entries = aliases
         .iter()
-        .filter_map(|(name, item)| {
-            item.resolved()
-                .map(|model| (name.clone(), model.to_owned()))
-        })
-        .collect()
-}
-
-#[derive(Serialize)]
-struct GroupRow<'a> {
-    group_name: &'a str,
-    models: &'a [String],
-    routing_strategy: &'static str,
-    routing_strategy_args: &'a Option<JsonObject>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model_priorities: Option<&'a BTreeMap<String, u64>>,
+        .filter_map(|(name, item)| Some((name.clone(), item.resolved()?.to_owned())));
+    entries.collect()
 }
 
 pub(super) fn dump(
     group: &RoutingGroup,
+    mut row: JsonObject,
     args: &mut BTreeMap<String, SelectorArgs>,
 ) -> Result<JsonValue, RouterSettingsError> {
-    let strategy = match group.routing_strategy {
-        GroupStrategy::Priority => PRIORITY_STRATEGY,
-        GroupStrategy::Routing(strategy) => {
-            let value = serde_json::to_value(&group.routing_strategy_args)
-                .map_err(|error| failure(ARGS, error))?;
-            if let Some(arguments) = selector_args(strategy, &value)? {
-                args.insert(group.group_name.clone(), arguments);
-            }
-            strategy.wire_name()
+    row.retain(|name, value| match name.as_str() {
+        "group_name" | "models" | "routing_strategy" | ARGS => true,
+        "model_priorities" => *value != Json::Null,
+        _ => false,
+    });
+    let field = row.entry(ARGS.to_owned()).or_insert(Json::Null);
+    if let GroupStrategy::Routing(strategy) = group.routing_strategy {
+        let value = serde_json::to_value(field).map_err(|error| failure(ARGS, error))?;
+        if let Some(decoded) = selector_args(strategy, &value)? {
+            args.insert(group.group_name.clone(), decoded);
         }
-    };
-    serde_json::to_value(GroupRow {
-        group_name: &group.group_name,
-        models: &group.models,
-        routing_strategy: strategy,
-        routing_strategy_args: &group.routing_strategy_args,
-        model_priorities: group.model_priorities.as_ref(),
-    })
-    .map_err(|error| failure("routing_groups", error))
+    }
+    serde_json::to_value(row).map_err(|error| failure("routing_groups", error))
 }

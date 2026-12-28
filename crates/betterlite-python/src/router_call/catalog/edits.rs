@@ -1,5 +1,6 @@
 use std::sync::{Arc, PoisonError};
 
+use crate::responses::session::SessionState;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -21,16 +22,18 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
+use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use pyo3::PyErr;
-use uuid::Uuid;
+use rand::rngs::StdRng;
 
 use super::{decode, invalid};
 
@@ -41,26 +44,20 @@ pub(super) enum Edit {
     Delete(String),
 }
 
-pub(super) fn deployment(body: &str) -> Result<DeploymentSpec, PyErr> {
-    let entry: ModelEntry = decode(body)?;
-    require_model(&entry.litellm_params).map_err(invalid)?;
-    DeploymentSpec::new(
-        entry.model_name,
-        entry.litellm_params,
-        entry.model_info,
-        entry.extra,
-        || Uuid::new_v4().to_string(),
-    )
-    .map_err(invalid)
+pub(super) struct Live {
+    pub(super) router: Arc<ProxyRouter>,
+    pub(super) services: Arc<dyn RouteServices>,
+    pub(super) session: Arc<SessionState>,
+    pub(super) limits: RouterTokenLimits,
+    pub(super) params: RouterParams,
+    pub(super) config: RouterConstruction,
+    pub(super) timezones: TimeZoneDatabase,
+    pub(super) clock: Arc<dyn WrapperClock>,
+    pub(super) new_id: fn() -> String,
+    pub(super) random: fn() -> Result<StdRng, PyErr>,
 }
 
-pub(super) struct Live<'router> {
-    router: &'router ProxyRouter,
-    config: RouterConstruction,
-    timezones: TimeZoneDatabase,
-}
-
-impl CostMapFetcher for Live<'_> {
+impl CostMapFetcher for Live {
     type Error = NoFetchError;
 
     async fn get_model_cost_map(
@@ -72,14 +69,14 @@ impl CostMapFetcher for Live<'_> {
     }
 }
 
-impl ModelInfoLookup for Live<'_> {
+impl ModelInfoLookup for Live {
     async fn get_model_info(
         &self,
         model: &str,
         cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        live_registration_info(self.router, model, cost, keys).await
+        live_registration_info(&self.router, model, cost, keys).await
     }
 
     fn clear_caches(&self) {
@@ -87,7 +84,7 @@ impl ModelInfoLookup for Live<'_> {
     }
 }
 
-impl ConstructionPolicy for Live<'_> {
+impl ConstructionPolicy for Live {
     fn check_access_windows(&self, info: &JsonObject, name: &str) -> Result<(), InvalidDeployment> {
         if let Some(message) = access_windows_config_error(info, name, &self.timezones) {
             return Err(InvalidDeployment::Rejected { message });
@@ -123,7 +120,7 @@ impl ConstructionPolicy for Live<'_> {
     }
 }
 
-impl CatalogEffects for Live<'_> {
+impl CatalogEffects for Live {
     fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
         admit_provider(spec, &self.router.lookup.resolution())
     }
@@ -146,20 +143,21 @@ impl CatalogEffects for Live<'_> {
     }
 }
 
-impl<'router> Live<'router> {
-    pub(super) fn new(router: &'router ProxyRouter) -> Self {
-        let config = RouterConstruction::read(
-            &SecretLookup::environment_only(),
-            router.lookup.resolution().environment,
-        );
-        Self {
-            router,
-            config,
-            timezones: TimeZoneDatabase::from_env(),
-        }
+impl Live {
+    pub(super) fn deployment(&self, body: &str) -> Result<DeploymentSpec, PyErr> {
+        let entry: ModelEntry = decode(body)?;
+        require_model(&entry.litellm_params).map_err(invalid)?;
+        DeploymentSpec::new(
+            entry.model_name,
+            entry.litellm_params,
+            entry.model_info,
+            entry.extra,
+            self.new_id,
+        )
+        .map_err(invalid)
     }
 
-    fn edit(
+    async fn edit(
         &self,
         registry: &mut ModelRegistry,
         handle: &CatalogHandle,
@@ -185,40 +183,35 @@ impl<'router> Live<'router> {
                 environment: &environment,
                 pricing: &pricing,
                 policy: self,
-                new_id: || Uuid::new_v4().to_string(),
+                new_id: self.new_id,
                 ignore_invalid_deployments: false,
             },
         };
-        // B6022 uses the bundled cost map. Its lookups finish without suspending the registry owner.
-        let result = async {
-            match edit {
-                Edit::Add(spec) => writer.add_deployment(spec).await,
-                Edit::Upsert(spec) => writer.upsert_deployment(spec).await,
-                Edit::Delete(id) => Ok(writer.delete_deployment(&id)),
-                Edit::Set(rows) => writer.set_model_list(&rows, &[]).await.map(|()| None),
-            }
-        };
-        result
-            .now_or_never()
-            .ok_or_else(|| invalid("deployment registration did not finish"))?
-            .map_err(invalid)
+        match edit {
+            Edit::Add(spec) => writer.add_deployment(spec).await,
+            Edit::Upsert(spec) => writer.upsert_deployment(spec).await,
+            Edit::Delete(id) => Ok(writer.delete_deployment(&id)),
+            Edit::Set(rows) => writer.set_model_list(&rows, &[]).await.map(|()| None),
+        }
+        .map_err(invalid)
     }
-}
 
-pub(super) fn apply(router: &ProxyRouter, edit: Edit) -> Result<Option<DeploymentSpec>, PyErr> {
-    let live = Live::new(router);
-    let reset = matches!(edit, Edit::Set(_));
-    let registration = !matches!(edit, Edit::Delete(_));
-    // The registry lock serializes the whole read-modify-publish cycle across catalog handles.
-    let mut registry = router
-        .registry
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let initial = router.catalog_snapshot();
-    let next = CatalogHandle::from(Arc::clone(&initial));
-    let answer = live.edit(&mut registry, &next, edit)?;
-    let snapshot = next.load_full();
-    if !Arc::ptr_eq(&initial, &snapshot) {
+    pub(super) fn apply(&self, edit: Edit) -> Result<Option<DeploymentSpec>, PyErr> {
+        let router = &self.router;
+        let reset = matches!(edit, Edit::Set(_));
+        let registration = !matches!(edit, Edit::Delete(_));
+        // The registry lock serializes the whole read-modify-publish cycle across catalog handles.
+        let lock = router.registry.lock();
+        let mut registry = lock.unwrap_or_else(PoisonError::into_inner);
+        let initial = router.catalog_snapshot();
+        let next = CatalogHandle::from(Arc::clone(&initial));
+        // B6022 uses the bundled cost map. Its lookups finish without suspending the registry owner.
+        let update = self.edit(&mut registry, &next, edit).now_or_never();
+        let answer = update.ok_or_else(|| invalid("deployment registration did not finish"))??;
+        let snapshot = next.load_full();
+        if Arc::ptr_eq(&initial, &snapshot) {
+            return Ok(answer);
+        }
         if registration {
             router.refresh_cost_map(&registry).map_err(invalid)?;
             router.store_live_cost(&registry.model_cost);
@@ -227,12 +220,10 @@ pub(super) fn apply(router: &ProxyRouter, edit: Edit) -> Result<Option<Deploymen
             router.discovery.clear();
         }
         router.discovery.resize(snapshot.models.len());
-        *router
-            .catalog
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = snapshot;
-        live.invalidated();
+        let catalog = router.catalog.write();
+        *catalog.unwrap_or_else(PoisonError::into_inner) = snapshot;
+        self.invalidated();
+        drop(registry);
+        Ok(answer)
     }
-    drop(registry);
-    Ok(answer)
 }
