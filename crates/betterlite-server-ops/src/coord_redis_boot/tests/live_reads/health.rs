@@ -134,7 +134,7 @@ async fn live_sentinel_retry_hides_the_service_from_fallback_and_hooks() {
 }
 
 #[tokio::test]
-async fn live_fallback_stays_local_when_multiplexed_pings_exhaust_the_response_timeout() {
+async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout() {
     let mut tasks = JoinSet::new();
     let port = redis_node(&mut tasks, Duration::ZERO, Duration::from_millis(250)).await;
     let reader = manager(&[
@@ -156,11 +156,9 @@ async fn live_fallback_stays_local_when_multiplexed_pings_exhaust_the_response_t
         &AdminPing,
         &attach,
     )
-    .await;
+    .await
+    .expect("the fallback PING gets its full response timeout");
     tasks.shutdown().await;
-    assert!(cache.is_none());
-    assert!(caches.calls().is_empty());
-    let events = failures.0.lock().unwrap();
-    assert_eq!(events.last().unwrap().0, "async_ping");
-    assert!(events.iter().any(|(name, _)| *name == "redis_sync_ping"));
+    assert!(Arc::ptr_eq(&cache, &caches.spend.caches()[0]));
+    assert!(failures.0.lock().unwrap().is_empty());
 }

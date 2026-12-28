@@ -193,26 +193,31 @@ async fn read_version(transport: &RedisTransport) -> Result<RedisVersionValue, R
 
 pub(crate) async fn startup_client(
     transport: &RedisTransport,
-) -> Result<LiveAsyncClient, ClientReuseError> {
-    let opening = transport.async_client();
-    match transport.async_record {
+) -> Result<LiveAsyncClient, RedisAdminError> {
+    // A timed-out PING can still have a reply pending, so each probe owns its connection.
+    let opening = transport
+        .factory
+        .open_async(&transport.async_record, transport.pool.as_ref());
+    let opened = match transport.async_record {
         RedisClient::Direct(_) | RedisClient::Url(_) => {
             let settings = &transport.settings;
-            let limits = timeouts(settings.socket_timeout, settings.socket_connect_timeout)?;
-            timeout(limits.connect, opening).await?
+            let limits = timeouts(settings.socket_timeout, settings.socket_connect_timeout)
+                .map_err(|_source| RedisAdminError::StartupConnection)?;
+            timeout(limits.connect, opening)
+                .await
+                .map_err(|_elapsed| RedisAdminError::StartupConnection)?
         }
         // Discovery can require several connections and commands, each with its own timeout.
         RedisClient::Cluster(_) | RedisClient::Sentinel(_) => opening.await,
-    }
-}
-
-// Hooks can inspect the cause, so give both a source-free diagnostic.
-pub(crate) const fn startup_failure(source: &ClientReuseError) -> RedisAdminError {
-    if let ClientReuseError::Live(LiveClientError::NoSentinelMaster { .. }) = source {
-        RedisAdminError::SentinelDiscovery
-    } else {
-        RedisAdminError::StartupConnection
-    }
+    };
+    // Hooks can inspect the cause, so give both a source-free diagnostic.
+    opened.map_err(|source| {
+        if let LiveClientError::NoSentinelMaster { .. } = source {
+            RedisAdminError::SentinelDiscovery
+        } else {
+            RedisAdminError::StartupConnection
+        }
+    })
 }
 
 // A later PING can trigger discovery again on either a new or a reused client.

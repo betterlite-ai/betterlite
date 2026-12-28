@@ -19,7 +19,7 @@ use self::info_parse::{
 };
 use crate::cache_primitives::namespace::check_and_fix_namespace;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
-use crate::redis_cache::connect::{redact_service_name, startup_client, startup_failure};
+use crate::redis_cache::connect::{redact_service_name, startup_client};
 use crate::redis_client_reuse::breaker::BreakerOpen;
 use crate::redis_client_reuse::breaker_gate::BreakerGate;
 use crate::redis_client_reuse::error::ClientReuseError;
@@ -132,19 +132,18 @@ impl RedisCacheAdmin {
     }
 
     pub async fn setup_health_pings(&self) {
-        let started = Instant::now();
-        let reply = match startup_client(&self.transport).await {
-            Ok(client) => {
-                let ping = ping_commands(&client, self.hooks.as_ref(), None);
-                let (_ping, sync) = join(ping, client.ping()).await;
-                sync.map_err(RedisAdminError::from)
-            }
-            Err(source) => {
-                let error = startup_failure(&source);
-                self.record_ping_failure(ASYNC_PING, started, None, &error);
-                Err(error)
-            }
+        let ping = async {
+            let started = Instant::now();
+            let client = startup_client(&self.transport).await.inspect_err(|error| {
+                self.record_ping_failure(ASYNC_PING, started, None, error);
+            })?;
+            ping_commands(&client, self.hooks.as_ref(), None).await
         };
+        let sync = async {
+            let client = startup_client(&self.transport).await?;
+            client.ping().await.map_err(RedisAdminError::from)
+        };
+        let (_ping, reply) = join(ping, sync).await;
         if let Err(error) = reply {
             tracing::error!(error = %error, "Error connecting to Sync Redis client");
             self.hooks.failure(
