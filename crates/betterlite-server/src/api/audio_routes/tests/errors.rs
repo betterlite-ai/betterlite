@@ -243,14 +243,16 @@ async fn speech_provider_override(#[case] declaration: &str, #[case] voice: &str
 }
 
 #[rstest]
-#[case::to_runway(MINIMAX, "runwayml", "api.dev.runwayml.com", "fallback")]
-#[case::to_minimax(RUNWAY, "minimax", "api.minimax.io", "fallback")]
-#[case::openai_default("tts-1", "minimax", "api.minimax.io", "fallback")]
-#[case::plain_runway("tts-1", "runwayml", "api.dev.runwayml.com", "fallback")]
-#[case::same_provider(MINIMAX, "minimax", "api.minimax.io", "deployed")]
+#[case::to_runway(MINIMAX, "", "runwayml", "api.dev.runwayml.com", "fallback")]
+#[case::to_minimax(RUNWAY, "", "minimax", "api.minimax.io", "fallback")]
+#[case::openai_default("tts-1", "", "minimax", "api.minimax.io", "fallback")]
+#[case::plain_runway("tts-1", "", "runwayml", "api.dev.runwayml.com", "fallback")]
+#[case::same_provider(MINIMAX, "", "minimax", "api.minimax.io", "deployed")]
+#[case::empty_base("tts-1", "api_base: '', ", "minimax", "api.minimax.io", "fallback")]
 #[tokio::test]
 async fn speech_override_credentials(
     #[case] model: &str,
+    #[case] base: &str,
     #[case] provider: &str,
     #[case] host: &str,
     #[case] expected: &str,
@@ -258,7 +260,7 @@ async fn speech_override_credentials(
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = proxy.local_addr().unwrap();
     let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_key: deployed, extra_headers: {{X-Private: deployed}}, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', {base}api_key: deployed, extra_headers: {{X-Private: deployed}}, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
@@ -282,6 +284,46 @@ async fn speech_override_credentials(
         .await
         .unwrap();
     assert!(!response.status().is_success());
+}
+
+#[tokio::test]
+async fn speech_override_default_poll() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_key: deployed, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, ssl_verify: false, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let body = r#"{"model":"tts","input":"hello","custom_llm_provider":"runwayml"}"#;
+    let upstream = async {
+        let host = "api.dev.runwayml.com";
+        let submit_socket = speech_tunnel(&proxy, host, true).await;
+        let mut submit = speech_tls(b"http/1.1").accept(submit_socket).await.unwrap();
+        let sent = receive(&mut submit).await;
+        assert!(sent.starts_with("POST /v1/text_to_speech "));
+        assert!(sent.contains("authorization: Bearer fallback\r\n"));
+        submit
+            .write_all(&reply("200 OK", &[], r#"{"id":"job"}"#))
+            .await
+            .unwrap();
+        let poll_socket = speech_tunnel(&proxy, host, true).await;
+        let mut poll = speech_tls(b"http/1.1").accept(poll_socket).await.unwrap();
+        let polled = receive(&mut poll).await;
+        assert!(polled.starts_with("GET /v1/tasks/job "));
+        assert!(polled.contains("authorization: Bearer fallback\r\n"));
+        poll.write_all(&reply(
+            "200 OK",
+            &[],
+            r#"{"status":"FAILED","failure":"test"}"#,
+        ))
+        .await
+        .unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", body);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
