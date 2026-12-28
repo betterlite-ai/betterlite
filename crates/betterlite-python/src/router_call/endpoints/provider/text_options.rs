@@ -193,7 +193,10 @@ fn affinity_headers(fields: &mut RequestMap) -> Result<RequestMap, GenericError>
     take_text_map(fields, "extra_headers").map(wire_headers)
 }
 
-fn wire_headers(headers: impl IntoIterator<Item = (String, String)>) -> RequestMap {
+fn wire_headers<Headers>(headers: Headers) -> RequestMap
+where
+    Headers: IntoIterator<Item = (String, String)>,
+{
     headers
         .into_iter()
         .map(|(name, value)| (name, Json::Text(value)))

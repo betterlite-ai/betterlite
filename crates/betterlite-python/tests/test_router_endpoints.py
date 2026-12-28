@@ -420,14 +420,14 @@ async def text_parts(router: RouterEndpoints) -> list[str | None]:
             pytest.fail("expected a text stream")
 
 
-@pytest.mark.parametrize(("mode", "options"), [
-    ("buffered", {}), ("default", {"stream": True}),
-    ("override", {"stream": True, "complete_response": False}),
-])
-def test_calls_chat_text(mode: str, options: dict[str, CallValue]) -> None:
+@pytest.mark.parametrize("mode", ["buffered", "default", "override"])
+def test_calls_chat_text(mode: str) -> None:
     with closing(text.TextServer()) as server:
         router = router_for(server.url, text.CHAT_MODEL, complete_response=True)
-        match asyncio.run(router.atext_completion("public", "hello", **options)):
+        match asyncio.run(router.atext_completion(
+            "public", "hello", stream=mode != "buffered",
+            complete_response=False if mode == "override" else None,
+        )):
             case TextCompletionResponse() as answer if mode != "override":
                 expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
                 assert answer.choices[0].text == expected

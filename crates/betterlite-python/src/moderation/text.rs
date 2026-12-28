@@ -233,7 +233,10 @@ async fn collect_stream(
     Ok(chunks)
 }
 
-fn internal_failure(source: &impl Display, facts: &CallFacts<'_>) -> CallFailure {
+fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure
+where
+    Source: Display,
+{
     raised(
         Raised::InternalServer,
         source.to_string(),
