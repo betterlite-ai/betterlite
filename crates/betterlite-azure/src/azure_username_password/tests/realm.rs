@@ -235,8 +235,10 @@ fn federated_discovery_is_cached() {
     assert_eq!(fixture.transport.requests().len(), 4);
 }
 
-#[test]
-fn throttle_evicts_earliest_expiry() {
+#[rstest]
+#[case::expires_first(NOW + 1)]
+#[case::oldest_at_same_expiry(NOW)]
+fn throttle_evicts_earliest_expiry(#[case] time: i64) {
     let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
     replies.push(token(&token_body()));
     let fixture = Fixture::new(replies);
@@ -251,7 +253,7 @@ fn throttle_evicts_earliest_expiry() {
         )
     };
     assert_eq!(fetch("first").unwrap_err().wire_status(), Some(429));
-    fixture.clock.set(NOW + 1);
+    fixture.clock.set(time);
     assert!(
         (1..1023_u16)
             .all(|index| fetch(&index.to_string()).unwrap_err().wire_status() == Some(429))
@@ -264,4 +266,25 @@ fn throttle_evicts_earliest_expiry() {
         "tok-1"
     );
     assert_eq!(fixture.transport.requests().len(), 1026);
+}
+
+#[test]
+fn zero_delay_stores_only_discovery() {
+    let fixture = Fixture::new(vec![Reply::status(429, "/token", "{}")]);
+    let endpoint = grant::Endpoint {
+        transport: &fixture.transport,
+        media: None,
+        retry_after: Some("0"),
+    };
+    let mut throttle = Throttle::default();
+    let error = request_token(
+        &endpoint,
+        &*fixture.clock,
+        &grant::authority(),
+        &input_for(USERNAME, PASSWORD, None),
+        &mut throttle,
+    )
+    .unwrap_err();
+    assert_eq!(error.wire_status(), Some(429));
+    assert_eq!(throttle.0.len(), 1);
 }
