@@ -85,6 +85,7 @@ deviations:
   - what: A call type that B014 does not dispatch yet raises `ValueError` naming it.
     why: LiteLLM would call its module function; betterlite only has the dispatched ones.
 out_of_scope:
+  - "B10649 owns text completion parameter preparation for the text method (supported parameters per provider, drop_params, allowed_openai_params, the n=1 and unvalidated-parameter exceptions, stream_options, extra_query, header order) and the test_calls_text cases that check it; B8355 keeps the text method binding and dispatch as built."
   - "Follow-up parity for the Python router endpoints, B10646: blocking video_list returns the provider dictionary without synthesized _hidden_params (router.py:6742-6747); async video_list metadata carries the rate limit and remaining request and token headers (router.py:11353-11365, 11392-11394); model-free moderation sends OpenAI-Organization and OpenAI-Project from the environment (openai.py:415-422) and uses DEFAULT_MAX_RETRIES with x-should-retry (constants.py:81, openai.py:381)."
   - "B6022 owns `NativeRouter`, the family root and the chat and messages methods; B5078 owns the chat Python methods."
   - "B8352, B8353 (which forwards acreate_batch to B10143 and aretrieve_batch to B10142) and B8354 own the routing logic; B014 owns the provider dispatch behind each executor."
