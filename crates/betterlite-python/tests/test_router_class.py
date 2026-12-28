@@ -5,7 +5,7 @@ import inspect
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from functools import partial
 from typing import Final, Protocol
@@ -85,6 +85,14 @@ DEFAULT_TIMEOUT: Final = 6000.0
 EMPTY_FALLBACKS: Final[list[str]] = []
 MODEL_ALIASES: Final[dict[str, str | router_types.RouterModelGroupAliasItem]] = {"x": "y"}
 EMPTY_PLUGINS: Final[list[router_types.RoutingPlugin]] = []
+
+
+@contextmanager
+def discarding(router: ReferenceRouter) -> Iterator[ReferenceRouter]:
+    try:
+        yield router
+    finally:
+        router.discard()
 
 
 @pytest.fixture(autouse=True)
@@ -189,15 +197,12 @@ def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPat
         },
     ]
     router = Router(models)
-    reference = REFERENCE.Router(models)
-    try:
+    with discarding(REFERENCE.Router(models)) as reference:
         assert router.model_list == reference.model_list
         assert router.deployment_names == reference.deployment_names
         assert router.deployment_latency_map == reference.deployment_latency_map
         assert router.model_id_to_deployment_index_map == reference.model_id_to_deployment_index_map
         assert router.model_name_to_deployment_indices == reference.model_name_to_deployment_indices
-    finally:
-        reference.discard()
     solo, first, second, fixed = router.model_list
     assert router.deployment_latency_map["os.environ/ROUTER_MODEL"] == 0
     assert solo["litellm_params"]["model"] == "openai/gpt-4o-mini"
@@ -217,16 +222,16 @@ def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPat
     assert solo["litellm_params"]["api_key"] == GOOD_KEY
 
 
+def deployment_ids(router: Router | ReferenceRouter) -> tuple[list[JsonValue], dict[str, int]]:
+    ids = [row["model_info"]["id"] for row in router.model_list]
+    return ids, router.model_id_to_deployment_index_map
+
+
 def check_deployment_ids(rows: list[dict[str, CallValue]]) -> Router:
-    reference = REFERENCE.Router(deepcopy(rows))
-    try:
+    with discarding(REFERENCE.Router(deepcopy(rows))) as reference:
         router = Router(rows)
-        ids = [row["model_info"]["id"] for row in router.model_list]
-        assert ids == [row["model_info"]["id"] for row in reference.model_list]
-        assert router.model_id_to_deployment_index_map == reference.model_id_to_deployment_index_map
-        assert len(router.model_id_to_deployment_index_map) == len(rows)
-    finally:
-        reference.discard()
+        assert deployment_ids(router) == deployment_ids(reference)
+    assert len(router.model_id_to_deployment_index_map) == len(rows)
     return router
 
 
@@ -289,13 +294,10 @@ def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
     router = Router(entries)
     patterns = router.pattern_router.patterns
     team = router.team_pattern_routers["trial"].patterns
-    reference = REFERENCE.Router(entries)
-    try:
+    with discarding(REFERENCE.Router(entries)) as reference:
         assert patterns == reference.pattern_router.patterns
         assert team == reference.team_pattern_routers["trial"].patterns
         assert router.model_list == reference.model_list
-    finally:
-        reference.discard()
     wildcard = patterns["openai/(.*)"][0]["litellm_params"]
     public = team["client/(.*)"][0]["litellm_params"]
     assert wildcard["dataSources"] == sources
@@ -397,12 +399,10 @@ def test_build_chat_user_dict(recorded: list[dict[str, JsonValue]], *, asynchron
 ])
 def test_build_call_defaults(timeout: float | None, params: dict[str, JsonValue]) -> None:
     expected = REFERENCE.Router([], timeout=timeout, default_litellm_params=deepcopy(params))
-    try:
+    with discarding(expected):
         router = Router(timeout=timeout, default_litellm_params=params)
         assert router.default_litellm_params == expected.default_litellm_params
         assert router.chat.params == expected.default_litellm_params
-    finally:
-        expected.discard()
 
 
 def test_build_defaults() -> None:
@@ -758,38 +758,42 @@ def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
     assert info["updated_at"] == expected["updated_at"]
 
 
+def check_deployment_prices(
+    before: dict[str, JsonValue], per_second: int, *, zero_custom: bool,
+) -> None:
+    for key, price in (("custom", 0.007), ("other-price", 0.003)):
+        entry = JSON_OBJECT.validate_python(betterlite.model_cost[key])
+        assert entry == REFERENCE_COST.model_cost[key]
+        rates = entry["input_cost_per_token"], entry["cost_per_second"]
+        if zero_custom and key == "custom":
+            assert rates == (0, 0)
+            assert entry["tiered_pricing"] == []
+            assert "input_cost_per_token_priority" not in entry
+        else:
+            assert rates == (price, per_second)
+            assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
+
+
+def check_backend_price(before: dict[str, JsonValue]) -> None:
+    shared = JSON_OBJECT.validate_python(betterlite.model_cost["gpt-4o"])
+    theirs = JSON_OBJECT.validate_python(REFERENCE_COST.model_cost["gpt-4o"])
+    assert shared["input_cost_per_token"] == before["input_cost_per_token"]
+    assert shared["input_cost_per_token"] == theirs["input_cost_per_token"]
+    assert shared["mode"] == theirs["mode"] == "responses"
+    assert {"tenant", "id"}.isdisjoint(shared)
+
+
 @pytest.mark.parametrize(("enabled", "database"), [(False, False), (True, False), (True, True)])
 def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, database: bool) -> None:
     monkeypatch.setenv("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", str(enabled))
     per_second = 3
     entries = checks.pricing_rows(per_second, database=database)
-    backend = "gpt-4o"
-    before = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
-    reference = REFERENCE.Router(entries)
-    try:
+    before = JSON_OBJECT.validate_python(betterlite.model_cost["gpt-4o"])
+    with discarding(REFERENCE.Router(entries)) as reference:
         router = Router(entries)
         assert router.model_list[0]["litellm_params"] == reference.model_list[0]["litellm_params"]
-        for key, price in (("custom", 0.007), ("other-price", 0.003)):
-            entry = JSON_OBJECT.validate_python(betterlite.model_cost[key])
-            assert entry == REFERENCE_COST.model_cost[key]
-            if enabled and not database and key == "custom":
-                assert entry["input_cost_per_token"] == 0
-                assert entry["cost_per_second"] == 0
-                assert entry["tiered_pricing"] == []
-                assert "input_cost_per_token_priority" not in entry
-            else:
-                assert entry["input_cost_per_token"] == price
-                assert entry["cost_per_second"] == per_second
-                assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
-        shared = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
-        theirs = JSON_OBJECT.validate_python(REFERENCE_COST.model_cost[backend])
-        assert shared["input_cost_per_token"] == before["input_cost_per_token"]
-        assert shared["input_cost_per_token"] == theirs["input_cost_per_token"]
-        assert shared["mode"] == theirs["mode"] == "responses"
-        assert "tenant" not in shared
-        assert "id" not in shared
-    finally:
-        reference.discard()
+        check_deployment_prices(before, per_second, zero_custom=enabled and not database)
+        check_backend_price(before)
 
 
 def test_build_registration() -> None:
@@ -847,16 +851,13 @@ def test_build_priced_orgs() -> None:
         },
         "model_info": {"id": "priced-organizations"},
     }
-    reference = REFERENCE.Router([entry])
-    try:
+    with discarding(REFERENCE.Router([entry])) as reference:
         router = Router([entry])
         first, second = router.model_list
         assert "cache_read_input_token_cost" not in first["model_info"]
         assert second["model_info"]["cache_read_input_token_cost"] is not None
         assert second["model_info"]["input_cost_per_token_priority"] is not None
         assert router.model_list == reference.model_list
-    finally:
-        reference.discard()
 
 
 def test_build_openrouter() -> None:
@@ -866,12 +867,11 @@ def test_build_openrouter() -> None:
         "model_name": "tenant", "litellm_params": {"model": backend},
         "model_info": {"id": "openrouter/tenant/replica-test", "litellm_provider": "openrouter"},
     }
-    reference = REFERENCE.Router([entry])
     try:
-        Router([entry])
-        assert stripped in betterlite.openrouter_models & sets.openrouter_models
+        with discarding(REFERENCE.Router([entry])):
+            Router([entry])
+            assert stripped in betterlite.openrouter_models & sets.openrouter_models
     finally:
-        reference.discard()
         for models in (betterlite.openrouter_models, sets.openrouter_models):
             models.difference_update((backend, stripped, "tenant/replica-test"))
 
