@@ -232,11 +232,18 @@ async fn generic_attempts_passthrough(#[case] cause: PassthroughCallError, #[cas
     );
 }
 
+#[rstest]
+#[case::router("litellm_metadata")]
+#[case::caller("metadata")]
 #[tokio::test]
-async fn generic_attempts_cost_poll() {
+async fn generic_attempts_cost_poll(#[case] bucket: &str) {
     let target = target_for::<GenericOutcome>(Err(GenericError::from(upstream(404))));
     let mut req = call(FIRST, "aget_responses");
-    let Json::Object(fields) = req.args.get_mut("litellm_metadata").unwrap() else {
+    let value = req
+        .args
+        .entry(bucket.to_owned())
+        .or_insert_with(|| Json::Object(RequestMap::new()));
+    let Json::Object(fields) = value else {
         panic!("metadata")
     };
     fields.insert(

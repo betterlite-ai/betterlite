@@ -40,9 +40,12 @@ impl<T: ?Sized> Callbacks<T> {
         if let Some(Json::Object(internal)) = request.get("litellm_metadata")
             && internal.contains_key("model_group")
         {
-            attempt
-                .params
-                .insert("metadata".to_owned(), Json::Object(internal.clone()));
+            let params = &mut attempt.params;
+            if let Some(Json::Object(fields)) = params.get_mut("metadata") {
+                fields.extend(internal.clone());
+            } else {
+                params.insert("metadata".to_owned(), Json::Object(internal.clone()));
+            }
         }
         attempt
     }
@@ -223,9 +226,7 @@ impl Monitor {
         if let Some(usage) = usage_fields(message) {
             let input = self.usage.shift_remove("input_tokens");
             self.usage.clone_from(usage);
-            if let Some(count) = input
-                && usage.contains_key("output_tokens")
-            {
+            if let Some(count) = input.filter(|_| usage.contains_key("output_tokens")) {
                 self.usage.entry("input_tokens".to_owned()).or_insert(count);
             }
         }
