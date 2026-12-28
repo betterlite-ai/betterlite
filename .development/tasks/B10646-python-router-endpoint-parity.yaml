@@ -13,6 +13,9 @@ description: >-
   status alone. Each change gets a Python test next to B8355's in crates/betterlite-python/tests/test_router_endpoints.py.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/native/video_usage.rs"
+    - "crates/betterlite-python/src/router_call/native.rs"
+    - "crates/betterlite-python/python/betterlite/_native_router_call.pyi"
     - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
     - crates/betterlite-python/src/router_call/endpoints/provider/video/page.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/video.rs
