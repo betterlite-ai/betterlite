@@ -431,7 +431,7 @@ def test_build_package_timeout(
     assert (explicit.timeout, explicit.request_timeout) == (5, configured)
     monkeypatch.setenv("REQUEST_TIMEOUT", "90")
     for timeout in (None, 5):
-        with pytest.raises(ValueError, match="request_timeout.*REQUEST_TIMEOUT"):
+        with pytest.raises(ValueError, match=r"request_timeout.*REQUEST_TIMEOUT"):
             Router(timeout=timeout)
     inherited, separate = recorded
     assert inherited["timeout"] == configured

@@ -61,19 +61,19 @@ def _resolve_source(source: JsonValue) -> None:
     match source:
         case {"parameters": dict() as fields}:
             for key in ("endpoint", "key"):
-                match fields.get(key):
-                    case str() as value if value.startswith("os.environ/"):
+                value: JsonValue = fields.get(key)
+                match value:
+                    case str() if value.startswith("os.environ/"):
                         raw = os.environ.get(value.removeprefix("os.environ/"))
                         fields[key] = "" if raw is None else raw
-                    case object():
+                    case str() | int() | float() | list() | dict() | None:
                         pass
-        case object():
+        case str() | int() | float() | list() | dict() | None:
             pass
 
 
 def _active(info: dict[str, JsonValue]) -> bool:
-    supported = info.get("supported_environments")
-    if supported is None:
+    if (supported := info.get("supported_environments")) is None:
         return True
     environments = _ENVIRONMENTS.validate_python(supported)
     environment = os.environ.get("LITELLM_ENVIRONMENT")
