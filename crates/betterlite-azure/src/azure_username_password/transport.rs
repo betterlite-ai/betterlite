@@ -137,11 +137,15 @@ fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn delay(header: &str, shift: i32, date: &dyn Fn() -> Option<i64>) -> Result<Decimal, ReplyError> {
+fn delay(
+    header: &str,
+    shift: i32,
+    date: &dyn Fn() -> Option<Decimal>,
+) -> Result<Decimal, ReplyError> {
     let run = "[0-9](_?[0-9])*";
     let rule = format!(r"(?i-u)^[+-]?(inf(inity)?|nan|({run}\.?|({run})?\.{run})(e[+-]?{run})?)$");
     if !Regex::new(&rule)?.is_match(header) {
-        return date().map(Decimal::from).ok_or(ReplyError::RetryAfter);
+        return date().ok_or(ReplyError::RetryAfter);
     }
     let raw = header.replace('_', "").to_ascii_lowercase();
     let (base, power) = raw.split_once('e').unwrap_or((&raw, "0"));
@@ -162,7 +166,7 @@ fn delay(header: &str, shift: i32, date: &dyn Fn() -> Option<i64>) -> Result<Dec
 pub fn retry_delay(
     status: u16,
     headers: &HeaderMap,
-    now: i64,
+    now: Duration,
     backoff: Duration,
     date: fn(&str) -> Option<i64>,
 ) -> Result<Option<Duration>, GrantError> {
@@ -178,8 +182,11 @@ pub fn retry_delay(
         return Ok(Some(backoff));
     };
     let raw = value.trim();
-    let amount = delay(raw, shift, &|| date(raw).map(|at| at.saturating_sub(now)))
-        .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
+    let amount = delay(raw, shift, &|| {
+        let seconds = Decimal::from(date(raw)?).saturating_sub(Decimal::from(now.as_secs()));
+        Some(seconds.saturating_sub(Decimal::new(i64::from(now.subsec_nanos()), 9)))
+    })
+    .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
     let scale = Decimal::new(1, places);
     let mut wait = amount.checked_mul(scale).unwrap_or(Decimal::MAX);
     wait.rescale(9);
@@ -208,7 +215,7 @@ pub fn retry_post(
         let delay = match send(remaining) {
             Ok(reply) if statuses.next().is_none() => break reply,
             Ok(reply) => {
-                let now = clock.now_unix_seconds();
+                let now = clock.now_unix();
                 let Some(wait) = retry_delay(reply.status, &reply.headers, now, base, date)? else {
                     break reply;
                 };

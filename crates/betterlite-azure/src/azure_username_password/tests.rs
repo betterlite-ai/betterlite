@@ -303,7 +303,7 @@ const BACKOFF: Duration = Duration::from_millis(1600);
 fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<Duration>) {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", HeaderValue::from_str(raw).unwrap());
-    let result = retry_delay(429, &headers, fixture::NOW, BACKOFF, |_| None);
+    let result = retry_delay(429, &headers, Duration::ZERO, BACKOFF, |_| None);
     if let Some(wait) = expected {
         assert_eq!(result.unwrap(), Some(wait));
     } else {
@@ -325,7 +325,7 @@ fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<Duration>) {
 fn fractional_retry_milliseconds(#[case] raw: &'static str, #[case] expected: Duration) {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after-ms", HeaderValue::from_static(raw));
-    let delay = retry_delay(429, &headers, fixture::NOW, BACKOFF, |_| None).unwrap();
+    let delay = retry_delay(429, &headers, Duration::ZERO, BACKOFF, |_| None).unwrap();
     assert_eq!(delay, Some(expected));
 }
 
@@ -545,7 +545,7 @@ fn default_throttle(#[case] status: u16, #[case] seconds: i64) {
 }
 
 #[test]
-fn throttle_is_per_credential_and_expires_on_rollback() {
+fn throttle_scope_and_rollback() {
     let fixture = Fixture::new(vec![
         openid(HOST),
         openid(HOST),
@@ -569,7 +569,7 @@ fn throttle_is_per_credential_and_expires_on_rollback() {
 }
 
 #[test]
-fn transport_retry_cannot_outlive_deadline() {
+fn transport_retry_deadline() {
     let fixture = Fixture::new(Vec::new());
     let mut attempts = 0_usize;
     let waits = Mutex::new(Vec::new());
@@ -587,6 +587,16 @@ fn transport_retry_cannot_outlive_deadline() {
     assert_eq!(attempts, 2);
     assert_eq!(waits.into_inner().unwrap(), [Duration::ZERO]);
     assert!(
-        matches!(error,UsernamePasswordError::Transport {source} if source.kind() == io::ErrorKind::TimedOut)
+        matches!(error, UsernamePasswordError::Transport { source } if source.kind() == io::ErrorKind::TimedOut)
     );
+}
+
+#[test]
+fn whole_second_clock() {
+    let fixture = Fixture::new(Vec::new());
+    assert_eq!(fixture.clock.now_unix(), Duration::from_secs(1_700_000_000));
+    fixture.clock.set(12);
+    assert_eq!(fixture.clock.now_unix(), Duration::from_secs(12));
+    fixture.clock.set(-1);
+    assert_eq!(fixture.clock.now_unix(), Duration::ZERO);
 }

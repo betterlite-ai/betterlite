@@ -1,9 +1,13 @@
 use std::collections::VecDeque;
 use std::future::{Ready, ready};
+use std::mem;
 
 use betterlite_azure::azure_username_password::UsernamePasswordError;
 use betterlite_azure::azure_username_password::token::PasswordTokenError;
-use betterlite_azure::azure_username_password::transport::{GrantReply, ReplyError, retry_delay};
+use betterlite_azure::azure_username_password::transport::{
+    GrantReply, ReplyError, retry_delay, retry_post,
+};
+use betterlite_http::proxy::UpstreamResponse;
 use rstest::rstest;
 
 use super::azure_http::retry_date;
@@ -253,7 +257,7 @@ async fn throttled_then_successful(delay: Option<&'static str>) {
     let minimum = retry_delay(
         429,
         throttled.headers(),
-        GrantClock.now_unix_seconds(),
+        GrantClock.now_unix(),
         Duration::ZERO,
         retry_date,
     )
@@ -397,7 +401,7 @@ fn assert_retry_delay(raw: &[u8], expected: Option<Duration>) {
     let result = retry_delay(
         429,
         &headers,
-        GrantClock.now_unix_seconds(),
+        GrantClock.now_unix(),
         Duration::from_millis(1600),
         retry_date,
     );
@@ -449,6 +453,60 @@ fn replays_grant_retry_corpus() {
 
 fn date_delay(raw: &str, seconds: Option<u64>) -> Ready<()> {
     assert_retry_delay(raw.as_bytes(), seconds.map(Duration::from_secs));
+    ready(())
+}
+
+struct FractionalGrantClock;
+
+impl TokenClock for FractionalGrantClock {
+    fn now_unix_seconds(&self) -> i64 {
+        1_700_000_000
+    }
+
+    fn now_unix(&self) -> Duration {
+        Duration::from_millis(1_700_000_000_750)
+    }
+}
+
+fn absolute_retry_before_deadline() -> Ready<()> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "retry-after",
+        HeaderValue::from_static("Tue, 14 Nov 2023 22:13:50 GMT"),
+    );
+    let waits = Mutex::new(Vec::new());
+    let mut posts = 0_usize;
+    let reply = retry_post(
+        &FractionalGrantClock,
+        retry_date,
+        Duration::from_secs(30),
+        &mut |_| {
+            posts += 1;
+            Ok(UpstreamResponse {
+                status: if posts == 1 { 429 } else { 200 },
+                headers: mem::take(&mut headers),
+                body: GRANT.as_bytes().to_vec(),
+            })
+        },
+        &|wait| waits.lock().unwrap().push(wait),
+    )
+    .unwrap();
+    assert_eq!(posts, 2);
+    assert_eq!(waits.into_inner().unwrap(), [Duration::from_millis(29_250)]);
+    assert_eq!(reply.status, 200);
+    ready(())
+}
+
+fn production_grant_clock() -> Ready<()> {
+    let before = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let now = ProductionClock.now_unix();
+    let after = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    assert!((before..=after).contains(&now));
+    assert!(TokenClock::now_unix_seconds(&ProductionClock) >= WALL_CLOCK_FLOOR);
     ready(())
 }
 
@@ -505,6 +563,8 @@ fn date_delay(raw: &str, seconds: Option<u64>) -> Ready<()> {
 #[case::negative_offset_limit(date_delay("14 Nov 2023 22:13:23 -2400", None))]
 #[case::underflow(throttled_then_successful(Some("1e-999")))]
 #[case::overflow(retry_respects_deadline("1e999"))]
+#[case::fractional_clock(absolute_retry_before_deadline())]
+#[case::production_clock(production_grant_clock())]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn azure_http<Scenario: Future<Output = ()> + Send>(#[case] scenario: Scenario) {
     scenario.await;

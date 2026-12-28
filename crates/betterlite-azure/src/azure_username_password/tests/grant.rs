@@ -611,16 +611,18 @@ fn direct_clock_warns_for_expired_identity(#[case] now: i64, #[case] expired: bo
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     let credentials = input_for(USERNAME, PASSWORD, None);
+    let mut throttle = None;
     let access = with_default(subscriber, || {
         request_token(
             &*fixture.transport,
             &*fixture.clock,
             &authority(),
             &credentials,
-            &mut None,
+            &mut throttle,
         )
     })
     .unwrap();
+    assert!(throttle.is_none());
     assert_eq!(access.expires_in, 900);
     let events = capture.events();
     assert_eq!(
@@ -652,7 +654,7 @@ impl Transport for RetriedPost {
         let delay = retry_delay(
             first.status,
             &headers,
-            clock.now_unix_seconds(),
+            clock.now_unix(),
             Duration::ZERO,
             |_| None,
         )?;
@@ -922,7 +924,7 @@ fn grant_retry_policy(
         retry_delay(
             status,
             &headers,
-            NOW,
+            Duration::from_secs(NOW.unsigned_abs()),
             Duration::from_millis(GRANT_BACKOFF_MS[1]),
             |text| DateTime::parse_from_rfc2822(text)
                 .ok()
@@ -952,7 +954,7 @@ fn retry_header_precedence(
         headers.insert("retry-after-ms", HeaderValue::from_static(value));
     }
     headers.insert("x-ms-retry-after-ms", HeaderValue::from_static("75"));
-    let delay = retry_delay(429, &headers, NOW, Duration::ZERO, |_| None).unwrap();
+    let delay = retry_delay(429, &headers, Duration::ZERO, Duration::ZERO, |_| None).unwrap();
     assert_eq!(delay, Some(Duration::from_millis(expected)));
 }
 
