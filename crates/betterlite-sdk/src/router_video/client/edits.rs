@@ -2,8 +2,6 @@ use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use std::sync::{Arc, PoisonError};
 
-use crate::call_wrapper::error::plain_error;
-use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_character_calls::error::{CharacterCallError, failure};
 use betterlite_core::api::video_character_calls::{
@@ -11,23 +9,21 @@ use betterlite_core::api::video_character_calls::{
     avideo_create_character, avideo_get_character,
 };
 use betterlite_core::api::video_character_transport::service::CharacterTransport;
-use betterlite_core::api::video_edit_call::{VideoEditDeps, avideo_edit};
+use betterlite_core::api::video_edit_call::{VideoEditCall, VideoEditDeps, avideo_edit};
 use betterlite_core::api::video_edit_transport::config::VideoLogging;
 use betterlite_core::api::video_edit_transport::handler::VideoTransport;
 use betterlite_core::api::video_edit_transport::seams::{
     SharedErrorConvert, VideoLoggingHandle, VideoPreCall,
 };
-use betterlite_core::api::video_extension_call::{VideoExtensionDeps, avideo_extension};
-use betterlite_core::api::video_router_calls::calls::VideoRouterError;
-use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
+use betterlite_core::api::video_extension_call::{
+    VideoExtensionCall, VideoExtensionDeps, avideo_extension,
+};
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
-use betterlite_core::operation::video_edit::{Calls, Input, Job};
-use betterlite_error::error::class_message;
+use betterlite_core::operation::video_edit::Job;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
-use std::mem;
 
 use super::{Answer, EditLog, Session, invalid, json};
 
@@ -67,6 +63,35 @@ macro_rules! character {
     }};
 }
 
+macro_rules! invoke {
+    ($session:ident, $transport:ident, $fields:ident, $body:ident, $deps:ident, $ty:ident, $call:ident, $key:ident: $value:expr) => {{
+        let deps = $deps {
+            configs: &$session.provider,
+            handler: &$transport,
+            logging: &$session.logging,
+            redactor: &$session.sdk.redactor,
+            request_timeout: $session.timeout,
+            client: None,
+        };
+        let provider = $fields.take::<String>("custom_llm_provider")?;
+        let headers = $fields.take("extra_headers")?;
+        let query = $fields.take("extra_query")?;
+        let request = $ty {
+            video_id: &$fields.required("video_id")?,
+            prompt: &$fields.required("prompt")?,
+            $key: $value,
+            timeout: $fields.duration()?,
+            custom_llm_provider: provider.as_deref(),
+            extra_headers: headers.as_ref(),
+            extra_query: query.as_ref(),
+            extra_body: $body.as_ref(),
+            kwargs: &$fields.kwargs()?,
+        };
+        let object = $call(&deps, &request).await.map_err(|error| error.class)?;
+        json(&object)
+    }};
+}
+
 impl Session<'_> {
     pub(super) async fn create_character(mut self) -> Answer {
         let media = self
@@ -84,60 +109,34 @@ impl Session<'_> {
         )
     }
 
-    pub(super) async fn change(mut self, job: Job) -> Answer {
-        let mut fields = mem::take(&mut self.fields.0);
-        fields.insert("litellm_logging_obj".to_owned(), JsonValue::Bool(true));
-        let args = VideoCallArgs {
-            fields,
-            uploads: self.provider.upload.iter().cloned().collect(),
-            specific_deployment: false,
-        };
-        job.direct(&self, args).await.map_err(|error| match error {
-            VideoRouterError::Mapped { class, .. }
-            | VideoRouterError::MappedWithHeaders { class, .. } => class,
-            VideoRouterError::NotFound(source) => plain_error(&source.to_string()),
-        })
-    }
-}
-
-macro_rules! invoke {
-    ($session:ident, $transport:ident, $deps:ident, $call:ident, $input:ident) => {{
-        let deps = $deps {
-            configs: &$session.provider,
-            handler: &$transport,
-            logging: &$session.logging,
-            redactor: &$session.sdk.redactor,
-            request_timeout: $session.timeout,
-            client: None,
-        };
-        $call(&deps, &$input).await.map_err(|error| error.class)
-    }};
-}
-
-#[async_trait]
-impl Calls for Session<'_> {
-    async fn invoke(&self, input: Input<'_>) -> Result<VideoReply, VideoRouterError> {
+    pub(super) async fn change(self, job: Job) -> Answer {
         let log = EditLog {
             state: &self.logging,
             env: &self.env,
         };
         let transport = VideoTransport::new(self.sdk, &log, &SharedErrorConvert);
-        let answer = match input {
-            Input::Edit(edit) => invoke!(self, transport, VideoEditDeps, avideo_edit, edit),
-            Input::Extension(extension) => invoke!(
-                self,
-                transport,
-                VideoExtensionDeps,
-                avideo_extension,
-                extension
-            ),
+        let mut fields = self.fields;
+        let extra_body = match fields.0.get("extra_body") {
+            Some(JsonValue::String(raw)) => {
+                let body = serde_json::from_str(raw).map_err(|_| invalid("extra_body"))?;
+                fields.0.remove("extra_body");
+                body
+            }
+            _ => fields.take("extra_body")?,
         };
-        answer
-            .and_then(|object| json(&object))
-            .map_err(|class| VideoRouterError::Mapped {
-                message: class_message(&class),
-                class,
-            })
+        fields
+            .0
+            .insert("litellm_logging_obj".to_owned(), JsonValue::Bool(true));
+        match job {
+            Job::Edit => {
+                let video = fields.media("video", &self.provider)?;
+                invoke!(self, transport, fields, extra_body, VideoEditDeps, VideoEditCall, avideo_edit, video: video.as_ref())
+            }
+            Job::Extension => {
+                let seconds = fields.required("seconds")?;
+                invoke!(self, transport, fields, extra_body, VideoExtensionDeps, VideoExtensionCall, avideo_extension, seconds: &seconds)
+            }
+        }
     }
 }
 

@@ -14,7 +14,8 @@ use betterlite_openai::video_edits::response::{VideoReply as Reply, transform_vi
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::error::get_error_class;
 
-use super::{Provider, media};
+use super::Provider;
+use std::io::Cursor;
 
 macro_rules! edit_input {
     ($ty:ident, $input:ident, $context:ident, $($name:ident: $value:expr),+ $(,)?) => {
@@ -44,8 +45,9 @@ impl BaseVideoConfig for Provider<'_> {
         input: VideoEditInput<'_>,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params, Option<RequestFiles>), BoxError> {
+        let mut reader = Cursor::default();
         let form = transform_video_edit_request(edit_input!(VideoEditRequest, input, context,
-            video_file: input.video_file.map(media),
+            video_file: input.video_file.map(|value| self.video(value, &mut reader)),
             prefetched_source_data: None,
         ));
         let file = form.files.map(|part| self.file(part)).transpose()?;

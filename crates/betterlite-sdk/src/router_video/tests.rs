@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod executor_calls_media;
+
 use super::client::{EditLog, Fields, Provider, VideoClient};
 use crate::call_wrapper::ports::WrapperClock as _;
 use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
@@ -57,6 +59,9 @@ use betterlite_core::api::video_router_calls::types::{
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_video_identifiers::ids::{
+    decode_video_id_with_provider, encode_video_id_with_provider,
+};
 use betterlite_openai::videos::VideoOptions;
 use rstest::rstest;
 
@@ -639,7 +644,13 @@ async fn executor_calls_resolve_without_a_provider() {
 
 #[rstest]
 #[case::generation("avideo_generation", "POST /v1/videos", OBJECT, &[("prompt", text("cat")), ("size", text("1280x720")), ("seconds", serde_json::from_str("4").unwrap()), ("input_reference", file("cat.png", Some("image/png"), "YWJj"))], &["cat.png", "abc", "1280x720", "seconds", "\r\n4\r\n"])]
-#[case::list("avideo_list", "GET /v1/videos?limit=3", r#"{"data":[]}"#, &[("limit", serde_json::from_str("3").unwrap())], &[])]
+#[case::list("avideo_list", "GET /v1/videos?after=cursor&limit=3&order=asc&tag=extra", r#"{"data":[]}"#, &[
+    ("after", text(&encode_video_id_with_provider("cursor", "openai", Some("sora-2")))),
+    ("limit", serde_json::from_str("3").unwrap()),
+    ("order", text("asc")),
+    ("extra_query", Json::Object(request(&[("tag", text("extra"))]))),
+    ("extra_headers", Json::Object(request(&[("Authorization", text("Bearer stale")), ("x-test", text("retained"))]))),
+], &[])]
 #[case::status("avideo_status", "GET /v1/videos/video_1", OBJECT, &[("video_id", text("video_1"))], &[])]
 #[case::content("avideo_content", "GET /v1/videos/video_1/content?variant=thumbnail", "raw bytes", &[("video_id", text("video_1")), ("variant", text("thumbnail"))], &[])]
 #[case::remix("avideo_remix", "POST /v1/videos/video_1/remix", OBJECT, &[("video_id", text("video_1")), ("prompt", text("at night"))], &["at night"])]
@@ -657,6 +668,10 @@ async fn executor_calls_provider(
 ) {
     let received = provider_request(name, body, fields).await;
     assert_eq!(received.line, format!("{target} HTTP/1.1"));
+    if name == "avideo_list" {
+        assert!(!received.head.contains("Bearer stale"));
+        assert!(received.head.contains("x-test: retained"));
+    }
     assert!(
         parts.iter().all(|part| received.body.contains(*part)),
         "expected {parts:?} in {}",
@@ -703,6 +718,16 @@ fn check_reply(name: &str, answer: VideoReply, body: &str) {
             assert_eq!(value["object"], expected["object"]);
             assert_eq!(value["status"], expected["status"]);
             assert_eq!(value["data"], expected["data"]);
+            if name == "avideo_generation" {
+                let id = decode_video_id_with_provider(value["id"].as_str().unwrap());
+                assert_eq!(id.video_id, "video_1");
+                assert_eq!(id.custom_llm_provider.as_deref(), Some("openai"));
+                assert_eq!(id.model_id.as_deref(), Some("sora-2"));
+            }
+            if body == CHARACTER {
+                assert_eq!(value["id"], "char_1");
+                assert_eq!(value["name"], "hero");
+            }
         }
     }
 }
@@ -820,19 +845,26 @@ async fn executor_calls_keep_http_failures(#[case] name: &str, #[case] path: &st
         ("api_base", text(&format!("http://{}/v1", server.address))),
         ("api_key", text("router-key")),
     ]);
-    let Err(GenericError::Failed(error)) = executor
+    let outcome = executor
         .call(GenericRequest {
             call_type: name.to_owned(),
             args,
             logging: None,
             caller: None,
         })
-        .await
-    else {
-        panic!("expected a mapped provider failure")
-    };
+        .await;
     let received = server.finish().unwrap();
     assert_eq!(received.line, format!("GET {path} HTTP/1.1"));
+    if name == "avideo_content" {
+        assert_eq!(
+            reply_of(outcome.unwrap()),
+            VideoReply::Bytes(br#"{"error":{"message":"video gone"}}"#.to_vec())
+        );
+        return;
+    }
+    let Err(GenericError::Failed(error)) = outcome else {
+        panic!("expected a mapped provider failure")
+    };
     assert!(
         matches!(error.cause, FailureCause::Class(ErrorClass::NotFound(_))),
         "{error}"

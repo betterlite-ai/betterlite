@@ -7,7 +7,6 @@ use betterlite_core::api::video_generation_call::providers::{
 use betterlite_core::api::video_records::VideoObject;
 // ast-grep-ignore: no-long-names
 use betterlite_core::api::video_records::VideoCreateOptionalRequestParams as CreateParams;
-use betterlite_core::api::video_status_transport::error::{ProviderFailure, check_response};
 use betterlite_core::api::videos_http_transport::video_config::{
     ErrorFacts, Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoReply, VideoRequestContext,
@@ -30,8 +29,6 @@ pub(crate) enum TransformError {
     Media(#[from] io::Error),
     #[error(transparent)]
     Conversion(#[from] ResponseRewriteError),
-    #[error(transparent)]
-    Http(#[from] ProviderFailure),
 }
 
 impl VideoGenerationConfig for Provider<'_> {
@@ -119,20 +116,14 @@ impl VideoHttpConfig for Provider<'_> {
         reply: &UpstreamResponse,
         _log: &mut VideoLogging,
     ) -> Result<Vec<u8>, TransformError> {
-        check_response(reply)?;
         Ok(reply.body.clone())
     }
 
     fn error_facts(&self, error: &TransformError) -> ErrorFacts {
-        let mut facts = ErrorFacts {
+        ErrorFacts {
             message: error.to_string(),
             status_code: None,
             headers: Headers::new(),
-        };
-        if let TransformError::Http(failure) = error {
-            facts.status_code = failure.status_code;
-            facts.headers = failure.headers.clone().unwrap_or_default();
         }
-        facts
     }
 }

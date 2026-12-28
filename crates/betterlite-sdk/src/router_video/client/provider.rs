@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Cursor};
 
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_content_call::providers::{Selection, VideoContentProviders};
@@ -83,15 +83,26 @@ impl Provider<'_> {
             .collect()
     }
 
+    fn video<'a>(
+        &'a self,
+        value: &'a SuppliedMedia,
+        reader: &'a mut Cursor<&'a [u8]>,
+    ) -> MediaBody<'a> {
+        let Some(upload) = &self.upload else {
+            return media(value);
+        };
+        *reader = Cursor::new(&upload.bytes);
+        MediaBody::Stream {
+            name: Some(&upload.filename),
+            reader,
+        }
+    }
+
     fn file(&self, part: MultipartPart<'_>) -> io::Result<RequestFile> {
-        let name = self.upload.as_ref().map(|upload| upload.filename.clone());
-        let mut file = request_file(part, name)?;
-        if let Some(content_type) = self
-            .upload
-            .as_ref()
-            .and_then(|upload| upload.content_type.as_ref())
-        {
-            file.content_type = Some(content_type.clone());
+        let mut file = request_file(part, None)?;
+        if let Some(upload) = &self.upload {
+            file.filename = Some(upload.filename.clone());
+            file.content_type = upload.content_type.clone().or(file.content_type);
         }
         Ok(file)
     }

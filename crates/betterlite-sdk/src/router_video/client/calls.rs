@@ -1,5 +1,6 @@
 use std::sync::PoisonError;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_content_call::error::VideoContentCallError;
 use betterlite_core::api::video_content_call::handler::ContentTransportHandler;
 use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentRequest};
@@ -48,6 +49,10 @@ macro_rules! retrieve {
 
 macro_rules! page_call {
     ($session:ident, $ty:ident, $wrapper:ident, $call:ident $(, $context:expr)?; $($key:ident: $value:expr),+ $(,)?) => {{
+        // The transport reapplies extra headers after OpenAI validates the deployment key.
+        if let Some(JsonValue::Object(headers)) = $session.fields.0.get_mut("extra_headers") {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        }
         let call = $ty {
             $($key: $value,)+
             custom_llm_provider: $session.fields.take("custom_llm_provider")?,

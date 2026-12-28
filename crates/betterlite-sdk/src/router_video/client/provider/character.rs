@@ -21,7 +21,8 @@ use betterlite_openai::video_edits::error::VideoEditError;
 use betterlite_openai::video_edits::response::decode_character_reply;
 use betterlite_openai::videos::config::{complete_url, validate_environment};
 
-use super::{Provider, media};
+use super::Provider;
+use std::io::Cursor;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CharacterError {
@@ -89,7 +90,8 @@ impl CharacterConfig for Provider<'_> {
         video: &SuppliedMedia,
         context: CharacterContext<'_>,
     ) -> Result<(String, Vec<MultipartPart>), Self::Error> {
-        let request = create(name, media(video), context.api_base);
+        let mut reader = Cursor::default();
+        let request = create(name, self.video(video, &mut reader), context.api_base);
         let mut parts = Vec::new();
         for part in request.files {
             parts.push(match part {
