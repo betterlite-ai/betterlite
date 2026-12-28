@@ -9,6 +9,7 @@ pub(super) fn vertex_characters(
     model: &str,
 ) -> Result<GenericCostResult, CallPriceError> {
     let request = CharacterPriceRequest {
+        catalog: call.env.resolution.catalog,
         provider: &call.names.provider,
         model,
         prompt_characters: call.input.prompt_characters,

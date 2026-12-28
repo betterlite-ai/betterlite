@@ -31,6 +31,7 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
@@ -182,6 +183,7 @@ fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> ChargeResult {
         numeric_extras: BTreeMap::new(),
     };
     let request = TokenPriceRequest {
+        catalog: &ModelCatalog::default(),
         provider: "xai",
         model: "grok-3",
         usage: &usage,

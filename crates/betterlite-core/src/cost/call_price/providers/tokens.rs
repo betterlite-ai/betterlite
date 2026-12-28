@@ -11,6 +11,7 @@ pub(super) fn policy_tokens(
     vertex_location: Option<&str>,
 ) -> Result<GenericCostResult, CallPriceError> {
     Ok(call.env.policy.token_cost(&TokenPriceRequest {
+        catalog: call.env.resolution.catalog,
         provider: &call.names.provider,
         model,
         usage: &call.view.cost,

@@ -33,7 +33,11 @@ pub fn by_provider(call: &Call<'_>) -> Result<GenericCostResult, CallPriceError>
 fn vertex(call: &Call<'_>) -> Result<GenericCostResult, CallPriceError> {
     let model = call.names.without_prefix.as_str();
     let input = call.input;
-    match call.env.policy.vertex_route(model, input.call_type)? {
+    match call
+        .env
+        .policy
+        .vertex_route(model, input.call_type, call.env.resolution.catalog)?
+    {
         VertexRoute::Character => characters::vertex_characters(call, model),
         VertexRoute::Token => policy_tokens(call, model, input.service_tier, input.vertex_location),
     }
