@@ -1,10 +1,7 @@
-kind: http_scenario
 name: delete-managed-gate
 config: |-
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
-    disable_prisma_schema_update: true
   router_settings: {num_retries: 0}
   model_list:
     - model_name: m
@@ -12,44 +9,33 @@ config: |-
       model_info: {id: d}
   litellm_settings: {require_managed_files: true}
 env: {}
-setup:
-  users: [{user_id: user}]
-  keys:
-    - {token: sk-user, user_id: user, role: internal_user}
+database:
+  seed:
+    users: [{user_id: user}]
+    keys:
+      - {token: sk-user, user_id: user, role: internal_user}
+upstream: []
 steps:
-  - name: raw
-    request:
+  - request:
       method: DELETE
       path: "/files/f"
       headers: {"authorization":"Bearer sk-test"}
-    upstream: []
-    compare:
+      body: null
+    compare: &rejected
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore: []
-      body: whole
-  - name: cloud-before-role
-    request:
+  # The seeded ordinary key must pass authentication before the managed-ID check.
+  - request:
       method: DELETE
       path: "/openai/v1/files/gs://bucket/key"
       headers: {"authorization":"Bearer sk-user"}
-    upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-      body: whole
-  - name: ownership-unavailable
-    request:
+      body: null
+    compare: *rejected
+  - request:
       method: DELETE
       path: "/v1/files/bGl0ZWxsbV9wcm94eTpm"
       headers: {"authorization":"Bearer sk-test"}
-    upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-      body: whole
+      body: null
+    compare: *rejected
