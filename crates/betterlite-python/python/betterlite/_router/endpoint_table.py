@@ -4,7 +4,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import override
 
 import betterlite
@@ -36,6 +36,9 @@ Answer: TypeAlias = (
     BaseModel | JsonValue | bytes | calls.RouterStream | calls.MessagesStream
     | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper)
 BIAS: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(dict[int | str, JsonValue])
+METADATA: Final[TypeAdapter[dict[int | str, CallValue]]] = TypeAdapter(
+    InstanceOf[dict[int | str, CallValue]]
+)
 TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
@@ -112,6 +115,11 @@ def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
     return {str(key): bias for key, bias in fields.items()}
 
 
+def metadata_value(value: CallValue) -> dict[str, JsonValue]:
+    fields = METADATA.validate_python(value)
+    return JSON_OBJECT.validate_json(METADATA.dump_json(fields, serialize_as_any=True))
+
+
 def chat_arguments(
     model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
     defaults: dict[str, CallValue],
@@ -128,7 +136,7 @@ def chat_arguments(
         kwargs["logit_bias"] = logit_bias_value(bias)
     for key in ("metadata", "litellm_metadata"):
         if (value := kwargs.get(key)) is not None:
-            kwargs[key] = JSON_OBJECT.validate_json(json.dumps(value))
+            kwargs[key] = metadata_value(value)
     return model
 
 

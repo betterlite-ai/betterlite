@@ -13,6 +13,7 @@ from typing import Final, Protocol
 import httpx
 import pytest
 import test_native_router_cooldown as cooldown
+import test_router_defaults as checks
 from batch_server import parameter_rows
 from completion_server import BROKEN_MODEL, GOOD_KEY, GOOD_MODEL, CompletionServer, model_response
 from endpoint_server import EndpointServer
@@ -20,7 +21,7 @@ from pydantic import JsonValue
 from test_model_info import REFERENCE_COST
 from test_native_router_call import RouterServer, deployment
 from test_router_calls import PROMPT, Answer, reply
-from test_router_defaults import DEADLINE, check_chat_bias, check_chat_timeout, stream_deadlines
+from test_router_defaults import DEADLINE, stream_deadlines
 from typing_extensions import override
 
 import betterlite
@@ -40,7 +41,7 @@ from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
 from betterlite.exceptions import BadRequestError, ContextWindowExceededError, InternalServerError
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
-from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
+from betterlite.types.utils import EmbeddingResponse, ModelResponse
 
 
 class ReferencePatterns(Protocol):
@@ -354,12 +355,12 @@ def test_build_chat(*, asynchronous: bool) -> None:
         with pytest.raises(exceptions.Timeout):
             asyncio.run(router.acompletion("chat", PROMPT))
         assert defaults == {"acompletion": asynchronous}
-        check_chat_timeout(entry, asynchronous=asynchronous)
+        checks.check_chat_timeout(entry, asynchronous=asynchronous)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_build_chat_bias(*, asynchronous: bool) -> None:
-    model, bias = check_chat_bias(asynchronous=asynchronous)
+def test_build_chat_params(recorded: list[dict[str, JsonValue]], *, asynchronous: bool) -> None:
+    model, bias = checks.check_chat_params(recorded, asynchronous=asynchronous)
     assert (model, bias) == (GOOD_MODEL, {"12": -3})
 
 
@@ -642,9 +643,7 @@ def test_build_mock_defaults(provider: CompletionServer) -> None:
     entry = deployment("chat", f"openai/{GOOD_MODEL}", provider.url, GOOD_KEY)
     router = Router([entry], num_retries=0, default_litellm_params={"mock_response": mock})
     assert router.default_litellm_params["mock_response"] is mock
-    chunk = ModelResponseStream()
-    streaming = Router([entry], default_litellm_params={"mock_response": chunk})
-    assert streaming.default_litellm_params["mock_response"] is chunk
+    checks.check_stream_mock(entry)
     with pytest.raises(BadRequestError, match="too long"):
         asyncio.run(router.acompletion("chat", PROMPT))
     assert not provider.calls

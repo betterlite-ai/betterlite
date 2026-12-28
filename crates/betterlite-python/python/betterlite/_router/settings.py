@@ -15,7 +15,7 @@ from betterlite._completion import arguments
 from betterlite._completion.arguments import JSON, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
-from betterlite._router.endpoint_table import logit_bias_value
+from betterlite._router.endpoint_table import METADATA, logit_bias_value, metadata_value
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
@@ -67,9 +67,6 @@ class _InputRow(TypedDict):
 
 _ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
     list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
-)
-_METADATA: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(
-    InstanceOf[dict[int | str, JsonValue]]
 )
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
@@ -132,7 +129,7 @@ def call_defaults(
     copied: dict[str, CallValue] = {} if supplied is None else deepcopy(dict(supplied), memo)
     copied.setdefault("timeout", timeout)
     copied.setdefault("max_retries", 0)
-    fields = {} if copied.get("metadata") is None else _METADATA.validate_python(copied["metadata"])
+    fields = {} if copied.get("metadata") is None else METADATA.validate_python(copied["metadata"])
     copied["metadata"] = {**fields, "caching_groups": deepcopy(caching_groups)}
     return copied
 
@@ -216,6 +213,7 @@ def _deployments(
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
         "logit_bias": logit_bias_value,
+        "metadata": metadata_value, "litellm_metadata": metadata_value,
         "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
@@ -228,8 +226,6 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
                     continue
                 case "mock_response", ModelResponse() as mock:
                     fields[key] = _model_value(mock)
-                case "metadata" | "litellm_metadata", object():
-                    fields[key] = JSON.validate_json(json.dumps(value))
                 case str(), object():
                     convert = None if value is None else converters.get(key)
                     fields[key] = JSON.validate_python(value) if convert is None else convert(value)

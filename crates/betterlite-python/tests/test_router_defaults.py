@@ -1,6 +1,7 @@
 import asyncio
+import datetime as dt
 from contextlib import closing
-from typing import Final, Literal
+from typing import Final, Literal, NoReturn
 
 import httpx
 import pytest
@@ -13,7 +14,10 @@ from test_text_completion import TextServer
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.completion import settle_outcome
-from betterlite.exceptions import Timeout
+from betterlite._router import calls
+from betterlite._router.calls import request_text
+from betterlite.exceptions import BadRequestError, Timeout
+from betterlite.types.utils import ModelResponseStream
 
 DEADLINE: Final = 23.5
 ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
@@ -32,20 +36,80 @@ def check_chat_timeout(entry: dict[str, JsonValue], *, asynchronous: bool) -> No
     assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
 
 
-def check_chat_bias(*, asynchronous: bool) -> tuple[JsonValue, JsonValue]:
+class ChatRecorder(list[dict[str, JsonValue]]):
+    def __call__(self, model: str, messages: JsonValue, kwargs: dict[str, CallValue]) -> str:
+        text = request_text(model, messages, kwargs)
+        self.append(JSON_OBJECT.validate_json(text))
+        return text
+
+
+def check_chat_params(
+    recorded: list[dict[str, JsonValue]], *, asynchronous: bool,
+) -> tuple[JsonValue, JsonValue]:
+    started = dt.datetime(2025, 6, 1, tzinfo=dt.UTC)
+    local = started.astimezone(dt.timezone(dt.timedelta(hours=2)))
+    requests = ChatRecorder()
     with closing(TextServer()) as server:
         entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
         defaults: dict[str, CallValue] = {
             "acompletion": asynchronous, "logit_bias": {12: -3}, "model": "other",
-            "metadata": {"labels": {1: "first"}},
+            "metadata": {"labels": {1: "first"}, "started": started},
+            "litellm_metadata": {"events": [local]},
         }
         router = Router([entry], num_retries=0, default_litellm_params=defaults)
-        outcome = router.chat.completions.create(messages=PROMPT, model="chat")
-        asyncio.run(settle_outcome(outcome))
+        calls.request_text = requests
+        try:
+            outcome = router.chat.completions.create(messages=PROMPT, model="chat")
+            asyncio.run(settle_outcome(outcome))
+        finally:
+            calls.request_text = request_text
         (sent,) = server.calls
+    (settings,) = recorded
+    (request,) = requests
+    params = JSON_OBJECT.validate_python(settings["default_litellm_params"])
+    metadata = {"labels": {"1": "first"}, "started": "2025-06-01T00:00:00Z"}
+    assert params["metadata"] == metadata
+    assert request["metadata"] == {**metadata, "caching_groups": None}
+    assert params["litellm_metadata"] == request["litellm_metadata"] == {
+        "events": ["2025-06-01T02:00:00+02:00"],
+    }
     assert router.chat.params["logit_bias"] == defaults["logit_bias"] == {12: -3}
-    assert router.chat.params["metadata"] == {"labels": {1: "first"}, "caching_groups": None}
+    assert defaults["metadata"] == {"labels": {1: "first"}, "started": started}
+    assert router.chat.params["metadata"] == {
+        "labels": {1: "first"}, "started": started, "caching_groups": None,
+    }
+    assert defaults["litellm_metadata"] == {"events": [local]}
+    assert router.chat.params["litellm_metadata"] == defaults["litellm_metadata"]
     return sent["body"]["model"], sent["body"]["logit_bias"]
+
+
+class MockRecorder(list[CallValue]):
+    def __call__(self, value: CallValue, model: str, provider: str) -> NoReturn:
+        self.append(value)
+        raise BadRequestError("captured mock", model, provider)
+
+
+def check_stream_mock(entry: dict[str, JsonValue]) -> None:
+    chunk = ModelResponseStream(id="default")
+    replacement = ModelResponseStream(id="replacement")
+    router = Router([entry], default_litellm_params={"mock_response": chunk})
+    received = MockRecorder()
+    original = calls.mock_response_value
+    calls.mock_response_value = received
+    try:
+        with pytest.raises(BadRequestError, match="captured mock"):
+            router.completion("chat", PROMPT, stream=True)
+        with pytest.raises(BadRequestError, match="captured mock"):
+            router.completion("chat", PROMPT, stream=True, mock_response=replacement)
+        with pytest.raises(BadRequestError, match="captured mock"):
+            asyncio.run(router.acompletion("chat", PROMPT, stream=True))
+        with pytest.raises(BadRequestError, match="captured mock"):
+            asyncio.run(router.acompletion("chat", PROMPT, stream=True, mock_response=replacement))
+    finally:
+        calls.mock_response_value = original
+    sync, override, asynchronous, async_override = received
+    assert sync is asynchronous is router.default_litellm_params["mock_response"] is chunk
+    assert override is async_override is replacement
 
 
 class ProbeRouter(Router):
