@@ -670,24 +670,25 @@ def test_settings_validation() -> None:
         Router(content_policy_fallbacks=["invalid"])
 
 
-def test_settings_deployment_mock() -> None:
-    mock = ModelResponse(model="gpt-4o")
+@pytest.mark.parametrize("mock", [ModelResponse(model="gpt-4o"), ValueError("failed mock")])
+def test_settings_deployment_mock(mock: ModelResponse | ValueError) -> None:
     item: DeploymentTypedDict = {
         "model_name": "demo",
         "litellm_params": {"model": "openai/gpt-4o", "mock_response": mock},
     }
-    text = settings_text(SIGNATURE, model_list=[item])
-    assert JSON_OBJECT.validate_json(text)["model_list"] == [{
-        "model_name": "demo",
-        "litellm_params": {
-            "model": "openai/gpt-4o", "mock_response": mock.model_dump(exclude_none=True),
-        },
-    }]
-    failure = ValueError("failed mock")
-    item["litellm_params"]["mock_response"] = failure
-    with pytest.raises(ValueError, match="mock_response") as error:
-        Router([item])
-    assert error.value.__cause__ is failure
+    match mock:
+        case ValueError():
+            with pytest.raises(ValueError, match="mock_response") as error:
+                Router([item])
+            assert error.value.__cause__ is mock
+        case ModelResponse():
+            text = settings_text(SIGNATURE, model_list=[item])
+            assert JSON_OBJECT.validate_json(text)["model_list"] == [{
+                "model_name": "demo",
+                "litellm_params": {
+                    "model": "openai/gpt-4o", "mock_response": mock.model_dump(exclude_none=True),
+                },
+            }]
 
 
 def test_settings_unknown_values() -> None:
@@ -767,9 +768,10 @@ def test_build_deployment_schema(provider: CompletionServer) -> None:
 
 
 def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
-    window = ModelAccessWindow.model_validate({
+    fields: dict[str, dt.time | str | tuple[str, ...]] = {
         "start": dt.time(9), "end": dt.time(17, 30), "team_ids": ("trial",), "timezone": "UTC",
-    })
+    }
+    window = ModelAccessWindow.model_validate(fields)
     updated = dt.datetime(2025, 6, 1, tzinfo=dt.UTC)
     entry: dict[str, CallValue] = {
         "model_name": "team", "litellm_params": {"model": "openai/gpt-4o"},

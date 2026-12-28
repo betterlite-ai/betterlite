@@ -51,7 +51,7 @@ class RouterCalls(calls.RouterCalls):
     @override
     async def acompletion(
         self, model: str, messages: Messages,
-        stream: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2783
+        stream: bool = False,
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         self._apply_defaults(kwargs)

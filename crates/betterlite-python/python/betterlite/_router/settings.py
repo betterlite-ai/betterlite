@@ -60,21 +60,21 @@ _CALLBACKS: Final = frozenset({
 
 
 def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, JsonValue]:
-    result = models.ModelInfo.model_validate(value).model_dump(
+    info = models.ModelInfo.model_validate(value)
+    return info.model_dump(
         mode="json", exclude_none=True, exclude_unset=True,
+        exclude={"id"} if value.get("id") is None else None,  # The router generates stable IDs.
     )
-    # ModelInfo generates a UUID, but the router derives a missing ID from deployment parameters.
-    if value.get("id") is None:
-        result.pop("id", None)
-    return result
+
+
+_ResponseValue: TypeAlias = JsonValue | InstanceOf[ModelResponse]
+_MOCK_RESPONSE: Final[TypeAdapter[_ResponseValue]] = TypeAdapter(_ResponseValue)
 
 
 @with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
-    litellm_params: dict[
-        str, JsonValue | type[BaseModel] | InstanceOf[ModelResponse] | InstanceOf[Exception]
-    ]
+    litellm_params: dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
     model_info: NotRequired[Annotated[dict[str, JsonValue], BeforeValidator(_metadata)] | None]
 
 
@@ -165,7 +165,7 @@ def _deployment_param(
                 f"model_list.litellm_params.{key} cannot store a Python exception"
             ) from value
         case ModelResponse():
-            return value.model_dump(exclude_none=True)
+            return _model_value(value)
         case object():
             return JSON.validate_python(value)
 
@@ -181,7 +181,7 @@ def _deployments(
     return rows
 
 
-def _call_value(key: str, value: CallValue) -> JsonValue:
+def _call_value(key: str, value: CallValue) -> _ResponseValue:
     try:
         if key == "response_format" and value is not None:
             return response_format_value(value)
@@ -189,13 +189,13 @@ def _call_value(key: str, value: CallValue) -> JsonValue:
             return logit_bias_value(value)
         if key in ("timeout", "request_timeout") and value is not None:
             return timeout_value(value)
-        match value:
-            case ModelResponse() if key == "mock_response":
-                return value.model_dump(exclude_none=True)
-            case object():
-                return JSON.validate_python(value)
+        # Preserve mock models for the same JSON encoder used by deployments and policies.
+        if key == "mock_response":
+            return _MOCK_RESPONSE.validate_python(value)
+        return JSON.validate_python(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
-        raise ValueError(f"Unsupported default_litellm_params.{key}") from error
+        message = f"Unsupported default_litellm_params.{key}"
+        raise ValueError(message) from error
 
 
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
