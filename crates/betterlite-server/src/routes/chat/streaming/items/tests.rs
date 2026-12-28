@@ -1,10 +1,10 @@
 #![cfg(test)]
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::http::StatusCode;
+use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
@@ -15,6 +15,9 @@ use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
+use betterlite_openai::text_completion_transport::error::{
+    ErrorSource, ErrorStatus, TextCompletionError,
+};
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject as HiddenParams;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
@@ -35,11 +38,10 @@ use crate::app::inference::chat_stream::{
     tests::{DONE, booted, config},
 };
 use crate::routes::chat::streaming::{
-    relay::{TextSource, relay_bytes},
+    relay::{relay_bytes, text_frames},
     tests::bedrock_exchange,
 };
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
-use crate::routes::completions::streaming::pump::FrameSource as _;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -315,13 +317,24 @@ async fn done_discards_the_rest_of_the_batch() {
 
 #[tokio::test]
 async fn text_bridge_writes_done_at_eof() {
-    let mut source = TextSource {
-        stream: stream::empty().boxed(),
-        model: String::from("chat"),
-        include_usage: true,
+    let frames: Vec<_> = text_frames(stream::empty().boxed(), String::from("chat"), true)
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames, [DONE.as_bytes()]);
+}
+
+#[tokio::test]
+async fn text_bridge_stops_on_error_without_done() {
+    let error = TextCompletionError {
+        status: ErrorStatus::Code(422),
+        message: String::from("Missing model or messages"),
+        headers: None,
+        source: Box::new(ErrorSource::Raised),
     };
-    let mut pending = VecDeque::new();
-    assert!(source.fill(&mut pending).await.unwrap());
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].as_ref(), DONE.as_bytes());
+    let late = serde_json::from_str(STOP.trim().strip_prefix("data: ").unwrap()).unwrap();
+    let upstream = stream::iter([Err(error), Ok(late)]).boxed();
+    let mut frames = text_frames(upstream, String::from("chat"), false);
+    assert!(matches!(frames.next().await, Some(Err(HttpError::Timeout))));
+    assert!(frames.next().await.is_none());
 }

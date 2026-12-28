@@ -36,7 +36,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::completion_failure;
-use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
+use super::relay::{RelaySource, answered_result, relay_bytes, text_frames};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
@@ -392,23 +392,18 @@ fn text_chunk(body: &str) -> StreamChunk {
     serde_json::from_str(body).expect("text chunk")
 }
 
-async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Bytes, HttpError>> {
+async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Vec<u8>, HttpError>> {
     let items: Vec<_> = chunks
         .into_iter()
         .map(|body| Ok(text_chunk(body)))
         .collect();
-    let source = TextSource {
-        stream: stream::iter(items).boxed(),
-        model: String::from("client"),
+    text_frames(
+        stream::iter(items).boxed(),
+        String::from("client"),
         include_usage,
-    };
-    let mut frames = Vec::new();
-    let mut pump = Pump::new(source);
-    while let Some((frame, next)) = next_frame::<TextSource, HttpError>(pump).await {
-        frames.push(frame);
-        pump = next;
-    }
-    frames
+    )
+    .collect()
+    .await
 }
 
 // A frame the text bridge wrote, read as the chat chunk the client parses
@@ -433,7 +428,7 @@ struct BridgedDetails {
     text_tokens: u64,
 }
 
-fn payload(frame: &Result<Bytes, HttpError>) -> BridgedFrame {
+fn payload(frame: &Result<Vec<u8>, HttpError>) -> BridgedFrame {
     let bytes = frame.as_ref().expect("frame");
     let text = from_utf8(bytes).expect("utf8");
     let body = text.strip_prefix("data: ").expect("data event").trim_end();

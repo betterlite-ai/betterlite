@@ -15,9 +15,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::text_completion_execution::{
-    CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
-};
+use betterlite_openai::text_completion_execution::{CompletionAnswer, CompletionCallAnswer};
 use betterlite_openai::text_completion_stream::{DONE_FRAME, chat_chunk};
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
@@ -71,7 +69,7 @@ impl FrameSource<io::Error> for RelaySource {
             if let Some(chunk) =
                 client_frame(&sanitized, &self.model, &mut self.usage, &self.origin)?
             {
-                pending.push_back(chat_bytes(&chunk)?);
+                pending.push_back(Bytes::from(chat_bytes(&chunk)?));
             }
         }
         if batch.finished {
@@ -79,7 +77,7 @@ impl FrameSource<io::Error> for RelaySource {
             if self.include_usage
                 && let Some(closing) = usage
             {
-                pending.push_back(chat_bytes(&closing)?);
+                pending.push_back(Bytes::from(chat_bytes(&closing)?));
             }
             pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
         }
@@ -87,42 +85,43 @@ impl FrameSource<io::Error> for RelaySource {
     }
 }
 
-fn chat_bytes<T: Serialize>(chunk: &T) -> Result<Bytes, io::Error> {
+fn chat_bytes<T: Serialize>(chunk: &T) -> Result<Vec<u8>, serde_json::Error> {
     let mut frame = b"data: ".to_vec();
-    serde_json::to_writer(&mut frame, chunk).map_err(io::Error::other)?;
+    serde_json::to_writer(&mut frame, chunk)?;
     frame.extend_from_slice(b"\n\n");
-    Ok(Bytes::from(frame))
+    Ok(frame)
 }
 
-pub(super) struct TextSource {
-    pub(super) stream: CompletionStream,
-    pub(super) model: String,
-    pub(super) include_usage: bool,
-}
-
-#[async_trait]
-impl FrameSource<HttpError> for TextSource {
-    type Item = Bytes;
-
-    async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, HttpError> {
-        let Some(item) = self.stream.next().await else {
-            pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
-            return Ok(true);
-        };
-        let chunk = item.map_err(|error| {
-            tracing::warn!(message = %error, "the text provider stream failed");
-            HttpError::Timeout
-        })?;
-        let frame = chat_chunk(&chunk, &self.model, self.include_usage)
-            .map_err(io::Error::other)
-            .and_then(|value| value.as_ref().map(chat_bytes).transpose())
-            .map_err(|error| {
-                tracing::warn!(message = %error, "the text chunk could not be written");
-                HttpError::Timeout
-            })?;
-        pending.extend(frame);
-        Ok(false)
+pub(super) fn text_frames(
+    mut upstream: CompletionStream,
+    model: String,
+    include_usage: bool,
+) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
+    async_stream::stream! {
+        while let Some(item) = upstream.next().await {
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    tracing::warn!(message = %error, "the text provider stream failed");
+                    yield Err(HttpError::Timeout);
+                    return;
+                }
+            };
+            let frame = chat_chunk(&chunk, &model, include_usage)
+                .and_then(|value| value.as_ref().map(chat_bytes).transpose());
+            match frame {
+                Ok(Some(bytes)) => yield Ok(bytes),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(message = %error, "the text chunk could not be written");
+                    yield Err(HttpError::Timeout);
+                    return;
+                }
+            }
+        }
+        yield Ok(DONE_FRAME.as_bytes().to_vec());
     }
+    .boxed()
 }
 
 fn includes_usage(request: &ChatRequest) -> bool {
@@ -163,7 +162,11 @@ pub(super) fn answered_result(
         }
         (TextCallMode::Streamed, CompletionCallAnswer::Streamed(answer)) => {
             let model = request.model.clone().unwrap_or_default();
-            Ok(streamed_result(answer, model, includes_usage(request)))
+            Ok(ChatResult::Stream(ChatStreamAnswer {
+                body: text_frames(answer.stream, model, includes_usage(request)),
+                upstream_headers: HeaderMap::new(),
+                upstream_time: answer.upstream_time,
+            }))
         }
         _ => Err(ChatFailure::Mismatched),
     }
@@ -186,25 +189,6 @@ fn buffered_result(
         upstream_headers: HeaderMap::new(),
         upstream_time: answer.upstream_time,
     }))
-}
-
-pub(super) fn streamed_result(
-    answer: CompletionStreamAnswer,
-    model: String,
-    include_usage: bool,
-) -> ChatResult {
-    let source = TextSource {
-        stream: answer.stream,
-        model,
-        include_usage,
-    };
-    ChatResult::Stream(ChatStreamAnswer {
-        body: stream::unfold(Pump::new(source), next_frame)
-            .map(|item| item.map(|bytes| bytes.to_vec()))
-            .boxed(),
-        upstream_headers: HeaderMap::new(),
-        upstream_time: answer.upstream_time,
-    })
 }
 
 pub(super) enum AnthropicAnswer {
