@@ -1,11 +1,28 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_redis::breaker_metrics::BreakerMetrics;
+use betterlite_redis::cache_primitives::version::{RedisVersionValue, parse_major_version};
+use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache_admin::RedisAdminError;
+use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
+use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
+use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use betterlite_redis::redis_client_factories::pool::build_connection_pool;
+use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
+use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
+use betterlite_redis::redis_connection_settings::model::settings::{
+    RedisConnectionSettings, Target,
+};
+use betterlite_redis::redis_counters::RedisCounters;
+use betterlite_router::redis_failure_policy::RedisFailurePolicy;
+use betterlite_router::redis_failure_policy::gate::PolicyGate;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
+use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
@@ -16,7 +33,7 @@ use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
     CoordinationRedisSettings,
 };
-use crate::redis_cache_wiring::build::RedisCacheWiring;
+use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::{
     BoolOrText, CoordinationRedisParams,
 };
@@ -164,5 +181,117 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
         Some(BoolOrText::Bool(value)) => *value,
         Some(BoolOrText::Text(text)) => text_to_bool(text).unwrap_or(false),
         None => false,
+    }
+}
+
+// A changed sync seed must be installed before INFO and both health checks share the transport.
+pub(super) async fn split_cluster(
+    request: RedisCacheRequest,
+    wiring: &RedisCacheWiring,
+    original: RedisConnectionSettings,
+    sync: RedisConnectionSettings,
+    environment: &BTreeMap<String, String>,
+) -> Result<RedisCache, RedisCacheError> {
+    let pool = build_connection_pool(&original, Target::Cluster, environment)?;
+    let transport = |settings| {
+        RedisTransport::new(
+            settings,
+            RedisCacheFamily::Cluster,
+            Arc::clone(&wiring.factory),
+            Arc::clone(&wiring.store),
+            pool.clone(),
+        )
+    };
+    let mut clients = transport(original)?;
+    clients.sync_client = transport(sync)?.sync_client;
+    let shared = Arc::new(clients);
+    let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(
+        RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None)),
+        Arc::clone(&wiring.clock),
+    ));
+    let admin = Arc::new(RedisCacheAdmin::new(
+        Arc::clone(&shared),
+        request.namespace.clone(),
+        Arc::clone(&wiring.hooks),
+        Arc::clone(&gate),
+    ));
+    let counters = RedisCounters::new(
+        shared,
+        request.namespace,
+        wiring.default_ttl,
+        Arc::clone(&wiring.hooks),
+        gate,
+    );
+    let version = cluster_version(Arc::clone(&admin)).await;
+    admin.setup_health_pings().await;
+    Ok(cluster_cache(
+        counters,
+        admin,
+        request.redis_flush_size,
+        version,
+        wiring.default_major_version,
+    ))
+}
+
+async fn cluster_version(admin: Arc<RedisCacheAdmin>) -> RedisVersionValue {
+    let version = Handle::current()
+        .spawn_blocking(move || admin.info().ok()?.shift_remove("redis_version"))
+        .await
+        .ok()
+        .flatten();
+    match version {
+        Some(InfoValue::Text(text)) => RedisVersionValue::Text(text),
+        Some(InfoValue::Int(number)) => RedisVersionValue::Integer(number),
+        Some(InfoValue::Float(value)) => RedisVersionValue::Float(value),
+        Some(InfoValue::Bool(_) | InfoValue::List(_) | InfoValue::Map(_)) | None => {
+            RedisVersionValue::Text("Unknown".to_owned())
+        }
+    }
+}
+
+fn cluster_cache(
+    counters: RedisCounters,
+    admin: Arc<RedisCacheAdmin>,
+    redis_flush_size: Option<usize>,
+    redis_version: RedisVersionValue,
+    default_major_version: u32,
+) -> RedisCache {
+    let transport = Arc::clone(&counters.transport);
+    let hooks = Arc::clone(&counters.hooks);
+    let gate = Arc::clone(&counters.gate);
+    let namespace = counters.namespace.clone();
+    let default_ttl = counters.default_ttl;
+    let redis_major_version = parse_major_version(&redis_version, default_major_version);
+    let values = RedisCacheValues::new(
+        RedisCacheValuesSettings {
+            namespace: namespace.clone(),
+            default_ttl: Some(default_ttl),
+            redis_flush_size,
+        },
+        Arc::clone(&transport),
+        Arc::clone(&hooks),
+        Arc::clone(&gate),
+    );
+    let lists = RedisListOperations::new(
+        RedisListOperationsSettings {
+            namespace: namespace.clone(),
+            redis_version,
+            default_major_version,
+        },
+        Arc::clone(&transport),
+        Arc::clone(&hooks),
+        Arc::clone(&gate),
+    );
+    RedisCache {
+        namespace,
+        default_ttl,
+        redis_major_version,
+        transport,
+        hooks,
+        gate,
+        counters,
+        admin,
+        values,
+        lists,
     }
 }
