@@ -233,7 +233,7 @@ async fn db_callback_state(fixture: &PostgresFixture, settings: &str) -> Arc<Ser
     let rows = &fields.database.as_ref().unwrap().rows;
     let row = rows.config_param("litellm_settings").await.unwrap();
     let mut live = state.shared.config_sync.live_config.lock().await;
-    live.store_model_in_db = config.sections.model_public_settings.store_model_in_db;
+    live.store_model_in_db = config.sections.model_patch.store_model_in_db;
     live.litellm_settings.apply_db_row(
         DbRow::LitellmSettings,
         object_entries(row.as_ref()).unwrap(),
