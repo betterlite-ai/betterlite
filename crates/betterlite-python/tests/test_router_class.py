@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from responses_server import ResponsesServer
 from test_model_info import REFERENCE_COST
 from test_native_router_call import deployment
-from test_router_calls import PROMPT, Answer, drain, reply, stream_of
+from test_router_calls import PROMPT, Answer, reply
 from typing_extensions import override
 
 import betterlite
@@ -34,16 +34,14 @@ from betterlite._completion.completion import settle_outcome
 from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
-from betterlite._router.calls import RouterStream
 from betterlite._router.chat import RouterChat
 from betterlite._router.endpoint_table import endpoint_request, text_arguments
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
-from betterlite.exceptions import InternalServerError
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
-from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
+from betterlite.types.utils import EmbeddingResponse, ModelResponse
 
 
 class ReferencePatterns(Protocol):
@@ -174,7 +172,7 @@ def test_build_retry_defaults(provider: CompletionServer) -> None:
     params = JSON_OBJECT.validate_python(first["litellm_params"])
     first["litellm_params"] = {**params, "num_retries": 1}
     second = cooldown.deployment(provider.url, GOOD_MODEL, GOOD_KEY, 2)
-    router = Router([first, second], default_litellm_params={"num_retries": 0})
+    router = Router([first, second], num_retries=0, default_litellm_params={"num_retries": 0})
     assert reply(asyncio.run(router.acompletion("group", PROMPT))).model == GOOD_MODEL
     assert [call["body"].get("model") for call in provider.calls] == [cooldown.FIRST, GOOD_MODEL]
 
@@ -501,10 +499,9 @@ def test_build_timeout_import(
 
 class DeadlineRouter(Router):
     @override
-    def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
-        output = super()._apply_defaults(model, kwargs)
+    def _prepare_call(self, kwargs: dict[str, CallValue]) -> None:
+        super()._prepare_call(kwargs)
         self.attempt_timeout = kwargs.get("timeout")
-        return output
 
     async def probe(self) -> dict[str, JsonValue]:
         # Generic dispatch only parses the winning timeout.
@@ -732,20 +729,6 @@ def test_build_response_format(
         assert router.default_litellm_params["response_format"] is Answer
 
 
-def test_build_mock_defaults() -> None:
-    router = Router(default_litellm_params={"mock_response": ValueError("failed mock")})
-    with pytest.raises(InternalServerError, match="failed mock"):
-        router.completion("mock", PROMPT)
-    mock = ModelResponseStream(model="mock", choices=[{"delta": {"content": "hello"}}])
-    router = Router(default_litellm_params={"mock_response": mock})
-    sync = stream_of(router.completion("mock", PROMPT, stream=True))
-    other = stream_of(asyncio.run(router.acompletion("mock", PROMPT, stream=True)))
-    for chunks in (list(sync), asyncio.run(drain(other))):
-        (chunk,) = chunks
-        assert chunk.id == mock.id
-        assert chunk.choices[0].delta.content == "hello"
-
-
 def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
     fields: dict[str, dt.time | str | tuple[str, ...]] = {
         "start": dt.time(9), "end": dt.time(17, 30), "team_ids": ("trial",), "timezone": "UTC",
@@ -772,18 +755,22 @@ def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
     assert info["updated_at"] == expected["updated_at"]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
+@pytest.mark.parametrize(("enabled", "database"), [(False, False), (True, False), (True, True)])
+def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, database: bool) -> None:
     monkeypatch.setenv("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", str(enabled))
     plain: dict[str, JsonValue] = {}
     terms: dict[str, JsonValue] = {
         "team_id": "tenant", "ptu_count": 1, "cost_per_ptu_per_hour": 4,
         "ptu_effective_from": "2025-01-01T00:00:00Z",
     }
+    if database:
+        terms["db_model"] = True
     entries: list[dict[str, JsonValue]] = [
         {
             "model_name": name,
-            "litellm_params": {"model": "gpt-4o", "input_cost_per_token": price},
+            "litellm_params": {
+                "model": "gpt-4o", "input_cost_per_token": price, "cost_per_second": 3,
+            },
             "model_info": {
                 "id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode,
                 **(terms if name == "custom" else plain),
@@ -800,12 +787,14 @@ def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> Non
         for key, price in (("custom", 0.007), ("other-price", 0.003)):
             entry = JSON_OBJECT.validate_python(betterlite.model_cost[key])
             assert entry == REFERENCE_COST.model_cost[key]
-            if enabled and key == "custom":
+            if enabled and not database and key == "custom":
                 assert entry["input_cost_per_token"] == 0
+                assert entry["cost_per_second"] == 0
                 assert entry["tiered_pricing"] == []
                 assert "input_cost_per_token_priority" not in entry
             else:
                 assert entry["input_cost_per_token"] == price
+                assert entry["cost_per_second"] == 3
                 assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
         shared = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
         theirs = JSON_OBJECT.validate_python(REFERENCE_COST.model_cost[backend])

@@ -2,13 +2,21 @@ use std::mem::take;
 
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
+use super::acompletion::apply_stream_deadline;
 use super::ports::ApiBaseLookup;
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
+use crate::call_setup::correlation::{CallOutcome, ChatStream};
+
+const ROUTER_CONTROLS: &str = "timeout request_timeout stream_timeout num_retries retry_after \
+    retry_policy model_group_retry_policy default_fallbacks context_window_fallbacks \
+    content_policy_fallbacks max_fallbacks disable_fallbacks include_fallback_errors priority \
+    specific_deployment client shared_session logger_fn litellm_logging_obj acompletion silent_model";
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
 pub(crate) struct AttemptContext {
@@ -51,11 +59,20 @@ pub(crate) fn finish_arguments(
         .or_insert_with(|| context.messages.clone());
     let requested_choice = context.request.contains_key("tool_choice");
     clients.update(&context.deployment, &mut context.request)?;
-    if let (false, Some(Json::Null)) = (requested_choice, context.request.get("tool_choice")) {
+    if !requested_choice && context.request.get("tool_choice") == Some(&Json::Null) {
         context.request.shift_remove("tool_choice");
     }
     context.request.shift_remove(SILENT_MODEL);
-    let kwargs = provider_kwargs(router, &context.request)?;
+    let mut kwargs = context.request.clone();
+    router.update_kwargs_with_default_litellm_params(&mut kwargs, "metadata")?;
+    // The provider call can retry independently, so router controls must not become its defaults.
+    kwargs.retain(|name, _| {
+        context.request.contains_key(name)
+            || !ROUTER_CONTROLS
+                .split_ascii_whitespace()
+                .any(|key| key == name.as_str())
+    });
+    apply_stream_deadline(router, context, &mut kwargs);
     let potential = match kind {
         ClientKind::Sync => clients.sync_client(&context.deployment, &kwargs),
         ClientKind::Async => clients.async_client(&context.deployment, &kwargs),
@@ -75,41 +92,25 @@ pub(crate) fn finish_arguments(
     Ok(take(params))
 }
 
-fn provider_kwargs(
-    router: &RouterCompletion,
-    request: &RequestMap,
-) -> Result<RequestMap, RouterError> {
-    let mut kwargs = request.clone();
-    router.update_kwargs_with_default_litellm_params(&mut kwargs, "metadata")?;
-    // The provider call can retry independently, so router controls must not become its defaults.
-    kwargs.retain(|name, _| {
-        !matches!(
-            name.as_str(),
-            "timeout"
-                | "request_timeout"
-                | "stream_timeout"
-                | "num_retries"
-                | "retry_after"
-                | "retry_policy"
-                | "model_group_retry_policy"
-                | "fallbacks"
-                | "default_fallbacks"
-                | "context_window_fallbacks"
-                | "content_policy_fallbacks"
-                | "max_fallbacks"
-                | "disable_fallbacks"
-                | "include_fallback_errors"
-                | "priority"
-                | "specific_deployment"
-                | "client"
-                | "shared_session"
-                | "logger_fn"
-                | "litellm_logging_obj"
-                | "acompletion"
-                | SILENT_MODEL
-        ) || request.contains_key(name)
-    });
-    Ok(kwargs)
+pub(super) fn mock_reply(
+    model: &str,
+    stream: bool,
+    mut body: JsonObject,
+    mut chunks: [JsonObject; 2],
+) -> CallOutcome {
+    if stream {
+        for chunk in &mut chunks {
+            chunk.insert(String::from("model"), Json::Text(model.to_owned()));
+        }
+        return CallOutcome::ChatStream(ChatStream {
+            model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
+            json_mode: false,
+            converted_from_mock: true,
+            additional_headers: AdditionalHeaders::new(),
+        });
+    }
+    body.insert(String::from("model"), Json::Text(model.to_owned()));
+    CallOutcome::Response(Json::Object(body))
 }
 
 pub(crate) fn text_field<'request>(

@@ -143,7 +143,7 @@ def _inherit_rates(
             pass
 
 
-def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> None:
+def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> dict[str, JsonValue]:
     model = _TEXT.validate_python(params["model"])
     provider = params.get("custom_llm_provider")
     prefix = _TEXT.validate_python(provider) if provider is not None else None
@@ -168,6 +168,7 @@ def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) 
     if "responses/" in backend:
         alias = backend.replace("responses/", "")
         _register(alias, shared, _lookup(alias))
+    return payload
 
 
 def _deployment_id(group: str, params: dict[str, JsonValue]) -> str:
@@ -261,16 +262,15 @@ class DeploymentCatalog:
         if "id" not in info:
             info["id"] = _deployment_id(group, params)
         for expanded in _organizations(params):
-            _register_pricing(info, expanded)
-            if not _active(info):
+            row_info, info = info, _register_pricing(info, expanded)
+            if not _active(row_info):
                 continue
             for key in ("rpm", "tpm"):
                 if key in entry and expanded.get(key) is None:
                     expanded[key] = entry[key]
             self._append(_router_types.Deployment(
-                model_name=group, model_info=info,
-                litellm_params=_router_types.LiteLLM_Params.model_validate(expanded),
-                **entry,
+                model_name=group, model_info=row_info,
+                litellm_params=_router_types.LiteLLM_Params.model_validate(expanded), **entry,
             ))
 
     def _append(self, deployment: _router_types.Deployment) -> None:

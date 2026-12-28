@@ -1,27 +1,75 @@
+use std::sync::Arc;
+
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
 use crate::call_setup::RequestMap;
+use crate::router_completion::ports::DeploymentClients;
+use crate::router_completion::support::merge_metadata;
+use crate::router_completion::types::{Deployment, DeploymentSlot, RouterError, SyncAnswer};
 
-fn defaults_harness() -> Harness {
+struct MetadataClients(Arc<dyn DeploymentClients>);
+
+impl DeploymentClients for MetadataClients {
+    fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
+        let base = deployment
+            .litellm_params
+            .get("api_base")
+            .cloned()
+            .unwrap_or(Json::Null);
+        merge_metadata(request, "metadata", object(&[("api_base", base)]))
+    }
+
+    fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
+        self.0.sync_client(deployment, request)
+    }
+
+    fn async_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
+        self.0.async_client(deployment, request)
+    }
+
+    fn slot(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
+        self.0.slot(deployment, request)
+    }
+}
+
+fn defaults_harness(api_base: Option<&str>, deployment_deadline: Option<&str>) -> Harness {
     let mut options = settings();
     options.default_litellm_params = object(&[
-        ("api_base", text("https://default.example")),
         ("tool_choice", text("auto")),
         ("temperature", json("0.2")),
         ("timeout", json("40")),
+        ("stream_timeout", json("4")),
         ("fallbacks", json(r#"["backup"]"#)),
         (
             "metadata",
             Json::Object(object(&[("team", text("default"))])),
         ),
     ]);
+    if let Some(base) = api_base {
+        options
+            .default_litellm_params
+            .insert(String::from("api_base"), text(base));
+    }
     let mut picked = deployment("group", "dep-model");
     picked
         .litellm_params
         .insert(String::from("timeout"), json("8"));
-    Harness::new(options, picked)
+    if let Some(timeout) = deployment_deadline {
+        picked
+            .litellm_params
+            .insert(String::from("stream_timeout"), json(timeout));
+    }
+    let mut harness = Harness::new(options, picked);
+    let parts = Arc::get_mut(&mut harness.router.parts).unwrap();
+    parts.clients = Arc::new(MetadataClients(Arc::clone(&parts.clients)));
+    harness
 }
 
 #[rstest]
@@ -35,7 +83,7 @@ async fn completion_merges_defaults_after_deployment(
     #[case] request_timeout: Option<&str>,
     #[case] expected_timeout: &str,
 ) {
-    let harness = defaults_harness();
+    let harness = defaults_harness(Some("https://default.example"), None);
     let mut request = chat_request("group");
     if let Some(timeout) = request_timeout {
         request.insert(String::from("timeout"), json(timeout));
@@ -45,6 +93,11 @@ async fn completion_merges_defaults_after_deployment(
         String::from("metadata"),
         Json::Object(object(&[("team", text("request")), ("trace", text("on"))])),
     );
+    let arguments = capture_args(&harness, request, asynchronous).await;
+    assert_provider_args(&arguments, expected_timeout);
+}
+
+async fn capture_args(harness: &Harness, request: RequestMap, asynchronous: bool) -> RequestMap {
     let target = if asynchronous {
         let _answer = harness
             .router
@@ -64,25 +117,116 @@ async fn completion_merges_defaults_after_deployment(
     let [arguments] = calls.as_slice() else {
         panic!("expected one provider call")
     };
-    assert_provider_args(arguments, expected_timeout);
+    arguments.clone()
 }
 
 fn assert_provider_args(arguments: &RequestMap, expected_timeout: &str) {
     assert_eq!(
         arguments.get("api_base"),
-        Some(&text("https://dep.example"))
+        Some(&text("https://default.example"))
     );
     assert_eq!(arguments.get("temperature"), Some(&json("0.2")));
     assert_eq!(arguments.get("tool_choice"), Some(&text("none")));
     assert_eq!(arguments.get("timeout"), Some(&json(expected_timeout)));
-    assert!(!arguments.contains_key("fallbacks"));
+    assert_eq!(arguments.get("fallbacks"), Some(&json(r#"["backup"]"#)));
     assert_eq!(
         arguments.get("metadata"),
         Some(&Json::Object(object(&[
             ("team", text("default")),
-            ("trace", text("on"))
+            ("trace", text("on")),
+            ("api_base", text("https://dep.example"))
         ])))
     );
+}
+
+#[rstest]
+#[case::sync_default(false, None, None, "4")]
+#[case::async_default(true, None, None, "4")]
+#[case::sync_deployment(false, None, Some("5"), "5")]
+#[case::async_request(true, Some("6"), Some("5"), "6")]
+#[tokio::test]
+async fn stream_deadline_precedes_call_timeout(
+    #[case] asynchronous: bool,
+    #[case] requested: Option<&str>,
+    #[case] deployed: Option<&str>,
+    #[case] expected: &str,
+) {
+    let harness = defaults_harness(None, deployed);
+    let mut request = chat_request("group");
+    request.insert(String::from("stream"), Json::Bool(true));
+    request.insert(String::from("timeout"), json("7"));
+    if let Some(deadline) = requested {
+        request.insert(String::from("stream_timeout"), json(deadline));
+    }
+    let arguments = capture_args(&harness, request, asynchronous).await;
+    assert_eq!(arguments.get("timeout"), Some(&json(expected)));
+    assert_eq!(
+        arguments.get("api_base"),
+        Some(&text("https://dep.example"))
+    );
+}
+
+#[tokio::test]
+async fn mock_failure_skips_the_provider_target() {
+    let harness = mock_harness(json(
+        r#"{"kind":"failure","status":500,"message":"mock failure"}"#,
+    ));
+    let Err(error) = harness
+        .router
+        .acompletion(chat_request("group"), None, None)
+        .await
+    else {
+        panic!("the selected mock must fail")
+    };
+    assert!(matches!(error.class, ErrorClass::InternalServer(_)));
+    assert!(error.to_string().contains("mock failure"));
+    assert!(lock(&harness.async_target.seen).is_empty());
+}
+
+fn mock_harness(mock: Json) -> Harness {
+    let mut options = settings();
+    options.default_litellm_params = object(&[(
+        "mock_response",
+        Json::Object(object(&[("_betterlite_router_mock", mock)])),
+    )]);
+    Harness::new(options, deployment("group", "openai/gpt-4o"))
+}
+
+#[rstest]
+#[case::stream(true)]
+#[case::response(false)]
+#[tokio::test]
+async fn mock_reply_uses_the_selected_model(#[case] streaming: bool) {
+    let harness = mock_harness(json(
+        r#"{
+        "kind":"reply", "body":{"id":"mock"}, "chunks":[{"id":"mock"},{"id":"mock"}]
+    }"#,
+    ));
+    let mut request = chat_request("group");
+    request.insert(String::from("stream"), Json::Bool(streaming));
+    let answer = harness
+        .router
+        .completion(request, None, None)
+        .await
+        .unwrap();
+    assert!(lock(&harness.sync_target.seen).is_empty());
+    match answer {
+        SyncAnswer::Stream(mut stream) => {
+            assert!(streaming);
+            let chunk = json(r#"{"id":"mock","model":"openai/gpt-4o"}"#);
+            assert_eq!(stream.next_chunk().unwrap().unwrap(), chunk);
+            assert_eq!(stream.next_chunk().unwrap().unwrap(), chunk);
+            assert!(stream.next_chunk().is_none());
+        }
+        SyncAnswer::Response(body) => {
+            assert!(!streaming);
+            let Json::Object(fields) = *body else {
+                panic!("expected a mock completion object")
+            };
+            assert_eq!(fields.get("id"), Some(&text("mock")));
+            assert_eq!(fields.get("model"), Some(&text("openai/gpt-4o")));
+        }
+    }
 }
 
 #[tokio::test]
