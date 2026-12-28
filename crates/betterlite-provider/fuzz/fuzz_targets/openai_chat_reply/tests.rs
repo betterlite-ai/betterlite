@@ -3,6 +3,7 @@
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
@@ -456,6 +457,19 @@ async fn replays_the_priority_finish() {
     assert!(stop.contains(r#""finish_reason":"stop""#), "{stop}");
     assert!(!stop.contains("service_tier"), "{stop}");
     assert!(str::from_utf8(usage).unwrap().contains(tier));
+}
+
+#[test]
+fn read_error_ends_openai_stream_without_a_finish() {
+    let first = br#"data: {"model":"up","choices":[{"index":0,"delta":{"content":"Hello."}}]}
+
+"#;
+    let input = stream::iter([Ok(first.to_vec()), Err(HttpError::Timeout)]).boxed();
+    let mut output = consolidate(input, UPLOAD, None);
+    let content = block_on(output.try_next()).unwrap().unwrap();
+    assert!(str::from_utf8(&content).unwrap().contains("Hello."));
+    block_on(output.try_next()).unwrap_err();
+    assert!(block_on(output.try_next()).unwrap().is_none());
 }
 
 #[test]

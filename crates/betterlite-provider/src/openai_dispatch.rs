@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{As, FromInto};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
-use crate::bedrock_dispatch::frames::projection::{ReportedUsage, consolidate};
+use crate::bedrock_dispatch::frames::projection::consolidate;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
@@ -150,11 +150,19 @@ pub(crate) enum ReportedCost {
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ReportedUsage<Tokens> {
+    #[serde(flatten)]
+    pub(crate) tokens: Tokens,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<ReportedCost>,
+}
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub(crate) model: String,
-    pub(crate) stream_options: Option<StreamOptions>,
+    #[serde(rename = "stream_options")]
+    pub(crate) stream: Option<StreamOptions>,
     pub(crate) messages: Option<Vec<Message>>,
 }
 #[derive(Default, Deserialize)]
@@ -166,7 +174,7 @@ pub(crate) struct Image {
 impl Options {
     pub async fn prompt<F>(&mut self, count: &dyn Counter, src: Option<&F>, rows: &[Chunk]) -> i64
     where
-        F: RemoteMediaFetcher,
+        F: RemoteMediaFetcher + Sync,
     {
         if rows.iter().any(|chunk| chunk.usage.is_some()) {
             return 0;

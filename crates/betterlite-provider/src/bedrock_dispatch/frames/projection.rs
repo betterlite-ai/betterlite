@@ -1,17 +1,16 @@
 use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
-use crate::openai_dispatch::{Options, ReportedCost};
-use crate::stream_frames::{Event, ProviderOrigin, StreamUsageState as State, WrapperSource};
+use crate::openai_dispatch::{Options, ReportedCost, ReportedUsage};
+use crate::stream_frames::{Event, StreamUsageState as State, WrapperSource};
 use betterlite_bedrock::converse_events::response::{ConverseChunk, ConverseDelta};
 use betterlite_bedrock::{converse_usage::Usage as ConverseUsage, invoke_events::DecoderClock};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::chat_choices::stream::{chunk_parser, rename_reasoning};
+use betterlite_openai::chat_choices::stream::chunk_parser;
 use betterlite_openai::chat_choices::wire::{StreamDelta, StreamReply};
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::without_nulls;
-use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::Shape;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamWrapper as Reader, WrapperError};
 use betterlite_streaming::stream_chunk_shaping::{
@@ -25,18 +24,10 @@ use betterlite_streaming::stream_chunk_shaping::{
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::stream_usage_assembly::wire::Usage as Totals;
 use betterlite_streaming::streamed_response_assembly::records::Chunk as Record;
-use futures_util::{TryStreamExt as _, stream::BoxStream};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use futures_util::{StreamExt as _, stream::BoxStream};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Number, from_slice, from_value, to_value, to_vec};
-use std::io;
-use std::sync::{Arc, PoisonError};
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ReportedUsage<Tokens> {
-    #[serde(flatten)]
-    pub(crate) tokens: Tokens,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cost: Option<ReportedCost>,
-}
+use std::{io, sync::Arc};
 #[derive(Default, Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
     id: Option<String>,
@@ -158,13 +149,6 @@ pub enum UsageMode {
     Grafted,
 }
 pub type Projection = Result<Option<Json>, ChunkError>;
-impl ProviderOrigin {
-    pub fn project_frame(&self, event: &[u8], model: &str, include: bool) -> Projection {
-        let mut state = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        state.observe(&from_slice(event)?);
-        project::<Totals, _>(event, model, include, |usage| state.apply(usage))
-    }
-}
 pub fn frame(event: &[u8], model: &str, include: bool, mode: UsageMode) -> Projection {
     match mode {
         UsageMode::Typed => typed_frame(event, model, include, &mut State::default()),
@@ -174,32 +158,6 @@ pub fn frame(event: &[u8], model: &str, include: bool, mode: UsageMode) -> Proje
 pub fn typed_frame(event: &[u8], model: &str, include: bool, state: &mut State) -> Projection {
     state.observe(&from_slice(event)?);
     project::<Totals, _>(event, model, include, |usage| state.apply(usage))
-}
-fn shape(row: &mut Event, feed: &mut Reader, out: &mut Vec<Record>) -> Result<bool, WrapperError> {
-    for choice in &mut row.choices {
-        if choice.delta.reasoning_content.is_none() {
-            rename_reasoning(&mut choice.delta);
-        }
-    }
-    let bytes = to_vec(row)?;
-    let index = feed.shaper.chunks.len();
-    let visible = feed.push(&ProviderChunk::Json(from_slice(&bytes)?))?;
-    let history = &mut feed.shaper.chunks;
-    if feed.decode.options.send_stream_usage {
-        let mut record: Record = from_slice(&bytes)?;
-        let shaped = history.get(index);
-        record.model = Some(feed.decode.model.clone());
-        record.hidden_params = shaped.map(|item| JsonValue::Object(item.hidden_params.clone()));
-        let tier = shaped.and_then(|item| item.extra.get("service_tier"));
-        record.service_tier = tier.and_then(JsonValue::as_str).map(str::to_owned);
-        out.push(record);
-    }
-    history.drain(..history.len().saturating_sub(2));
-    row.usage = None;
-    if let Some(chunk) = &visible {
-        row.choices = from_slice(&to_vec(&chunk.choices)?)?;
-    }
-    Ok(visible.is_some())
 }
 fn repetition_error() -> io::Result<Vec<u8>> {
     // The proxy classifies OpenAI errors by message and hides the repeated content.
@@ -217,44 +175,86 @@ fn finish_frame(last: &mut Event, shaper: &mut ChunkShaper) -> io::Result<Vec<u8
     encode(last).map_err(io::Error::other)
 }
 type Frames = BoxStream<'static, io::Result<Vec<u8>>>;
+enum Emission {
+    Skip,
+    Frame(Vec<u8>),
+    Terminal(Vec<u8>),
+}
+struct Assembly {
+    feed: Reader,
+    remaining: usize,
+    chunks: Vec<Record>,
+    cost: Option<ReportedCost>,
+    last: Option<Event>,
+}
+impl Assembly {
+    fn push(&mut self, bytes: &[u8]) -> io::Result<Emission> {
+        let mut row: Event = from_slice(bytes)?;
+        if row.error.is_some() {
+            return encode(&row)
+                .map(Emission::Terminal)
+                .map_err(io::Error::other);
+        }
+        if self.feed.decode.options.send_stream_usage {
+            self.remaining = self
+                .remaining
+                .checked_sub(bytes.len().max(size_of::<Record>()))
+                .ok_or_else(|| io::Error::other("chat stream exceeds the response limit"))?;
+            self.cost = row
+                .usage
+                .as_mut()
+                .and_then(|usage| usage.cost.take())
+                .or(self.cost.take());
+        }
+        let emission = match row.shape(&mut self.feed, &mut self.chunks) {
+            Ok(true) => Emission::Frame(encode(&row).map_err(io::Error::other)?),
+            Ok(false) => Emission::Skip,
+            Err(WrapperError::Chunk(Shape {
+                source: Repetition { .. },
+            })) => {
+                return repetition_error().map(Emission::Terminal);
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        self.last = Some(row);
+        Ok(emission)
+    }
+}
+#[must_use]
 pub fn consolidate(body: BodyStream, request: &[u8], runtime: Option<Arc<Runtime>>) -> Frames {
     let mut options = from_slice::<Options>(request).unwrap_or_default();
-    Box::pin(async_stream::try_stream! {
-        let (mut input, mut remaining) = (events(body), TransportLimits::DEFAULT.body_bytes);
-        let mut stream = WrapperSource::reader("openai", options.model.clone(), options.stream_options.take());
-        let (mut chunks, mut cost, mut summary) = (Vec::new(), None, None);
-        while let Some(bytes) = input.try_next().await.map_err(io::Error::other)? {
-            let mut row: Event = from_slice(&bytes)?;
-            if row.error.is_some() {
-                yield encode(&row).map_err(io::Error::other)?;
-                return;
-            }
-            if stream.decode.options.send_stream_usage {
-                remaining = remaining.checked_sub(bytes.len().max(size_of::<Record>()))
-                    .ok_or_else(|| io::Error::other("chat stream exceeds the response limit"))?;
-                cost = row.usage.as_mut().and_then(|usage| usage.cost.take()).or(cost);
-            }
-            match shape(&mut row, &mut stream, &mut chunks) {
-                Ok(true) => yield encode(&row).map_err(io::Error::other)?,
-                Ok(false) => {}
-                Err(WrapperError::Chunk(Shape { source: Repetition { .. } })) => {
-                    yield repetition_error()?;
-                    return;
-                }
-                Err(error) => Err(io::Error::other(error))?,
-            }
-            summary = Some(row);
-        }
-        if let Some(mut last) = summary {
-            if !stream.shaper.progress.sent_last_chunk {
-                yield finish_frame(&mut last, &mut stream.shaper)?;
-            }
-            if stream.decode.options.send_stream_usage {
-                last.summarize(options, &chunks, cost, runtime.as_deref()).await?;
-                yield encode(&last).map_err(io::Error::other)?;
+    Box::pin(async_stream::stream! {
+        let feed = WrapperSource::reader("openai", options.model.clone(), options.stream.take());
+        let mut state = Assembly {
+            feed, chunks: Vec::new(),
+            remaining: TransportLimits::DEFAULT.body_bytes,
+            cost: None, last: None,
+        };
+        let mut input = events(body);
+        while let Some(item) = input.next().await {
+            match item.map_err(io::Error::other).and_then(|bytes| state.push(&bytes)) {
+                Ok(Emission::Skip) => {}
+                Ok(Emission::Frame(bytes)) => yield Ok(bytes),
+                Ok(Emission::Terminal(bytes)) => { yield Ok(bytes); return; }
+                Err(error) => { yield Err(error); return; }
             }
         }
-        yield DONE.to_vec();
+        if let Some(mut last) = state.last {
+            if !state.feed.shaper.progress.sent_last_chunk {
+                let frame = finish_frame(&mut last, &mut state.feed.shaper);
+                let failed = frame.is_err();
+                yield frame;
+                if failed { return; }
+            }
+            if state.feed.decode.options.send_stream_usage {
+                let result = last.summarize(options, &state.chunks, state.cost, runtime.as_deref()).await;
+                let frame = result.and_then(|()| encode(&last).map_err(io::Error::other));
+                let failed = frame.is_err();
+                yield frame;
+                if failed { return; }
+            }
+        }
+        yield Ok(DONE.to_vec());
     })
 }
 fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {

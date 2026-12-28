@@ -1,8 +1,9 @@
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-use crate::bedrock_dispatch::frames::projection::ReportedUsage;
-use crate::openai_dispatch::{Image, Options, ReportedCost};
+use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
+use crate::openai_dispatch::{Image, Options, ReportedCost, ReportedUsage};
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::chat_choices::stream::rename_reasoning;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_openai::{chat::ChatRequest, chat_choices::wire::StreamChoice};
 use betterlite_prompts::media::{inline::RemoteMediaFetcher as Fetch, limits::MAX_REMOTE_URLS};
@@ -15,7 +16,7 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions, Usage,
+    JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions, Usage,
 };
 use betterlite_streaming::stream_usage_assembly::{UsageTokenCounter, wire};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
@@ -23,9 +24,11 @@ use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{self, Mode, calculate_img_tokens};
-use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
+use futures_util::{Stream, StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
-use std::{fmt::Display, io, sync::Mutex};
+use std::fmt::Display;
+use std::io;
+use std::sync::{Mutex, PoisonError};
 use uuid::Uuid;
 mod reasoning;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
@@ -73,29 +76,54 @@ impl WrapperSource<'_> {
         let options = given.map(|input| StreamOptions {
             include_usage: input.include_usage == Some(true),
         });
-        let mut stream = Self::reader(self.provider, self.model.to_owned(), options);
-        stream.decode.kind = self.kind;
-        let provider = self.provider.to_owned();
-        async_stream::try_stream! {
-            let mut source = chunks.map_err(|error| failed(&provider, &error, "source"));
-            while let Some(input) = source.next().await {
-                let item = match stream.push(&input?) {
-                    Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
-                    result => result.map_err(|error| failed(&provider, &error, "shaped"))?,
-                };
-                let Some(chunk) = item else { continue };
-                if let Some(bytes) = frame(&stream, &chunk).map_err(|error| failed(&provider, &error, "written"))? {
-                    yield bytes;
-                }
-            }
-            while let Some(ended) = stream.finish() {
-                let chunk = ended.map_err(|error| failed(&provider, &error, "ended"))?;
-                if let Some(bytes) = frame(&stream, &chunk).map_err(|error| failed(&provider, &error, "ended"))? {
-                    yield bytes;
-                }
-            }
-        }.boxed()
+        let mut wrapper = Self::reader(self.provider, self.model.to_owned(), options);
+        wrapper.decode.kind = self.kind;
+        let state = Wrapped {
+            source: Some(chunks),
+            wrapper,
+            provider: self.provider.to_owned(),
+        };
+        stream::try_unfold(state, next_wrapped).boxed()
     }
+}
+struct Wrapped<S> {
+    source: Option<S>,
+    wrapper: StreamWrapper,
+    provider: String,
+}
+async fn next_wrapped<S, E>(
+    mut state: Wrapped<S>,
+) -> Result<Option<(Vec<u8>, Wrapped<S>)>, HttpError>
+where
+    S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin,
+    E: Display,
+{
+    let provider = &state.provider;
+    if let Some(source) = state.source.as_mut() {
+        while let Some(input) = source.next().await {
+            let chunk = input.map_err(|error| failed(provider, &error, "source"))?;
+            let ready = match state.wrapper.push(&chunk) {
+                Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
+                result => result.map_err(|error| failed(provider, &error, "shaped"))?,
+            };
+            if let Some(shaped) = ready
+                && let Some(bytes) = frame(&state.wrapper, &shaped)
+                    .map_err(|error| failed(provider, &error, "written"))?
+            {
+                return Ok(Some((bytes, state)));
+            }
+        }
+        state.source = None;
+    }
+    while let Some(ended) = state.wrapper.finish() {
+        let chunk = ended.map_err(|error| failed(provider, &error, "ended"))?;
+        if let Some(bytes) =
+            frame(&state.wrapper, &chunk).map_err(|error| failed(provider, &error, "ended"))?
+        {
+            return Ok(Some((bytes, state)));
+        }
+    }
+    Ok(None)
 }
 fn frame(wrapper: &StreamWrapper, chunk: &StreamChunk) -> serde_json::Result<Option<Vec<u8>>> {
     let counted = reasoning::with_reasoning_details(chunk, &wrapper.shaper.chunks);
@@ -126,7 +154,7 @@ pub(crate) struct Event {
 }
 pub(crate) async fn image_tokens<F>(urls: Vec<Image>, src: Option<&F>) -> Option<i64>
 where
-    F: Fetch,
+    F: Fetch + Sync,
 {
     let mut sum = 0_i64;
     let mut remaining = 0..MAX_REMOTE_URLS;
@@ -143,6 +171,36 @@ where
     Some(sum)
 }
 impl Event {
+    pub(crate) fn shape(
+        &mut self,
+        feed: &mut StreamWrapper,
+        out: &mut Vec<StreamRecord>,
+    ) -> Result<bool, WrapperError> {
+        for choice in &mut self.choices {
+            if choice.delta.reasoning_content.is_none() {
+                rename_reasoning(&mut choice.delta);
+            }
+        }
+        let bytes = serde_json::to_vec(self)?;
+        let index = feed.shaper.chunks.len();
+        let visible = feed.push(&ProviderChunk::Json(serde_json::from_slice(&bytes)?))?;
+        let history = &mut feed.shaper.chunks;
+        if feed.decode.options.send_stream_usage {
+            let mut record: StreamRecord = serde_json::from_slice(&bytes)?;
+            let shaped = history.get(index);
+            record.model = Some(feed.decode.model.clone());
+            record.hidden_params = shaped.map(|item| JsonValue::Object(item.hidden_params.clone()));
+            let tier = shaped.and_then(|item| item.extra.get("service_tier"));
+            record.service_tier = tier.and_then(JsonValue::as_str).map(str::to_owned);
+            out.push(record);
+        }
+        history.drain(..history.len().saturating_sub(2));
+        self.usage = None;
+        if let Some(chunk) = &visible {
+            self.choices = serde_json::from_slice(&serde_json::to_vec(&chunk.choices)?)?;
+        }
+        Ok(visible.is_some())
+    }
     pub(crate) async fn summarize(
         &mut self,
         mut options: Options,
@@ -230,5 +288,14 @@ impl ProviderOrigin {
         let slug = String::from(name);
         let usage = Mutex::new(StreamUsageState::default());
         Self { slug, usage }
+    }
+
+    pub fn project_frame(&self, event: &[u8], model: &str, include: bool) -> Projection {
+        typed_frame(
+            event,
+            model,
+            include,
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }
