@@ -45,6 +45,7 @@ use self::adjustments::Adjustments;
 
 pub(crate) mod adjustments;
 pub mod calculation;
+pub(crate) mod deployment;
 pub mod response;
 mod tests;
 

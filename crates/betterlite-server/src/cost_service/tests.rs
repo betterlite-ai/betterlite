@@ -1,4 +1,5 @@
 #![cfg(test)]
+use super::deployment::tool_settings;
 use super::response::{ChargeResult, FullPrices, prefetch_for_charge, response_cost};
 use super::{Call, CostService, Policies};
 use async_trait::async_trait;
@@ -978,4 +979,13 @@ async fn realtime_prefetch_keeps_the_selected_model_for_pricing_overrides(
     args.billing.base_model = base_model;
     assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
     assert_eq!(log.urls(), vec![config_url(selected), config_url(resolved)]);
+}
+
+#[test]
+fn deployment_tool_settings() {
+    let params = hidden_fields(r#"{"tools":[{"type":"web_search"},{"type":"file_search"}]}"#);
+    let expected = hidden_fields(
+        r#"{"web_search_options":{"type":"web_search"},"file_search":{"type":"file_search"}}"#,
+    );
+    assert_eq!(tool_settings(&params), expected);
 }
