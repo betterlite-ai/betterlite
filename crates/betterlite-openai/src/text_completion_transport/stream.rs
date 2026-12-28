@@ -1,5 +1,4 @@
-use std::collections::VecDeque;
-use std::pin::Pin;
+use std::{collections::VecDeque, pin::Pin};
 
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -95,7 +94,8 @@ fn provider_chunk(
             let incoming = UsageCounts {
                 prompt: usage.get("prompt_tokens").and_then(JsonValue::as_i64),
                 completion: usage.get("completion_tokens").and_then(JsonValue::as_i64),
-                ..UsageCounts::default()
+                cache_creation: None,
+                cache_read: None,
             };
             history.counts = absorb_usage_counts(history.counts, incoming);
         }

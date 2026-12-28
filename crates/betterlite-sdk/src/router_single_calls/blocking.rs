@@ -162,8 +162,7 @@ impl SyncAttempt for SyncExecutorAttempt {
     }
 }
 
-// Python expects the serialized chunks of a text completion, or one assembled response.
-// The provider bounds the stream before yielding each chunk.
+// Python receives the provider's bounded text chunks or one assembled response.
 impl JsonStream {
     pub async fn collect_text(answer: AsyncAnswer) -> Result<Box<Json>, GenericError> {
         let mut stream = match answer {
