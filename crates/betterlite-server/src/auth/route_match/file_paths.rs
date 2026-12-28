@@ -42,6 +42,7 @@ pub(super) fn unknown(request: &Request, route: &str) -> Option<UnknownPath> {
         }
         .to_string()
     };
+
     Some(UnknownPath {
         refusal,
         provider_error,
@@ -49,8 +50,7 @@ pub(super) fn unknown(request: &Request, route: &str) -> Option<UnknownPath> {
 }
 
 impl UnknownPath {
-    // The path is only a hint. Let the handler authenticate, apply model overrides and
-    // run its hooks first. Only the exact local provider failure becomes a path error.
+    // An authorized model can override the path provider, so the handler must run first.
     pub(super) async fn resolve(self, response: Response) -> Response {
         if response.status() != StatusCode::INTERNAL_SERVER_ERROR {
             return response;
