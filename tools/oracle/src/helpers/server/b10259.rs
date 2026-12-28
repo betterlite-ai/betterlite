@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::ModelRegistry;
@@ -64,12 +65,14 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let router = ProxyRouter::build(RouterParts {
             entries: input.model_list.clone(),
+            generated_ids: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
-            construction: ConstructionSettings::default(),
+            environment: BTreeMap::new(),
+            construction: RouterConstruction::default(),
             timezones: TimeZoneDatabase::from_env(),
         })
         .or_value_error()?;

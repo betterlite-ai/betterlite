@@ -12,11 +12,12 @@ use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
+use crate::legacy_dispatch::settings::LegacyInputs;
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
     success,
 };
-use crate::prepared::body::{authorization_value, chat_fields, encode};
+use crate::prepared::body::{authorization_value, chat_fields, chat_request_fields, encode};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -24,6 +25,8 @@ use crate::transform_retry::{TransformOnUnprocessable, TransformRetry, send_with
 
 // LiteLLM's aiohttp_openai transformation defaults the base to the bare OpenAI host, without its /v1 segment
 pub const DEFAULT_AIOHTTP_BASE: &str = "https://api.openai.com";
+// main.py's _complete_aiohttp_openai falls back to this base before the transformation sees one, so only it reaches a proxy request
+pub const DISPATCH_AIOHTTP_BASE: &str = "https://api.openai.com/v1";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AiohttpOpenAi;
@@ -183,6 +186,9 @@ fn chat_request(
             .entry(String::from("stream"))
             .or_insert(JsonValue::Bool(false));
     }
+    if let Some(legacy) = &deployment.legacy {
+        apply_legacy(&mut fields, chat, legacy)?;
+    }
     // the aiohttp transformation answers Bearer {api_key} and never reads an environment key
     let bearer = deployment.api_key.as_ref().map_or_else(
         || String::from("Bearer None"),
@@ -209,6 +215,27 @@ fn chat_request(
     } else {
         PreparedRequest::Chat(Box::new(prepared))
     })
+}
+
+// main.py's aiohttp arm warns under http2 and puts a non-None extra_headers in optional_params, which the transformation sends in the body; the headers it hands over never reach the wire, since validate_environment answers only Authorization
+fn apply_legacy(
+    fields: &mut IndexMap<String, JsonValue>,
+    chat: &ChatOperation,
+    legacy: &LegacyInputs,
+) -> Result<(), OperationError> {
+    if legacy.settings.http2 {
+        tracing::warn!(
+            "litellm.http2 is enabled but aiohttp_openai/ always uses aiohttp, which has no HTTP/2 client; this request stays on HTTP/1.1"
+        );
+    }
+    let mut params = chat_request_fields(&chat.request)?.params;
+    if let Some(extra) = params
+        .shift_remove("extra_headers")
+        .filter(|value| !matches!(value, JsonValue::Null))
+    {
+        fields.insert(String::from("extra_headers"), extra);
+    }
+    Ok(())
 }
 
 // LiteLLM builds Choices(**choice): it maps the finish reason, fills the role and drops nulls and an empty tool_calls

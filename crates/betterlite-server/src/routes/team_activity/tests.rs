@@ -14,11 +14,18 @@ use betterlite_server_spend::daily_activity::pages::error::PagesError;
 use betterlite_server_spend::daily_activity::recovery::scope::ScopeIds;
 
 use crate::auth_context::testing::master_caller;
+use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 
 use super::{
-    DailyActivityQuery, SpendByUserParams, TeamActivityState, caller_auth, daily_page_request,
-    pages_error, scope_ids, team_daily_activity, team_spend_by_user,
+    DailyActivityQuery, SpendByUserParams, TeamActivityState, caller_auth, daily_page,
+    daily_page_request, pages_error, scope_ids, team_daily_activity, team_spend_by_user,
 };
+
+const SIDE_SPEND: &str = r#"
+INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias") VALUES ('team-1', 'SIDE-team');
+INSERT INTO "LiteLLM_DailyTeamSpend" (id, team_id, date, api_key, model, spend, prompt_tokens, completion_tokens, cache_read_input_tokens, api_requests, successful_requests, failed_requests, updated_at)
+    VALUES ('SIDE-row', 'team-1', '2026-08-01', 'SIDE-key', NULL, 1.0, 10, 5, 0, 1, 1, 0, NOW());
+"#;
 
 #[test]
 fn caller_auth_reads_the_source_key_of_a_caller() {
@@ -189,4 +196,45 @@ fn pages_error_wraps_other_failures_under_the_analytics_message() {
         }
     );
     assert_eq!(error.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+// the api keys one daily page reports, which name the side that answered
+async fn page_keys(state: &TeamActivityState, query: &DailyActivityQuery) -> Vec<String> {
+    let caller = Extension(master_caller());
+    let auth = caller_auth(Some(&caller)).expect("the master caller carries its key");
+    let stores = state.database.as_ref().expect("the routed stores");
+    let lookup = state.users.as_deref().expect("the user lookup");
+    let page = Box::pin(daily_page(stores, lookup, auth, query))
+        .await
+        .expect("the daily page reads");
+    page.results
+        .iter()
+        .flat_map(|day| day.breakdown.api_keys.keys().cloned())
+        .collect()
+}
+
+// LiteLLM's team daily activity reads prisma_client.db, so the replica's rows answer until a probe marks it down
+#[tokio::test]
+async fn team_activity_reads_the_replica() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(SIDE_SPEND).await;
+    let server = state_over(&empty_config(), Some(pair.stores.clone()));
+    let state = TeamActivityState {
+        database: Some(pair.stores.clone()),
+        users: server.auth_key_validation.user_lookup(&server, None),
+    };
+    let query = DailyActivityQuery {
+        team_ids: Some("team-1".to_owned()),
+        start_date: Some("2026-08-01".to_owned()),
+        end_date: Some("2026-08-01".to_owned()),
+        model: None,
+        api_key_hash: None,
+        page: None,
+        page_size: None,
+        exclude_team_ids: None,
+    };
+    assert_eq!(page_keys(&state, &query).await, ["replica-key"]);
+    pair.degrade();
+    assert_eq!(page_keys(&state, &query).await, ["writer-key"]);
+    pair.close().await;
 }

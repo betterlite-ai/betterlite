@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::error::FireworksRerankError;
 use crate::api::rerank_contracts::records::RerankDocument;
@@ -6,11 +6,17 @@ use crate::api::rerank_contracts::records::RerankDocument;
 pub const FIREWORKS_AI_PREFIX: &str = "fireworks_ai/";
 pub const FIREWORKS_PREFIX: &str = "fireworks/";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+// LiteLLM's mapped dict carries top_n and return_documents only when they are set
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OptionalRerankParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub documents: Option<Vec<RerankDocument>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub top_n: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub return_documents: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

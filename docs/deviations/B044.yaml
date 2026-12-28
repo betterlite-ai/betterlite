@@ -1,19 +1,5 @@
 task: B044
 deviations:
-  - what: A custom deployment posts to its own api_base even when litellm.api_base is set.
-    why: >-
-      Deployment carries one resolved base and no process settings, so litellm.api_base cannot come first. B10006
-      adds the seam that applies it and removes this row.
-    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4924-L4926"
-  - what: >-
-      An aleph_alpha or litellm_proxy deployment whose own litellm_params carry no api_key or api_base, and a
-      custom deployment with no api_base, stop startup with ChatSetupError::UnbuiltChain instead of falling back
-      to LiteLLM's process globals and environment spellings.
-    why: >-
-      ChatDeployment::resolve_with fills the absent field from the OpenAI defaults, which would send a deployment's
-      key to the wrong host; the global chains are B10006's seam. This row and the refusal go away when B10006
-      builds them.
-    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3009-L3019"
   - what: A stream request to an aleph_alpha deployment is answered with the unsupported-operation error instead of LiteLLM's streamed wrapper.
     why: >-
       The aleph adapter builds and decodes one buffered exchange, as B044's scope covers the chat dispatch only;
@@ -46,10 +32,9 @@ deviations:
       A litellm_proxy embedding request that sends no encoding_format posts no encoding_format even when
       LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT is set.
     why: >-
-      LiteLLM reads that default from the process environment on every call. betterlite's legacy adapter sees only the
-      resolved Deployment and passes no process settings, as this task's seam rule requires, and the loaded
-      openai_provider section reaches B006's OpenAI adapter only. The settings seam on Deployment that B10006 adds will
-      apply the default here and remove this row.
+      LiteLLM reads that default from the process environment on every call. betterlite's litellm_proxy arm reads the
+      resolved Deployment and the legacy settings on it, which carry no embedding defaults, and the loaded
+      openai_provider section reaches B006's OpenAI adapter only.
     link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6529-L6537"
   - what: >-
       An embeddings request whose encoding_format is none is refused with 400 while LiteLLM accepts it, drops the field

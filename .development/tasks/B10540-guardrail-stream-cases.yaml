@@ -1,0 +1,125 @@
+id: B10540
+title: Streamed chat requests run their post_call guardrails through the booted proxy in B6260's and B6370's cases
+description: >-
+  B6260 and B6370 wrote six HTTP cases that stream POST /v1/chat/completions with `generic_guardrail_api` post_call
+  guardrails (B3771) against the oracle mock, and checked them only under --self-check. B8633 sends the chat stream
+  through B8632's generator, whose ProxyStreamHooks.wrap_iterator runs B6370's ProxyStreamWrapper. That is LiteLLM's
+  ProxyLogging.async_post_call_streaming_iterator_hook (proxy/utils.py L3905-L4022, the guardrail chain at
+  L3936-L3995), which async_data_generator calls when needs_iterator_wrap is true (proxy_server.py L9866-L9879).
+  B8633 dropped the cases in #4249, since production installed no guardrail callbacks or stream parts. They run here
+  once those exist: B8613 holds the guardrail classes in Shared, B10341 installs ProxyLogging's hooks service and
+  B10309's stream parts (B10342's translations over B10343, B10344 and B10345's ports), B10566 hands each
+  guardrail's streaming_sampling_rate and streaming_end_of_stream_only to B6260's hook, and B8803 runs the shared
+  pre-call step on the chat route, so the data and logging state the wrapper reads are the ones LiteLLM builds.
+
+
+  The six cases, in oracle_cases below:
+
+  - unified-stream-hook/clean-stream-sampled: streaming_sampling_rate 2 over five chunks, two clean scans, and every
+    chunk relayed.
+
+  - unified-stream-hook/mid-stream-block: the first scan, on the second chunk, answers BLOCKED, so the client gets the
+    first chunk and the block.
+
+  - unified-stream-hook/end-of-stream-block: streaming_end_of_stream_only true relays every chunk, and the one end
+    scan blocks.
+
+  - unified-stream-hook/end-of-stream-pending-release: the finish chunk and the usage chunk after it wait until the
+    end scan passes.
+
+  - proxy-stream-wrapper/two-guardrails-clean and second-guardrail-blocks: two post_call guardrails wrap the stream in
+    list order, and a block by the second ends it.
+
+  Make them pass as they are. Change a case only where the gateway config it needs is wrong, or to ignore the
+  generated ids LiteLLM writes into each guardrail request: litellm_call_id and litellm_trace_id come from the
+  request's logging object (generic_guardrail_api.py L457-L458), the mock records bodies as sent, and two runs never
+  share them. Ignore those two under /upstream/<n>/body for each guardrail request, with a why, as the cases
+  already ignore the stream ids, and nothing else. When a case fails on a bug in B6260's hook, B6164's loop, B6370's
+  wrapper or B10566's feed, fix it there with a Rust test beside the code; a fix that makes betterlite differ from
+  LiteLLM on purpose gets a row in docs/deviations/B10540.yaml with a pinned LiteLLM link.
+
+
+  Two new cases in tools/oracle/cases/guardrails/stream-attributes/ cover the settings the six never reach. B10566
+  carries them, but no route ran a held guardrail's stream when it landed. Each streams /v1/chat/completions with one
+  generic_guardrail_api post_call guardrail; copy the config and mock layout from clean-stream-sampled.
+
+  - optional-params-rate.yaml: litellm_params sets streaming_sampling_rate 4 and optional_params.streaming_sampling_rate
+    2, and the guardrail answers BLOCKED on its first scan. The block comes after the first chunk, because LiteLLM's
+    initializer takes the optional_params value first (generic_guardrail_api/__init__.py L11-L43).
+
+  - incremental-diff-rewrite.yaml: streaming_transform_mode incremental_diff, with the guardrail answering
+    GUARDRAIL_INTERVENED with rewritten texts. The client gets the rewrite as new deltas from B6164's loop in place of
+    the raw chunks (unified_guardrail.py L1054-L1081).
+scope:
+  paths:
+    - tools/oracle/cases/guardrails/stream-attributes/**
+    - tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
+    - tools/oracle/cases/guardrails/proxy-stream-wrapper/two-guardrails-clean.yaml
+    - tools/oracle/cases/guardrails/proxy-stream-wrapper/second-guardrail-blocks.yaml
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/**
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream/**
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper.rs
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/**
+    - crates/betterlite-server/src/proxy_logging/translations/stream.rs
+    - crates/betterlite-server/src/proxy_logging/translations/tests.rs
+    - docs/deviations/B10540.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9866-L9879
+    why: async_data_generator wraps the chat stream in the iterator hook when a callback needs it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
+    why: The iterator hook, with the per-callback chain the two-guardrail cases run through.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L1083-L1309
+    why: The block-only loop and the end-of-stream scan behind the sampled, mid-stream, end-of-stream and pending-release cases.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L1054-L1081
+    why: The incremental_diff branch the rewrite case takes on the chat route.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/__init__.py#L11-L43
+    why: optional_params before the top-level litellm_params for the three streaming settings.
+dod:
+  - text: Streamed chat requests with generic_guardrail_api post_call guardrails match LiteLLM through the booted proxy in B6260's and B6370's six cases, a clean sampled stream, mid-stream and end-of-stream blocks, the held chunks released at the end, and a clean and a blocking pair of guardrails.
+    proof: [oracle]
+  - text: A streamed chat request matches LiteLLM when optional_params.streaming_sampling_rate and the top-level one disagree, and when streaming_transform_mode incremental_diff rewrites the stream, in two new cases.
+    proof: [attribute-case-corpus, oracle]
+  - text: Any fix a case needs in the hook, the loop, the wrapper or the feed keeps their Rust tests passing.
+    proof: [stream-regressions]
+checks:
+  optional: []
+  commands:
+    - id: attribute-case-corpus
+      why: the two flag-source cases are not added in this change
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/guardrails/stream-attributes)"
+    - id: stream-regressions
+      why: a fix for a case broke the hook, the transform loop, the wrapper or the translation's own tests
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/guardrails/stream-attributes)"
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::(unified_stream_hook|unified_stream|proxy_stream_wrapper)::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::translations::/)'
+oracle_cases:
+  - tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
+  - tools/oracle/cases/guardrails/proxy-stream-wrapper/two-guardrails-clean.yaml
+  - tools/oracle/cases/guardrails/proxy-stream-wrapper/second-guardrail-blocks.yaml
+  - tools/oracle/cases/guardrails/stream-attributes/optional-params-rate.yaml
+  - tools/oracle/cases/guardrails/stream-attributes/incremental-diff-rewrite.yaml
+deviations: []
+out_of_scope:
+  - "unified-stream-hook/incremental-diff-fallback (a Responses stream): B8993."
+  - "The wrapper, the hook and the attribute feed: B6370, B6260 and B10566. Installing the stream parts and the hooks service: B10341. The chat route's pre-call step: B8803."
+  - "Non-stream guardrail cases on the chat routes: B10579."
+pitfalls:
+  - "generic_guardrail_api defines no iterator hook of its own, so its kind is apply_guardrail and the hook gets buffer_until_moderated_default false: the pending-release case holds chunks as pending end-of-stream items, not as a buffered window."
+  - "The mock answers in order, the stream first and then one answer per guardrail request; a redundant end scan sends no request, which is why clean-stream-sampled has two guardrail answers for five chunks."
+  - "The guardrail requests the mock records are compared in full; their user_api_key_* metadata and inbound headers come from the pre-call data B8803 hands the chat stream, so only litellm_call_id and litellm_trace_id may be ignored there."
+  - "optional_params goes under the guardrail's litellm_params as the key optional_params, the one getattr(litellm_params, \"optional_params\") reads."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

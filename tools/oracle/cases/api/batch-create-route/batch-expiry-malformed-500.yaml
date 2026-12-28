@@ -1,0 +1,42 @@
+# the team's enforced_batch_output_expires_after has an anchor but no seconds, which create_batch reports as a 500
+name: batch-create-batch-expiry-malformed-500
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+env: {}
+request:
+  method: POST
+  path: /v1/batches
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-batch-team-token
+  body:
+    input_file_id: file-abc
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+database:
+  seed:
+    users: [{user_id: batch-team-owner}]
+    teams:
+      - team_id: batch-team
+        metadata:
+          enforced_batch_output_expires_after: {anchor: created_at}
+    memberships:
+      - {user_id: batch-team-owner, team_id: batch-team, budget_id: batch-team-member-budget}
+    budgets:
+      - {budget_id: batch-team-member-budget, user_id: batch-team-owner}
+    keys:
+      - {token: sk-batch-team-token, user_id: batch-team-owner, team_id: batch-team, role: internal_user}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: "LiteLLM prints the dict detail with Python repr quoting, and betterlite does not port repr text"}

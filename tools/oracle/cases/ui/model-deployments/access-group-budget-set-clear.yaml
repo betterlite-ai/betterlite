@@ -1,0 +1,69 @@
+# The Access Group Budgets tab lists /access_group/list, saves with PUT /access_group/<name>/budget carrying only the filled fields as numbers (a blank field is left out, so the stored value stays), and clears with a bodiless DELETE; each write reads back through the list.
+name: ui-model-deployments-access-group-budget-set-clear
+config: |
+  general_settings:
+    master_key: oracle-master
+# The access group lives on a stored deployment, which stays inactive for this pod's environment as in model-create-success.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /model/new
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        model_name: budget-model
+        litellm_params: {model: budget-backend, custom_llm_provider: openai, api_key: sk-budget-provider-1234}
+        model_info: {mode: chat, supported_environments: [staging], access_groups: [budget-group]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  # no budget yet: the group lists with spend 0 and a null budget
+  - request: {method: GET, path: /access_group/list, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /access_group/budget-group/budget
+      headers: *session
+      body: {max_budget: 25.5, budget_duration: 30d}
+    compare: &budget
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /budget/budget_id, why: each database mints its own budget id}
+        - {pointer: /budget/budget_reset_at, why: each proxy counts the 30 day reset from its own clock}
+  - request: {method: GET, path: /access_group/list, headers: *session, body: null}
+    compare: &listed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /access_groups/0/budget/budget_id, why: each database mints its own budget id}
+        - {pointer: /access_groups/0/budget/budget_reset_at, why: each proxy counts the 30 day reset from its own clock}
+  # the duration field was blanked, so the body leaves it out and the stored 30d stays
+  - request:
+      method: PUT
+      path: /access_group/budget-group/budget
+      headers: *session
+      body: {max_budget: 40.5, soft_budget: 20.5}
+    compare: *budget
+  - request: {method: GET, path: /access_group/list, headers: *session, body: null}
+    compare: *listed
+  - request: {method: DELETE, path: /access_group/budget-group/budget, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /access_group/list, headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

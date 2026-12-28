@@ -6,8 +6,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_activity_routes::date::parse_date;
+use crate::error_body::unauthenticated;
 use crate::spend::reports::scope::ScopeColumn;
-use crate::tracing_routes::router::unauthenticated;
 
 use super::error::GlobalReportError;
 use super::query::{GlobalReportQuery, GroupBy, decode_global_report_query};

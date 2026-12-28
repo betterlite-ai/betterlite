@@ -7,6 +7,8 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_server::state::auth_request_policy::RunningSettings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use clap::Parser as _;
 use deadpool_postgres::{Manager, Pool};
@@ -120,8 +122,9 @@ fn overlay_state() -> OverlayState {
     let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false);
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoRuntime);
     OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),

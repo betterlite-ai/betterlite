@@ -1,17 +1,23 @@
 use std::sync::Arc;
 
 use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_core::vertex_completion_dispatch::environment::{
+    VertexEnvironment, environment_reads,
+};
 use betterlite_core::vertex_completion_dispatch::{
     Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select,
 };
+use betterlite_core::vertex_embedding_dispatch::Pinned;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Extra;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
     VertexChatRequest, VertexEntry, VertexRejection,
 };
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_streaming::collected_assembly::silent::{SilentConsole, SilentLogger};
 use betterlite_tokenizer::count::Counter;
 use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
@@ -26,7 +32,7 @@ use crate::vertex_partner_dispatch::ProductionHandlers;
 use super::convert;
 use super::error::warn_rejection;
 use super::execution::LegacyState;
-use super::{execution, gemini, partner, route};
+use super::{execution, gemini, live_reads, partner, route};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup {
@@ -68,6 +74,8 @@ pub struct VertexChatRuntime<Fetch> {
     pub hooks: VerboseHooks<SilentLogger, SilentConsole>,
     pub partner: ProductionHandlers,
     pub legacy: LegacyState,
+    // the server's live lookup answers the get_secret names each chat reads per call
+    pub secrets: LiveSecrets,
 }
 
 impl<Fetch> VertexChatDispatch for VertexChatRuntime<Fetch>
@@ -79,7 +87,7 @@ where
     }
 }
 
-// _complete_vertex_ai's body: the aliases and the route, then the branch's own operation
+// _complete_vertex_ai's body: the aliases, the get_secret reads and the route, then the branch's own operation
 async fn run<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     call: VertexChatCall<'_>,
@@ -88,7 +96,7 @@ where
     Fetch: RemoteMediaFetcher + Send + Sync,
 {
     let request = call.request;
-    let resolution = resolve(request, call.settings)?;
+    let resolution = resolve(&runtime.secrets, request, call.settings).await?;
     match resolution.route {
         Route::Gemini => {
             gemini::dispatch(runtime, request, &resolution, call.client, call.settings).await
@@ -111,31 +119,61 @@ where
     }
 }
 
-// The two entry points' alias pops and route choice, through the shared dispatch boundary
-pub(super) fn resolve(
-    request: &VertexChatRequest,
-    settings: &VertexDispatchSettings,
-) -> Result<Resolution, VertexChatFailure> {
-    let options = convert::options(&request.request)?;
-    let litellm_params = convert::litellm_params(request)?;
-    let route = route::select_route(request.entry, &request.model, &litellm_params)?;
-    let pinned = convert::pinned(request);
-    select(
+// The converted options, params, route and pins of one call, borrowed by both of its selections
+struct SelectionInputs {
+    options: Extra,
+    litellm_params: Extra,
+    route: Route,
+    pinned: Pinned,
+}
+
+impl SelectionInputs {
+    fn of(request: &VertexChatRequest) -> Result<Self, VertexChatFailure> {
+        let options = convert::options(&request.request)?;
+        let litellm_params = convert::litellm_params(request)?;
+        let route = route::select_route(request.entry, &request.model, &litellm_params)?;
+        Ok(Self {
+            options,
+            litellm_params,
+            route,
+            pinned: convert::pinned(request),
+        })
+    }
+
+    fn selection<'call>(
+        &'call self,
+        request: &'call VertexChatRequest,
+        environment: &'call VertexEnvironment,
+    ) -> SelectionRequest<'call> {
         SelectionRequest {
             entry: core_entry(request.entry),
             model: &request.model,
-            route,
+            route: self.route,
             api_base: request.api_base.as_deref(),
             api_key: request.api_key.as_ref(),
-            optional_params: &options,
-            litellm_params: &litellm_params,
-            pinned: Some(&pinned),
+            optional_params: &self.options,
+            litellm_params: &self.litellm_params,
+            pinned: Some(&self.pinned),
+            environment,
             acompletion: true,
-        },
-        settings,
-    )
-    // a setting LiteLLM would raise on is the caller's error, answered before any request goes out
-    .map_err(|error| rejection(&error))
+        }
+    }
+}
+
+// The two entry points' alias pops and route choice, then the get_secret names the chain reaches, through the shared dispatch boundary
+pub(super) async fn resolve(
+    secrets: &LiveSecrets,
+    request: &VertexChatRequest,
+    settings: &VertexDispatchSettings,
+) -> Result<Resolution, VertexChatFailure> {
+    let inputs = SelectionInputs::of(request)?;
+    let unread = VertexEnvironment::default();
+    // a setting LiteLLM would raise on is the caller's error, answered before any secret is read or request goes out
+    let reads = environment_reads(inputs.selection(request, &unread), settings)
+        .map_err(|error| rejection(&error))?;
+    let environment =
+        live_reads::read_environment(secrets, core_entry(request.entry), reads).await?;
+    select(inputs.selection(request, &environment), settings).map_err(|error| rejection(&error))
 }
 
 fn rejection(error: &VertexCompletionDispatchError) -> VertexChatFailure {

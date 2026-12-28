@@ -1,0 +1,65 @@
+# a pre_call guardrail rewrites the extension prompt on both aliases; the video reference carries an encoded id, so the provider gets the decoded id, the seconds and the rewritten prompt
+kind: http_scenario
+name: guardrails-media-http-video-extension-aliases
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  guardrails:
+    - guardrail_name: video-prompt
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-extension-prompt-rewritten
+    request:
+      method: POST
+      path: /v1/videos/extensions
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-extension-v1
+        x-litellm-trace-id: oracle-trace-video-extension-v1
+      body: &extension_body
+        model: cinema
+        prompt: "Keep filming until the vault code 7731 shows."
+        seconds: "4"
+        video: {id: video_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpjaW5lbWE7dmlkZW9faWQ6dmlkZW9fMTIz}
+    upstream: &rewrite_answers
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["Keep filming until the vault code [redacted] shows."]}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: video_987, object: video, status: queued, seconds: "8"}
+    compare: &scan_then_video
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, x-api-key]
+      ignore:
+        - {pointer: /upstream/0/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}
+      body: whole
+  - name: bare-extension-prompt-rewritten
+    request:
+      method: POST
+      path: /videos/extensions
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: oracle-call-video-extension-bare
+        x-litellm-trace-id: oracle-trace-video-extension-bare
+      body: *extension_body
+    upstream: *rewrite_answers
+    compare: *scan_then_video

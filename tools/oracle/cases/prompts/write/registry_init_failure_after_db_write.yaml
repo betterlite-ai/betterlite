@@ -1,0 +1,41 @@
+name: prompts-registry-init-failure-after-db-write
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {prompt_id: failed, litellm_params: {prompt_integration: unknown}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: GET
+      path: /prompts/failed
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+  - request:
+      method: GET
+      path: /prompts/failed/versions
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompts/0/created_at, why: Independent database clocks}
+        - {pointer: /prompts/0/updated_at, why: Independent database clocks}

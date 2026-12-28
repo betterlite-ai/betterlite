@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::is_unique_violation;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::RowWrite;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
@@ -29,32 +27,14 @@ enum BudgetWrite {
     Delete(String),
 }
 
+// BudgetRepository(prisma_client): the budget reads take the replica while it is available, the writes take the writer
 pub struct PostgresBudgetStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    pub stores: RoutedStores,
 }
 
 impl PostgresBudgetStore {
-    #[must_use]
-    pub fn new(store: Arc<PostgresStore>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
-
-    fn repository(&self) -> BudgetRepository<'_> {
-        let client = PrismaClient {
-            writer: self.store.as_ref(),
-            reader: self.store.as_ref(),
-            availability: &self.availability,
-        };
-        BudgetRepository::new(Some(client))
-    }
-
     async fn write(&self, write: BudgetWrite) -> Result<Option<BudgetRow>, BudgetStoreError> {
-        let table = self
-            .repository()
+        let table = BudgetRepository::new(Some(self.stores.client()))
             .table()
             .map_err(BudgetStoreError::Access)?;
         let row = match write {
@@ -84,7 +64,8 @@ impl PostgresBudgetStore {
         parameters: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<BudgetRow>, BudgetStoreError> {
         let client = self
-            .store
+            .stores
+            .read_target()
             .session()
             .await
             .map_err(BudgetStoreError::Access)?;

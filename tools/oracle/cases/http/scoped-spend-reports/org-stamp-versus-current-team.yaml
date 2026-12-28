@@ -1,0 +1,96 @@
+name: b8662-scoped-org-stamp-versus-current-team
+config: |
+  general_settings:
+    master_key: oracle-b8662-org-stamp
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-red}
+      - {user_id: u-blue}
+      - {user_id: u-admin}
+    budgets:
+      - {budget_id: budget-red, user_id: u-admin}
+      - {budget_id: budget-blue, user_id: u-admin}
+    teams:
+      - {team_id: team-red, team_alias: red}
+      - {team_id: team-moved, team_alias: moved}
+      - {team_id: team-blue, team_alias: blue}
+    keys:
+      - {token: sk-b8662-org-stamp-red, user_id: u-red, team_id: team-red, role: internal_user}
+      - {token: sk-b8662-org-stamp-moved, user_id: u-red, team_id: team-moved, role: internal_user}
+      - {token: sk-b8662-org-stamp-blue, user_id: u-blue, team_id: team-blue, role: internal_user}
+      - {token: sk-b8662-org-stamp-admin, user_id: u-admin, role: internal_user}
+    finops:
+      organizations:
+        - {organization_id: org-red, organization_alias: Red, budget_id: budget-red, created_by: u-admin, updated_by: u-admin}
+        - {organization_id: org-blue, organization_alias: Blue, budget_id: budget-blue, created_by: u-admin, updated_by: u-admin}
+      key_metadata:
+        - {token: sk-b8662-org-stamp-red, organization_id: org-red, team_organization_id: org-red}
+        - {token: sk-b8662-org-stamp-moved, organization_id: org-red, team_organization_id: org-red}
+        - {token: sk-b8662-org-stamp-blue, organization_id: org-blue, team_organization_id: org-blue}
+    organization_memberships:
+      - {user_id: u-admin, organization_id: org-red, user_role: org_admin}
+    dashboard:
+      logs:
+        - {request_id: stamp-red, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: u-red, team_id: team-red, organization_id: org-red, model: gpt-a, spend: 1, prompt_tokens: 10, completion_tokens: 1, total_tokens: 11}
+        - {request_id: unstamped-red, call_type: acompletion, start_time: "2026-07-20 02:00:00", end_time: "2026-07-20 02:00:01", key_index: 0, user: u-red, team_id: team-red, model: gpt-a, spend: 2, prompt_tokens: 20, completion_tokens: 2, total_tokens: 22}
+        - {request_id: empty-stamp-red, call_type: acompletion, start_time: "2026-07-21 03:00:00", end_time: "2026-07-21 03:00:01", key_index: 0, user: u-red, team_id: team-red, organization_id: "", model: gpt-a, spend: 4, prompt_tokens: 40, completion_tokens: 4, total_tokens: 44}
+        - {request_id: moved-old-stamp, call_type: acompletion, start_time: "2026-07-20 04:00:00", end_time: "2026-07-20 04:00:01", key_index: 1, user: u-red, team_id: team-moved, organization_id: org-blue, model: gpt-b, spend: 8, prompt_tokens: 80, completion_tokens: 8, total_tokens: 88}
+        - {request_id: moved-unstamped, call_type: acompletion, start_time: "2026-07-21 05:00:00", end_time: "2026-07-21 05:00:01", key_index: 1, user: u-red, team_id: team-moved, model: gpt-b, spend: 16, prompt_tokens: 160, completion_tokens: 16, total_tokens: 176}
+        - {request_id: blue-stamped-red, call_type: acompletion, start_time: "2026-07-21 06:00:00", end_time: "2026-07-21 06:00:01", key_index: 2, user: u-blue, team_id: team-blue, organization_id: org-red, model: gpt-c, spend: 32, prompt_tokens: 320, completion_tokens: 32, total_tokens: 352}
+        - {request_id: blue-unstamped, call_type: acompletion, start_time: "2026-07-21 07:00:00", end_time: "2026-07-21 07:00:01", key_index: 2, user: u-blue, team_id: team-blue, model: gpt-d, spend: 64, prompt_tokens: 640, completion_tokens: 64, total_tokens: 704}
+        - {request_id: red-after-range, call_type: acompletion, start_time: "2026-07-22 00:00:00", end_time: "2026-07-22 00:00:01", key_index: 0, user: u-red, team_id: team-red, organization_id: org-red, model: gpt-a, spend: 128, prompt_tokens: 1280, completion_tokens: 128, total_tokens: 1408}
+steps:
+  - request:
+      method: GET
+      path: /organization/spend/report?start_date=2026-07-20&end_date=2026-07-21&organization_id=org-red
+      headers: {authorization: Bearer oracle-b8662-org-stamp}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /organization/spend/report?start_date=2026-07-20&end_date=2026-07-21&organization_id=org-blue
+      headers: {authorization: Bearer oracle-b8662-org-stamp}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /organization/spend/report?start_date=2026-07-20&end_date=2026-07-21&organization_id=org-red
+      headers: {authorization: Bearer sk-b8662-org-stamp-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /organization/spend/report?start_date=2026-07-20&end_date=2026-07-21&organization_id=org-blue
+      headers: {authorization: Bearer sk-b8662-org-stamp-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /organization/spend/report?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer sk-b8662-org-stamp-red}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

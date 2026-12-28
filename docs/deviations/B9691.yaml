@@ -1,0 +1,10 @@
+task: B9691
+deviations:
+  - what: >-
+      The add-model form enables the Team-BYOK switch and team picker without premiumUser, and a
+      team-scoped create is not refused for missing a license.
+    why: >-
+      README decision of 2026-10-24 has no paid tier; B1215 and B832 already remove the backend
+      license branch and keep the team-admin check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/add_model/AddModelForm.tsx#L336-L381
+kept_bugs: []

@@ -1,0 +1,14 @@
+name: b8609-tinyfish-list-runs-403
+config: |
+  general_settings:
+    master_key: oracle-b8609-saas
+env:
+  TINYFISH_AGENT_API_BASE: "{{upstream}}"
+request:
+  method: GET
+  path: /tinyfish/v1/runs
+  headers:
+    authorization: Bearer oracle-b8609-saas
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

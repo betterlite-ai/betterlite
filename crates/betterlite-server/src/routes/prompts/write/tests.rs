@@ -220,7 +220,7 @@ async fn oneshot_create_allocates_version_one_and_initializes_the_registry() {
     assert!(
         harness
             .registry
-            .lock()
+            .read()
             .await
             .in_memory_prompts
             .contains_key("greeting.v1::development")
@@ -300,7 +300,7 @@ async fn oneshot_create_keeps_the_row_when_the_registry_cannot_initialize_it() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(detail(&response), "Unsupported prompt: unknown");
     assert_eq!(harness.rows.lock().expect("rows").len(), 1);
-    assert!(harness.registry.lock().await.in_memory_prompts.is_empty());
+    assert!(harness.registry.read().await.in_memory_prompts.is_empty());
 }
 
 #[tokio::test]
@@ -350,7 +350,7 @@ async fn oneshot_update_strips_the_version_suffix_and_creates_the_next_version(
     assert!(
         harness
             .registry
-            .lock()
+            .read()
             .await
             .in_memory_prompts
             .contains_key("greeting.v2::development")
@@ -509,7 +509,7 @@ async fn oneshot_patch_reloads_the_prompt_in_the_registry() {
     assert_eq!(harness.recorded_calls(), vec!["removed", "added"]);
     let reloaded_content = harness
         .registry
-        .lock()
+        .read()
         .await
         .in_memory_prompts
         .get("greeting.v1::development")
@@ -582,7 +582,7 @@ async fn oneshot_delete_removes_every_row_of_the_base_id_and_syncs_the_registry(
     assert_eq!(body.message, "Prompt greeting deleted successfully");
     assert_eq!(harness.rows.lock().expect("rows").len(), 1);
     assert_eq!(harness.rows.lock().expect("rows")[0].prompt_id, "other");
-    assert!(harness.registry.lock().await.in_memory_prompts.is_empty());
+    assert!(harness.registry.read().await.in_memory_prompts.is_empty());
     assert_eq!(harness.recorded_calls(), vec!["removed", "removed"]);
 }
 
@@ -615,7 +615,7 @@ async fn oneshot_delete_scopes_rows_and_registry_to_the_requested_environment() 
         harness.rows.lock().expect("rows")[0].environment,
         "development"
     );
-    let prompts = harness.registry.lock().await.in_memory_prompts.clone();
+    let prompts = harness.registry.read().await.in_memory_prompts.clone();
     assert!(prompts.contains_key("greeting.v1::development"));
     assert!(!prompts.contains_key("greeting.v1::production"));
 }
@@ -647,7 +647,7 @@ async fn oneshot_delete_leaves_the_registry_alone_when_the_database_delete_fails
     assert!(
         harness
             .registry
-            .lock()
+            .read()
             .await
             .in_memory_prompts
             .contains_key("greeting.v1::development")

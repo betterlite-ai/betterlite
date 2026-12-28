@@ -3,7 +3,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use http::header::{HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use http::{HeaderMap, Method};
-use indexmap::IndexMap;
+use serde::Deserialize as _;
 use thiserror::Error;
 use url::Url;
 
@@ -89,17 +89,23 @@ fn wire_headers(headers: &Headers) -> Result<HeaderMap, WireError> {
     Ok(map)
 }
 
-// httpx encodes a list as repeated keys and None as an empty value; a nested list or an object has no query form
+// Object loses insertion order, so read the fields in the order the eval and run transforms insert them.
+const LIST_FIELDS: [&str; 5] = ["limit", "after", "before", "order", "order_by"];
+
 fn query_pairs(query: Option<&Object>) -> Result<Vec<(String, String)>, WireError> {
     let Some(fields) = query else {
         return Ok(Vec::new());
     };
-    let converted = serde_json::to_value(fields)
-        .and_then(serde_json::from_value::<IndexMap<String, Json>>)
-        .map_err(WireError::Encode)?;
-    let mut pairs = Vec::with_capacity(converted.len());
-    for (name, value) in &converted {
-        match value {
+    let standard = LIST_FIELDS
+        .iter()
+        .filter_map(|name| fields.get_key_value(*name));
+    let extra = fields
+        .iter()
+        .filter(|(name, _)| !LIST_FIELDS.contains(&name.as_str()));
+    let mut pairs = Vec::with_capacity(fields.len());
+    for (name, raw) in standard.chain(extra) {
+        let value = Json::deserialize(raw).map_err(WireError::Encode)?;
+        match &value {
             Json::List(items) => {
                 for item in items {
                     pairs.push((name.clone(), query_scalar(name, item)?));
@@ -107,7 +113,7 @@ fn query_pairs(query: Option<&Object>) -> Result<Vec<(String, String)>, WireErro
             }
             Json::Object(_) => return Err(WireError::QueryValue { name: name.clone() }),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {
-                pairs.push((name.clone(), query_scalar(name, value)?));
+                pairs.push((name.clone(), query_scalar(name, &value)?));
             }
         }
     }

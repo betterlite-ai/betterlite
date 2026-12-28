@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -21,7 +24,7 @@ mod arms;
 mod post_call;
 mod pre_call;
 mod stream;
-mod unified;
+pub mod unified;
 
 // Every step function takes the same translation, so one bound names it
 pub trait PipelineTranslation:
@@ -38,6 +41,7 @@ impl<T> PipelineTranslation for T where
 pub struct StepSetup<'setup, T> {
     pub mode: &'setup str,
     pub principal: &'setup Principal,
+    pub tool_calls: &'setup Arc<DualLocalCache>,
     pub user_api_key_dict: &'setup UserApiKey,
     pub call_type: &'setup str,
     pub raw_request_snapshot: Option<&'setup RequestData>,

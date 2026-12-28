@@ -1,13 +1,13 @@
 id: B10395
 milestone: M8 platform
 title: One process-wide tool-call cache that the Responses bridge writes and every Responses reader shares
-status: todo
+status: done
 depends_on: [B10374, B8610, B914, B2226]
 file: tasks/B10395-one-tool-calls-cache.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4239

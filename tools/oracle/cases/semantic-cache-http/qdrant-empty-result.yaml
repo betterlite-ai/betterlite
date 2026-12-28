@@ -1,0 +1,52 @@
+name: semantic-cache-http-qdrant-empty-result
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: qdrant-semantic
+      qdrant_api_base: "{{upstream}}/qdrant"
+      qdrant_api_key: oracle-qdrant-key
+      qdrant_collection_name: oracle-semantic-empty-result
+      qdrant_semantic_cache_vector_size: 3
+      qdrant_semantic_cache_embedding_model: embed-route
+      similarity_threshold: 0.75
+  model_list:
+    - model_name: semantic-qdrant-empty-result
+      litellm_params: {model: openai/semantic-chat-up, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: embed-route
+      litellm_params: {model: openai/text-embedding-ada-002, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {exists: true}, status: ok, time: 0.00001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {status: green, optimizer_status: ok, points_count: 0, segments_count: 1, config: {params: {vectors: {size: 3, distance: Cosine}}}, payload_schema: {}}, status: ok, time: 0.0001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {operation_id: 1, status: completed}, status: ok, time: 0.0002}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [{object: embedding, embedding: [1, 0, 0], index: 0}], model: text-embedding-ada-002, usage: {prompt_tokens: 7, total_tokens: 7}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: [], status: ok, time: 0.0002}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-semantic-empty-result, object: chat.completion, created: 1700000100, model: semantic-chat-up, choices: [{index: 0, message: {role: assistant, content: Paris from the provider after an empty search.}, finish_reason: stop}], usage: {prompt_tokens: 7, completion_tokens: 8, total_tokens: 15}}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b128-empty-result}
+  body:
+    model: semantic-qdrant-empty-result
+    messages: [{role: user, content: "What is the capital of France?"}]
+    cache: {no-store: true}
+    cache_key: oracle-semantic-scope
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-name]
+  headers_present: [x-litellm-version, x-litellm-response-duration-ms]
+  upstream_headers: [authorization, api-key, content-type]
+  ignore: []

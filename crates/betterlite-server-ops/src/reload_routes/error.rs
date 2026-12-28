@@ -1,12 +1,12 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
 use thiserror::Error;
 
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::error_body::unauthenticated;
 
-use super::hours::{HoursFailure, ValidationBody, ValidationIssue};
+use super::hours::{HoursFailure, ValidationIssue};
 use super::ports::{ReloadStoreError, StoreFuture};
 
 pub(super) const ADMIN_ROLE_REQUIRED: &str = "Access denied. Admin role required. Current role:";
@@ -71,11 +71,6 @@ pub(super) async fn store_call<Value>(
         .map_err(|source| ReloadError::wrapped(prefix, source))
 }
 
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
 // the status and the {"detail": text} body every non-validation HTTPException serializes to
 struct DetailResponse(StatusCode, String);
 
@@ -92,7 +87,7 @@ impl IntoResponse for ValidationResponse {
     fn into_response(self) -> Response {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ValidationBody { detail: [self.0] }),
+            Json(DetailBody { detail: [self.0] }),
         )
             .into_response()
     }

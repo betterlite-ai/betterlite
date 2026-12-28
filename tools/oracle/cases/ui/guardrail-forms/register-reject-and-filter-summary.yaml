@@ -1,0 +1,106 @@
+# Three team submissions end active, rejected and pending. Reject is the bodyless admin POST, and approving an
+# already rejected submission answers 400. TeamGuardrailsTab sends status=pending_review|active|rejected and a
+# trimmed search, never team_id or team_guardrail. The filters narrow submissions[] while the summary still
+# counts every submission the caller may see. Rows come newest first.
+name: ui-guardrail-forms-register-reject-and-filter-summary
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-register-reject-and-filter-summary}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+      - {user_id: red-member, user_email: red@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-red, user_id: red-member, role: internal_user}
+    teams: [{team_id: team-red, team_alias: Red Team}]
+    scim:
+      users: [{user_id: red-member, teams: [team-red]}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails/register
+      headers: &red {authorization: Bearer sk-red, content-type: application/json}
+      body: {team_id: team-red, guardrail_name: red-pii-check, litellm_params: {guardrail: generic_guardrail_api, mode: pre_call, api_base: "http://127.0.0.1:9/pii"}}
+    captures: [{name: pii, source: {body: {pointer: /guardrail_id}}}]
+    compare: &registered
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrail_id, why: &id each database generates the guardrail id}
+        - {pointer: /submitted_at, why: &clock each database stamps the row with its own clock}
+  - request:
+      method: POST
+      path: /guardrails/register
+      headers: *red
+      body: {team_id: team-red, guardrail_name: red-tone-check, litellm_params: {guardrail: generic_guardrail_api, mode: post_call, api_base: "http://127.0.0.1:9/tone"}}
+    captures: [{name: tone, source: {body: {pointer: /guardrail_id}}}]
+    compare: *registered
+  - request:
+      method: POST
+      path: /guardrails/register
+      headers: *red
+      body: {team_id: team-red, guardrail_name: red-legal-review, litellm_params: {guardrail: generic_guardrail_api, mode: pre_call, api_base: "http://127.0.0.1:9/legal"}}
+    compare: *registered
+  - request: {method: POST, path: "/guardrails/submissions/{{capture:pii:query}}/approve", headers: &admin {authorization: Bearer sk-admin, content-type: application/json}, body: null}
+    compare: &reviewed
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: *id}, {pointer: /message, why: betterlite writes its own message}]
+  - request: {method: POST, path: "/guardrails/submissions/{{capture:tone:query}}/reject", headers: *admin, body: null}
+    compare: *reviewed
+  - request: {method: POST, path: "/guardrails/submissions/{{capture:tone:query}}/approve", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail, why: "LiteLLM raises HTTPException when the row is not pending, so its body is only this detail string"}]
+  - request: {method: GET, path: /guardrails/submissions?status=rejected, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &first
+        - {pointer: /submissions/0/guardrail_id, why: *id}
+        - {pointer: /submissions/0/submitted_at, why: *clock}
+        - {pointer: /submissions/0/reviewed_at, why: *clock}
+        - {pointer: /submissions/0/created_at, why: *clock}
+        - {pointer: /submissions/0/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /summary
+          reference: {total: 3, pending_review: 1, active: 1, rejected: 1}
+          rust: {total: 3, pending_review: 1, active: 1, rejected: 1}
+          why: the summary counts every visible submission before the status filter
+          link: &list https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L872-L966
+  - request: {method: GET, path: /guardrails/submissions?status=pending_review&search=legal, headers: *red, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: *first}
+  - request: {method: GET, path: /guardrails/submissions?search=check, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /submissions/0/guardrail_id, why: *id}
+        - {pointer: /submissions/0/submitted_at, why: *clock}
+        - {pointer: /submissions/0/reviewed_at, why: *clock}
+        - {pointer: /submissions/0/created_at, why: *clock}
+        - {pointer: /submissions/0/updated_at, why: *clock}
+        - {pointer: /submissions/1/guardrail_id, why: *id}
+        - {pointer: /submissions/1/submitted_at, why: *clock}
+        - {pointer: /submissions/1/reviewed_at, why: *clock}
+        - {pointer: /submissions/1/created_at, why: *clock}
+        - {pointer: /submissions/1/updated_at, why: *clock}
+      expected_difference:
+        - pointer: /submissions/0/guardrail_name
+          reference: red-tone-check
+          rust: red-tone-check
+          why: the name search keeps both checks and lists the newest first
+          link: *list
+  - request: {method: GET, path: /guardrails/submissions?status=active&search=tone, headers: *red, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

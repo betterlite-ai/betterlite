@@ -82,6 +82,7 @@ fn create_interaction_asks_the_config_for_each_step_in_order() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|1".to_owned(),
             "environment|gemini-2.5-flash|1|1".to_owned(),
             format!(
                 "url|http://{}/base|gemini-2.5-flash|agent_1|1|false",
@@ -140,7 +141,7 @@ fn create_interaction_returns_a_stream_iterator_for_a_stream_request() {
         "{calls:?}"
     );
     assert_eq!(
-        calls.get(1),
+        calls.get(2),
         Some(&format!(
             "url|http://{}|gemini-2.5-flash|-|1|true",
             serving.address
@@ -382,9 +383,10 @@ fn create_interaction_validates_an_absent_model_as_an_empty_string() {
     let (_outcome, _logging) = run(&fixture, &call);
 
     let calls = fixture.calls();
+    let environment = calls.iter().find(|entry| entry.starts_with("environment|"));
     assert_eq!(
-        calls.first(),
-        Some(&"environment||0|1".to_owned()),
+        environment.map(String::as_str),
+        Some("environment||0|1"),
         "{calls:?}"
     );
     serving.finish().unwrap();

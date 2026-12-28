@@ -58,7 +58,7 @@ fn sail_runtime() -> SubscriptionRuntime {
     .unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    SubscriptionRuntime::new(&config, &client)
+    SubscriptionRuntime::new(&config, &client, Arc::default())
 }
 
 fn sail_binding<'env>(

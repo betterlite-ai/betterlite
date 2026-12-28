@@ -1,0 +1,185 @@
+# WorkflowRuns as an admin. Setup creates three runs through POST /v1/workflows/runs, with the display metadata the
+# table reads (title, state, pr_url, worktree_path, plan_text, grill_session_id, session_id), then appends events
+# and messages to two of them. The page's own requests use only the auth header: the list with limit=100 (newest
+# first, each status driven by its last mapped event), then for the selected row its events and its messages in
+# sequence order. The other run's timeline stays separate.
+name: ui-memory-workflows-run-list-limit-and-selected-timeline
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-memory-workflows-run-list-limit-and-selected-timeline}
+upstream: []
+database:
+  seed:
+    users: [{user_id: workflow-admin}]
+    keys: [{token: sk-workflow-admin, user_id: workflow-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: &write {authorization: Bearer sk-workflow-admin, content-type: application/json}
+      body:
+        workflow_type: grill-plan
+        input: {topic: cache rollout}
+        metadata: {title: Plan the cache rollout, state: drafting, plan_text: "1. Measure the hit rate", grill_session_id: grill-7, session_id: chat-7}
+    captures: [{name: plan, source: {body: {pointer: /run_id}}}]
+    compare: &run
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /run_id, why: &run_id each proxy generates its own run id}
+        - {pointer: /session_id, why: &session each proxy generates its own session id}
+        - {pointer: /created_at, why: &clock independent database clocks}
+        - {pointer: /updated_at, why: *clock}
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: *write
+      body:
+        workflow_type: pr-review
+        metadata: {title: Review the router fix, state: open, pr_url: "https://github.com/example/gateway/pull/12", worktree_path: /work/gateway-12}
+    captures: [{name: review, source: {body: {pointer: /run_id}}}]
+    compare: *run
+  - request:
+      method: POST
+      path: /v1/workflows/runs
+      headers: *write
+      body: {workflow_type: roi-audit, input: {window_days: 30}}
+    compare: *run
+  - request:
+      method: POST
+      path: &review_events /v1/workflows/runs/{{capture:review:query}}/events
+      headers: *write
+      body: {event_type: step.started, step_name: collect, data: {files: 3}}
+    compare: &event
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /event_id, why: &event_id each proxy generates its own event id}
+        - {pointer: /run_id, why: &event_run the record names each proxy's generated run id}
+        - {pointer: /created_at, why: *clock}
+  - request:
+      method: POST
+      path: *review_events
+      headers: *write
+      body: {event_type: hook.waiting, step_name: approve, data: {reviewer: alex}}
+    compare: *event
+  - request:
+      method: POST
+      path: *review_events
+      headers: *write
+      body: {event_type: hook.received, step_name: approve, data: {approved: true}}
+    compare: *event
+  - request:
+      method: POST
+      path: *review_events
+      headers: *write
+      body: {event_type: step.completed, step_name: report}
+    compare: *event
+  - request:
+      method: POST
+      path: &review_messages /v1/workflows/runs/{{capture:review:query}}/messages
+      headers: *write
+      body: {role: user, content: Review the router fix., session_id: chat-12}
+    compare: &message
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /message_id, why: &message_id each proxy generates its own message id}
+        - {pointer: /run_id, why: *event_run}
+        - {pointer: /created_at, why: *clock}
+  - request:
+      method: POST
+      path: *review_messages
+      headers: *write
+      body: {role: assistant, content: Two findings in route.rs.}
+    compare: *message
+  - request:
+      method: POST
+      path: *review_messages
+      headers: *write
+      body: {role: user, content: Fix the first one.}
+    compare: *message
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:plan:query}}/events
+      headers: *write
+      body: {event_type: step.failed, step_name: measure, data: {error: no traffic}}
+    compare: *event
+  - request:
+      method: POST
+      path: /v1/workflows/runs/{{capture:plan:query}}/messages
+      headers: *write
+      body: {role: assistant, content: The plan needs traffic data.}
+    compare: *message
+  - request: {method: GET, path: /v1/workflows/runs?limit=100, headers: &read {authorization: Bearer sk-workflow-admin}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /runs/0/run_id, why: *run_id}
+        - {pointer: /runs/0/session_id, why: *session}
+        - {pointer: /runs/0/created_at, why: *clock}
+        - {pointer: /runs/0/updated_at, why: *clock}
+        - {pointer: /runs/1/run_id, why: *run_id}
+        - {pointer: /runs/1/session_id, why: *session}
+        - {pointer: /runs/1/created_at, why: *clock}
+        - {pointer: /runs/1/updated_at, why: *clock}
+        - {pointer: /runs/2/run_id, why: *run_id}
+        - {pointer: /runs/2/session_id, why: *session}
+        - {pointer: /runs/2/created_at, why: *clock}
+        - {pointer: /runs/2/updated_at, why: *clock}
+  - request: {method: GET, path: *review_events, headers: *read, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /events/0/event_id, why: *event_id}
+        - {pointer: /events/0/run_id, why: *event_run}
+        - {pointer: /events/0/created_at, why: *clock}
+        - {pointer: /events/1/event_id, why: *event_id}
+        - {pointer: /events/1/run_id, why: *event_run}
+        - {pointer: /events/1/created_at, why: *clock}
+        - {pointer: /events/2/event_id, why: *event_id}
+        - {pointer: /events/2/run_id, why: *event_run}
+        - {pointer: /events/2/created_at, why: *clock}
+        - {pointer: /events/3/event_id, why: *event_id}
+        - {pointer: /events/3/run_id, why: *event_run}
+        - {pointer: /events/3/created_at, why: *clock}
+  - request: {method: GET, path: *review_messages, headers: *read, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /messages/0/message_id, why: *message_id}
+        - {pointer: /messages/0/run_id, why: *event_run}
+        - {pointer: /messages/0/created_at, why: *clock}
+        - {pointer: /messages/1/message_id, why: *message_id}
+        - {pointer: /messages/1/run_id, why: *event_run}
+        - {pointer: /messages/1/created_at, why: *clock}
+        - {pointer: /messages/2/message_id, why: *message_id}
+        - {pointer: /messages/2/run_id, why: *event_run}
+        - {pointer: /messages/2/created_at, why: *clock}
+  - request: {method: GET, path: "/v1/workflows/runs/{{capture:plan:query}}/events", headers: *read, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /events/0/event_id, why: *event_id}
+        - {pointer: /events/0/run_id, why: *event_run}
+        - {pointer: /events/0/created_at, why: *clock}
+  - request: {method: GET, path: "/v1/workflows/runs/{{capture:plan:query}}/messages", headers: *read, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /messages/0/message_id, why: *message_id}
+        - {pointer: /messages/0/run_id, why: *event_run}
+        - {pointer: /messages/0/created_at, why: *clock}

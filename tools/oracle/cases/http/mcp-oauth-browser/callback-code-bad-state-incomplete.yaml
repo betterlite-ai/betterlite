@@ -1,0 +1,18 @@
+# B7971 through B8702's mount: a code with a state that does not decrypt is not an HTTPException, so it is the 200 "Authentication incomplete" page
+name: mcp-oauth-browser-callback-code-bad-state-incomplete
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+env: {}
+request:
+  method: GET
+  path: /callback?code=oracle-code&state=oracle-not-a-sealed-state
+  headers: {host: proxy.example.test}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

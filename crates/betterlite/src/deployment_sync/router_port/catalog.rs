@@ -19,19 +19,22 @@ use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater
 use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::deployment_model_info::metadata::ModelMetadataSource as _;
 use betterlite_router::deployment_pricing::PricingInputs;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
-use betterlite_router_ports::proxy_router::model_info::RouterModelMetadata;
+use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
 use super::{HandleRouter, invalidate_router_caches, split_deployment};
+use cost_map::refresh_live_cost;
+
+mod cost_map;
 
 struct NoFetch;
 
@@ -45,25 +48,25 @@ impl CostMapFetcher for NoFetch {
     }
 }
 
-struct LiveLookup<'router> {
-    router: &'router ProxyRouter,
+pub(super) struct LiveLookup<'router> {
+    pub(super) router: &'router ProxyRouter,
 }
 
 #[rustfmt::skip]
 impl ModelInfoLookup for LiveLookup<'_> {
-    async fn get_model_info(&self, model: &str, _model_cost: &JsonObject, keys: &mut ModelCostKeys) -> Option<JsonObject> {
-        RouterModelMetadata { router: self.router }.get_model_info(model, keys).await.ok().flatten()
+    async fn get_model_info(&self, model: &str, model_cost: &JsonObject, keys: &mut ModelCostKeys) -> Option<JsonObject> {
+        live_registration_info(self.router, model, model_cost, keys).await
     }
 
-    // the proxy's reads never fill this cache, so its clear changes no answer a request can observe
-    #[cfg_attr(test, mutants::skip)]
+    // every registration clears the read caches LiteLLM invalidates, so a record looked up before it is asked again
     fn clear_caches(&self) {
-        self.router.model_info_cache.cache_clear();
+        self.router.live_snapshot().clear_caches();
     }
 }
 
 pub(super) struct LiveRuntime<'call, 'resolution> {
     pub(super) router: &'call ProxyRouter,
+    pub(super) router_handle: &'call RouterHandle,
     pub(super) environment: Option<&'call str>,
     pub(super) timezones: &'call TimeZoneDatabase,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
@@ -89,10 +92,13 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
         admit_provider(spec, self.resolution)
     }
 
-    fn registered(&self, _spec: &DeploymentSpec) {}
+    fn registered(&self, spec: &DeploymentSpec) {
+        self.router_handle.budgets.registered(spec);
+    }
 
     fn released(&self, spec: &DeploymentSpec) {
         if let Some(id) = spec.id() {
+            self.router_handle.budgets.released(id);
             self.router.discovery.delete(id);
         }
     }
@@ -138,6 +144,7 @@ impl CatalogEditOutcome {
 }
 
 struct LiveContext<'router> {
+    router_handle: &'router RouterHandle,
     router: &'router ProxyRouter,
     environment: &'router BTreeMap<String, String>,
     secrets: &'router SecretLookup,
@@ -158,18 +165,22 @@ impl LiveContext<'_> {
             lookup: &lookup, fetcher: &NO_FETCH,
             generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
         };
-        let runtime = LiveRuntime { router: self.router, environment, timezones: self.timezones, resolution: &resolution };
-        let mut updater = CatalogUpdater {
-            catalog, effects: &runtime, env_vars: self.environment,
-            construction: Construction {
-                registry, environment: &registration, pricing: &pricing, policy: &runtime,
-                new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
-            },
+        let runtime = LiveRuntime { router: self.router, router_handle: self.router_handle, environment, timezones: self.timezones, resolution: &resolution };
+        let outcome = {
+            let mut updater = CatalogUpdater {
+                catalog, effects: &runtime, env_vars: self.environment,
+                construction: Construction {
+                    registry, environment: &registration, pricing: &pricing, policy: &runtime,
+                    new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
+                },
+            };
+            match edit {
+                CatalogEdit::Upsert(spec) => CatalogEditOutcome::Upserted(updater.upsert_deployment(*spec).now_or_never()),
+                CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
+            }
         };
-        match edit {
-            CatalogEdit::Upsert(spec) => CatalogEditOutcome::Upserted(updater.upsert_deployment(*spec).now_or_never()),
-            CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
-        }
+        refresh_live_cost(self.router, registry, &outcome);
+        outcome
     }
 }
 
@@ -196,7 +207,7 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
+    let context = LiveContext { router: &router, router_handle: &port.handle, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
@@ -229,7 +240,7 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
+    let context = LiveContext { router: &router, router_handle: &port.handle, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
     let removed = edit.into_deleted();

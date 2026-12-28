@@ -1,0 +1,22 @@
+name: legacy-index-catalog
+config: |
+  general_settings:
+    master_key: discovery-catalog
+  litellm_settings:
+    public_skills_index: true
+env:
+  PROXY_BASE_URL: https://skills.example.test
+database:
+  seed:
+    discovery_skills: catalog
+upstream: []
+request:
+  method: GET
+  path: /.well-known/skills/index.json
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

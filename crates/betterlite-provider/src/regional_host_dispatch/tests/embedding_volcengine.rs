@@ -1,15 +1,16 @@
 use betterlite_models::identity::provider_id::ProviderId;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
 
+use crate::provider::credentials::{Passed, Purpose};
 use crate::regional_host_dispatch::error::DispatchError;
+use crate::regional_host_dispatch::gateway::Regional;
 
 use super::embedding::call_for;
-use super::support::{EmbeddingFixture, headers, secret};
+use super::support::{EmbeddingFixture, headers, resolved, secret};
 
 const VOLCENGINE_MESSAGE: &str = "Missing API key for Volcengine. Set ARK_API_KEY or VOLCENGINE_API_KEY environment variable or pass api_key parameter.";
 
-// the VOLCENGINE_API_KEY env reaches the arm through get_llm_provider, ahead of litellm.api_key and ARK_API_KEY
+// the credential step reads get_llm_provider's VOLCENGINE_API_KEY right after the passed key, ahead of litellm.api_key and ARK_API_KEY
 #[rstest]
 #[case::request_key(
     Some("sk-request"),
@@ -35,7 +36,8 @@ const VOLCENGINE_MESSAGE: &str = "Missing API key for Volcengine. Set ARK_API_KE
     Some("sk-volcengine")
 )]
 #[case::ark_env(None, None, Some("sk-ark"), None, Some("sk-ark"))]
-fn volcengine_key_chain(
+#[tokio::test]
+async fn volcengine_key_chain(
     #[case] request_key: Option<&str>,
     #[case] global_key: Option<&str>,
     #[case] ark_key: Option<&str>,
@@ -45,20 +47,31 @@ fn volcengine_key_chain(
     let mut fixture = EmbeddingFixture::baseline();
     fixture.api_key = request_key.map(secret);
     fixture.settings.api_key = global_key.map(secret);
-    fixture.settings.environment.ark_api_key = ark_key.map(secret);
-    fixture.settings.environment.volcengine_api_key = volcengine_key.map(secret);
-    let call = call_for(ProviderId::Volcengine, &fixture).expect("the arm answers");
-    assert_eq!(
-        call.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        expected.map(str::to_owned)
-    );
+    let passed = Passed {
+        api_key: fixture.api_key.as_ref(),
+        api_base: None,
+    };
+    let variables = [
+        ("ARK_API_KEY", ark_key),
+        ("VOLCENGINE_API_KEY", volcengine_key),
+    ];
+    let (key, base) = resolved(
+        Regional::Volcengine,
+        Purpose::Embedding,
+        passed,
+        &fixture.settings,
+        &variables,
+    )
+    .await;
+    assert_eq!(key, expected.map(str::to_owned));
+    assert!(base.is_none());
 }
 
 #[test]
 fn volcengine_without_a_key_names_both_environment_variables() {
-    let fixture = EmbeddingFixture::baseline();
+    let mut fixture = EmbeddingFixture::baseline();
+    // the arm reads no section key, since the credential step already ran the chain
+    fixture.settings.api_key = Some(secret("sk-global"));
     let outcome = call_for(ProviderId::Volcengine, &fixture);
     assert!(matches!(
         outcome,

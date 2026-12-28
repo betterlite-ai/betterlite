@@ -1,0 +1,32 @@
+name: passthrough-common-routes-mistral-body-stream
+# Mistral reads stream: true from the POST body, so the answer streams back even though the URL has no "stream" in it.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  MISTRAL_API_BASE: "{{upstream}}"
+  MISTRAL_API_KEY: oracle-mistral-upstream-key
+request:
+  method: POST
+  path: /mistral/v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: mistral-small-latest
+    stream: true
+    messages:
+      - role: user
+        content: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"oracle-mistral-stream","object":"chat.completion.chunk","created":1700000000,"model":"mistral-small-latest","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello!"},"finish_reason":null}]}'
+      - '{"id":"oracle-mistral-stream","object":"chat.completion.chunk","created":1700000000,"model":"mistral-small-latest","choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

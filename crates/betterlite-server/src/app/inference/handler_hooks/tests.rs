@@ -1,0 +1,261 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::http::HeaderMap;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::operation::moderation::ModerationFailure;
+use betterlite_core::routes::CallType;
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use tokio_util::task::TaskTracker;
+
+use super::HandlerHooks;
+use super::moderation::ModerationHooks;
+use crate::api::rerank_routes::{RerankHooks as _, failure::RerankFailure, success::object_of};
+use crate::failure_hook::ports::RequestStatus;
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::management_effects::wrapper::default_management_auth;
+use crate::proxy_logging::adapters::limiter::error::rate_limited_error;
+use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
+use crate::routes::chat::call_hooks::CallFailure;
+
+pub(crate) fn limiter_refusal(headers: &str) -> ProxyHookError {
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("limited")),
+        headers: serde_json::from_str(headers).unwrap(),
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .unwrap();
+    rate_limited_error(&limited)
+}
+
+// JSON for the tests through serde_json's parser, so no banned object path reaches the lint table
+fn object(text: &str) -> JsonMap {
+    serde_json::from_str(text).unwrap()
+}
+
+fn hooks(test: &TestProxyLogging, tasks: &TaskTracker) -> HandlerHooks {
+    HandlerHooks {
+        logging: Arc::clone(&test.logging),
+        tasks: tasks.clone(),
+    }
+}
+
+#[tokio::test]
+async fn pre_call_answers_what_the_hooks_set() {
+    let test = proxy_logging().unwrap();
+    test.hooks
+        .set_pre_call(Ok(Some(object(r#"{"model": "hooked"}"#))));
+    let key = default_management_auth(None).unwrap();
+    let mut data = object(r#"{"model": "tts", "input": "hello"}"#);
+    let answer = hooks(&test, &TaskTracker::new())
+        .pre_call(&key, &mut data, CallType::Aspeech)
+        .await;
+    assert_eq!(answer, Ok(()));
+    assert_eq!(data, object(r#"{"model": "hooked"}"#));
+    assert_eq!(test.hooks.calls().pre_calls, 1);
+}
+
+#[tokio::test]
+async fn pre_call_refusal_keeps_the_data_it_was_handed() {
+    let test = proxy_logging().unwrap();
+    let refusal = ProxyHookError::Other(String::from("blocked"));
+    test.hooks.set_pre_call(Err(refusal.clone()));
+    let key = default_management_auth(None).unwrap();
+    let mut data = object(r#"{"model": "tts"}"#);
+    let answer = hooks(&test, &TaskTracker::new())
+        .pre_call(&key, &mut data, CallType::Transcription)
+        .await;
+    assert_eq!(answer, Err(refusal));
+    assert_eq!(data, object(r#"{"model": "tts"}"#));
+}
+
+#[tokio::test]
+async fn succeeded_writes_success_on_the_tracker() {
+    let test = proxy_logging().unwrap();
+    let tasks = TaskTracker::new();
+    hooks(&test, &tasks).succeeded("call-speech");
+    tasks.close();
+    tasks.wait().await;
+    let expected = vec![(String::from("call-speech"), RequestStatus::Success)];
+    assert_eq!(test.statuses.statuses(), expected);
+}
+
+#[tokio::test]
+async fn response_headers_answers_the_hooks_headers() {
+    let test = proxy_logging().unwrap();
+    test.hooks.set_headers(BTreeMap::from([(
+        String::from("x-hooked"),
+        String::from("1"),
+    )]));
+    let key = default_management_auth(None).unwrap();
+    let headers = hooks(&test, &TaskTracker::new())
+        .response_headers(&JsonMap::new(), &key, &JsonValue::Null, &HeaderMap::new())
+        .await;
+    assert_eq!(headers["x-hooked"].to_str().unwrap(), "1");
+    assert_eq!(test.hooks.calls().headers, 1);
+}
+
+#[tokio::test]
+async fn failed_runs_the_failure_hook_once_with_no_logging_object() {
+    let test = proxy_logging().unwrap();
+    test.hooks.set_failure(Some(HttpException {
+        status: 418,
+        detail: String::from("a callback replaced the error"),
+    }));
+    let key = default_management_auth(None).unwrap();
+    let error = ProxyHookError::Other(String::from("boom"));
+    hooks(&test, &TaskTracker::new())
+        .failed(&key, &object(r#"{"litellm_call_id": "call-1"}"#), &error)
+        .await;
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert!(test.hooks.failure_logging().is_empty());
+}
+
+#[tokio::test]
+async fn moderation_forwards_edits_status_and_the_original_failure_once() {
+    let test = proxy_logging().unwrap();
+    let tasks = TaskTracker::new();
+    let adapter = hooks(&test, &tasks);
+    let port: &dyn ModerationHooks = &adapter;
+    let key = default_management_auth(None).unwrap();
+    let mut data = object(r#"{"input":"original"}"#);
+    let edited = object(r#"{"input":"masked"}"#);
+    test.hooks.set_pre_call(Ok(Some(edited.clone())));
+    port.before_dispatch(&key, &mut data).await.unwrap();
+    assert_eq!(data, edited);
+    assert_eq!(test.hooks.calls().pre_calls, 1);
+    port.record_success("moderation");
+    tasks.close();
+    tasks.wait().await;
+    assert_eq!(
+        test.statuses.statuses(),
+        [(String::from("moderation"), RequestStatus::Success)]
+    );
+
+    test.hooks.set_failure(Some(HttpException {
+        status: 418,
+        detail: String::from("replacement"),
+    }));
+    let failure = ModerationFailure::plain(503, None, "unavailable");
+    port.report_failure(&key, &data, &CallFailure::Call(failure))
+        .await;
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::Provider {
+            status: 503,
+            message: String::from("unavailable")
+        }
+    );
+}
+
+#[tokio::test]
+async fn rerank_forwards_each_hook_once_and_drops_the_replacement() {
+    let test = proxy_logging().unwrap();
+    let tasks = TaskTracker::new();
+    let adapter = hooks(&test, &tasks);
+    let key = default_management_auth(None).unwrap();
+    let data: RequestData = serde_json::from_str(r#"{"query":"original"}"#).unwrap();
+    let edited = object(r#"{"query":"masked"}"#);
+    test.hooks.set_pre_call(Ok(Some(edited.clone())));
+    let hooked = adapter
+        .pre_call_hook(&key, data, CallType::Rerank)
+        .await
+        .unwrap();
+    assert_eq!(object_of(&hooked), edited);
+    assert_eq!(test.hooks.calls().pre_calls, 1);
+    adapter
+        .update_request_status("rerank", RequestStatus::Success)
+        .await;
+    tasks.close();
+    tasks.wait().await;
+    assert_eq!(
+        test.statuses.statuses(),
+        [(String::from("rerank"), RequestStatus::Success)]
+    );
+
+    test.hooks.set_failure(Some(HttpException {
+        status: 418,
+        detail: String::from("replacement"),
+    }));
+    let failure = RerankFailure::http_exception(403, "blocked");
+    let replacement = adapter
+        .post_call_failure_hook(&key, &hooked, &failure)
+        .await;
+    assert_eq!(replacement, None);
+    assert_eq!(test.hooks.calls().failures, 1);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::Http {
+            status: 403,
+            detail: String::from("blocked")
+        }
+    );
+}
+
+#[tokio::test]
+async fn rerank_forwards_provider_status_and_message() {
+    let test = proxy_logging().unwrap();
+    let adapter = hooks(&test, &TaskTracker::new());
+    let key = default_management_auth(None).unwrap();
+    let failure = RerankFailure {
+        status_code: Some(502),
+        code: None,
+        error_type: None,
+        param: None,
+        message: String::from("provider failed"),
+        is_http_exception: false,
+    };
+    let answer = adapter
+        .post_call_failure_hook(&key, &RequestData::new(), &failure)
+        .await;
+    assert_eq!(answer, None);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::Provider {
+            status: 502,
+            message: String::from("provider failed"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn rerank_forwards_a_proxy_failure_with_the_trusted_call_id() {
+    let test = proxy_logging().unwrap();
+    let adapter = hooks(&test, &TaskTracker::new());
+    let key = default_management_auth(None).unwrap();
+    let failure = RerankFailure {
+        status_code: None,
+        code: Some(String::from("409")),
+        error_type: Some(String::from("conflict")),
+        param: Some(String::from("query")),
+        message: String::from("duplicate"),
+        is_http_exception: false,
+    };
+    let data = serde_json::from_str(r#"{"litellm_call_id":"rank-409"}"#).unwrap();
+    let answer = adapter.post_call_failure_hook(&key, &data, &failure).await;
+    assert_eq!(answer, None);
+    assert_eq!(
+        test.hooks.handed_failures()[0].error,
+        ProxyHookError::from(failure.to_proxy_exception("rank-409"))
+    );
+}
+
+#[tokio::test]
+async fn rerank_never_records_a_failed_status_as_success() {
+    let test = proxy_logging().unwrap();
+    let tasks = TaskTracker::new();
+    hooks(&test, &tasks)
+        .update_request_status("failed", RequestStatus::Fail)
+        .await;
+    tasks.close();
+    tasks.wait().await;
+    assert!(test.statuses.statuses().is_empty());
+}

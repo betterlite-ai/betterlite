@@ -1,0 +1,20 @@
+name: archive-no-database
+config: |
+  general_settings:
+    master_key: discovery-public
+  litellm_settings:
+    public_skills_index: true
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /v1/skills/uncached/archive
+  headers: {}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore:
+    - pointer: /detail
+      why: betterlite writes its own error message

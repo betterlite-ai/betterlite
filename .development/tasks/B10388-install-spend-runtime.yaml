@@ -34,10 +34,11 @@ description: >-
   Install. In crates/betterlite/src/lifespan/startup/spend.rs (`mod spend;` in startup.rs) write
   `pub(super) fn install_spend_runtime(inputs: SpendInstall<'_>) -> Result<(), LifespanError>` over a borrowed group of
   what it reads, and call it once in select_redis (startup/redis.rs) right after B10379's spend_leases, over the Redis
-  startup_event got (RedisSelection.buffer) and the opened database, before runtime() registers the jobs. It loads the
-  spend storage policy with betterlite-config's load_spend_storage_policy over the loaded document as JSON text
-  (production.rs's config_json, the view coordination_settings parses) and the resolved environment, then
-  `SpendRuntimeSettings::from_policy`. The parts: `spend_logs` an `Arc<PostgresSpendLogsWriter>` over the database
+  startup_event got (RedisSelection.buffer) and the opened database, before runtime() registers the jobs. It reads the
+  spend storage policy the loader converted once, `config.sections.spend_storage` (the architect registers the section
+  before B10541, which moves model_sync onto it too), and calls
+  `SpendRuntimeSettings::from_policy(&config.sections.spend_storage, &environment)` with the resolved environment for
+  the queue and statement limits; it parses no spend storage key from the raw document. In from_policy (betterlite-server spend/runtime.rs), spend_logs_url comes from spend_storage's logs_url over that resolved environment rather than the policy (B10568 makes it public), since LiteLLM's spend log flush reads SPEND_LOGS_URL per call after environment_variables apply (utils.py L7334). The parts: `spend_logs` an `Arc<PostgresSpendLogsWriter>` over the database
   handle's store when there is one; `redis` the buffer Redis; `pricing` B10389's `build_cost_service` over the config,
   the resolved environment, the chat executor's bundled catalog and client, and `startup.timezones()`; `leases`
   B10379's manager; `failures` B10389's SpendErrorLog over a watch channel holding
@@ -48,7 +49,7 @@ description: >-
   spend_counter_cache, `daily` the DailyCommitParts recipe B10381 names (PostgresDailyChunks over the same store,
   SystemWriteClock, SystemJitter, TokioPause and First's failure_alerts as the sink) and `canceller` the statement
   canceller below. Without a database the runtime has no spend_logs and no parts, as B10381's passes and B10390's port
-  expect. A policy, settings, cost service, runtime or attach error, and a slot already set, stop startup as a
+  expect. A settings, cost service, runtime or attach error, and a slot already set, stop startup as a
   StepError named `spend_runtime`.
 
 
@@ -103,6 +104,7 @@ scope:
     - crates/betterlite/src/lifespan/production/tests/support.rs
     - crates/betterlite/src/lifespan/tests/fakes.rs
     - crates/betterlite/src/proxy_cli/deps.rs
+    - crates/betterlite-server/src/spend/runtime.rs
     - crates/betterlite-server/src/spend/runtime/canceller.rs
     - crates/betterlite-server/src/spend/runtime/tests.rs
     - crates/betterlite-server/src/routes/tool_policy.rs

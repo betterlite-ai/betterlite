@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod managed;
 mod prompt_shield_billing_stash;
 mod prompt_shield_config_model;
 mod prompt_shield_cost_calculation;

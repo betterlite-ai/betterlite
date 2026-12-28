@@ -1,0 +1,6 @@
+[
+  "src/components/key_team_helpers/EndUserBudgetSelect.test.tsx",
+  "src/components/key_team_helpers/fetch_available_models_team_key.test.tsx",
+  "src/components/llm_calls/fetch_models.test.tsx",
+  "src/components/tag_management/TagSelector.test.tsx"
+]

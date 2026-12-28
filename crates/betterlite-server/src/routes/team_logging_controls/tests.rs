@@ -6,16 +6,27 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
+use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
 use axum::routing::delete;
-use betterlite_config::sections::audit_events::Settings;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
+use betterlite_server_base::audit_events::enums::AuditTable;
+use betterlite_server_base::auth_context::master_key_context;
 use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess};
 use betterlite_server_base::team_access::error::TeamAccessError;
+use betterlite_server_management::team_logging_controls::store::{
+    TeamLoggingStore, TeamLoggingStoreError,
+};
+use secrecy::SecretString;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::cache_settings_read::route::stored_cipher;
+use crate::routes::team_callbacks::ports::team_callback_audit;
+use crate::routes::tests::{empty_config, state_for, state_from};
+use crate::state::audit_sink::Slot as AuditSinkSlot;
+use crate::state::audit_sink::tests::{outputs_with, started_service};
 
 use super::path::{CallbackPath, callback_path};
 use super::{TeamLoggingState, route_table};
@@ -30,15 +41,7 @@ fn team_logging_state() -> TeamLoggingState {
         access: Arc::new(TeamAccess {
             org_roles: Arc::new(DenyAllOrgRoles),
         }),
-        audit: (
-            Settings {
-                store_audit_logs: Some(false),
-                store_audit_logs_env: None,
-                audit_log_callbacks: Vec::new(),
-                s3_audit_callback_params: None,
-            },
-            PostgresStore { pool: None },
-        ),
+        audit: Arc::new(team_callback_audit(&state_for(&empty_config()))),
     }
 }
 
@@ -197,4 +200,59 @@ fn an_alias_tail_with_an_empty_last_segment_is_unknown() {
         (String::from("rest"), String::from("other/callback/")),
     ]);
     assert_eq!(callback_path(&segments), CallbackPath::Unknown);
+}
+
+// the one team a disable reads and rewrites, so the route reaches its audit row without a database
+struct OneTeam {
+    team: LiteLLMTeamTable,
+}
+
+#[async_trait]
+impl TeamLoggingStore for OneTeam {
+    async fn find_team(
+        &self,
+        _team_id: &str,
+    ) -> Result<Option<LiteLLMTeamTable>, TeamLoggingStoreError> {
+        Ok(Some(self.team.clone()))
+    }
+
+    async fn update_metadata(
+        &self,
+        _team_id: &str,
+        _metadata: &str,
+    ) -> Result<Option<LiteLLMTeamTable>, TeamLoggingStoreError> {
+        Ok(Some(self.team.clone()))
+    }
+}
+
+#[tokio::test]
+async fn team_logging_audit_reaches_the_service() {
+    let started = started_service(true);
+    let state = state_from(&empty_config(), outputs_with(&started.service)).await;
+    let tasks = TaskTracker::new();
+    AuditSinkSlot::parts_with_tracker(&state, &tasks);
+    let team = serde_json::from_str(r#"{"team_id":"team-1","metadata":{}}"#).unwrap();
+    let store: Arc<dyn TeamLoggingStore> = Arc::new(OneTeam { team });
+    let logging = TeamLoggingState {
+        store: Some(store),
+        audit: Arc::new(team_callback_audit(&state)),
+        ..team_logging_state()
+    };
+    let master = SecretString::from("master");
+    let caller = master_key_context(Some(&master), &master).unwrap().unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/team/team-1/disable_logging")
+        .body(Body::empty())
+        .unwrap();
+    let app = route_table(logging).layer(Extension(caller));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    tasks.close();
+    tasks.wait().await;
+    started.service.shutdown().await;
+    let delivered = started.logger.delivered.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].object_id, "team-1");
+    assert_eq!(delivered[0].table_name, AuditTable::Team.as_str());
 }

@@ -3,7 +3,7 @@ use betterlite_logging::logging_success::ports::SuccessClock;
 use super::records::InteractionsSuccessCall;
 use crate::api::interactions::contract::records::InteractionsLogging;
 
-pub trait InteractionsStreamLogging {
+pub trait InteractionsStreamLogging: Send {
     fn logging(&mut self) -> &mut InteractionsLogging;
 
     fn clock(&self) -> &dyn SuccessClock;

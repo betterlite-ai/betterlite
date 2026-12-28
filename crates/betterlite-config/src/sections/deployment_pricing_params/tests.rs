@@ -6,13 +6,15 @@ use std::fs;
 use std::path::PathBuf;
 
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_models::price_fields::nested::{HoursUtc, Weekday};
 use betterlite_models::token_rates::deployment::DeploymentPricing;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::deployment_pricing_params::Settings;
+use crate::sections::deployment_pricing_params::{OffPeakWindow, Settings};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -274,6 +276,200 @@ model_list:
     }
 }
 
+#[test]
+fn keeps_off_peak_rates_on_their_own_deployment() {
+    let source =
+        include_str!("../../../fuzz/corpus/config_yaml/deployment-pricing-params-off-peak.yaml");
+    let loaded = settings(source, &[]).unwrap();
+    assert_eq!(loaded.off_peak.len(), 3);
+    assert_eq!(loaded.off_peak[0], None);
+    assert_eq!(loaded.off_peak[2], None);
+    let schedule = loaded.off_peak[1].as_ref().unwrap();
+    assert_eq!(
+        schedule.hours_utc,
+        Some(HoursUtc::One("00:00-00:00".to_owned()))
+    );
+    assert_eq!(schedule.weekday_timezone.as_deref(), Some("Asia/Tokyo"));
+    assert_eq!(
+        schedule.windows.as_deref().unwrap(),
+        [OffPeakWindow {
+            hours_utc: Some(HoursUtc::Many(vec![
+                "22:00-00:00".to_owned(),
+                "01:00-03:00".to_owned()
+            ])),
+            weekdays: Some(vec![Weekday::Saturday, Weekday::Sunday]),
+        }]
+    );
+    assert_eq!(schedule.input_cost_per_token, Some(money("0.0000001")));
+    assert_eq!(schedule.output_cost_per_token, Some(money("0.0000002")));
+    assert_eq!(schedule.cache_read_input_token_cost, Some(Decimal::ZERO));
+    assert_eq!(
+        schedule.cache_create_token,
+        Some(money("0.0000001234567890123456789"))
+    );
+    assert_eq!(schedule.output_reasoning_token, Some(money("0.000001")));
+    assert_eq!(loaded.deployments[1].output_token, Some(money("0.0000006")));
+    let prices = loaded.configured_prices(1, None).unwrap();
+    assert!(prices.inherits_base_rates());
+    let encoded = serde_json::to_string(&prices).unwrap();
+    assert!(encoded.contains("cache_read_input_token_cost"));
+}
+
+#[test]
+fn configured_prices_keep_the_schedule_and_prefer_parameter_rates() {
+    let source = "
+model_list:
+  - model_name: plain
+  - model_name: scheduled
+    model_info: {off_peak_pricing: {hours_utc: '00:00-00:00', input_cost_per_token: 0.0000001}}
+    litellm_params: {input_cost_per_token: 0}
+";
+    let loaded = settings(source, &[]).unwrap();
+    let declared = Some(money("0.000001"));
+    let plain = loaded.configured_prices(0, declared).unwrap();
+    assert_eq!(plain.params.input_token, declared);
+    assert!(!plain.inherits_base_rates());
+    let scheduled = loaded.configured_prices(1, declared).unwrap();
+    assert_eq!(scheduled.params.input_token, Some(Decimal::ZERO));
+    let encoded = serde_json::to_vec(&scheduled).unwrap();
+    let fields = serde_json::from_slice::<JsonObject>(&encoded).unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.contains_key("input_cost_per_token"));
+    let Json::Object(block) = &fields["off_peak_pricing"] else {
+        panic!("a schedule must remain nested under off_peak_pricing");
+    };
+    assert_eq!(
+        block.get("hours_utc"),
+        Some(&Json::Text("00:00-00:00".to_owned()))
+    );
+    assert!(!block.contains_key("cache_read_input_token_cost"));
+    assert!(!block.contains_key("windows"));
+    let empty = loaded.configured_prices(0, None).unwrap();
+    assert_eq!(serde_json::to_string(&empty).unwrap(), "{}");
+    assert!(!empty.inherits_base_rates());
+    assert!(loaded.configured_prices(2, declared).is_none());
+}
+
+#[rstest]
+#[case::schedule_only("{}", true)]
+#[case::zero_input("{input_cost_per_token: 0}", false)]
+#[case::input_duration("{input_cost_per_second: 0.0008}", false)]
+#[case::duration("{cost_per_second: 0.001}", false)]
+#[case::tier(
+    "{tiered_pricing: [{range: [0, 1000], input_cost_per_token: 0.002}]}",
+    false
+)]
+#[case::output_only("{output_cost_per_token: 0.002}", true)]
+fn scheduled_prices_inherit_only_missing_base_rates(#[case] params: &str, #[case] inherit: bool) {
+    let source = format!(
+        "model_list:\n  - model_name: scheduled\n    model_info:\n      off_peak_pricing: {{hours_utc: '00:00-00:00', input_cost_per_token: 0.0001}}\n    litellm_params: {params}\n"
+    );
+    let loaded = settings(&source, &[]).unwrap();
+    let prices = loaded.configured_prices(0, None).unwrap();
+    assert_eq!(prices.inherits_base_rates(), inherit);
+    let with_input = loaded.configured_prices(0, Some(Decimal::ZERO)).unwrap();
+    assert!(!with_input.inherits_base_rates());
+}
+
+#[test]
+fn resolves_off_peak_rates_from_the_environment() {
+    let source = "
+model_list:
+  - model_name: scheduled
+    model_info:
+      off_peak_pricing:
+        input_cost_per_token: os.environ/NIGHT_PRICE
+        output_cost_per_token: null
+        windows: null
+";
+    let loaded = settings(source, &[("NIGHT_PRICE", "0.0000002")]).unwrap();
+    let schedule = loaded.off_peak[0].as_ref().unwrap();
+    assert_eq!(schedule.input_cost_per_token, Some(money("0.0000002")));
+    assert_eq!(schedule.output_cost_per_token, None);
+    assert_eq!(schedule.hours_utc, None);
+    assert_eq!(schedule.windows, None);
+    match settings(source, &[]) {
+        Err(ConfigError::MissingEnvironment { variable, path }) => {
+            assert_eq!(variable, "NIGHT_PRICE");
+            assert_eq!(
+                path,
+                "model_list.0.model_info.off_peak_pricing.input_cost_per_token"
+            );
+        }
+        other => panic!("missing deployment price should name its path, got {other:?}"),
+    }
+}
+
+#[test]
+fn nonmatching_windows_keep_the_standard_rate() {
+    let source = "
+model_list:
+  - model_name: standard
+    litellm_params: {input_cost_per_token: 0.000001}
+    model_info:
+      off_peak_pricing:
+        input_cost_per_token: 0
+        windows:
+          - {}
+          - {hours_utc: os.environ/HOURS, weekdays: [8, Someday]}
+";
+    let loaded = settings(source, &[("HOURS", "00:00-00:00")]).unwrap();
+    let prices = loaded.configured_prices(0, None).unwrap();
+    assert_eq!(prices.params.input_token, Some(money("0.000001")));
+    let schedule = prices.off_peak_pricing.unwrap();
+    assert_eq!(schedule.input_cost_per_token, Some(Decimal::ZERO));
+    assert_eq!(
+        serde_json::to_string(&schedule.windows).unwrap(),
+        r#"[{},{"hours_utc":"00:00-00:00","weekdays":[]}]"#
+    );
+}
+
+#[test]
+fn resolves_hours_and_timezone_in_flat_and_weekday_windows() {
+    let source = "
+model_list:
+  - model_name: scheduled
+    model_info:
+      off_peak_pricing:
+        hours_utc: os.environ/NIGHT
+        weekday_timezone: os.environ/ZONE
+        windows:
+          - hours_utc: [os.environ/NIGHT, '13:00-14:00']
+            weekdays: [8, Monday, Someday]
+";
+    let hours = "01:00-04:00";
+    let variables = [("NIGHT", hours), ("ZONE", "Asia/Seoul")];
+    let loaded = settings(source, &variables).unwrap();
+    let schedule = loaded.off_peak[0].as_ref().unwrap();
+    assert_eq!(schedule.hours_utc, Some(HoursUtc::One(hours.to_owned())));
+    assert_eq!(schedule.weekday_timezone.as_deref(), Some("Asia/Seoul"));
+    let window = &schedule.windows.as_deref().unwrap()[0];
+    assert_eq!(window.weekdays, Some(vec![Weekday::Monday]));
+    assert_eq!(
+        window.hours_utc,
+        Some(HoursUtc::Many(vec![
+            hours.to_owned(),
+            "13:00-14:00".to_owned()
+        ]))
+    );
+}
+
+#[rstest]
+#[case::params(
+    "litellm_params: {off_peak_pricing: {}}",
+    "litellm_params.off_peak_pricing"
+)]
+#[case::info("model_info: {off_peak_prices: {}}", "model_info.off_peak_prices")]
+fn unrecognized_price_keys_stay_unsupported(#[case] row: &str, #[case] field: &str) {
+    let source = format!("model_list:\n  - model_name: priced\n    {row}\n");
+    match settings(&source, &[]) {
+        Err(ConfigError::Unsupported { paths }) => {
+            assert_eq!(paths, [format!("model_list.0.{field}")]);
+        }
+        other => panic!("unexpected price key should stay unsupported, got {other:?}"),
+    }
+}
+
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
 #[rstest]
 fn replays_the_config_yaml_corpus(
@@ -284,8 +480,14 @@ fn replays_the_config_yaml_corpus(
     let config = ConfigLoader { lookup }
         .load(&source)
         .expect("every deployment-pricing-params seed loads");
-    let loaded = config.sections.deployment_pricing_params.deployments;
+    let prices = config.sections.deployment_pricing_params;
+    let loaded = prices.deployments;
     match path.file_name().and_then(OsStr::to_str) {
+        Some("deployment-pricing-params-off-peak.yaml") => {
+            let schedule = prices.off_peak[1].as_ref().unwrap();
+            assert_eq!(schedule.input_cost_per_token, Some(money("0.0000001")));
+            assert_eq!(loaded[1].output_token, Some(money("0.0000006")));
+        }
         Some("deployment-pricing-params-null.yaml") => {
             assert_eq!(loaded.len(), 3);
             assert_eq!(loaded[0], DeploymentPricing::default());

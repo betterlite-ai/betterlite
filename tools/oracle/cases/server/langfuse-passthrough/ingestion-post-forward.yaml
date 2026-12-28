@@ -1,0 +1,32 @@
+name: langfuse-passthrough-ingestion-post-forward
+# the ingestion batch reaches Langfuse unchanged and its 207 answer comes back as Langfuse sent it
+config: |
+  model_list: []
+env:
+  LANGFUSE_HOST: "{{upstream}}"
+  LANGFUSE_PUBLIC_KEY: pk-lf-oracle
+  LANGFUSE_SECRET_KEY: sk-lf-oracle
+request:
+  method: POST
+  path: /langfuse/api/public/ingestion
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Om9yYWNsZS1tYXN0ZXI=
+    content-type: application/json
+  body:
+    batch:
+      - id: evt-1
+        type: trace-create
+        timestamp: "2026-01-01T00:00:00Z"
+        body: {id: trace-1, name: oracle}
+upstream:
+  - status: 207
+    headers: {content-type: application/json}
+    body:
+      successes:
+        - {id: evt-1, status: 201}
+      errors: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

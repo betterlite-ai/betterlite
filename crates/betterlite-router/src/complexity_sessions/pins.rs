@@ -6,9 +6,11 @@ use crate::affinity_claims::error::AffinityError;
 use crate::classifier_message_text::asks::{ExtractedAsk, newest_turn_ask};
 use crate::classifier_message_text::error::ClassifierTextError;
 use crate::classifier_message_text::markers::MarkerPair;
+use crate::complexity_pipeline::SessionTurn;
 use crate::complexity_placement::pin::pin_model_for_tier;
 use crate::complexity_placement::pools;
 use crate::complexity_placement::{RetainedPin, Selection, TierPlacement};
+use crate::complexity_placement_gates::PlacementGates;
 use crate::complexity_scoring::decision::RoutingDecision;
 use crate::complexity_scoring::tier::{ComplexityTier, Tier};
 use crate::complexity_turn_overrides::error::TurnOverrideError;
@@ -278,4 +280,14 @@ pub(super) async fn pinned_model_for_tier(
     };
     let pinned = pin_model_for_tier(placement, tier, &selection, request_kwargs, None).await?;
     Ok(pinned)
+}
+
+impl SessionTurn for PlacementGates<'_> {
+    fn escalate(&self, tier: &Tier) -> Result<Tier, TurnOverrideError> {
+        escalate_tier(self.placement.tiers, tier)
+    }
+
+    fn markers(&self, kwargs: &JsonMap) -> Vec<MarkerPair<'_>> {
+        super::request_markers(self.turn_settings, kwargs)
+    }
 }

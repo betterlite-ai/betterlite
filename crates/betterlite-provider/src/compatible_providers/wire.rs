@@ -1,5 +1,6 @@
 use super::error::BindingError;
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::headers::sdk_accept;
 use crate::prepared::body::{chat_request_fields, convert};
 use crate::prepared::deployment::Deployment;
 use betterlite_config::sections::compatible_provider_settings::Settings;
@@ -106,9 +107,19 @@ pub(super) fn headers(
     }
     if provider == ProviderId::FeatherlessAi {
         let mut validated = featherless::validate_environment(deployment.api_key.as_ref(), None)?;
+        sdk_accept(&mut validated, deployment);
         validated.extend(headers);
         return sensitive_headers(&validated);
     }
+    common_headers(provider, deployment, &mut headers)?;
+    sensitive_headers(&headers)
+}
+
+fn common_headers(
+    provider: ProviderId,
+    deployment: &Deployment,
+    headers: &mut Headers,
+) -> Result<(), OperationError> {
     let key = deployment
         .api_key
         .as_ref()
@@ -119,7 +130,25 @@ pub(super) fn headers(
     headers
         .entry(String::from("content-type"))
         .or_insert_with(|| String::from("application/json"));
-    sensitive_headers(&headers)
+    // text-completion-inception always uses the SDK text client, even under the experimental handler
+    if provider == ProviderId::TextCompletionInception {
+        let mut sdk = deployment.clone();
+        sdk.regional = None;
+        sdk_accept(headers, &sdk);
+        return Ok(());
+    }
+    if !matches!(
+        provider,
+        ProviderId::Cometapi
+            | ProviderId::Compactifai
+            | ProviderId::Datarobot
+            | ProviderId::Deepseek
+            | ProviderId::GradientAi
+            | ProviderId::Heroku
+    ) {
+        sdk_accept(headers, deployment);
+    }
+    Ok(())
 }
 
 pub(super) fn sensitive_headers(headers: &Headers) -> Result<HeaderMap, BindingError> {

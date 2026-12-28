@@ -1,0 +1,47 @@
+name: guardrails-legacy-callbacks-http-azure-content-safety-legacy-block
+# a default_on legacy item naming azure_content_safety builds the hook from litellm_settings.azure_content_safety_params, as the callbacks route does; a Hate severity of 4 meets the default threshold and blocks before the model call
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    azure_content_safety_params:
+      endpoint: "{{upstream}}"
+      api_key: oracle-azure-key
+    guardrails:
+      - content_safety:
+          callbacks: [azure_content_safety]
+          default_on: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-azure-content-safety
+  body:
+    model: gpt-4o
+    messages:
+      - {role: user, content: I dislike people from that town.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      blocklistsMatch: []
+      categoriesAnalysis:
+        - {category: Hate, severity: 4}
+        - {category: SelfHarm, severity: 0}
+        - {category: Sexual, severity: 0}
+        - {category: Violence, severity: 0}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own wording around the hook detail}

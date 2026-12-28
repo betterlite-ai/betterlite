@@ -1,0 +1,30 @@
+task: B3625
+deviations:
+  - what: Settings and environment variables arrive through injected parts (the secret reader, the general_settings map, the signer and the job lookups), not from proxy globals or os.environ.
+    why: betterlite wires dependencies through constructors. A client sees the same values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1349-L1361
+  - what: The Transcribe body is serialized with serde_json, compact and with its keys in byte order, not with json.dumps spacing, ASCII escapes and the caller's key order.
+    why: The signature covers the bytes that are sent, so AWS accepts either form, and the custom-body state value holds the same parsed body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1709-L1722
+  - what: A Transcribe body that cannot be read answers 400 "Request body must be valid JSON" followed by B1100's message, not Python's JSONDecodeError text. An empty body is read as the empty object, as B1100 reads it for every route.
+    why: B1100 owns the shared body read, and LiteLLM's text is its parser's message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1668-L1672
+  - what: azure_speech_clean_path does not parse a scheme or an authority inside the endpoint (`x:y/z`, `//host/z`); the whole text is a path.
+    why: httpx would read those as URL parts and drop them. The endpoint is a path segment of the route, and the result is still checked against the same two families and the same base.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1513-L1522
+  - what: A bare `/azure_speech` with no trailing slash is not registered; `/azure_speech/` is, for the same five methods.
+    why: LiteLLM's router answers the bare form by redirect or 404 depending on FastAPI settings; betterlite's server fallback answers it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1525-L1528
+  - what: B3644's refusal messages (unpriceable reason, admin-only, bucket, owner tag, job access) keep LiteLLM's status codes but use betterlite's wording.
+    why: B3644 wrote them under the errors-match-litellm rule, and this route passes them through unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1678-L1704
+  - what: An AZURE_SPEECH_API_BASE or AZURE_SPEECH_REGION that does not give a valid URL answers the unsupported-path 400 before any key is read. LiteLLM builds an httpx URL from it and fails later with a 500.
+    why: No request can be sent to a base that is not a URL, and the 400 text already names both settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1481-L1503
+  - what: A failed secret read, credential lookup or signature answers the proxy's 500 error envelope before any request is sent. LiteLLM raises out of get_secret_str or run_aws_signing and FastAPI answers a plain 500.
+    why: The status is the same and nothing leaves the proxy either way; betterlite's 500 body is its standard error envelope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1706-L1722
+  - what: An endpoint or operation whose percent escapes do not decode to UTF-8 is refused by axum's path extractor with its 400 before the route runs. LiteLLM's server decodes the path with replacement characters, so the Azure route forwards it and the Transcribe route answers its unsupported-operation 400.
+    why: axum decodes route captures strictly. Such a path names no Azure Speech or Transcribe resource, so no call is lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1525-L1528
+kept_bugs: []

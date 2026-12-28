@@ -19,15 +19,21 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::unified_dispatch::flags::{
+    STREAMING_END_OF_STREAM_ONLY, STREAMING_SAMPLING_RATE, STREAMING_TRANSFORM_MODE,
+};
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
+use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -39,7 +45,10 @@ use super::stamps::ClockStamps;
 use super::stream::{RegistryTranslations, stream_translations};
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook as _;
 use crate::guardrails::callback_caps::caps::IteratorKind;
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
+use crate::guardrails::callback_caps::errors::GuardrailGateError;
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, GuardrailEvent, HookOverrides, ProxyCallback,
+};
 use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_stream::ChunkAssembler as _;
 use crate::guardrails::chat_guardrail_translation::rewrites::response::MessageContent;
 use crate::guardrails::hook_execution::execute::GuardrailBases;
@@ -205,11 +214,53 @@ impl GuardrailBases for FixedBases {
 struct CountingGuard {
     scans: Mutex<usize>,
     blocks: bool,
+    attributes: BTreeMap<String, GuardrailValue>,
+    rewrite: Option<&'static str>,
 }
 
 impl CountingGuard {
     fn scans(&self) -> usize {
         *self.scans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl GuardrailCallback for CountingGuard {
+    fn guardrail_name(&self) -> Option<&str> {
+        None
+    }
+
+    fn run_in_parallel(&self) -> bool {
+        false
+    }
+
+    fn scan_raw_request(&self) -> bool {
+        false
+    }
+
+    fn use_native_during_call_hook(&self) -> bool {
+        false
+    }
+
+    fn event_hook_is_set(&self) -> bool {
+        true
+    }
+
+    fn moderation_check(&self) -> Option<&str> {
+        None
+    }
+
+    fn should_run_guardrail(
+        &self,
+        _data: &JsonMap,
+        _event: GuardrailEvent,
+    ) -> Result<bool, GuardrailGateError> {
+        Ok(true)
+    }
+
+    fn mark_pre_call_hook_ran(&self, _data: &mut JsonMap) {}
+
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        self.attributes.clone()
     }
 }
 
@@ -235,12 +286,12 @@ impl ProxyCallback for CountingGuard {
     }
 
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        None
+        Some(self)
     }
 
     fn apply_guardrail<'call>(
         &'call self,
-        inputs: GuardrailApiInputs,
+        mut inputs: GuardrailApiInputs,
         _data: &'call mut Object,
         _input_type: GuardrailInputType,
     ) -> BoxFuture<'call, Result<GuardrailApiInputs, GuardrailFailure>> {
@@ -249,6 +300,11 @@ impl ProxyCallback for CountingGuard {
         drop(scans);
         if self.blocks {
             return Box::pin(ready(Err(GuardrailFailure::Other("blocked".to_owned()))));
+        }
+        if let Some(suffix) = self.rewrite {
+            for text in inputs.texts.iter_mut().flatten() {
+                text.push_str(suffix);
+            }
         }
         Box::pin(ready(Ok(inputs)))
     }
@@ -311,6 +367,57 @@ fn passed_items(outputs: &[HookOutput]) -> Vec<StreamItem> {
             Err(error) => panic!("the stream failed: {error}"),
         })
         .collect()
+}
+
+fn queued_channel(chunks: &[StreamItem]) -> (Sender<StreamItem>, Receiver<StreamItem>) {
+    let (sender, receiver) = channel::<StreamItem>(chunks.len().max(1_usize));
+    for item in chunks {
+        sender.try_send(item.clone()).unwrap();
+    }
+    (sender, receiver)
+}
+
+// an open channel stream that stays pending until its sender is dropped
+fn open_channel(chunks: &[StreamItem]) -> (Sender<StreamItem>, ItemStream<'static>) {
+    let (sender, receiver) = queued_channel(chunks);
+    let source: ItemStream<'static> =
+        Box::pin(stream::unfold(receiver, |mut incoming| async move {
+            incoming
+                .recv()
+                .await
+                .map(|item| (Ok::<StreamItem, StreamWrapError>(item), incoming))
+        }));
+    (sender, source)
+}
+
+fn chunk_items(contents: &[&str], finish_at: usize) -> Vec<StreamItem> {
+    contents
+        .iter()
+        .enumerate()
+        .map(|(index, content)| {
+            let finish = (index == finish_at).then_some("stop");
+            StreamItem::Json(GuardrailValue::Object(chunk(content, finish)))
+        })
+        .collect()
+}
+
+fn delta_content(item: &StreamItem) -> Option<String> {
+    let StreamItem::Json(GuardrailValue::Object(fields)) = item else {
+        return None;
+    };
+    let Some(GuardrailValue::Array(choices)) = fields.get("choices") else {
+        return None;
+    };
+    let Some(GuardrailValue::Object(choice)) = choices.first() else {
+        return None;
+    };
+    let Some(GuardrailValue::Object(delta)) = choice.get("delta") else {
+        return None;
+    };
+    let Some(GuardrailValue::Text(content)) = delta.get("content") else {
+        return None;
+    };
+    Some(content.clone())
 }
 
 #[tokio::test]
@@ -503,6 +610,8 @@ async fn translations_iterator_hook_forwards_the_buffer_default(
     let guard = Arc::new(CountingGuard {
         scans: Mutex::new(0_usize),
         blocks: true,
+        attributes: BTreeMap::new(),
+        rewrite: None,
     });
     let feed = Feed {
         buffered,
@@ -529,4 +638,102 @@ async fn translations_iterator_hook_passes_a_stream_with_no_translation() {
     let outputs = hooked(&translations, &guard, feed).await;
     assert_eq!(passed_items(&outputs), items);
     assert_eq!(guard.scans(), 0_usize);
+}
+
+#[tokio::test]
+async fn translations_stream_attributes_sampling_rate_ends_stream_after_first_chunk() {
+    let (_state, translations) = installed_translations(Some(scan_base()));
+    let guard = Arc::new(CountingGuard {
+        scans: Mutex::new(0_usize),
+        blocks: true,
+        attributes: BTreeMap::from([(
+            STREAMING_SAMPLING_RATE.to_owned(),
+            GuardrailValue::UnsignedInteger(2),
+        )]),
+        rewrite: None,
+    });
+    let chunks = chunk_items(&["a", "b", "c", "d", "e"], 4);
+    let outputs = hooked(&translations, &guard, chat_feed(chunks.clone())).await;
+    assert_eq!(outputs.len(), 2_usize);
+    assert_eq!(passed_items(&outputs[..1]), chunks[..1].to_vec());
+    assert_eq!(stop_reason(&outputs[1..]), "blocked");
+    assert_eq!(guard.scans(), 1_usize);
+}
+
+#[tokio::test]
+async fn translations_stream_attributes_default_sampling_rate_lets_four_chunks_through() {
+    let (_state, translations) = installed_translations(Some(scan_base()));
+    let guard = Arc::new(CountingGuard {
+        scans: Mutex::new(0_usize),
+        blocks: true,
+        attributes: BTreeMap::new(),
+        rewrite: None,
+    });
+    let chunks = chunk_items(&["a", "b", "c", "d", "e"], 4);
+    let outputs = hooked(&translations, &guard, chat_feed(chunks.clone())).await;
+    assert_eq!(outputs.len(), 5_usize);
+    assert_eq!(passed_items(&outputs[..4]), chunks[..4].to_vec());
+    assert_eq!(stop_reason(&outputs[4..]), "blocked");
+    assert_eq!(guard.scans(), 1_usize);
+}
+
+#[tokio::test]
+async fn translations_stream_attributes_end_of_stream_only_holds_finish_chunk() {
+    let (_state, translations) = installed_translations(Some(scan_base()));
+    let guard = Arc::new(CountingGuard {
+        scans: Mutex::new(0_usize),
+        blocks: false,
+        attributes: BTreeMap::from([(
+            STREAMING_END_OF_STREAM_ONLY.to_owned(),
+            GuardrailValue::Boolean(true),
+        )]),
+        rewrite: None,
+    });
+    let chunks = chunk_items(&["a", "b", "c", "d", "e"], 2);
+    let (sender, source) = open_channel(&chunks);
+    let key = user_key();
+    let mut data = RequestData::new();
+    let call = IteratorCall {
+        user_api_key_dict: &key,
+        request_data: &mut data,
+        kind: IteratorKind::ApplyGuardrail,
+        buffer_until_moderated_default: false,
+    };
+    let callback = Arc::clone(&guard);
+    let mut outputs = translations.iterator_hook(
+        CallbackContract(callback),
+        source,
+        call,
+        Some("/v1/chat/completions"),
+    );
+    let mut early = Vec::new();
+    while let Some(output) = outputs.next().now_or_never().flatten() {
+        early.push(output);
+    }
+    assert_eq!(passed_items(&early), chunks[..2].to_vec());
+    assert_eq!(guard.scans(), 0_usize);
+    drop(sender);
+    let rest: Vec<HookOutput> = outputs.collect().await;
+    assert_eq!(passed_items(&rest), chunks[2..].to_vec());
+    assert_eq!(guard.scans(), 1_usize);
+}
+
+#[tokio::test]
+async fn translations_stream_attributes_incremental_diff_sends_rewritten_delta() {
+    let (_state, translations) = installed_translations(Some(scan_base()));
+    let guard = Arc::new(CountingGuard {
+        scans: Mutex::new(0_usize),
+        blocks: false,
+        attributes: BTreeMap::from([(
+            STREAMING_TRANSFORM_MODE.to_owned(),
+            text("incremental_diff"),
+        )]),
+        rewrite: Some("!"),
+    });
+    let chunks = chunk_items(&["a", "b", "c", "d", "e"], 4);
+    let outputs = hooked(&translations, &guard, chat_feed(chunks)).await;
+    let items = passed_items(&outputs);
+    assert_eq!(items.len(), 1_usize);
+    assert_eq!(delta_content(&items[0]).as_deref(), Some("abcde!"));
+    assert_eq!(guard.scans(), 1_usize);
 }

@@ -1,0 +1,13 @@
+id: B10545
+milestone: M8 platform
+title: The router's fallback access and budget checks are owned values the startup router keeps
+status: done
+depends_on: [B748, B3008, B310]
+file: tasks/B10545-owned-fallback-checks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4296

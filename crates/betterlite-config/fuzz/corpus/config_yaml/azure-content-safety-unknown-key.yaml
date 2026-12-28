@@ -1,0 +1,6 @@
+litellm_settings:
+  callbacks: [azure_content_safety]
+  azure_content_safety_params:
+    endpoint: https://safety.example.com
+    api_key: oracle-azure-key
+    region: eastus

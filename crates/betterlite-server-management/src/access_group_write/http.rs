@@ -8,10 +8,10 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{post, put};
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json as RequestJson;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::caller_identity::caller_identity;
-use serde::Serialize;
 
 use crate::access_group_read::database::AccessGroupReadDatabase;
 use crate::access_group_read::error::AccessGroupReadError;
@@ -84,15 +84,10 @@ fn actor_of(context: &AuthContext) -> Result<Option<String>, AccessGroupWriteErr
         .map_err(|error| AccessGroupWriteError::internal(error.to_string()))
 }
 
-#[derive(Serialize)]
-struct MessageBody {
-    detail: String,
-}
-
 fn unprocessable(message: String) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(MessageBody { detail: message }),
+        Json(DetailBody { detail: message }),
     )
         .into_response()
 }

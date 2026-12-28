@@ -76,11 +76,12 @@ pub(super) async fn database_setup(
         config,
         env,
         lookup,
+        master_key,
         reporter,
         state,
         availability,
     } = setup;
-    let secrets = settings::startup_secrets(config, env, lookup)
+    let secrets = settings::startup_secrets(config, env, lookup, master_key)
         .map_err(|error| StepError::new("database_setup", error))?;
     *startup
         .master_key
@@ -164,8 +165,7 @@ pub(super) async fn ui_settings_step<'run>(
     cfg: &'run Config,
 ) -> StepResult<SettingsStore> {
     let repository = DatabaseUiSettingsRepository {
-        store: db.store.as_ref(),
-        availability: db.availability.as_ref(),
+        client: db.client(),
     };
     let mut settings = general_settings_store(cfg);
     sync_ui_settings(Some(&repository), Store(&mut settings)).await;

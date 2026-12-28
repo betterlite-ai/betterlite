@@ -30,6 +30,11 @@ pub struct UserLookupRequest<'request> {
     pub check_db_only: Option<bool>,
 }
 
+// litellm.default_internal_user_params, read at each create since a stored litellm_settings row replaces it without a restart
+pub trait UserDefaultsSource: Send + Sync {
+    fn defaults(&self) -> Option<DefaultUserParams>;
+}
+
 pub struct UserLookup {
     pub cache: Arc<dyn UserCache>,
     pub store: Option<Arc<dyn UserStore>>,
@@ -38,7 +43,7 @@ pub struct UserLookup {
     pub budget_reset: Arc<dyn BudgetResetCalculator>,
     pub enrollment: Arc<dyn DefaultTeamEnrollment>,
     pub tasks: TaskTracker,
-    pub defaults: Option<DefaultUserParams>,
+    pub defaults: Option<Arc<dyn UserDefaultsSource>>,
     pub redactor: Arc<Redactor>,
 }
 
@@ -104,6 +109,21 @@ impl UserLookup {
             .database_user(store, request, user_id, check_db_only)
             .await?;
         Ok(Some(user))
+    }
+
+    // get_user_object(user_id) with user_id_upsert false, no sso id, no email and check_db_only unset
+    pub async fn get_user_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
+        let request = UserLookupRequest {
+            user_id: Some(user_id),
+            sso_user_id: None,
+            user_email: None,
+            user_id_upsert: false,
+            check_db_only: None,
+        };
+        self.get_user_object(request).await
     }
 
     // async_get_cache(model_type=LiteLLM_UserTable): outside the try block, so a failure is not relabeled

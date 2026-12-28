@@ -1,3 +1,11 @@
+import builtins as _builtins
+import importlib as _importlib
+import inspect as _inspect
+import sys as _sys
+import types as _types
+
+from typing_extensions import override as _override
+
 from betterlite import _native as _native
 from betterlite._audio import aspeech as aspeech
 from betterlite._audio import atranscription as atranscription
@@ -85,3 +93,79 @@ anthropic_beta_headers_url = _env.anthropic_beta_headers_url
 autorouter_presets_url = _env.autorouter_presets_url
 
 __version__ = version
+
+_FAMILIES = {
+    "anthropic": "anthropic_interface",
+    "anthropic_interface": "anthropic_interface",
+    "google_genai": "google_genai",
+    "interactions": "interactions",
+    "messages": "messages",
+}
+_RESPONSE_CALLS = frozenset({
+    "acancel_responses",
+    "acompact_responses",
+    "adelete_responses",
+    "aget_responses",
+    "alist_input_items",
+    "aresponses",
+    "aresponses_api_with_mcp",
+    "aresponses_with_retries",
+    "cancel_responses",
+    "compact_responses",
+    "delete_responses",
+    "get_responses",
+    "list_input_items",
+    "mock_responses_api_response",
+    "responses",
+    "responses_with_retries",
+})
+_CALL_MODULES = {
+    **dict.fromkeys(_RESPONSE_CALLS, "responses.main"),
+    "agenerate_content": "google_genai",
+    "anthropic_messages": "messages",
+    "anthropic_messages_handler": "messages",
+}
+
+
+class _Package(_types.ModuleType):
+    _calls: dict[str, _types.FunctionType] | None = None
+
+    @property
+    def _functions(self) -> dict[str, _types.FunctionType]:
+        if self._calls is None:
+            self._calls = {}
+        return self._calls
+
+    def _resolve_call(self, name: str) -> _types.FunctionType:
+        calls = self._functions
+        if name not in calls:
+            module = _importlib.import_module(f"betterlite.{_CALL_MODULES[name]}")
+            calls[name] = dict(_inspect.getmembers(module, _inspect.isfunction))[name]
+        return calls[name]
+
+    @_override
+    def __dir__(self) -> _builtins.list[str]:
+        names = set(super().__dir__())
+        names.update(_FAMILIES, _CALL_MODULES)
+        return sorted(names)
+
+    @_override
+    def __getattr__(self, name: str) -> _types.ModuleType | _types.FunctionType:
+        if name in _FAMILIES:
+            return _importlib.import_module(f"betterlite.{_FAMILIES[name]}")
+        if name in _CALL_MODULES:
+            return self._resolve_call(name)
+        raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+
+    @property
+    def responses(self) -> _types.FunctionType:
+        return self._resolve_call("responses")
+
+    @responses.setter
+    def responses(self, value: _types.ModuleType | _types.FunctionType) -> None:
+        # Import machinery assigns the submodule here even when responses.main is imported first.
+        if not _inspect.ismodule(value):
+            self._functions["responses"] = value
+
+
+_sys.modules[__name__].__class__ = _Package

@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
 use serde::Serialize;
 mod tests;
@@ -77,10 +77,6 @@ pub enum ModelError {
     InvalidFlags(Vec<&'static str>),
     Detail(StatusCode, String),
     Unsupported(String),
-}
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 #[derive(Serialize)]
 struct FlagIssue {

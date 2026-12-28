@@ -1,3 +1,4 @@
+use betterlite_db::spend_partitions::calendar::PartitionInterval;
 use betterlite_db::spend_retention::batches::settings::SettingValue;
 
 use crate::loader::ConfigError;
@@ -18,4 +19,18 @@ pub(super) fn load_switch(
             })
         }
     }
+}
+
+// an unrecognized SPEND_LOG_PARTITION_INTERVAL warns and uses day, as SpendLogsPartitionManager.__init__ does
+pub(super) fn partition_interval(value: Option<&str>) -> PartitionInterval {
+    let Some(text) = value.filter(|text| !text.is_empty()) else {
+        return PartitionInterval::Day;
+    };
+    let Some(interval) = PartitionInterval::from_name(text) else {
+        tracing::warn!(
+            "Invalid SPEND_LOG_PARTITION_INTERVAL {text:?}, falling back to 'day'; supported values are day, week and month"
+        );
+        return PartitionInterval::Day;
+    };
+    interval
 }

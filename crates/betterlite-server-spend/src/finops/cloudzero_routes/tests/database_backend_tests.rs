@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::finops::cloudzero_settings::CloudZeroSettingsWrite;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::stored_cipher::DbCipher;
@@ -99,8 +99,7 @@ impl Fixture {
         environment: BTreeMap<String, String>,
     ) -> DatabaseCloudZeroBackend<NoBilling, FixedClock> {
         DatabaseCloudZeroBackend {
-            store: Arc::new(self.store.clone()),
-            availability: Availability::default(),
+            stores: RoutedStores::writer_only(Arc::new(self.store.clone())),
             cipher: Arc::new(DbCipher {
                 settings: CipherSettings {
                     signing_key: Some(SecretString::from(String::from(SIGNING_KEY))),

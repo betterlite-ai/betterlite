@@ -5,20 +5,11 @@ use std::time::Duration;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 
 use super::support::{
-    Harness, cadence_entry, defaults, harness_with_defaults, membership, request, user_with,
+    Harness, cadence_entry, defaults, harness_with_defaults, membership, request, upsert_request,
+    user_with,
 };
 use crate::auth_user_lookup::error::UserLookupError;
 use crate::auth_user_lookup::lookup::UserLookupRequest;
-
-fn upsert_request<'request>(
-    user_id: &'request str,
-    email: Option<&'request str>,
-) -> UserLookupRequest<'request> {
-    let mut built = request(Some(user_id));
-    built.user_email = email;
-    built.user_id_upsert = true;
-    built
-}
 
 #[tokio::test]
 async fn scalar_defaults_override_id_and_email() {

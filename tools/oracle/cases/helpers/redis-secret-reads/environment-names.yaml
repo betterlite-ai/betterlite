@@ -1,0 +1,8 @@
+# _redis_kwargs_from_environment reads get_secret on every name of this mapping, so the manager sees the same eager list on both sides
+kind: helper
+name: redis-secret-reads-environment-names
+call:
+  b10500:
+    operation: environment_names
+env: {}
+compare: {ignore: []}

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod registry_loggers;
 mod resolve;
 mod routes;
 mod summary;

@@ -1,9 +1,9 @@
-use super::handler::CreateState;
+use super::handler::{CreateCaller, CreateState};
 pub(crate) use super::poll_cache::store;
 use super::processing::respond;
 use crate::api::responses_read_routes::error::internal;
 use crate::auth::auth_identity::AuthContext;
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 use async_trait::async_trait;
 use axum::{
     Json,
@@ -30,7 +30,6 @@ use betterlite_core::api::responses_poll_stream::{
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_tokenizer::count::Counter;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use http::{header::CONTENT_TYPE, request::Parts};
 use indexmap::IndexMap;
@@ -75,18 +74,16 @@ pub(super) fn selected(state: &CreateState, data: &Object) -> bool {
 pub(super) async fn admit(
     state: Arc<CreateState>,
     prepared: PreCallOutput,
-    context: Option<AuthContext>,
+    caller: CreateCaller,
     parts: &Parts,
-    client_model: Option<String>,
 ) -> Response {
     let Some(tasks) = parts.extensions.get::<TaskTracker>().cloned() else {
         return internal("background task tracker unavailable");
     };
-    let counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let Ok(data) = transcode(&prepared.data) else {
         return internal("invalid polling data");
     };
-    let (polling_id, queued) = match queue(&state, &prepared.data, context.as_ref()).await {
+    let (polling_id, queued) = match queue(&state, &prepared.data, caller.context.as_ref()).await {
         Ok(queued) => queued,
         Err(error) => return *error,
     };
@@ -107,10 +104,8 @@ pub(super) async fn admit(
     };
     let processor = BackgroundProcessor {
         state,
-        context,
+        caller,
         logging: Mutex::new(Some(prepared.logging)),
-        client_model,
-        counter,
     };
     tasks.spawn(worker(processor, polling_id, data, scope));
     Json(queued).into_response()
@@ -186,10 +181,8 @@ impl ClientInbound for Disconnected {
 }
 struct BackgroundProcessor {
     state: Arc<CreateState>,
-    context: Option<AuthContext>,
+    caller: CreateCaller,
     logging: Mutex<Option<LoggingState>>,
-    client_model: Option<String>,
-    counter: Option<Arc<Counter>>,
 }
 #[async_trait]
 impl PollRequestProcessor for BackgroundProcessor {
@@ -213,9 +206,7 @@ impl PollRequestProcessor for BackgroundProcessor {
         let response = respond(
             Arc::clone(&self.state),
             PreCallOutput { data, logging },
-            self.context.clone(),
-            self.client_model.clone(),
-            self.counter.clone(),
+            self.caller.clone(),
         )
         .await;
         response_source(response)

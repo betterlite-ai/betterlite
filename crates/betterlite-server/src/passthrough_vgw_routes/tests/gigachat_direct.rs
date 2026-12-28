@@ -1,12 +1,17 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 
-use super::support::{Fixture, call, caller, header, post_json, request};
+use super::super::VgwRouteDeps;
+use super::support::{
+    Fixture, Handles, RecordingProcessor, call, caller, header, post_json, request,
+};
 
 #[rstest]
 #[case::missing_model("POST", "/gigachat/chat/completions", r#"{"messages":[]}"#)]
@@ -67,7 +72,7 @@ async fn a_model_less_non_completion_request_is_forwarded() {
 }
 
 #[tokio::test]
-async fn a_direct_model_uses_the_section_api_base_and_the_request_stream_flag() {
+async fn a_direct_model_uses_the_environment_api_base_and_the_request_stream_flag() {
     let (deps, handles) = Fixture::new()
         .gigachat_api_base("https://giga.example/api")
         .build();
@@ -247,4 +252,64 @@ async fn an_unsupported_content_type_answers_400() {
     let reply = call(deps, incoming).await;
     assert_eq!(StatusCode::BAD_REQUEST, reply.status);
     assert!(handles.routes.take_calls().is_empty());
+}
+
+fn reader(base: &str) -> Arc<RecordingReader> {
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(String::from("GIGACHAT_API_BASE"), base.to_owned());
+    reader
+}
+
+async fn forwarded_target(deps: VgwRouteDeps<RecordingProcessor>, handles: &Handles) -> String {
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let body = r#"{"model":"GigaChat-Pro","messages":[]}"#;
+    let reply = call(
+        deps,
+        post_json("/gigachat/chat/completions", Some(&auth), body),
+    )
+    .await;
+    assert_eq!(StatusCode::OK, reply.status);
+    handles.routes.take_calls()[0].params.target.clone()
+}
+
+#[tokio::test]
+async fn live_base_the_manager_base_is_read_on_every_request() {
+    let (mut deps, handles) = Fixture::new().build();
+    let recording = reader("https://vault-one.example/api");
+    let environment = Arc::clone(&deps.credentials.secrets.environment);
+    Arc::get_mut(&mut deps.credentials)
+        .expect("the fixture holds the only router")
+        .secrets = live_with_reader(Arc::clone(&recording), None, environment);
+
+    let first = forwarded_target(deps.clone(), &handles).await;
+    recording.answers.lock().unwrap().insert(
+        String::from("GIGACHAT_API_BASE"),
+        String::from("https://vault-two.example/api"),
+    );
+    let second = forwarded_target(deps, &handles).await;
+
+    assert_eq!("https://vault-one.example/api/chat/completions", first);
+    assert_eq!("https://vault-two.example/api/chat/completions", second);
+}
+
+#[tokio::test]
+async fn live_base_a_name_outside_hosted_keys_reads_the_map() {
+    let (mut deps, handles) = Fixture::new()
+        .gigachat_api_base("https://map.example/api")
+        .build();
+    let recording = reader("https://vault.example/api");
+    let environment = Arc::clone(&deps.credentials.secrets.environment);
+    let hosted_keys = Some(vec![String::from("GIGACHAT_ACCESS_TOKEN")]);
+    Arc::get_mut(&mut deps.credentials)
+        .expect("the fixture holds the only router")
+        .secrets = live_with_reader(Arc::clone(&recording), hosted_keys, environment);
+
+    let target = forwarded_target(deps, &handles).await;
+
+    assert_eq!("https://map.example/api/chat/completions", target);
+    assert!(recording.reads.lock().unwrap().is_empty());
 }

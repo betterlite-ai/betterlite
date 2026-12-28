@@ -6,19 +6,24 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::callback_logger::prometheus_jobs::PrometheusJobs;
 use betterlite_logging::exporter_options::failure_counter::CallbackFailureCounter;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::prometheus::budget_gauges::small_gauges::track_provider_budget;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_logging::prometheus::failure::exception::LabelException;
 use betterlite_logging::prometheus_exporter::PrometheusCollectors;
 use betterlite_logging::prometheus_rate_limits::RemainingModelGroupUsage;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use rust_decimal::Decimal;
 
 use betterlite_server_spend::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
 
 use super::budget::BudgetLookupPort;
 use super::error::PrometheusHookError;
 use super::failure;
+use super::gauges::provider_remaining_gauge;
 use super::metrics::HookMetrics;
 use super::provider::{CatalogAdapter, ProviderResolution};
 use super::proxy_hooks;
@@ -33,10 +38,12 @@ pub(crate) const CALLBACK_NAME: &str = "PrometheusLogger";
 const HOOK_KEYS: [&str; 3] = ["standard_logging_object", "litellm_params", "model"];
 
 // the router readers B3879's remaining gauges and B3880's requested-model bound take; absent when the proxy has no router
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct PrometheusHookPorts {
     pub router_usage: Option<Arc<dyn RemainingModelGroupUsage>>,
     pub requested_models: Option<Arc<dyn RequestedModelCatalog + Send + Sync>>,
+    // the one live cost map the provider of a bare model name resolves over
+    pub model_cost: Arc<CatalogStore>,
 }
 
 pub struct PrometheusHooks {
@@ -57,14 +64,21 @@ impl PrometheusHooks {
         budget: RemainingBudgetFanOut<Arc<BudgetLookupPort>>,
         budget_lookups: Arc<BudgetLookupPort>,
     ) -> Self {
+        let provider = ProviderResolution::new(Arc::clone(&ports.model_cost));
         Self {
             collectors,
             settings,
             ports,
             budget,
             budget_lookups,
-            provider: ProviderResolution::bundled(),
+            provider,
         }
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10341's guardrail metrics record through these shared collectors
+    pub fn collectors(&self) -> &PrometheusCollectors {
+        &self.collectors
     }
 
     pub(crate) fn metrics(&self) -> HookMetrics<'_> {
@@ -104,6 +118,16 @@ impl PrometheusHooks {
         if let Err(error) = failure::record_failure(self, Some(&event.payload), event).await {
             tracing::error!("prometheus Layer Error(): Exception occurred - {error}");
         }
+    }
+
+    // RouterBudgetLimiting._track_provider_remaining_budget_prometheus: the budget limit less the spend, labelled by the provider alone
+    pub fn track_provider_remaining(&self, provider: &str, spend: Decimal, limit: Decimal) {
+        track_provider_budget(
+            &provider_remaining_gauge(&self.collectors),
+            provider,
+            Some(spend),
+            Some(limit),
+        );
     }
 
     pub fn async_post_call_success_hook() -> impl Future<Output = ()> + Send {
@@ -161,6 +185,11 @@ impl CallbackLogger for PrometheusHooks {
     // LiteLLM's _handle_callback_failure counts through the first live logger that has a counter
     fn failure_counter(&self) -> Option<&dyn CallbackFailureCounter> {
         Some(self.collectors.as_ref())
+    }
+
+    // the capture rate check publishes to every Prometheus logger and the budget job refreshes the first
+    fn prometheus_jobs(&self) -> Option<&dyn PrometheusJobs> {
+        Some(self)
     }
 }
 

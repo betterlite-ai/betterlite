@@ -15,21 +15,25 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
+use crate::db_config_overlay::environ::Workers;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, ProxyScheduler};
@@ -48,9 +52,12 @@ use super::super::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
     StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
-use super::handoff_support::{address, address_of};
+use super::handoff_support::{address, address_of, registered_jobs};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
+
+// every start hands stop its deployment sync, so the subscriber steps log this only when one went missing
+const WITHOUT_DEPLOYMENT_SYNC: &str = "subscriber stop without a deployment sync";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartupStep {
@@ -140,6 +147,7 @@ pub(super) struct RecordingStartup {
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     pub(super) audit_token: Mutex<Option<CancellationToken>>,
+    pub(super) job_inputs: Mutex<Option<BackgroundJobInputs>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -162,6 +170,7 @@ impl RecordingStartup {
             track_worker_task: false,
             opened_store: Mutex::new(None),
             audit_token: Mutex::new(None),
+            job_inputs: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -236,6 +245,12 @@ impl StartupSteps for RecordingStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         let package = plan.package;
         self.log.push(&format!("apply_verbose_levels {package:?}"));
+    }
+
+    fn spend_runtime(&self) -> SpendRuntimeSlot {
+        let slot = SpendRuntimeSlot::default();
+        self.point("spend_runtime", address(&slot));
+        slot
     }
 
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
@@ -400,12 +415,13 @@ impl StartupSteps for RecordingStartup {
         &'model self,
         model: &'model CliModelConfig,
     ) -> BoxFuture<'model, Result<(), StepError>> {
-        let model_name = &model.model;
-        let alias = &model.params.alias;
-        let timeout = model.params.request_timeout;
-        let max_tokens = model.params.max_tokens;
-        let temperature = model.params.temperature;
-        let headers = &model.params.headers;
+        let model_name = &model.cli.user_model;
+        let alias = &model.alias;
+        let overrides = &model.cli.cli_overrides;
+        let timeout = overrides.request_timeout;
+        let max_tokens = overrides.max_tokens;
+        let temperature = overrides.temperature;
+        let headers = &overrides.headers;
         let drop_params = model.general.drop_params;
         let function_prompt = model.general.add_function_to_prompt;
         let budget = model.general.max_budget;
@@ -439,23 +455,12 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::WarmSpend)
     }
 
-    fn register_jobs(
-        &self,
-        _inputs: BackgroundJobInputs,
-    ) -> BoxFuture<'_, Result<RegisteredJobs, StepError>> {
-        Box::pin(async {
-            Err(StepError::new(
-                "register_jobs",
-                io::Error::other("background job inputs are not built yet"),
-            ))
-        })
-    }
-
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         let logged = self.log_step(StartupStep::BackgroundJobs);
         Box::pin(async move {
             logged.await?;
-            Ok(None)
+            *self.job_inputs.lock().unwrap() = Some(inputs);
+            Ok(registered_jobs())
         })
     }
 
@@ -502,9 +507,10 @@ impl StartupSteps for RecordingStartup {
 
     fn roi_scheduled_sync<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
-        _config: &'run Config,
+        _scheduler: &'run AsyncMutex<ProxyScheduler>,
+        roi: Arc<RoiSlot>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.point("roi_scheduled_sync roi", address(&roi));
         self.log_step(StartupStep::RoiScheduledSync)
     }
 
@@ -543,20 +549,32 @@ impl RecordingShutdown {
             recorded_step(failed, "shutdown step")
         })
     }
+
+    // the subscriber stops log a marker only when start handed them no sync
+    fn subscriber_step(
+        &self,
+        step: ShutdownStep,
+        deployment_sync: Option<&Arc<DeploymentSync>>,
+    ) -> BoxFuture<'_, Result<(), StepError>> {
+        if deployment_sync.is_none() {
+            self.log.push(WITHOUT_DEPLOYMENT_SYNC);
+        }
+        self.trace_step(step, async {})
+    }
 }
 
 impl ShutdownSteps for RecordingShutdown {
     fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::RemoveModelInfoJob, async {})
     }
 
     fn pause_scheduled_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::PauseScheduledJobs, async {})
     }
@@ -611,7 +629,7 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_in_flight_jobs<'run>(
         &'run self,
-        _scheduler: Option<&'run mut ProxyScheduler>,
+        _scheduler: Option<&'run AsyncMutex<ProxyScheduler>>,
         _environment: &'run BTreeMap<String, String>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::StopInFlightJobs, async {})
@@ -633,20 +651,29 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_config_sync<'run>(
         &'run self,
-        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+        sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.trace_step(ShutdownStep::StopConfigSync, async {})
+        self.subscriber_step(ShutdownStep::StopConfigSync, sync)
     }
 
     fn stop_auth_invalidation<'run>(
         &'run self,
-        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+        sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.trace_step(ShutdownStep::StopAuthInvalidation, async {})
+        self.subscriber_step(ShutdownStep::StopAuthInvalidation, sync)
     }
 
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
+    fn join_config_workers<'run>(&'run self, workers: &'run Workers) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::JoinConfigWorkers, async move {
+            let _joined = workers.shutdown().await;
+        })
+    }
+
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::DeregisterHeartbeat, heartbeat.deregister())
     }
 
     fn flush_gateway_requests<'run>(

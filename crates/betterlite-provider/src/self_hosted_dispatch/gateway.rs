@@ -26,7 +26,7 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 pub(super) mod chat;
 pub(super) mod embedding;
-pub(super) mod params;
+pub(crate) mod params;
 mod reply;
 mod tests;
 

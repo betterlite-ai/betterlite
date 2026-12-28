@@ -14,9 +14,9 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_passthrough::pass_through_credentials::{
-    CredentialError, PassThroughSecrets, ProviderResolver,
-};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_passthrough::pass_through_credentials::{CredentialError, ProviderResolver};
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -26,6 +26,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::error::ConfigLoadError;
 use super::super::non_llm::{NonLlmInputs, load_non_llm};
+use crate::boot_registries::test_support::mcp_registry;
 use crate::config_boot::error::ConfigBootError;
 use crate::lifespan::router_boot::tests::support::{
     boolean, config_from, environment, inject, list, number, object, text,
@@ -73,9 +74,9 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInputs<'_> {
-    let secrets = PassThroughSecrets {
-        environment: Arc::new(AsyncMutex::new(process_env)),
+    let secrets = LiveSecrets {
         lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(process_env)),
     };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
@@ -87,6 +88,8 @@ fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInput
         executor,
         resolve_provider: resolver,
         secrets,
+        mcp: mcp_registry(config),
+        python_hooks: Arc::new(PythonHooks::new(None)),
     }
 }
 
@@ -448,37 +451,16 @@ async fn a_configured_worker_registry_is_refused_with_the_premium_message() {
 }
 
 #[tokio::test]
-async fn a_configured_mcp_tools_value_is_refused_as_not_built() {
-    let mut config = config_from("model_list: []\n");
-    inject(
-        &mut config,
-        "mcp_tools",
-        list(vec![object(vec![("name", text("one"))])]),
-    );
-    let error = load_non_llm(inputs(&config, environment(&[])))
+async fn a_configured_mcp_tools_entry_without_a_handler_is_skipped() {
+    let config = config_from("model_list: []\nmcp_tools:\n  - name: one\n");
+    let loaded = load_non_llm(inputs(&config, environment(&[])))
         .await
-        .err()
-        .expect("the mcp tools are refused");
-    assert_eq!(error.to_string(), "mcp_tools failed");
-    let ConfigLoadError::ConfigBoot(step_source) = error else {
-        panic!("the error is the mcp tools step");
-    };
-    let ConfigBootError::Step {
-        step,
-        source: cause,
-    } = step_source.as_ref()
-    else {
-        panic!("the error is a config boot step");
-    };
-    assert_eq!(*step, "mcp_tools");
-    assert_eq!(
-        cause.to_string(),
-        "mcp_tools is set in the config, but its support is not built yet"
-    );
+        .expect("load_tools_from_config skips an entry without a description or handler");
+    assert!(loaded.mcp.tools.list_tools(None).is_empty());
 }
 
 #[tokio::test]
-async fn a_configured_mcp_servers_value_is_refused_as_not_built() {
+async fn a_configured_mcp_servers_list_is_refused_as_the_mcp_servers_step() {
     let mut config = config_from("model_list: []\n");
     inject(
         &mut config,
@@ -493,16 +475,42 @@ async fn a_configured_mcp_servers_value_is_refused_as_not_built() {
 }
 
 #[tokio::test]
-async fn a_configured_vector_store_registry_is_refused_as_not_built() {
+async fn a_configured_vector_store_registry_loads_into_the_returned_registries() {
     let mut config = config_from("model_list: []\n");
+    let params = object(vec![
+        ("vector_store_id", text("vs-1")),
+        ("custom_llm_provider", text("openai")),
+    ]);
     inject(
         &mut config,
         "vector_store_registry",
-        list(vec![object(vec![("vector_store_name", text("store"))])]),
+        list(vec![object(vec![
+            ("vector_store_name", text("store")),
+            ("litellm_params", params),
+        ])]),
     );
-    let error = load_non_llm(inputs(&config, environment(&[])))
+    let loaded = load_non_llm(inputs(&config, environment(&[])))
         .await
-        .err()
-        .expect("the vector store registry is refused");
-    assert_eq!(error.to_string(), "vector_store_registry failed");
+        .expect("the vector store registry loads");
+    let stores = loaded
+        .vector_stores
+        .stores
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let registry = stores
+        .as_ref()
+        .expect("config boot creates the store registry");
+    assert_eq!(registry.stores.len(), 1);
+    assert_eq!(registry.stores[0].vector_store_id.as_deref(), Some("vs-1"));
+    assert_eq!(
+        registry.stores[0].vector_store_name.as_deref(),
+        Some("store")
+    );
+    drop(stores);
+    let indexes = loaded
+        .vector_stores
+        .indexes
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert!(indexes.is_none());
 }

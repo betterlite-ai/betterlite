@@ -14,13 +14,14 @@ use futures_util::future::BoxFuture;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use crate::app::inference::router_completion::tests::install_router;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback,
     ProxyCallbackSource, RequestHooks, StreamingHooks,
 };
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -169,6 +170,7 @@ impl ProxyCallback for Filter {
 
 async fn filtered(path: &str, filter: Filter) -> (StatusCode, String) {
     let state = configured();
+    assert!(install_router(&state, false));
     let application = router(Arc::clone(&state), Router::new(), Router::new());
     add_proxy_callbacks(&state.shared.proxy_logging, Arc::new(filter));
     let request = Request::get(path)
@@ -190,7 +192,10 @@ async fn hides_target_and_alias(#[case] path: &str) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        r#"{"data":[{"id":"gpt-4o","object":"model","created":1677610602,"owned_by":"openai"}],"object":"list"}"#
+        concat!(
+            r#"{"data":[{"id":"gpt-4o","object":"model","created":1677610602,"owned_by":"openai","#,
+            r#""mode":"chat","max_input_tokens":128000,"max_output_tokens":16384}],"object":"list"}"#
+        )
     );
 }
 

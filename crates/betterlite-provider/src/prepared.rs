@@ -1,7 +1,9 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
+use betterlite_logging::logging_state::LoggingState;
 use http::{HeaderMap, Method};
 use url::Url;
 
@@ -37,6 +39,7 @@ use crate::openai_dispatch::OpenAiPrepared;
 use crate::openai_media_dispatch::OpenAiMediaPrepared;
 use crate::openai_resource_dispatch::OpenAiResourcePrepared;
 use crate::operation::OperationError;
+use crate::provider::media_providers::FalPrepared;
 use crate::provider::subscription::SubscriptionPrepared;
 use crate::regional_host_dispatch::gateway::RegionalPrepared;
 use crate::self_hosted_dispatch::SelfHostedPrepared;
@@ -111,6 +114,7 @@ pub enum PreparedRequest {
     Regional(RegionalPrepared),
     HostedPlatform(Box<HostedPlatformPrepared>),
     Subscription(SubscriptionPrepared),
+    Fal(Box<FalPrepared>),
 }
 
 // The prepared calls that hold an HTTP request; this one match is where a new prepared variant has to be placed
@@ -138,7 +142,7 @@ impl PreparedRequest {
             | Self::BedrockOther(_) | Self::BedrockServices(_) | Self::BedrockImage(_) | Self::BedrockAgent(_)
             | Self::BedrockInteractive(_) | Self::VertexPartner(_) | Self::VertexMedia(_) | Self::VertexService(_)
             | Self::VertexEmbedding(_) | Self::Regional(_) | Self::HostedPlatform(_)
-            | Self::Subscription(_) => PreparedKind::Other,
+            | Self::Subscription(_) | Self::Fal(_) => PreparedKind::Other,
         }
     }
 
@@ -149,6 +153,13 @@ impl PreparedRequest {
             | PreparedKind::Stream(prepared)
             | PreparedKind::Embedding(prepared) => prepared.retry,
             PreparedKind::Other => TransformRetry::DISABLED,
+        }
+    }
+
+    // _complete_xai posts a failed call on the request's logging object before it re-raises; no other plan posts here
+    pub fn post_failure(&self, error: &OperationError, logging: &Mutex<LoggingState>) {
+        if let Self::XaiMistral(plan) = self {
+            plan.post_failure(error, logging);
         }
     }
 

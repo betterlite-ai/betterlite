@@ -1,3 +1,4 @@
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use reqwest::StatusCode;
 use reqwest::header::InvalidHeaderValue;
 use thiserror::Error;
@@ -25,6 +26,8 @@ pub enum JavelinError {
         reject_prompt: String,
         javelin_guardrail_response: JavelinGuardResponse,
     },
+    #[error("a Javelin guardrail secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }
 
 impl JavelinError {
@@ -39,7 +42,8 @@ impl JavelinError {
             | Self::HttpStatus { .. }
             | Self::ResponseTooLarge { .. }
             | Self::ResponseJson { .. }
-            | Self::Rejected { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::Rejected { .. }
+            | Self::Secret(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }
@@ -50,4 +54,6 @@ pub enum JavelinInitializationError {
         "JavelinGuardrailException: litellm_params.guard_name is required to initialize the Javelin guardrail"
     )]
     MissingGuardName,
+    #[error(transparent)]
+    Guardrail(#[from] JavelinError),
 }

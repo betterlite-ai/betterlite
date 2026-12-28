@@ -5,6 +5,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_prompts::message_content::Message;
 use betterlite_prompts::message_fields::last_user::get_last_user_message;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use error::ModerationError;
 use logging::{CallTiming, RequestMetadata};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -68,6 +69,41 @@ pub struct GlobalApiKeys {
     pub openai_key: Option<SecretString>,
 }
 
+// where LiteLLM's _get_api_key looks after the params, in its order: os.environ, the two globals, then get_secret_str
+pub struct KeySources<'sources, L> {
+    pub environment: &'sources L,
+    pub global_keys: GlobalApiKeys,
+    pub secrets: &'sources LiveSecrets,
+}
+
+impl<L: EnvironmentLookup> KeySources<'_, L> {
+    async fn api_key(
+        self,
+        configured: Option<SecretString>,
+    ) -> Result<SecretString, ModerationError> {
+        let environment_key = self
+            .environment
+            .lookup(OPENAI_API_KEY_VARIABLE)
+            .map(SecretString::from);
+        let first = [
+            configured,
+            environment_key,
+            self.global_keys.api_key,
+            self.global_keys.openai_key,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|key| !key.expose_secret().is_empty());
+        if let Some(key) = first {
+            return Ok(key);
+        }
+        self.secrets
+            .secret_str(OPENAI_API_KEY_VARIABLE)
+            .await?
+            .ok_or(ModerationError::MissingApiKey)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Inputs {
     #[serde(default)]
@@ -102,29 +138,16 @@ pub struct OpenAiModerationGuardrail {
 }
 
 impl OpenAiModerationGuardrail {
-    pub fn new<L>(
+    pub async fn new<L>(
         params: ModerationParams,
-        global_keys: GlobalApiKeys,
-        lookup: &L,
+        keys: KeySources<'_, L>,
         client_builder: reqwest::ClientBuilder,
         clock: fn() -> Duration,
     ) -> Result<Self, ModerationError>
     where
         L: EnvironmentLookup,
     {
-        let environment_key = lookup
-            .lookup(OPENAI_API_KEY_VARIABLE)
-            .map(SecretString::from);
-        let api_key = [
-            params.api_key,
-            environment_key,
-            global_keys.api_key,
-            global_keys.openai_key,
-        ]
-        .into_iter()
-        .flatten()
-        .find(|key| !key.expose_secret().is_empty())
-        .ok_or(ModerationError::MissingApiKey)?;
+        let api_key = keys.api_key(params.api_key).await?;
         let api_base = params
             .api_base
             .filter(|base| !base.is_empty())

@@ -8,7 +8,7 @@ fn source_deps(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_without_a_provider_returns_none() {
-    let settings = Settings::default();
+    let settings = sourced_settings(None);
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),
@@ -19,7 +19,7 @@ async fn source_without_a_provider_returns_none() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_refresh_after_is_3300_for_gcp() {
-    let settings = sourced_settings(gcp_provider());
+    let settings = sourced_settings(Some(gcp_provider()));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),
@@ -32,7 +32,7 @@ async fn source_refresh_after_is_3300_for_gcp() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_refresh_after_is_300_for_azure() {
-    let settings = sourced_settings(azure_provider(AzureCredential::ManagedIdentity));
+    let settings = sourced_settings(Some(azure_provider(AzureCredential::ManagedIdentity)));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),
@@ -45,7 +45,7 @@ async fn source_refresh_after_is_300_for_azure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_refresh_after_is_840_for_aws() {
-    let settings = sourced_settings(aws_provider());
+    let settings = sourced_settings(Some(aws_provider()));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),
@@ -58,7 +58,7 @@ async fn source_refresh_after_is_840_for_aws() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_azure_returns_the_username_and_token() {
-    let settings = sourced_settings(azure_provider(AzureCredential::ManagedIdentity));
+    let settings = sourced_settings(Some(azure_provider(AzureCredential::ManagedIdentity)));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::new("azure-token")),
@@ -72,7 +72,7 @@ async fn source_azure_returns_the_username_and_token() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_aws_returns_the_user_name_and_signed_token() {
-    let settings = sourced_settings(aws_provider());
+    let settings = sourced_settings(Some(aws_provider()));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),
@@ -91,7 +91,7 @@ async fn source_aws_returns_the_user_name_and_signed_token() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_gcp_maps_a_fetch_failure_to_the_credential_error() {
-    let settings = sourced_settings(gcp_provider());
+    let settings = sourced_settings(Some(gcp_provider()));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),
@@ -113,7 +113,7 @@ async fn source_aws_maps_a_fetch_failure_to_the_credential_error() {
     let failing = SharedCredentialsProvider::new(provide_credentials_fn(|| async {
         Err(CredentialsError::not_loaded("no credentials in the test"))
     }));
-    let settings = sourced_settings(aws_provider());
+    let settings = sourced_settings(Some(aws_provider()));
     let dependencies = source_deps(
         Arc::new(FixedAdc { token: None }),
         Arc::new(RecordingGrants::refusing()),

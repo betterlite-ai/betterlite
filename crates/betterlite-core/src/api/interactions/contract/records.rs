@@ -12,6 +12,7 @@ pub struct EnvironmentRequest<'request> {
     pub headers: &'request RequestHeaders,
     pub model: &'request str,
     pub litellm_params: Option<&'request Params>,
+    pub api_key: Option<&'request SecretString>,
 }
 
 pub struct CompleteUrlRequest<'request> {
@@ -20,6 +21,7 @@ pub struct CompleteUrlRequest<'request> {
     pub agent: Option<&'request str>,
     pub litellm_params: Option<&'request Params>,
     pub stream: Option<bool>,
+    pub api_key: Option<&'request SecretString>,
 }
 
 pub struct CreateInteractionRequest<'request> {
@@ -36,6 +38,7 @@ pub struct InteractionIdRequest<'request> {
     pub api_base: &'request str,
     pub litellm_params: &'request Params,
     pub headers: &'request RequestHeaders,
+    pub api_key: Option<&'request SecretString>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

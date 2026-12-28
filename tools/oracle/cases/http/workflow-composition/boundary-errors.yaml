@@ -1,0 +1,61 @@
+# Errors before and after the run lookup: a missing run, an empty update, the limit bounds of both
+# list families and the unversioned alias LiteLLM never registers.
+name: workflow-composition-boundary-errors
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: workflow-composition-boundary-errors}
+upstream: []
+database:
+  seed:
+    users: [{user_id: workflow-admin}]
+steps:
+  - request:
+      method: GET
+      path: /v1/workflows/runs/missing-run
+      headers: &master {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the empty update is refused before the run is looked up, so the missing run is a 400
+  - request:
+      method: PATCH
+      path: /v1/workflows/runs/missing-run
+      headers: *master
+      body: {}
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs?limit=0
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs?limit=251
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs/missing-run/events?limit=501
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs/missing-run/messages?limit=501
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /v1/workflows/runs/missing-run/events?limit=500
+      headers: *master
+      body: null
+    compare: *plain
+  - request:
+      method: GET
+      path: /workflows/runs
+      headers: *master
+      body: null
+    compare: *plain

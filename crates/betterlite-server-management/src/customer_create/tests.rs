@@ -67,7 +67,9 @@ async fn stored_row(database: &TestDatabase, user_id: &str) -> JsonValue {
 #[tokio::test]
 async fn postgres_customer_rows() {
     let database = TestDatabase::start().await;
-    let store = PostgresCustomerStore::new(database.store());
+    let store = PostgresCustomerStore {
+        stores: database.stores(),
+    };
     let fixture = ContextFixture::new();
 
     // each case gets its own recorder, so one create's eviction never reads as another's
@@ -263,7 +265,9 @@ async fn block_round_trip(store: &PostgresCustomerStore, cache: &RecordingCache)
 #[tokio::test]
 async fn postgres_customer_failures() {
     let database = TestDatabase::start().await;
-    let store = PostgresCustomerStore::new(database.store());
+    let store = PostgresCustomerStore {
+        stores: database.stores(),
+    };
     let fixture = ContextFixture::new();
     let cache = RecordingCache::default();
 

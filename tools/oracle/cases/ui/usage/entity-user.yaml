@@ -1,0 +1,116 @@
+name: ui-usage-entity-user
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: usage-gpt
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-public}
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-direct}
+env: {ORACLE_CASE_GROUP: ui-usage-entity-user}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: alice, user_email: alice@example.org}
+      - {user_id: bob, user_email: bob@example.org}
+      - {user_id: usage-viewer}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-alice-laptop, user_id: alice, role: internal_user}
+      - {token: sk-bob-batch, user_id: bob, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+    finops:
+      key_metadata:
+        - {token: sk-alice-laptop, key_alias: Alice Laptop}
+        - {token: sk-bob-batch, key_alias: north+ops}
+      daily_usage:
+        - {id: alice-cached, user_id: alice, date: "2026-01-15", api_key: {key: sk-alice-laptop},
+           model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, endpoint: /v1/chat/completions, mcp_namespaced_tool_name: weather__forecast,
+           spend: "0.625", prompt_tokens: 80, completion_tokens: 25, api_requests: 3, successful_requests: 3,
+           cache_read_input_tokens: 14, cache_creation_input_tokens: 6, compression_saved_tokens: 8,
+           compression_savings_spend: "0.125", prompt_caching_savings_spend: "0.25",
+           gateway_injected_caching_savings_spend: "0.0625", autorouter_savings_spend: "0.5",
+           total_response_time_ms: 450, timed_requests: 3, created_at: "2026-01-15T10:00:00", updated_at: "2026-01-15T10:00:01"}
+    daily_usage:
+      - {table: user, id: alice-before, entity_id: alice, date: "2026-01-13", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "5", prompt_tokens: 500, completion_tokens: 100, api_requests: 9, successful_requests: 9}
+      - {table: user, id: alice-gpt, entity_id: alice, date: "2026-01-14", key_index: 1, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "1.25", prompt_tokens: 100, completion_tokens: 40, api_requests: 3, successful_requests: 3}
+      - {table: user, id: alice-claude, entity_id: alice, date: "2026-01-16", key_index: 1, model: claude-3-5-haiku, model_group: usage-claude, custom_llm_provider: anthropic, spend: "0.5", prompt_tokens: 60, completion_tokens: 20, api_requests: 2, successful_requests: 1, failed_requests: 1}
+      - {table: user, id: bob-gpt, entity_id: bob, date: "2026-01-15", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "2", prompt_tokens: 200, completion_tokens: 50, api_requests: 4, successful_requests: 4}
+      - {table: user, id: bob-after, entity_id: bob, date: "2026-01-17", key_index: 2, model: gpt-4o-mini, model_group: usage-gpt, custom_llm_provider: openai, spend: "7", prompt_tokens: 700, completion_tokens: 70, api_requests: 8, successful_requests: 8}
+steps:
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&user_id=alice&timezone=-60",
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    captures: [{name: first-day, source: {body: {pointer: /results/0/date}}}]
+    compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/user/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&user_id=alice&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    captures: [{name: key-alias, source: {body: {pointer: /api_keys/0/metadata/key_alias}}}]
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&user_id=alice&timezone=-60&search=Alice+Lap",
+      headers: *admin, body: null}
+    captures: [{name: matched-key, source: {body: {pointer: /api_keys/0/api_key}}}]
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&user_id=alice&timezone=-60&model_group=usage-gpt&by_model_group=true",
+      headers: *admin, body: null}
+    captures: [{name: owner-email, source: {body: {pointer: /api_keys/0/metadata/user_email}}}]
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&user_id=alice&timezone=-60&export_type=daily_with_keys&format=json",
+      headers: *admin, body: null}
+    captures: [{name: exported-day, source: {body: {pointer: /0/date}}}]
+    compare: &download {headers: [content-type, content-disposition, cache-control], headers_present: [content-type, content-disposition, cache-control], upstream_headers: [], ignore: []}
+  # an admin's global view sends no user_id
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&timezone=-60",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    compare: *json
+  # the browser writes the space in "Alice Lap" as + and a literal + as %2B
+  - request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&search=Alice+Lap",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&search=north%2B",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&model_group=usage-gpt&by_model_group=true",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&model_group=gpt-4o-mini&by_model_group=false",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&model_group=gpt-4o-mini&by_model_group=true",
+      headers: *admin, body: null}
+    compare: *json
+  # the key detail panel sends back the hashed key from the breakdown, sha256 of sk-alice-laptop
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&timezone=-60&api_key_limit=1",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&export_type=daily&format=json",
+      headers: *admin, body: null}
+    compare: *download
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&timezone=-60&export_type=daily_with_models&format=json",
+      headers: *admin, body: null}
+    compare: *download
+  # Alice has two in-range models on this key. The selected model drops her January 16 row.
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&api_key=c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3&user_id=alice&timezone=-60",
+      headers: *admin, body: null}
+    captures: [{name: third-day, source: {body: {pointer: /results/2/date}}}]
+    compare: *json
+  # an internal user always sends its own id
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&user_id=alice&timezone=-60",
+      headers: &alice {authorization: Bearer sk-alice-laptop}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&user_id=alice&timezone=-60&offset=0&limit=50",
+      headers: *alice, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&user_id=bob&timezone=-60",
+      headers: &viewer {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/user/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&user_id=bob&timezone=-60&export_type=daily_with_keys&format=json",
+      headers: *viewer, body: null}
+    compare: *download

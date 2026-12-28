@@ -13,6 +13,7 @@ use crate::budget_snapshots::{OrgBudgetSnapshot, TeamBudgetSnapshot, UserBudgetS
 use crate::resolved_key::view::{VerificationTokenView, ViewError};
 use crate::user_roles::UserRole;
 
+pub mod readers;
 mod tests;
 
 const STRIPPED_FIELDS: [&str; 15] = [

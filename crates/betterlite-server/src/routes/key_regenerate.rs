@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod errors;
 pub(crate) mod fastapi_envelope;
@@ -18,7 +18,7 @@ pub(super) mod wiring;
 
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let collabs = wiring::collaborators(state, cli_writer_store(state));
+    let collabs = wiring::collaborators(state, routed_stores(state));
     scheduler::install(&collabs);
     http::mount(Arc::new(collabs))
 }

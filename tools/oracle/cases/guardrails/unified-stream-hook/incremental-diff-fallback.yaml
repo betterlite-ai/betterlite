@@ -22,6 +22,8 @@ request:
   headers:
     content-type: application/json
     authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-incremental-diff-fallback
+    x-litellm-trace-id: oracle-trace-incremental-diff-fallback
   body:
     model: oracle-model
     input: Say hello.
@@ -48,3 +50,4 @@ compare:
   ignore:
     - {pointer: /0/response/created_at, why: LiteLLM may stamp the response creation time.}
     - {pointer: /2/response/created_at, why: LiteLLM may stamp the response creation time.}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

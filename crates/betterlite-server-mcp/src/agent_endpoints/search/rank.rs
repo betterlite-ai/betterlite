@@ -1,6 +1,7 @@
 use std::str::FromStr as _;
 
 use betterlite_core::agents::AgentResponse;
+use betterlite_error::envelope::DetailBody;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use thiserror::Error;
@@ -15,11 +16,6 @@ pub struct AgentSearchErrorDetail {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AgentSearchErrorBody {
-    pub detail: AgentSearchErrorDetail,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message}")]
 pub struct AgentSearchHttpError {
@@ -28,7 +24,7 @@ pub struct AgentSearchHttpError {
     pub message: String,
 }
 
-impl From<&AgentSearchHttpError> for AgentSearchErrorBody {
+impl From<&AgentSearchHttpError> for DetailBody<AgentSearchErrorDetail> {
     fn from(http_error: &AgentSearchHttpError) -> Self {
         Self {
             detail: AgentSearchErrorDetail {

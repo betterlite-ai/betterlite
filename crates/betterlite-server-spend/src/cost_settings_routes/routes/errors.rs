@@ -1,14 +1,12 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 
 use super::super::decode::DecodeError;
 use super::super::decode::ValidationIssue;
 use super::super::validate::ValidationFailure;
 use super::ErrorDetail;
-use super::ObjectDetail;
-use super::TextDetail;
-use super::ValidationReply;
 
 enum Failure {
     Validation(Vec<ValidationIssue>),
@@ -21,15 +19,17 @@ impl IntoResponse for Failure {
         match self {
             Self::Validation(issues) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationReply { detail: &issues }),
+                Json(DetailBody {
+                    detail: issues.as_slice(),
+                }),
             )
                 .into_response(),
             Self::Text(detail) => {
-                (StatusCode::BAD_REQUEST, Json(TextDetail { detail })).into_response()
+                (StatusCode::BAD_REQUEST, Json(DetailBody { detail })).into_response()
             }
             Self::Object { status, message } => (
                 status,
-                Json(ObjectDetail {
+                Json(DetailBody {
                     detail: ErrorDetail { error: &message },
                 }),
             )

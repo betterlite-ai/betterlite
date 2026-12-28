@@ -4,6 +4,10 @@ use super::types::{ACTIVE, IdentifierField};
 pub const NOT_DRAFT_PREDICATE: &str =
     "(\"approval_status\" IS NULL OR \"approval_status\" <> 'draft')";
 
+// reload_servers_from_database loads rows without an approval workflow, active rows and the legacy approved alias
+pub const LOADABLE_PREDICATE: &str =
+    "(\"approval_status\" IS NULL OR \"approval_status\" IN ('active', 'approved'))";
+
 #[derive(Debug, Clone)]
 pub enum ServerFilter {
     ServerId(String),
@@ -14,6 +18,7 @@ pub enum ServerFilter {
     },
     ApprovalStatus(String),
     NotDraft,
+    Loadable,
     SubmittedByActive {
         user_id: String,
     },
@@ -37,6 +42,7 @@ impl ServerFilter {
                 vec![status.clone()],
             ),
             Self::NotDraft => (NOT_DRAFT_PREDICATE.to_owned(), Vec::new()),
+            Self::Loadable => (LOADABLE_PREDICATE.to_owned(), Vec::new()),
             Self::SubmittedByActive { user_id } => (
                 format!("\"submitted_by\" = ${first_param} AND \"approval_status\" = '{ACTIVE}'"),
                 vec![user_id.clone()],

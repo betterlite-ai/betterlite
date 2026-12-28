@@ -1,0 +1,33 @@
+# With ENABLE_SSO_DEBUG=true the generic debug callback exchanges the code, reads userinfo with the access token and answers the claims page.
+name: sso-status-debug-generic-claim-display
+config: |
+  general_settings:
+    master_key: sk-b8771-debug-generic
+env:
+  ENABLE_SSO_DEBUG: "true"
+  GENERIC_CLIENT_ID: debug-client
+  GENERIC_CLIENT_SECRET: debug-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+  PROXY_BASE_URL: https://proxy.example
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: debug-access, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {sub: alice-subject, preferred_username: alice, email: alice@example.org, given_name: Alice, family_name: Example}
+steps:
+  # LiteLLM's debug login needs an Enterprise license (docs/deviations/B1627.yaml), so the sso_state cookie it would set is sent by hand.
+  - request:
+      method: GET
+      path: /sso/debug/callback?code=debug-code&state=debug-state
+      headers: {cookie: sso_state=debug-state}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: "", why: Each proxy renders the claims into its own page template}

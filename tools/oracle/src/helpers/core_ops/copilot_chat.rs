@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_config::sections::copilot_chat::Settings;
 use betterlite_core::api::copilot_chat::messages::{CopilotMessage, transform_messages};
 use betterlite_core::api::copilot_chat::native_reply::{NativeReply, transform_parsed_response};
-use betterlite_core::api::copilot_chat::{CopilotParts, GithubCopilotConfig};
+use betterlite_core::api::copilot_chat::{CopilotParts, GithubCopilotConfig, copilot_params};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use fake::{ListedReasoningModels, StoredKey};
 use secrecy::SecretString;
@@ -83,6 +83,14 @@ fn config(
     )
 }
 
+// GithubCopilotConfig.get_supported_openai_params: the parent list, then the Claude reasoning names
+fn supported(model: &str, reasoning_models: &[String]) -> HelperResult {
+    let mut copilot = config(None, &BTreeMap::new(), "unused", reasoning_models);
+    let parent = copilot.base.supported_params(model, &copilot.catalog);
+    let params = runtime()?.block_on(copilot_params(parent, model, &mut copilot.predicates));
+    serde_json::to_value(params).map_err(|error| failure(&error))
+}
+
 impl Helper for Op {
     type Input = Input;
 
@@ -114,11 +122,7 @@ impl Helper for Op {
             Input::SupportedParams {
                 model,
                 reasoning_models,
-            } => {
-                let mut copilot = config(None, &BTreeMap::new(), "unused", reasoning_models);
-                let params = runtime()?.block_on(copilot.supported_params(model));
-                serde_json::to_value(params).map_err(|error| failure(&error))
-            }
+            } => supported(model, reasoning_models),
             Input::RepairReply { response } => {
                 let repaired =
                     transform_parsed_response(response.clone()).map_err(|error| failure(&error))?;

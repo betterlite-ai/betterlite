@@ -4,4 +4,4 @@ pub mod readiness_details;
 pub mod readiness_routes;
 pub mod shutdown_state;
 
-mod tests;
+pub(crate) mod tests;

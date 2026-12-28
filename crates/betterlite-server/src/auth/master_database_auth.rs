@@ -34,9 +34,10 @@ use tokio_util::task::TaskTracker;
 
 use super::auth_identity::{AuthContext, StageFailure};
 use super::auth_key_validation::{self, adapters::Ports};
-use crate::app::spend::cli_writer_store;
+use crate::budget_services::reservation_ports::validation::ValidationSpend;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::Slot as AuthKeyLookupSlot;
+use crate::state::shared::routed_stores;
 
 mod tests;
 
@@ -111,8 +112,13 @@ pub(crate) async fn resolve(
         tasks: state.auth_key_lookup.tasks.clone(),
     };
     let users = state.auth_key_validation.user_lookup(state, None);
+    let spend = ValidationSpend {
+        budget: &state.shared.budget,
+        fail_closed: state.current_spend.fail_closed_budget_enforcement,
+    };
     let mut validation =
         auth_key_validation::dependencies(&state.auth_key_validation, &ports, users.as_deref());
+    validation.spend = &spend;
     validation.teams = Some(&teams);
     let configured_master = ConfiguredMaster::Text(master_key.clone());
     let dependencies = MasterDatabaseDependencies {
@@ -222,7 +228,7 @@ impl ValidationTeamSource for DatabaseTeams {
     async fn get(&self, team_id: &str) -> Result<ValidationTeamLookup, AuthFailure> {
         let Some(ports) = self.state.virtual_key_auth.central_ports.install(
             &self.state,
-            || cli_writer_store(&self.state),
+            || routed_stores(&self.state),
             &self.tasks,
         ) else {
             return Ok(ValidationTeamLookup::HttpFailure);

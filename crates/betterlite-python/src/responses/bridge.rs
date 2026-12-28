@@ -23,9 +23,7 @@ use betterlite_core::api::responses_create::bridge::{
 use betterlite_core::api::responses_create::error::BridgeError;
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
-use betterlite_core::shadow_requests::surfaces::environment::{
-    NoBridge, NoParameters, empty_cache,
-};
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest};
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
@@ -40,6 +38,8 @@ use serde::Deserialize;
 use serde::de::Error as _;
 
 use super::session::SessionState;
+
+mod history;
 
 // The chat-completions bridge over the session, with the call's own base and key when it named them.
 pub(crate) struct Bridge<'call> {
@@ -56,32 +56,34 @@ impl ChatBridge<()> for Bridge<'_> {
         call: &BridgeCall<'_>,
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
-        let cache = empty_cache().map_err(bridge_error)?;
         let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: &cache,
+            cache: Arc::clone(&self.state.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,
         };
-        let outcome = response_handler(
-            &deps,
-            ResponseCall {
-                model: call.model,
-                request: &prepared.request,
-                custom_llm_provider: call.custom_llm_provider,
-                stream: call.stream,
-                extra_headers: prepared.headers.as_ref(),
-                kwargs: &prepared.kwargs,
-                logging: None,
-                sources: EventSources::system(),
-                context: Assembly,
-            },
-        )
-        .await
-        .map_err(bridge_error)?;
+        let request = ResponseCall {
+            model: call.model,
+            request: &prepared.request,
+            custom_llm_provider: call.custom_llm_provider,
+            stream: call.stream,
+            extra_headers: prepared.headers.as_ref(),
+            kwargs: &prepared.kwargs,
+            logging: None,
+            sources: EventSources::system(),
+            context: Assembly,
+        };
+        // LiteLLM's sync handler never runs the session hook
+        let outcome = if call.is_async {
+            history::merged(&deps, request).await?
+        } else {
+            response_handler(&deps, request)
+                .await
+                .map_err(bridge_error)?
+        };
         Ok(bridge_answer(outcome, call))
     }
 }
@@ -93,6 +95,7 @@ where
 {
     BridgeError {
         message: error.to_string(),
+        class: None,
     }
 }
 

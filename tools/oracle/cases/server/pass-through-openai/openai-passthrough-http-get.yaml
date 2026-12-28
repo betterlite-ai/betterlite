@@ -1,0 +1,21 @@
+name: pass-through-openai-openai-passthrough-http-get
+# A plain GET on /openai_passthrough (a path that also serves WebSockets) still reaches the HTTP route, which answers 500 for the unset OPENAI_API_KEY.
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  OPENAI_API_BASE: "{{upstream}}"
+request:
+  method: GET
+  path: /openai_passthrough/v1/models
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: LiteLLM's unhandled-exception handler answers "Internal server error" for the bare Exception, betterlite keeps the OPENAI_API_KEY message in its error envelope (docs/deviations/B3628.yaml); the 500 status stays compared

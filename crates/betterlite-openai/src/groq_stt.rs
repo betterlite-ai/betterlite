@@ -1,3 +1,6 @@
+use betterlite_context::non_default_params::Params;
+use betterlite_context::non_default_params::error::MapperError;
+use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
@@ -58,4 +61,51 @@ fn rendered(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+// GroqSTTConfig as get_optional_params_transcription's hard-wired groq branch calls it, with litellm.drop_params from the settings
+#[derive(Debug, Clone, Copy)]
+pub struct GroqSttMapper {
+    pub global_drop_params: bool,
+}
+
+impl OptionalParamsMapper for GroqSttMapper {
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        SUPPORTED_PARAMS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+
+    fn map_openai_params(
+        &self,
+        non_default_params: &Params,
+        optional_params: Params,
+        _model: &str,
+        drop_params: bool,
+    ) -> Result<Params, MapperError> {
+        let mapped = map_openai_params_stt(&MapParams {
+            non_default: &wire_object(non_default_params)?,
+            optional_params: &wire_object(&optional_params)?,
+            drop_params,
+            global_drop_params: self.global_drop_params,
+        })
+        .map_err(|error| MapperError {
+            status_code: error.status_code(),
+            message: error.to_string(),
+        })?;
+        serde_json::from_value(Value::Object(mapped)).map_err(|source| MapperError {
+            status_code: 500,
+            message: format!("the mapped groq transcription params are not params: {source}"),
+        })
+    }
+}
+
+fn wire_object(params: &Params) -> Result<Map<String, Value>, MapperError> {
+    serde_json::to_value(params)
+        .and_then(serde_json::from_value)
+        .map_err(|source| MapperError {
+            status_code: 500,
+            message: format!("the groq transcription params are not a JSON object: {source}"),
+        })
 }

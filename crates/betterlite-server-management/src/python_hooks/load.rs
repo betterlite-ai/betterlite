@@ -11,12 +11,6 @@ use super::deadline::LOAD_DEADLINE;
 use super::slots::LoadedHook;
 use super::{HooksError, HooksRuntime, PythonHooks};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CustomProviderItem {
-    pub provider: String,
-    pub custom_handler: String,
-}
-
 pub(super) async fn run_startup_hook(service: &PythonHooks, spec: &str) -> Result<(), HooksError> {
     let Some((module_path, function_name)) = spec.rsplit_once(':') else {
         return Err(HooksError::StartupSpec {

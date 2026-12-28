@@ -1,0 +1,3 @@
+router_settings:
+  model_group_alias:
+    chat: {model: router, hidden: [false]}

@@ -12,30 +12,36 @@ fn params_with_key(api_key: Option<&str>) -> RepelloAIParams {
     configured
 }
 
-#[test]
-fn an_explicit_api_key_wins_over_both_environment_names() {
+#[tokio::test]
+async fn an_explicit_api_key_wins_over_both_environment_names() {
     let env = lookup(&[
         ("ARGUS_API_KEY", "argus-env"),
         ("REPELLOAI_API_KEY", "repello-env"),
     ]);
-    let settings = RepelloAISettings::resolve(&params_with_key(Some("explicit")), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_key(Some("explicit")), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_key.expose_secret(), "explicit");
 }
 
-#[test]
-fn the_argus_environment_name_wins_over_repelloai() {
+#[tokio::test]
+async fn the_argus_environment_name_wins_over_repelloai() {
     let env = lookup(&[
         ("ARGUS_API_KEY", "argus-env"),
         ("REPELLOAI_API_KEY", "repello-env"),
     ]);
-    let settings = RepelloAISettings::resolve(&params_with_key(None), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_key(None), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_key.expose_secret(), "argus-env");
 }
 
-#[test]
-fn the_repelloai_environment_name_is_the_last_key_source() {
+#[tokio::test]
+async fn the_repelloai_environment_name_is_the_last_key_source() {
     let env = lookup(&[("REPELLOAI_API_KEY", "repello-env")]);
-    let settings = RepelloAISettings::resolve(&params_with_key(None), &env).unwrap();
+    let settings = RepelloAISettings::resolve(&params_with_key(None), &env)
+        .await
+        .unwrap();
     assert_eq!(settings.api_key.expose_secret(), "repello-env");
 }
 
@@ -43,12 +49,15 @@ fn the_repelloai_environment_name_is_the_last_key_source() {
 #[case::no_key(None, &[])]
 #[case::empty_parameter(Some(""), &[("ARGUS_API_KEY", "")])]
 #[case::empty_argus_falls_to_repello(None, &[("ARGUS_API_KEY", "")])]
-fn a_missing_key_raises_litellm_s_missing_secrets_error(
+#[tokio::test]
+async fn a_missing_key_raises_litellm_s_missing_secrets_error(
     #[case] api_key: Option<&str>,
     #[case] entries: &[(&str, &str)],
 ) {
     let env = lookup(entries);
-    let error = RepelloAISettings::resolve(&params_with_key(api_key), &env).unwrap_err();
+    let error = RepelloAISettings::resolve(&params_with_key(api_key), &env)
+        .await
+        .unwrap_err();
     assert!(matches!(&error, RepelloLifecycleError::MissingApiKey));
     assert_eq!(
         error.to_string(),
@@ -56,26 +65,32 @@ fn a_missing_key_raises_litellm_s_missing_secrets_error(
     );
 }
 
-#[test]
-fn an_empty_repelloai_key_is_still_no_key() {
+#[tokio::test]
+async fn an_empty_repelloai_key_is_still_no_key() {
     let env = lookup(&[("REPELLOAI_API_KEY", "")]);
-    let error = RepelloAISettings::resolve(&params_with_key(None), &env).unwrap_err();
+    let error = RepelloAISettings::resolve(&params_with_key(None), &env)
+        .await
+        .unwrap_err();
     assert!(matches!(error, RepelloLifecycleError::MissingApiKey));
 }
 
-#[test]
-fn a_missing_key_is_reported_before_a_missing_asset_id() {
+#[tokio::test]
+async fn a_missing_key_is_reported_before_a_missing_asset_id() {
     let mut configured = params_with_key(None);
     configured.asset_id = None;
-    let error = RepelloAISettings::resolve(&configured, &empty_env()).unwrap_err();
+    let error = RepelloAISettings::resolve(&configured, &empty_env())
+        .await
+        .unwrap_err();
     assert!(matches!(error, RepelloLifecycleError::MissingApiKey));
 }
 
-#[test]
-fn an_empty_asset_id_raises_litellm_s_value_error() {
+#[tokio::test]
+async fn an_empty_asset_id_raises_litellm_s_value_error() {
     let mut configured = params_with_key(Some("explicit"));
     configured.asset_id = Some(String::new());
-    let error = RepelloAISettings::resolve(&configured, &empty_env()).unwrap_err();
+    let error = RepelloAISettings::resolve(&configured, &empty_env())
+        .await
+        .unwrap_err();
     assert!(matches!(&error, RepelloLifecycleError::MissingAssetId));
     assert_eq!(
         error.to_string(),
@@ -83,10 +98,12 @@ fn an_empty_asset_id_raises_litellm_s_value_error() {
     );
 }
 
-#[test]
-fn a_resolved_asset_id_is_kept_as_given() {
+#[tokio::test]
+async fn a_resolved_asset_id_is_kept_as_given() {
     let mut configured = params_with_key(Some("explicit"));
     configured.asset_id = Some(ASSET_ID.to_owned());
-    let settings = RepelloAISettings::resolve(&configured, &empty_env()).unwrap();
+    let settings = RepelloAISettings::resolve(&configured, &empty_env())
+        .await
+        .unwrap();
     assert_eq!(settings.asset_id, ASSET_ID);
 }

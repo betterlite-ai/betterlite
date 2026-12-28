@@ -1,6 +1,7 @@
 pub mod call;
 pub mod chat;
 pub mod context;
+pub mod credentials;
 pub mod embedding;
 pub mod error;
 pub mod gateway;

@@ -13,13 +13,15 @@ description: >-
   api/responses_read_routes/processor.rs (L177-L180, `deployment`) and routes/moderations.rs (L130) call
   routing::simple_shuffle::pick_deployment (B023 turns the moderations pick into Scope::pick). B8354's call type
   table has CallRoute::ResponsesById and Moderation, but no executor is registered for these names. This task
-  registers them and moves both routes onto route_request, after B10421 moved the create. Paths without a crate are
-  under crates/betterlite-server/src/.
+  registers them and moves both routes onto route_request; B10421 moves the create, before or after this task. Paths
+  without a crate are under crates/betterlite-server/src/.
 
 
-  Executors. Add "aget_responses", "adelete_responses", "acancel_responses", "alist_input_items" and the moderation
-  executor to B10421's `responses_executors` (app/inference/router_calls/responses_executors.rs), the moderation one
-  under the call type the router registers for amoderation. Each reads the GenericRequest arguments (the deployment's
+  Executors. In app/inference/router_calls/responses_read_executors.rs (declare it in router_calls.rs) write
+  `responses_read_executors(state: &ServerState)` answering "aget_responses", "adelete_responses",
+  "acancel_responses", "alist_input_items" and the moderation executor, the moderation one under the call type the
+  router registers for amoderation, and add its list to router_calls.rs's executor list (B10419, B10420 and B10421 add
+  theirs in any order). Each reads the GenericRequest arguments (the deployment's
   litellm_params merged when a deployment was picked), finds the ChatDeployment with B9946's resolution, and runs the
   code its route runs after the pick today (the read processor's provider calls, moderations' execute), moved into
   functions the executor and the route's direct branch both call, never a copy. JSON answers are GenericOutcome::Json
@@ -37,7 +39,7 @@ description: >-
 
   Routes. Both routes build `MessagesCallSteps::new(route_type, parts)` per request with the data they already
   prepare: the direct branch calls the moved function, the routing is the router routing with the one RouterCalls,
-  read_through is the model_read_through slot. In app/inference/router_routing.rs add the five route types to the
+  read_through is the model_read_through slot. B10433 may be on main already; then the reads and moderations fill the parts' required user_config with `user_config_router(&state, logging)`, from the handle each hands its routing. In app/inference/router_routing.rs add the five route types to the
   route-type-to-call-type lookup B10485 gave route_call, which sends them to `calls.call_types.call(call_type, data)`,
   B8354's table, with the call type the router registers for each name ("moderation" for amoderation, router.py L1912), and hands the table the routing's handle; both routes pass
   None here (B10449 hands the reads their request state). The routes answer as today, with headers from the hidden
@@ -70,8 +72,9 @@ scope:
   - crates/betterlite-server/src/messages_call/plan.rs
   - crates/betterlite-server/src/messages_call/tests.rs
   - crates/betterlite-server/src/messages_call/tests/**
-  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
-  - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors/**
   - crates/betterlite-server/src/app/inference/router_calls/tests.rs
   - crates/betterlite-server/src/app/inference/router_routing.rs
   - crates/betterlite-server/src/app/inference/router_routing/**
@@ -121,7 +124,7 @@ oracle_cases:
 - tools/oracle/cases/routing/router-by-id-calls/moderation-once.yaml
 deviations: []
 out_of_scope:
-- "The Responses create route and responses_executors itself: B10421."
+- "The Responses create route and its responses_executors: B10421."
 - "The call type table, its adapters and RouterCalls.call_types: B8354. The router routing's signature: B10418."
 - "The with-or-without-model list in the route choice and the route_call lookup to the call type table: B10485."
 - "The moderations handler's preparation and proxy hooks: B10504."

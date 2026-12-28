@@ -10,10 +10,12 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 
 use crate::api::agents::collection_routes::AGENTS_PATH;
 use crate::api::agents::collection_routes::merge::TEMPLATE_FIELD;
+use crate::api::agents::collection_routes::processing::AgentOperation;
 use crate::api::agents::collection_routes::tests::support::{
     FakePreCall, FakeProcessing, TEAM, VERSION, admin, call, json_map, json_object, json_text, key,
     query, request, router,
 };
+use crate::api::llm_api_exception::LlmApiFailure;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 
@@ -62,7 +64,7 @@ async fn create_runs_the_pre_call_with_the_body_and_the_call_after_it() {
     let calls = processing.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].data, pre_calls[0].data);
-    assert_eq!(calls[0].route_type, RouteType::CreateAgent);
+    assert_eq!(calls[0].operation, AgentOperation::Create);
     assert_eq!(calls[0].version, VERSION);
     assert_eq!(calls[0].method, "POST");
     assert_eq!(calls[0].path, AGENTS_PATH);
@@ -239,7 +241,7 @@ async fn list_starts_from_the_provider_and_merges_the_query_template() {
         pre_calls[0].data,
         json_map(r#"{"custom_llm_provider": "gemini", "api_key": "AIza", "page": "2"}"#)
     );
-    assert_eq!(processing.calls()[0].route_type, RouteType::ListAgents);
+    assert_eq!(processing.calls()[0].operation, AgentOperation::List);
     assert_eq!(processing.calls()[0].method, "GET");
 }
 
@@ -339,7 +341,7 @@ async fn a_pre_call_failure_goes_to_the_exception_mapping_with_the_held_data() {
     assert!(processing.calls().is_empty());
     let failures = processing.failures();
     assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].failure, failure());
+    assert_eq!(failures[0].failure, LlmApiFailure::from(failure()));
     assert_eq!(
         failures[0].data,
         json_map(r#"{"custom_llm_provider": "gemini"}"#)
@@ -351,7 +353,7 @@ async fn a_processing_failure_goes_to_the_exception_mapping_with_the_post_pre_ca
     let replacement =
         json_map(r#"{"name":"agent","custom_llm_provider":"gemini","tag":"replaced"}"#);
     let pre_call = FakePreCall::replacing(replacement.clone());
-    let processing = FakeProcessing::failing(failure());
+    let processing = FakeProcessing::failing(LlmApiFailure::from(failure()));
     let (status, body) = call(
         router(pre_call, Arc::clone(&processing)),
         request(
@@ -367,7 +369,7 @@ async fn a_processing_failure_goes_to_the_exception_mapping_with_the_post_pre_ca
     assert_eq!(body["handled"], JsonValue::Bool(true));
     let failures = processing.failures();
     assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].failure, failure());
+    assert_eq!(failures[0].failure, LlmApiFailure::from(failure()));
     assert_eq!(failures[0].data, replacement);
 }
 

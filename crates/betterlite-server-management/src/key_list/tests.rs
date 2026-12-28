@@ -14,12 +14,11 @@ use std::sync::Mutex;
 
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_error::envelope::DetailBody;
 
 use crate::key_list::aliases::run_aliases;
 use crate::key_list::list::run_list;
-use crate::key_list::query::{
-    AliasesParams, KeyFlag, ValidationBody, parse_aliases_query, parse_key_list_query,
-};
+use crate::key_list::query::{AliasesParams, KeyFlag, parse_aliases_query, parse_key_list_query};
 use crate::key_query_plan::filters::{KeyColumn, KeyScalar, Where};
 use crate::key_query_plan::plan::KeyTable;
 use crate::key_query_plan::response::KeyListEntry;
@@ -65,7 +64,7 @@ fn list_pagination_422() {
     assert_eq!(page[0].loc, ["query", "page"]);
     assert_eq!(page[0].msg, "Input should be greater than or equal to 1");
     // public_validation_errors keeps type, loc and msg only, so the wire body has no input or ctx
-    let wire = serde_json::to_string(&ValidationBody { detail: page }).unwrap();
+    let wire = serde_json::to_string(&DetailBody { detail: page }).unwrap();
     assert_eq!(
         wire,
         r#"{"detail":[{"type":"greater_than_equal","loc":["query","page"],"msg":"Input should be greater than or equal to 1"}]}"#

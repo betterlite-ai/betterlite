@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::values::Amount;
@@ -260,13 +259,13 @@ pub fn supplied_kv(
 // B802's production membership tables and backfill, for the route that owns the server store.
 #[cfg_attr(test, mutants::skip)]
 pub async fn backfill_member_budget_rows(
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     team_id: &str,
     roster: &[Member],
     budget_id: &str,
 ) -> Result<(), TeamUpdateError> {
     let tables = PostgresMemberBudgetTables {
-        store: Arc::clone(store),
+        stores: stores.clone(),
     };
     let members: Vec<RosterMember<'_>> = roster.iter().map(RosterMember::Typed).collect();
     // ast-grep-ignore: no-long-names

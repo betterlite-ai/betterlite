@@ -4,14 +4,15 @@ use betterlite_models::model_registration::JsonObject;
 use super::types::{Bound, BoundArgument, CallType, CallValues, MainArgument};
 use super::{
     ADAPTER_ID, CONTENT, DEPLOYMENT_ID, FILE, INPUT, METADATA, MODEL, MODEL_INFO, PROMPT, ROLE,
-    SPECIFIC_DEPLOYMENT, VOICE,
+    SPECIFIC_DEPLOYMENT, TEXT_COMPLETION, VOICE,
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
-use crate::router_call_contract::GenericOutcome;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
+use crate::router_call_contract::{GenericOutcome, GenericStream};
 use crate::router_completion::ORIGINAL_FUNCTION;
-use crate::router_completion::types::RouterError;
+use crate::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
+use async_trait::async_trait;
 
 // A public call's prologue: the model, the call's main argument, and the attempt under original_function, on the request the fallback executor will carry.
 pub(crate) fn bind_arguments(
@@ -226,11 +227,13 @@ pub(crate) fn generic_from_router(error: RouterError, retry_skip: Option<String>
         cause: FailureCause::Class(error.class),
         failed_deployment_id: error.failed_deployment_id,
         retry_skip_deployment_id: retry_skip,
+        response_headers: error.response_headers,
     }))
 }
 
 // And back, for the router's retry loop: the skip id rides in failed_deployment_id, which B017 never overwrites, so the policy skips the deployment the request's model_info names.
-pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
+#[must_use]
+pub fn router_from_generic(error: GenericError) -> RouterError {
     let failure = match error {
         GenericError::UnknownCallType(call_type) => {
             return RouterError::from(format!(
@@ -242,7 +245,8 @@ pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
     let class = match &failure.cause {
         FailureCause::Class(class)
         | FailureCause::Messages { class, .. }
-        | FailureCause::Hop { class, .. } => class.clone(),
+        | FailureCause::Hop { class, .. }
+        | FailureCause::Context { class, .. } => class.clone(),
         FailureCause::Passthrough(passthrough) => plain_error(&passthrough.to_string()),
         FailureCause::Argument { key, expected } => {
             plain_error(&format!("the {key} argument is not {expected}"))
@@ -252,17 +256,42 @@ pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
     router.failed_deployment_id = failure
         .retry_skip_deployment_id
         .or(failure.failed_deployment_id);
+    router.response_headers = failure.response_headers;
     router
 }
 
-// A router answer carries JSON, so byte, stream and http outcomes of these calls cannot cross it.
-pub(crate) fn carry_json(call: &str, outcome: GenericOutcome) -> Result<Json, GenericError> {
+// Return text streams before iteration so a failed read cannot retry the deployment.
+pub(crate) fn carry_json(call: &str, outcome: GenericOutcome) -> Result<AsyncAnswer, GenericError> {
     let form = match outcome {
-        GenericOutcome::Json(body) => return Ok(body),
+        GenericOutcome::Json(body) => return Ok(AsyncAnswer::Response(Box::new(body))),
+        GenericOutcome::Stream(stream) if matches!(call, TEXT_COMPLETION | "atext_completion") => {
+            return Ok(AsyncAnswer::Stream(Box::new(JsonStream(stream))));
+        }
         GenericOutcome::Bytes(_) => "bytes",
         GenericOutcome::Stream(_) => "a stream",
         GenericOutcome::Http(_) => "an http reply",
     };
     let message = format!("the {call} call answered {form}, which a router answer cannot carry");
     Err(GenericError::from(plain_error(&message)))
+}
+
+// Generic streams containing one JSON record per chunk can feed either native iterator.
+pub struct JsonStream(pub Box<dyn GenericStream>);
+
+#[async_trait]
+impl RouterStream for JsonStream {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        let bytes = self.0.next_chunk().await.map_err(router_from_generic)?;
+        bytes
+            .map(|chunk| serde_json::from_slice(&chunk).map_err(RouterError::from))
+            .transpose()
+    }
+
+    async fn close(&mut self) {
+        self.0.close().await;
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        self.0.hidden_params()
+    }
 }

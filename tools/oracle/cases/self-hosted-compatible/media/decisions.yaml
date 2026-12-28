@@ -1,0 +1,43 @@
+kind: http_scenario
+name: self-hosted-decisions
+# hosted_vllm answers both formats through HostedVLLMDecisionsConfig: the upstream is {{upstream}}/v1/systemone with the base's /v1 dropped once, and the placeholder key resolves to None, so no Authorization header goes out.
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: vllm-decider
+      litellm_params: {"model": "hosted_vllm/decider-1", "api_base": "{{upstream}}/v1", "api_key": "fake-api-key"}
+env: {}
+steps:
+  - name: openai-format
+    request:
+      method: POST
+      path: /v1/decisions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "vllm-decider", "input": "Customer wrote: I was charged twice and want one charge refunded today.", "questions": [{"type": "choice", "name": "urgency", "instructions": "How urgent is this?", "choices": [{"value": "low", "description": "can wait a week"}, {"value": "high", "description": "needs action today"}]}]}
+    upstream: &systemone [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"model": "decider-1", "answers": {"urgency": {"type": "choice", "choice": "high", "confidence": 0.9, "probabilities": {"low": 0.1, "high": 0.9}}}, "usage": {"input_tokens": 12, "output_tokens": 1}}}]
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "body": "whole"}
+  - name: openai-format-alias
+    request:
+      method: POST
+      path: /decisions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "vllm-decider", "input": "Customer wrote: I was charged twice and want one charge refunded today.", "questions": [{"type": "choice", "name": "urgency", "instructions": "How urgent is this?", "choices": [{"value": "low", "description": "can wait a week"}, {"value": "high", "description": "needs action today"}]}]}
+    upstream: *systemone
+    compare: *comparison
+  - name: systemone-format
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "vllm-decider", "state": "Customer wrote: I was charged twice and want one charge refunded today.", "questions": {"urgency": {"type": "choice", "instructions": "How urgent is this?", "criteria": {"low": "can wait a week", "high": "needs action today"}}}}
+    upstream: *systemone
+    compare: *comparison
+  - name: systemone-format-alias
+    request:
+      method: POST
+      path: /systemone
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "vllm-decider", "state": "Customer wrote: I was charged twice and want one charge refunded today.", "questions": {"urgency": {"type": "choice", "instructions": "How urgent is this?", "criteria": {"low": "can wait a week", "high": "needs action today"}}}}
+    upstream: *systemone
+    compare: *comparison

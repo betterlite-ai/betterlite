@@ -82,6 +82,8 @@ scope:
   paths:
     - ui/dashboard/tests/users/**
     - tools/oracle/cases/ui/users/**
+    - crates/betterlite-server-management/src/user_info/v2.rs
+    - crates/betterlite-server-management/src/user_bulk_update/individual.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L949-L1138
@@ -142,6 +144,7 @@ out_of_scope:
   - All endpoint implementation stays with B056/B790/B791/B792/B795/B796/B797/B1203/B1657/B810/B8599/B8670; organization enrollment stays B826/B828.
   - B9731 tests team detail/join/delete requests, B9735 tests shared resource selectors and B145 supplies real-browser interaction.
 pitfalls:
+  - "Architect ruling (12-20): the missing UTC suffix your cases caught in user_info/v2.rs:59-60 and user_bulk_update/individual.rs:68 is fixed here, onsite, the way user_list/postgres.rs:59 normalizes it; both files are in scope. The internal_user_settings routes are mounted by B8675, which this task now waits for; do not mount them here."
   - CSV creation intentionally makes several /user/new calls and may partially succeed.
   - The user detail uses /v2/user/info and must not wait for a nonexistent user_info wrapper.
   - A null teams default and an explicit empty teams array do not mean the same enrollment behavior.

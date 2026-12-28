@@ -1,0 +1,19 @@
+# The source route reports where the cost map came from and how many models it holds.
+name: reload-routes-cost-map-source
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /model/cost_map/source
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /loaded_at, why: each proxy stamps the time it loaded the cost map}
+    - {pointer: /source_revision, why: each proxy reports the revision of the cost map file it bundles}

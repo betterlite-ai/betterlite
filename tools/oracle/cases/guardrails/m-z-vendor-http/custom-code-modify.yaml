@@ -1,0 +1,38 @@
+# the custom code returns modify with new texts for a ticket number, so the model receives the rewritten prompt
+name: guardrails-m-z-vendor-http-custom-code-modify
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: code-modify
+      litellm_params:
+        guardrail: custom_code
+        mode: pre_call
+        custom_code: |
+          def apply_guardrail(inputs, request_data, input_type):
+              for text in inputs["texts"]:
+                  if regex_match(text, "password"):
+                      return block("Credential talk is not allowed.")
+                  if regex_match(text, "ACME-[0-9]+"):
+                      return modify(texts=["Summarize ticket [REDACTED] for the customer."])
+              return allow()
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [code-modify]
+    messages: [{role: user, content: Summarize ticket ACME-4412 for the customer.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-code-modify, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "The ticket asks for a refund.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 7, total_tokens: 16}}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

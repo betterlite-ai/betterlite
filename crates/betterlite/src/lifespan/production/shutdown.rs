@@ -10,9 +10,13 @@ use betterlite_redis::request_batch::registry::drain_post_call_redis_batches as 
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server_ops::database_startup::native::Running;
+use futures_util::FutureExt as _;
+use futures_util::future::OptionFuture;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::shutdown_ports::{BoundedGatewayRequests, drain_logs, flush_spend};
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
+use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::job_scheduler::env::ShutdownTimeouts;
 use crate::job_scheduler::shutdown::{
     pause_scheduled_jobs as pause_jobs, stop_in_flight_jobs as stop_jobs,
@@ -25,7 +29,7 @@ use crate::lifespan::ports::{
 use crate::lifespan::production::LANGFUSE_FLUSH_MS;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 
-const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
+pub(super) const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
 enum DeploymentSyncStop {
     Config,
@@ -54,7 +58,7 @@ pub struct ProductionShutdown {
     gateway_deadline: Duration,
 }
 
-// no production start installs a spend runtime yet, so the default stops without spend ports
+// a stop without spend ports, for a start that hands its spend runtime slot to no stop port
 impl Default for ProductionShutdown {
     fn default() -> Self {
         Self {
@@ -91,15 +95,14 @@ impl ProductionShutdown {
 impl ShutdownSteps for ProductionShutdown {
     fn remove_info_job<'run>(&'run self, job: Job<'run>, sched: SchedRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            job.shutdown(sched)
+            let mut held = OptionFuture::from(sched.map(AsyncMutex::lock)).await;
+            job.shutdown(held.as_deref_mut())
                 .map_err(|error| StepError::new("remove_model_info_job", error))
         })
     }
     fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = scheduler {
-                pause_jobs(active);
-            }
+            OptionFuture::from(scheduler.map(pause_jobs)).await;
             Ok(())
         })
     }
@@ -177,11 +180,11 @@ impl ShutdownSteps for ProductionShutdown {
             Ok(())
         })
     }
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        Box::pin(async move {
-            running.stop_heartbeat().await;
-            Ok::<(), StepError>(())
-        })
+    fn deregister_heartbeat<'run>(
+        &'run self,
+        heartbeat: &'run dyn WorkerHeartbeat,
+    ) -> StepUnit<'run> {
+        heartbeat.deregister().map(Ok).boxed()
     }
     fn flush_gateway_requests<'run>(
         &'run self,

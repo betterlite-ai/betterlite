@@ -11,7 +11,7 @@ use crate::window_queue::stamp::decode_window_stamp;
 mod catalog;
 mod decode;
 mod flush;
-mod postgres;
+pub(crate) mod postgres;
 mod rollup;
 mod support;
 

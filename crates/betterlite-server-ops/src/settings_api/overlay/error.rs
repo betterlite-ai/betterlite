@@ -1,7 +1,7 @@
 use crate::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_management::{
-    allowed_ip_routes::overlay as ips, sso_settings_routes::state as sso,
-    ui_theme_routes::ports as theme,
+    allowed_ip_routes::overlay as ips, model_info_v2::overlay as model_info,
+    sso_settings_routes::state as sso, ui_theme_routes::ports as theme,
 };
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_spend::cost_settings_routes::port as cost;
@@ -26,6 +26,12 @@ impl ReloadError for theme::ConfigOverlayPortError {
 }
 
 impl ReloadError for ips::ConfigOverlayPortError {
+    const DATABASE: Self = Self::DatabaseUnavailable;
+    const RELOAD: Self = Self::Reload;
+    const PASS_THROUGH: Self = Self::PassThrough;
+}
+
+impl ReloadError for model_info::ConfigOverlayPortError {
     const DATABASE: Self = Self::DatabaseUnavailable;
     const RELOAD: Self = Self::Reload;
     const PASS_THROUGH: Self = Self::PassThrough;

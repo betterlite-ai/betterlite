@@ -1,0 +1,9 @@
+task: B10142
+deviations:
+  - what: Each deployment's batch read uses the GenericCallExecutor supplied by the caller.
+    why: The server and Python SDK supply the provider read at construction because betterlite has no module-level function table.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6369
+  - what: The missing-model error redacts credentials in the deployment and failed attempts do not print tracebacks.
+    why: A deployment can contain API keys. Echoing the raw deployment in an exception or traceback exposes those secrets.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6353-L6379
+kept_bugs: []

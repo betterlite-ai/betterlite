@@ -1,0 +1,17 @@
+# An IdP error parameter answers 401 before the callback asks for a database, with and without a description.
+name: sso-oauth-callback-oauth-error-before-db
+config: |
+  general_settings:
+    master_key: sk-b8770-oauth-error
+env:
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: https://idp.example/authorize
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+  GENERIC_USERINFO_ENDPOINT: https://idp.example/userinfo
+upstream: []
+steps:
+  - request: {method: GET, path: "/sso/callback?error=access_denied&error_description=User%20cancelled", headers: {}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/sso/callback?error=login_required&state=browser-state", headers: {}, body: null}
+    compare: *json

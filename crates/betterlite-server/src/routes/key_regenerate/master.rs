@@ -6,9 +6,8 @@ use betterlite_db::auxiliary_repository::bindings::{
     MCPServerOAuthClient, MCPServerTable, MCPUserCredentials,
 };
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, PrismaTableRepository};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::encryption_scan::DbCipher;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
 use betterlite_db::table_ops::{DEFAULT_ACQUIRE_TIMEOUT, DEFAULT_QUERY_TIMEOUT};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -31,9 +30,10 @@ use crate::mcp_rotation::tables::{
 
 // B785's _rotate_master_key, reached only from regenerate_key_fn's master branch.
 pub(super) struct RotatingMaster<'deps> {
-    pub(super) store: Option<&'deps PostgresStore>,
+    pub(super) stores: Option<&'deps RoutedStores>,
     pub(super) cipher: &'deps Arc<DbCipher>,
     pub(super) environment: &'deps BTreeMap<String, String>,
+    pub(super) secrets: &'deps Arc<SecretLookup>,
     pub(super) tasks: &'deps TaskTracker,
 }
 
@@ -45,22 +45,16 @@ impl MasterKeyRotation for RotatingMaster<'_> {
         caller: &CreateCaller,
         new_master_key: &SecretString,
     ) -> Result<(), CaughtFailure> {
-        let Some(store) = self.store else {
+        let Some(stores) = self.stores else {
             return Err(plain_exception("DB not connected. prisma_client is None"));
         };
-        let availability = Availability::default();
-        let client = PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &availability,
-        };
+        let client = stores.client();
         let rotation_store = postgres_rotation_store(client);
         let mcp = mcp_rotation_store(client);
         let invalidate = RedisModelTableInvalidation { redis: None };
         let assertions = PostgresAssertionRows {
-            store: store.clone(),
+            store: stores.writer.as_ref().clone(),
         };
-        let secrets = Arc::new(SecretLookup::environment_only());
         let warnings = Arc::new(Warnings::default());
         let mut runtime = RuntimeEnvironment {
             boot: self.environment.clone(),
@@ -73,7 +67,7 @@ impl MasterKeyRotation for RotatingMaster<'_> {
             assertions: &assertions,
             cipher: self.cipher,
             new_master_key,
-            secrets: &secrets,
+            secrets: self.secrets,
             warnings: &warnings,
             tasks: self.tasks,
             runtime: &mut runtime,

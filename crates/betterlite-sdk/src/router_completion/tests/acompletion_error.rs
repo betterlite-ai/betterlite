@@ -14,8 +14,7 @@ async fn acompletion_error_blocked_answer_raises_content_policy() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     harness.routing.blocked.store(true, Ordering::SeqCst);
     let error = harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the blocked answer fails");
@@ -50,8 +49,7 @@ async fn acompletion_error_timeout_appends_the_deployment_debug() {
     let harness = Harness::new(options, picked);
     lock(&harness.async_target.queue).push_back(Err(CallError::from(timeout_class("timed out"))));
     let error = harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the timeout fails");
@@ -78,8 +76,7 @@ async fn acompletion_error_timeout_without_expose_keeps_the_message() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     lock(&harness.async_target.queue).push_back(Err(CallError::from(timeout_class("timed out"))));
     let error = harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the timeout fails");
@@ -103,8 +100,7 @@ async fn acompletion_error_stamps_the_retry_count_and_failed_id() {
     lock(&harness.async_target.queue)
         .push_back(Err(CallError::from(bad_gateway("the provider is down"))));
     let error = harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the provider fails");
@@ -132,8 +128,7 @@ async fn acompletion_error_selection_failure_is_not_stamped() {
     let failed = RouterError::from(plain_class("no deployments are healthy"));
     *lock(&harness.routing.selection_error) = Some(failed);
     let error = harness
-        .router
-        .acompletion_attempt(chat_request("group"))
+        .attempt(chat_request("group"))
         .await
         .err()
         .expect("the selection fails");

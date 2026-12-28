@@ -17,27 +17,25 @@ use axum::Router;
 use axum::extract::Extension;
 use axum::routing::get;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 
 use self::decode::ReportKind;
 use self::handlers::key_report;
 use self::repository::KeyActivityRepository;
+use crate::daily_activity_entities::agent::AgentScopes;
 use crate::daily_activity_scopes::resolvers::EntityScopeResolver;
 
-// The collaborators B8482's mount passes once: the writer pool, the user lookup and, in tests, a scripted repository
+// The collaborators B8482's mount passes once: prisma_client.db, the user lookup and, in tests, a scripted repository
 #[derive(Clone)]
 pub struct DailyActivityRouteState {
-    pub(crate) database: Option<Arc<PostgresStore>>,
+    pub(crate) database: Option<RoutedStores>,
     pub(crate) lookup: Option<Arc<UserLookup>>,
     pub(crate) repository: Option<Arc<dyn KeyActivityRepository>>,
 }
 
 impl DailyActivityRouteState {
     #[must_use]
-    pub const fn new(
-        database: Option<Arc<PostgresStore>>,
-        lookup: Option<Arc<UserLookup>>,
-    ) -> Self {
+    pub const fn new(database: Option<RoutedStores>, lookup: Option<Arc<UserLookup>>) -> Self {
         Self {
             database,
             lookup,
@@ -55,7 +53,14 @@ pub(crate) struct ReportRoute {
 }
 
 // The routes one resolver answers, in LiteLLM's per-prefix order: key page, model leaders and, for the user entity, cache leakage
-pub fn routes(resolver: &'static EntityScopeResolver, state: DailyActivityRouteState) -> Router {
+pub fn routes<Agents>(
+    resolver: &'static EntityScopeResolver,
+    state: DailyActivityRouteState,
+    agents: Arc<Agents>,
+) -> Router
+where
+    Agents: AgentScopes,
+{
     let mut router: Router<DailyActivityRouteState> = Router::new();
     for prefix in resolver.route_prefixes {
         let aggregated = format!("{prefix}/daily/activity/aggregated");
@@ -78,7 +83,7 @@ pub fn routes(resolver: &'static EntityScopeResolver, state: DailyActivityRouteS
             };
             router = router.route(
                 &format!("{aggregated}{path}"),
-                get(key_report).layer(Extension(report)),
+                get(key_report::<Agents>).layer(Extension(report)),
             );
         }
         if let Some(operation) = resolver.operation_names.cache_leakage_keys {
@@ -89,9 +94,9 @@ pub fn routes(resolver: &'static EntityScopeResolver, state: DailyActivityRouteS
             };
             router = router.route(
                 &format!("{aggregated}/cache_leakage_keys"),
-                get(key_report).layer(Extension(report)),
+                get(key_report::<Agents>).layer(Extension(report)),
             );
         }
     }
-    router.with_state(state)
+    router.layer(Extension(agents)).with_state(state)
 }

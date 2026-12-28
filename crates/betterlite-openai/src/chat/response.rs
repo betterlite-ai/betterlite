@@ -45,6 +45,7 @@ pub struct AssistantMessage {
     pub role: String,
     #[serialize_always]
     pub content: Option<String>,
+    pub reasoning_content: Option<String>,
     pub tool_calls: Option<Vec<ToolCall>>,
     pub annotations: Option<Vec<Value>>,
     pub audio: Option<Value>,
@@ -81,6 +82,17 @@ impl ChatResponse {
         }
         for choice in &mut self.choices {
             choice.message.provider_specific_fields.refusal = choice.message.refusal.take();
+        }
+        self
+    }
+
+    // convert_to_model_response_object gives each Message the reasoning _extract_reasoning_content found; a choice without one keeps its own
+    #[must_use]
+    pub fn with_reasoning(mut self, reasoning: Vec<Option<String>>) -> Self {
+        for (choice, text) in self.choices.iter_mut().zip(reasoning) {
+            if text.is_some() {
+                choice.message.reasoning_content = text;
+            }
         }
         self
     }

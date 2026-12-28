@@ -1,0 +1,52 @@
+# The Team-BYOK switch (proxy admin) and the required team picker (team admin) both send model_info.team_id; the row gets a team-scoped internal name and keeps the typed name as team_public_model_name.
+name: ui-model-forms-create-team-model-admin-eligible-mit
+# Stock LiteLLM answers not_premium_user before its team-admin check; betterlite has no paid tier (docs/deviations/B9691.yaml).
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+# The Model Info JSON keeps both deployments inactive for this pod's environment, as in model-create-success, so the reload verdict stays quiet while betterlite's serving reload is not wired.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ann, user_email: ann@example.org}]
+    teams: [{team_id: research, team_alias: Research}]
+    scim:
+      users: [{user_id: ann, teams: [research]}]
+      teams: [{team_id: research, members_with_roles: [{user_id: ann, role: admin}]}]
+    keys: [{token: sk-ann, user_id: ann, role: internal_user}]
+steps:
+  # a proxy admin flips the Team-BYOK switch and picks the team
+  - request:
+      method: POST
+      path: /model/new
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        model_name: forms-team-chat
+        litellm_params: {model: forms-team-upstream, custom_llm_provider: openai, api_key: sk-forms-team}
+        model_info: {team_id: research, mode: chat, supported_environments: [staging]}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /model_name, why: the team-scoped internal name ends in a fresh uuid}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  # a team admin must name the team first, then sends the same shape for that team
+  - request:
+      method: POST
+      path: /model/new
+      headers: {content-type: application/json, authorization: Bearer sk-ann}
+      body:
+        model_name: forms-team-mini
+        litellm_params: {model: forms-team-mini-upstream, custom_llm_provider: openai, api_key: sk-forms-team}
+        model_info: {team_id: research, mode: chat, supported_environments: [staging]}
+    compare: *created

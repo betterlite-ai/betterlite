@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream::driver::ChatResponseStream;
 use betterlite_core::api::chat_response_stream::error::ChatResponseStreamError;
@@ -90,6 +91,9 @@ fn build(
             custom_llm_provider: Some("openai"),
             litellm_metadata: None,
             limits: ApiLimits::default(),
+            cache: Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).map_err(SdkHttpError::Redactor)?,
+            ),
         },
         EventSources {
             clock: Arc::new(|| Ok(0)),

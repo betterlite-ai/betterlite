@@ -6,9 +6,6 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
-use betterlite_server::key_persistence::metadata::{
-    MetadataLimits as ServerMetadataLimits, metadata_json_with_limits,
-};
 use betterlite_server_management::bulk_user_write::assignments::{assignments_by_team, row_teams};
 use betterlite_server_management::bulk_user_write::contracts::{
     PendingUser, PreparedUser, TeamWrite, UserCreateData,
@@ -20,6 +17,9 @@ use betterlite_server_management::bulk_user_write::ports::{MetadataFold, Metadat
 use betterlite_server_management::bulk_user_write::user_row::UserRow;
 use betterlite_server_management::key_policy_fields::{KeyClock, zulu_datetime};
 use betterlite_server_management::user_contracts::bulk_new::BulkNewUserItem;
+use betterlite_server_ops::key_persistence::metadata::{
+    MetadataLimits as ServerMetadataLimits, metadata_json_with_limits,
+};
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;

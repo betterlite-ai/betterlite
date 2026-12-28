@@ -12,10 +12,14 @@ use betterlite_vertex::credential_sources::sdk::SystemClock;
 use secrecy::ExposeSecret as _;
 
 use crate::api::image_routes;
+use crate::api::image_routes::operations::GenerationSetup;
 use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
+use crate::api::rerank_routes::direct::environment;
+use crate::app::inference::pre_call::{pre_call_step, step_over, step_settings};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
+use crate::state::shared::SharedCli;
 
 struct ImageEnvironment<'state> {
     state: &'state ServerState,
@@ -35,16 +39,16 @@ impl EnvironmentLookup for ImageEnvironment<'_> {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
-    let moderation = &config.sections.moderation_model;
-    let model_defaults = ModelDefaults {
-        completion_model: moderation.completion_model.clone(),
-        image_generation_model: moderation.image_generation_model.clone(),
-        moderation_model: moderation.moderation_model.clone(),
-    };
     let images = vertex_images(state);
     let image_state = ImageState {
         calls: Arc::new(ImageCalls {
             executor: Arc::clone(&state.executor),
+            generation: GenerationSetup::new(
+                config,
+                environment(state),
+                state.shared.live_secrets.clone(),
+                state.shared.aws_credentials.clone(),
+            ),
         }),
         dispatch: Arc::new(
             Dispatch::new(
@@ -55,9 +59,13 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .with_image_media(Arc::new(images)),
         ),
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
-        pre_call_generation: image_routes::standalone_step(config, ModelDefaults::default()),
-        pre_call_edit: image_routes::standalone_step(config, model_defaults.clone()),
-        model_defaults,
+        pre_call_generation: step_over(
+            state,
+            step_settings(config, ModelDefaults::default(), SharedCli::default()),
+        ),
+        // image edits run base_process_llm_request, which reads the CLI model and the user_* overrides
+        pre_call_edit: pre_call_step(state),
+        model_defaults: ModelDefaults::from(&config.sections.moderation_model),
         hooks: Arc::new(PassthroughHooks),
         include_call_id: config
             .sections

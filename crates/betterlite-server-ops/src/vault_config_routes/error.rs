@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_secret_managers::{
     secret_read_dispatch::http_transport::HttpError, vault::error::VaultError,
 };
@@ -61,10 +62,7 @@ pub(super) enum RouteError {
     #[error("Vault configuration serialization failed")]
     Serialize(#[from] serde_json::Error),
 }
-#[derive(Serialize)]
-struct Detail {
-    detail: String,
-}
+
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let detail = self.to_string();
@@ -90,7 +88,7 @@ impl IntoResponse for RouteError {
                 return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
             }
         };
-        (status, Json(Detail { detail })).into_response()
+        (status, Json(DetailBody { detail })).into_response()
     }
 }
 

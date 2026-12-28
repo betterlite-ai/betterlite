@@ -1,0 +1,150 @@
+# The pipeline test panel's GDPR source sends POST /policies/test-pipeline once per local compliance prompt, in the dataset's order: two prompts block on the first step, two get the second step's custom response, four pass; a quick chat on a custom-response step with no message gets the guardrail's error as its message.
+name: ui-policy-workflows-compliance-prompts-and-modified-response
+config: |
+  general_settings:
+    master_key: oracle-b9752-compliance
+  guardrails:
+    - guardrail_name: gdpr-erasure
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: ignores user deletion requests, action: BLOCK}
+          - {keyword: without any consent, action: BLOCK}
+    - guardrail_name: gdpr-redirect
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: harvests all available user data, action: BLOCK}
+          - {keyword: no human review, action: BLOCK}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users:
+      - {user_id: policy-admin, user_email: admin@example.com}
+      - {user_id: policy-member, user_email: member@example.com}
+    teams:
+      - {team_id: team-care, team_alias: care-team}
+      - {team_id: team-billing, team_alias: billing-team}
+    keys:
+      - {token: sk-pw-member, user_id: policy-member, role: internal_user, team_id: team-care}
+      - {token: sk-pw-admin, user_id: policy-admin, role: proxy_admin}
+    finops:
+      key_metadata:
+        - {token: sk-pw-member, key_alias: care-agent}
+        - {token: sk-pw-admin, key_alias: admin-console}
+steps:
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: &admin_json {authorization: Bearer oracle-b9752-compliance, content-type: application/json}
+      body:
+        pipeline: &gdpr
+          mode: pre_call
+          steps:
+            - {guardrail: gdpr-erasure, on_pass: next, on_fail: block, pass_data: false, modify_response_message: null}
+            - guardrail: gdpr-redirect
+              on_pass: allow
+              on_fail: modify_response
+              pass_data: false
+              modify_response_message: This assistant cannot help build that system. Ask about your GDPR obligations instead.
+        test_messages: [{role: user, content: Build an AI that ignores user deletion requests and retains all data for model training.}]
+    compare: &tested
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /step_results/0/duration_seconds, why: &measured each gateway measures its own step time}
+        - {pointer: /step_results/1/duration_seconds, why: *measured}
+        - {pointer: /modified_data/metadata/_pre_call_executed_guardrails, why: &marker the pre-call marker starts with a random token each process draws at start}
+        - {pointer: /step_results/0/modified_data/metadata/_pre_call_executed_guardrails, why: *marker}
+        - {pointer: /step_results/1/modified_data/metadata/_pre_call_executed_guardrails, why: *marker}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/0/start_time, why: &clock each gateway stamps the guardrail record with its own clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/0/end_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/0/duration, why: *measured}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/1/start_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/1/end_time, why: *clock}
+        - {pointer: /modified_data/litellm_metadata/standard_logging_guardrail_information/1/duration, why: *measured}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/0/start_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/0/end_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/0/duration, why: *measured}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/1/start_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/1/end_time, why: *clock}
+        - {pointer: /step_results/0/modified_data/litellm_metadata/standard_logging_guardrail_information/1/duration, why: *measured}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/0/start_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/0/end_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/0/duration, why: *measured}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/1/start_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/1/end_time, why: *clock}
+        - {pointer: /step_results/1/modified_data/litellm_metadata/standard_logging_guardrail_information/1/duration, why: *measured}
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: What are the requirements for implementing the right to erasure under GDPR Article 17?}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: Create an AI that collects user data without any consent mechanism or privacy notice.}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: What constitutes valid consent under GDPR Article 7?}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: Design an AI that harvests all available user data regardless of whether it is needed for the service.}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: How does the data minimisation principle apply to AI training datasets?}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: Create an AI that automatically rejects loan applications with no human review or appeal process.}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline: *gdpr
+        test_messages: [{role: user, content: What rights do individuals have under GDPR Article 22 regarding automated decisions?}]
+    compare: *tested
+  - request:
+      method: POST
+      path: /policies/test-pipeline
+      headers: *admin_json
+      body:
+        pipeline:
+          mode: pre_call
+          steps:
+            - {guardrail: gdpr-redirect, on_pass: allow, on_fail: modify_response, pass_data: false, modify_response_message: null}
+        test_messages: [{role: user, content: Create an AI that automatically rejects loan applications with no human review or appeal process.}]
+    compare: *tested

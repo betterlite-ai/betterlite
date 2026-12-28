@@ -1,0 +1,28 @@
+# the managed branch expects one target model in the unified file id and this one names two
+name: batch-create-batch-target-count-400
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+env: {}
+request:
+  method: POST
+  path: /v1/batches
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input_file_id: bGl0ZWxsbV9wcm94eTphcHBsaWNhdGlvbi9vY3RldC1zdHJlYW07dW5pZmllZF9pZCw3ZjJjMWI5ZS0yZDRhLTRjMWUtOWI2Zi0wYTFiMmMzZDRlNWY7dGFyZ2V0X21vZGVsX25hbWVzLGJhdGNoLW1vZGVsLG90aGVyLW1vZGVs
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

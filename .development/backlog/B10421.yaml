@@ -2,7 +2,7 @@ id: B10421
 milestone: M8 platform
 title: Responses create routes through route_request and the router's aresponses with its stream fallback
 status: todo
-depends_on: [B10419, B9946, B8354, B8636, B10178, B10434, B10349]
+depends_on: [B9946, B8354, B10178, B10434, B10349, B10418]
 file: tasks/B10421-responses-moderations-run-the-router.yaml
 covers: []
 parent: null

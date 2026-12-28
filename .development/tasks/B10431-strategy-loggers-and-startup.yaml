@@ -8,9 +8,11 @@ description: >-
   lowest_cost.py counts spend (L22, L97). The selectors register in Router.__init__ before the router's deployment
   callbacks and the budget limiter (L1156-L1193). After B10424 betterlite builds those services and the strategy arms
   read them, but nothing writes them, and startup still refuses every strategy but simple-shuffle
-  (crates/betterlite-server/src/server/chat_setup.rs reject_other_strategies, L240-L247). Since B10418 to B10422 every
-  route selects through router_core's pipeline, this task writes the state and lets every strategy boot. Paths
-  without a crate are under crates/betterlite-server/src/.
+  (crates/betterlite-server/src/server/chat_setup.rs reject_other_strategies, L240-L247). B10418 puts the chat route
+  on router_core's pipeline, and the other routes follow in B10419 to B10430 and B10577; this task writes the state
+  and lets every strategy boot. A route that still picks with its own shuffle until its move lands neither reads nor
+  writes the strategy state, a parity gap those moves close, not a break. Its cases are chat-only. Paths without a
+  crate are under crates/betterlite-server/src/.
 
 
   Writers. In routing/router_core/strategy_state/loggers.rs (declare it in B10424's strategy_state.rs) write one
@@ -142,7 +144,7 @@ out_of_scope:
 - "Applying a runtime routing_strategy change to the dispatch and building its service: B10446; this task makes the loggers follow it and widens the shared accept rule."
 pitfalls:
 - 'Register the least-busy logger in both the Input and the Callbacks list; LiteLLM puts it in input_callback for log_pre_api_call and in callbacks for the rest.'
-- 'Never feed the services from a route, only from the callback loggers, as LiteLLM does; the routes'' picks are gone after B10422.'
+- 'Never feed the services from a route, only from the callback loggers, as LiteLLM does, even on a route whose own pick B10422 has not deleted yet.'
 - 'Register only the loggers of services B10424 built; a strategy nobody configured gets no logger.'
 review_level: standard
 budget:

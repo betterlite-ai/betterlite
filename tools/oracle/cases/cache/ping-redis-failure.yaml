@@ -1,0 +1,15 @@
+# nothing listens on port 1, so the ping fails
+name: cache-ping-redis-failure
+config: |
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: redis
+      host: 127.0.0.1
+      port: 1
+  general_settings:
+    master_key: oracle-master
+env: {}
+request: {method: GET, path: /cache/ping, headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "the message dumps the Python Cache object and the Redis client error"}]}

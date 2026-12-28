@@ -1,0 +1,56 @@
+name: router-preview-availability-and-validation
+config: |
+  model_list: [{model_name: fast, litellm_params: {model: openai/gpt-4o-mini, api_key: sk-fake}}]
+  general_settings: {master_key: sk-test, store_model_in_db: true}
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /auto_router/availability
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {complexity_router_config: {tiers: {SIMPLE: [missing]}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /allowances
+          why: The open-source proxy allows one router per capability and betterlite has no quota.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/auto_router_availability.py#L100-L147
+          reference:
+            - {"key": "heuristic_v2", "limit": 1, "remaining": 1, "available": true, "used_by_this_router": false}
+            - {"key": "capability", "limit": 1, "remaining": 1, "available": true, "used_by_this_router": false}
+            - {"key": "llm_v2", "limit": 1, "remaining": 1, "available": true, "used_by_this_router": false}
+            - {"key": "tier_or_classifier_prompt", "limit": 1, "remaining": 1, "available": true, "used_by_this_router": false}
+            - {"key": "heuristic_tuning", "limit": 1, "remaining": 1, "available": true, "used_by_this_router": false}
+          rust:
+            - {"key": "heuristic_v2", "limit": null, "remaining": null, "available": true, "used_by_this_router": false}
+            - {"key": "capability", "limit": null, "remaining": null, "available": true, "used_by_this_router": false}
+            - {"key": "llm_v2", "limit": null, "remaining": null, "available": true, "used_by_this_router": false}
+            - {"key": "tier_or_classifier_prompt", "limit": null, "remaining": null, "available": true, "used_by_this_router": false}
+            - {"key": "heuristic_tuning", "limit": null, "remaining": null, "available": true, "used_by_this_router": false}
+  - request:
+      method: POST
+      path: /auto_router/validate_complexity_router_config
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {complexity_router_config: {semantic_keyword_matching: true}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /auto_router/validate_complexity_router_config
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {complexity_router_config: {tiers: {SIMPLE: [fast]}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -2,7 +2,6 @@ use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_c
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::option_primitives::OptionDefaults;
@@ -31,6 +30,7 @@ use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_tokenizer::engine::Engine;
 use betterlite_tokenizer::engine::assets::bundled;
 use betterlite_tokenizer::engine::error::EngineError;
@@ -39,16 +39,15 @@ use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use super::context;
-use crate::anthropic_dispatch::base::{Environment, Globals};
+use crate::anthropic_dispatch::base::Globals;
 use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
-use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
+use crate::bedrock_dispatch::runtime::BedrockRuntime;
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
+use crate::self_hosted_dispatch::runtime::MediaSource;
 
 pub struct AnthropicBases {
     pub globals: Globals,
-    pub environment: Environment,
-    pub disable_suffix: bool,
 }
 
 impl AnthropicBases {
@@ -62,12 +61,6 @@ impl AnthropicBases {
                 anthropic_key: credentials.anthropic_key.clone(),
                 api_key: sdk.api_key.clone(),
             },
-            environment: Environment {
-                api_base: Some(credentials.api_base.clone()),
-                base_url: None,
-                api_key: credentials.api_key.clone(),
-            },
-            disable_suffix: credentials.disable_url_suffix,
         }
     }
 }
@@ -81,7 +74,7 @@ pub struct AnthropicRuntime {
     pub bedrock: Option<BedrockRuntime>,
     pub bases: AnthropicBases,
     pub settings: AnthropicSettings,
-    pub beta: BetaConfigLoader,
+    pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
@@ -106,6 +99,7 @@ pub struct AnthropicRuntime {
     pub stream_logger: TracingStreamLogger,
     pub max_event_bytes: usize,
     pub max_error_body_bytes: usize,
+    pub secrets: LiveSecrets,
 }
 
 impl fmt::Debug for AnthropicRuntime {
@@ -127,18 +121,21 @@ impl AnthropicRuntime {
 
     pub fn new(
         config: &Config,
-        client: &ProxiedClient,
+        media_source: &dyn MediaSource,
         catalog: Arc<ModelCatalog>,
+        beta: Arc<BetaConfigLoader>,
+        secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
+        let media = media_source.media_client(config);
         let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
         let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
-            counter: runtime_counter(config, &Arc::new(client.clone()), &catalog)?,
+            counter: runtime_counter(config, &media.client, &catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
-            beta: beta_config(config, client),
+            beta,
             catalog,
             map,
             patterns,
@@ -148,7 +145,6 @@ impl AnthropicRuntime {
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::from(config),
-            fetcher: fetcher(config, client)?,
             defaults,
             legacy_defaults: legacy_defaults(config),
             budgets: config.sections.anthropic_capability_catalog,
@@ -162,7 +158,9 @@ impl AnthropicRuntime {
             hf: hf(),
             stream_logger: TracingStreamLogger,
             max_event_bytes: ApiLimits::default().max_event_bytes,
-            max_error_body_bytes: client.limits.body_bytes,
+            max_error_body_bytes: media.client.limits.body_bytes,
+            fetcher: media.fetcher(config)?,
+            secrets,
         })
     }
 }
@@ -244,24 +242,6 @@ fn environment(config: &Config) -> BTreeMap<String, String> {
                 .map(|secret| (name.clone(), secret.expose_secret().to_owned()))
         })
         .collect()
-}
-
-fn fetcher(
-    config: &Config,
-    client: &ProxiedClient,
-) -> Result<Fetcher<SystemResolver>, RuntimeError> {
-    let max_download_size_mb = config.sections.image_url_download.max_download_size_mb;
-    let fetcher = Fetcher::new(
-        client.clone(),
-        user_urls(config),
-        max_download_size_mb,
-        Arc::new(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-        }),
-    )?;
-    Ok(fetcher)
 }
 
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {

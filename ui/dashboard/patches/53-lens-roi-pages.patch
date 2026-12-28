@@ -1,0 +1,114 @@
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/LensWelcome.tsx b/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/LensWelcome.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/LensWelcome.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/LensWelcome.tsx
+@@ -137,5 +137,5 @@
+ function activityStatus(traces: boolean, requests: boolean, checking: boolean) {
+   if (traces) return "Traces received";
+   if (requests) return "Request logs received";
+-  return checking ? "Checking for activity…" : "Connect your agent and send a trace.";
++  return checking ? "Checking for activity…" : "No recorded activity is available on this proxy.";
+ }
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.integration.test.tsx b/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.integration.test.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.integration.test.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.integration.test.tsx
+@@ -41,7 +41,7 @@
+     renderWithProviders(<WorkerSetup accessToken="admin" workers={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+     await user.click(screen.getByText("Advanced options"));
+     await user.click(screen.getByRole("switch", { name: "Use an existing virtual key" }));
+-    expect(screen.getByRole("textbox", { name: "LiteLLM proxy URL" })).toHaveValue("https://gateway.example/proxy");
++    expect(screen.getByRole("textbox", { name: "betterlite proxy URL" })).toHaveValue("https://gateway.example/proxy");
+     expect(screen.getByRole("button", { name: "Get install command" })).toBeDisabled();
+     await user.click(screen.getByRole("combobox", { name: "Charge analysis to" }));
+     await user.click(await screen.findByRole("option", { name: "Analysis" }));
+@@ -57,7 +57,11 @@
+     expect(command).toContain("LITELLM_URL=https://gateway.example/proxy");
+     expect(command).toContain("LENS_WORKER_TOKEN=lens-test-token");
+     expect(command).toContain("--add-host host.docker.internal:host-gateway");
+-    expect(command).toContain("ghcr.io/berriai/litellm-lens-worker@sha256:");
++    expect(command).toContain("betterlite-lens-worker:local");
++    expect(command).not.toContain("--platform");
++    expect(screen.getByLabelText("Worker build command")).toHaveTextContent(
++      "docker compose -f packaging/lens/compose.build.yaml build lens-worker",
++    );
+   });
+   it("assigns billing to an existing worker without replacing its access token", async () => {
+     const user = userEvent.setup();
+@@ -113,7 +117,7 @@
+       .mockResolvedValueOnce(created);
+     renderWithProviders(<WorkerSetup accessToken="admin" workers={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+     expect(screen.getByRole("button", { name: "Get install command" })).toBeDisabled();
+-    expect(screen.getByRole("textbox", { name: "LiteLLM proxy URL", hidden: true })).not.toBeVisible();
++    expect(screen.getByRole("textbox", { name: "betterlite proxy URL", hidden: true })).not.toBeVisible();
+     await user.click(screen.getByRole("combobox", { name: "Analysis model" }));
+     await user.click(await screen.findByRole("option", { name: "analysis-model" }));
+     await user.clear(screen.getByLabelText("Monthly limit (USD)"));
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.tsx b/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/lens/_components/WorkerSetup.tsx
+@@ -20,8 +20,9 @@
+ import { AnalysisKey, AnalysisAccessFields, createAnalysisKey, type AnalysisAccess } from "./AnalysisKey";
+ import type { LensList, WorkerCreated } from "./lensData";
+
+-export const LENS_WORKER_IMAGE =
+-  "ghcr.io/berriai/litellm-lens-worker@sha256:67eba741c1b97c749975c5c38e2370a603e1105babc908d613c1b79d7b995393";
++export const LENS_WORKER_IMAGE = "betterlite-lens-worker:local";
++
++export const LENS_WORKER_BUILD = "docker compose -f packaging/lens/compose.build.yaml build lens-worker";
+
+ function initialProxyAddress(): string {
+   const url = new URL(proxyBaseUrl || serverRootPath, window.location.origin);
+@@ -34,7 +35,7 @@
+   return [
+     "docker run -d --restart unless-stopped --read-only --cap-drop ALL",
+     "  --tmpfs /tmp:rw,noexec,nosuid,size=1g",
+-    "  --security-opt no-new-privileges --platform linux/amd64 --add-host host.docker.internal:host-gateway",
++    "  --security-opt no-new-privileges --add-host host.docker.internal:host-gateway",
+     `  -e ${quote("LITELLM_URL=" + address)}`,
+     `  -e ${quote("LENS_WORKER_TOKEN=" + token)}`,
+     `  ${LENS_WORKER_IMAGE}`,
+@@ -147,7 +148,7 @@
+     }
+   };
+   const setupDescription = created
+-    ? "Run this command on a server with Docker."
++    ? "Build the worker image, then run this command on a server with Docker."
+     : "Deploy the worker on your server to run investigations.";
+   const awaitingConnection = !editingWorker && !connected;
+   const describeSetup = awaitingConnection && (formVisible || !!created);
+@@ -197,7 +198,7 @@
+                 {!editingWorker && (
+                   <div className="space-y-2">
+                     <label htmlFor="worker-proxy-address" className="block text-sm font-medium">
+-                      LiteLLM proxy URL
++                      betterlite proxy URL
+                     </label>
+                     <Input id="worker-proxy-address" value={address} onChange={(e) => setAddress(e.target.value)} />
+                     <p className="text-xs text-muted-foreground">Your server must be able to reach this address.</p>
+@@ -211,6 +212,15 @@
+           <div className="min-w-0 space-y-5">
+             {!connected && (
+               <>
++                <div className="space-y-2 text-sm">
++                  <p>Build the worker image from a betterlite checkout before you run it:</p>
++                  <pre
++                    aria-label="Worker build command"
++                    className="overflow-auto rounded-md bg-muted/40 p-3 text-xs leading-5"
++                  >
++                    {LENS_WORKER_BUILD}
++                  </pre>
++                </div>
+                 <Button
+                   variant="default"
+                   className="w-full gap-2"
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/roi-calculator/_components/ROICalculatorViews.tsx b/ui/litellm-dashboard/src/app/(dashboard)/roi-calculator/_components/ROICalculatorViews.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/roi-calculator/_components/ROICalculatorViews.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/roi-calculator/_components/ROICalculatorViews.tsx
+@@ -215,7 +215,7 @@
+     const url = URL.createObjectURL(new Blob([peopleCsv(summary)], { type: "text/csv;charset=utf-8" }));
+     const link = document.createElement("a");
+     link.href = url;
+-    link.download = "litellm-roi.csv";
++    link.download = "betterlite-roi.csv";
+     link.click();
+     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+   };

@@ -4,8 +4,8 @@ description: >-
   B036's review found gaps in shared code its scope doesn't hold. This task fixes six of them (findings 2, 5, 12, 14,
   15 and 21) and leaves 20 out for the reason under out_of_scope. It starts after B036, B028, B8803 and B10196 merge,
   so read their code on main first: B036 owns the xai_mistral bindings, B028 rewrote the chat route's provider call and
-  the Bedrock reply, B8803 makes the chat and text completion routes run the shared pre-call step that returns the
-  request's LoggingState, and B10196 renames MessagesRouting's call method to route_call and adds the router routing
+  the Bedrock reply, B8803 makes the chat and text completion routes run the shared pre-call step and keep the
+  request's LoggingState as one `Arc<Mutex<LoggingState>>`, and B10196 renames MessagesRouting's call method to route_call and adds the router routing
   impl the /v1/messages state has to pass through.
 
 
@@ -83,9 +83,9 @@ description: >-
   api_key=api_key, original_response=str(e), additional_args={"headers": headers})` on the request's own logging object
   before it re-raises (main.py L2098-L2106). B036's `Failure::post` (crates/betterlite-provider/src/xai_mistral/failure.rs)
   builds a fresh LoggingState with `Uuid::new_v4()` instead, so the post lands on a state nobody reads under a call id
-  the request never had. After B8803 the chat route holds `PreCallOutput.logging`. Share it as
-  `Arc<Mutex<LoggingState>>` (std Mutex, the way core's API services hold `Mutex<LoggingState>`) and carry it down the
-  path the call already takes: a `logging: Option<Arc<Mutex<LoggingState>>>` field on core's dispatch ChatRequest
+  the request never had. After B8803 the chat route holds `PreCallOutput.logging` as one `Arc<Mutex<LoggingState>>`
+  (std Mutex, the way core's API services hold `Mutex<LoggingState>`); carry that Arc down the path the call already
+  takes, without wrapping the state again: a `logging: Option<Arc<Mutex<LoggingState>>>` field on core's dispatch ChatRequest
   (crates/betterlite-core/src/operation/chat.rs), a borrowed `logging: Option<&Mutex<LoggingState>>` on ChatCallInput
   that dispatch/chat.rs's run fills from it, and the same borrowed field on the server's Runtimes (provider_call.rs) and
   StreamRoute (completions/streaming.rs), which the chat route's ChatCalls complete and stream fill from the call input.
@@ -100,7 +100,7 @@ description: >-
 
 
   The other two routes that reach an xAI deployment hold a request state too, and LiteLLM's post_call lands on it the
-  same way. Text completion: B8803 gives routes/completions.rs a PreCallOutput; share its logging the same way through
+  same way. Text completion: B8803 keeps routes/completions.rs's PreCallOutput.logging as the same kind of Arc; carry it through
   core's TextCompletionRequest and TextCompletionCallInput (crates/betterlite-core/src/operation/text_completion.rs,
   filled in dispatch/text_completion.rs and dispatch/text_stream.rs) into the Runtimes and StreamRoute that
   completions/bridge.rs builds in chat_bridge and streamed_answer. /v1/messages: the pipeline in

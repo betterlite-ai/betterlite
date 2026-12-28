@@ -1,0 +1,13 @@
+# SAML metadata alone turns SSO_ENABLED on in the UI settings, while readiness looks only at the OAuth client ids and reports no provider.
+name: sso-status-debug-saml-enabled-but-oauth-readiness-unconfigured
+config: |
+  general_settings:
+    master_key: sk-b8771-status-saml
+env:
+  SAML_IDP_METADATA_URL: https://idp.example/metadata
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/get/ui_settings, headers: &key {authorization: Bearer sk-b8771-status-saml}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/readiness, headers: *key, body: null}
+    compare: *json

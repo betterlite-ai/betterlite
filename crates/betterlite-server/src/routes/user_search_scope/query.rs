@@ -1,5 +1,6 @@
 use std::num::IntErrorKind;
 
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::team_lists::params::{
     DEFAULT_PAGE, MAX_PAGE_SIZE, MIN_PAGE_SIZE, UI_DEFAULT_PAGE_SIZE, pydantic_integer,
 };
@@ -7,14 +8,16 @@ use betterlite_server_management::user_search_scope::SearchParams;
 use form_urlencoded::parse;
 use indexmap::IndexMap;
 
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue};
+use crate::tracing_routes::router::ValidationIssue;
 
 const INT_PARSING: &str = "Input should be a valid integer, unable to parse string as an integer";
 const PAGE_MINIMUM: &str = "Input should be greater than or equal to 1";
 const PAGE_SIZE_MAXIMUM: &str = "Input should be less than or equal to 100";
 
 // FastAPI's binding of ui_view_users' query: five optional strings, then page with ge=1 and page_size with ge=1, le=100
-pub(super) fn decode_query(raw: Option<&str>) -> Result<SearchParams, ValidationBody> {
+pub(super) fn decode_query(
+    raw: Option<&str>,
+) -> Result<SearchParams, DetailBody<Vec<ValidationIssue>>> {
     let values = query_values(raw);
     let mut params = SearchParams {
         user_id: values.get("user_id").cloned(),
@@ -47,7 +50,7 @@ pub(super) fn decode_query(raw: Option<&str>) -> Result<SearchParams, Validation
         }
     }
     if !issues.is_empty() {
-        return Err(ValidationBody { detail: issues });
+        return Err(DetailBody { detail: issues });
     }
     Ok(params)
 }

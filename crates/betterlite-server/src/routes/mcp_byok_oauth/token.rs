@@ -8,14 +8,14 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::request_form::values::FormParts;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::byok_token_exchange::exchange::exchange_authorization_code;
 use betterlite_mcp::byok_token_exchange::ports::{AuthCodeLookup, ByokCredentialSink};
 use betterlite_mcp::byok_token_exchange::{TokenError, TokenForm};
 use betterlite_mcp::oauth_resource::challenge::TOKEN_NO_CACHE_HEADERS;
 
 use crate::request_form::{
-    DetailBody, URLENCODED_FORM_CONTENT_TYPES, ValidationBody, last_value, read_form,
-    validation_body,
+    URLENCODED_FORM_CONTENT_TYPES, ValidationDetail, last_value, read_form, validation_body,
 };
 use crate::routes::mcp_byok_oauth::{ByokOauthRoutes, RequestBaseUrl};
 
@@ -69,7 +69,7 @@ where
     }
 }
 
-fn required_form(parts: &FormParts) -> Result<TokenForm, ValidationBody> {
+fn required_form(parts: &FormParts) -> Result<TokenForm, DetailBody<Vec<ValidationDetail>>> {
     let missing: Vec<&'static str> = REQUIRED_FIELDS
         .iter()
         .copied()

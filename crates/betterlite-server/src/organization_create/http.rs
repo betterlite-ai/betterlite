@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
@@ -19,11 +19,6 @@ pub(crate) fn mount(state: Arc<OrganizationCreateState>) -> Router {
     Router::new()
         .route(NEW_ORGANIZATION_PATH, post(create))
         .with_state(state)
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: String,
 }
 
 async fn create(
@@ -39,7 +34,7 @@ async fn create(
         Err(error) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody {
+                Json(DetailBody {
                     detail: error.to_string(),
                 }),
             )

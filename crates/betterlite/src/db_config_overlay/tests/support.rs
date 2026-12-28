@@ -20,11 +20,14 @@ use betterlite_secret_managers::secret_lookup::ports::{
 };
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_management::bucket_config::object::BucketObjectReader;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -37,10 +40,12 @@ use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers, restore_oidc_tokens};
 use crate::db_config_overlay::error::{EndpointInstallError, OverlayError};
-use crate::db_config_overlay::general::{CleanupInputs, EffectPorts, apply_general_settings_row};
+use crate::db_config_overlay::general::{
+    CleanupInputs, CleanupTarget, EffectPorts, apply_general_settings_row,
+};
 use crate::db_config_overlay::pass_through::PassThroughInstaller;
 use crate::db_config_overlay::reload::{
-    apply_stored_rows, finish_reload, prepare_reload, reload_stores, resolve_reload,
+    finish_reload, prepare_reload, reload_stores, resolve_reload,
 };
 use crate::db_config_overlay::rows::{apply_db_rows, fetch_db_rows};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
@@ -327,12 +332,14 @@ pub(super) fn gated_database(
 
 pub(super) fn state(store_model_in_db: bool, runtime: &Arc<RecordingRuntime>) -> OverlayState {
     let runtime_sink: Arc<dyn RuntimeSink> = Arc::<RecordingRuntime>::clone(runtime);
+    let config = ProxyConfigState::new(
+        PathBuf::from("/etc/betterlite/config.yaml"),
+        store_model_in_db,
+    );
     OverlayState {
-        config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
-            PathBuf::from("/etc/betterlite/config.yaml"),
-            store_model_in_db,
-        ))),
-        secrets: RawSecretManager::new(secret_lookup(None)),
+        policy: Arc::new(RunningSettings::from(&config)),
+        config: Arc::new(AsyncMutex::new(config)),
+        secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime: runtime_sink,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),
@@ -354,7 +361,10 @@ pub(super) async fn overlay_db_rows(
     env: &mut BTreeMap<String, String>,
 ) -> Result<(), OverlayError> {
     let stored = fetch_db_rows(database).await?;
-    let _written = apply_db_rows(overlay, stored, database, env).await;
+    let live = overlay.live_config();
+    let mut config = live.lock().await;
+    let _written = apply_db_rows(overlay, &mut config, Some((database, stored)), env);
+    drop(config);
     Ok(())
 }
 
@@ -371,28 +381,22 @@ pub(super) async fn reload_config(
         drain: Mutex::new(None),
     };
     let file_config = read_config(source, env, &workers).await?;
-    let store_model_in_db = {
-        let live = overlay.live_config();
-        let mut config = live.lock().await;
-        reload_stores(&mut config, &file_config)?;
-        let stored_flag = config.store_model_in_db;
-        drop(config);
-        stored_flag
-    };
+    let live = overlay.live_config();
+    let store_model_in_db = live.lock().await.store_model_in_db;
     let stored = match db.filter(|_| store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
     };
-    let _written = apply_stored_rows(overlay, stored, env).await;
-    let pending = prepare_reload(overlay, &file_config, source, env).await?;
+    let mut staged = live.settings_snapshot().await;
+    reload_stores(&mut staged, &file_config)?;
+    let _written = apply_db_rows(overlay, &mut staged, stored, env);
+    let pending = prepare_reload(overlay, &staged, &file_config, source, env)?;
     let resolved = resolve_reload(pending, env.clone(), &workers).await?;
     workers.shutdown().await?;
     let (resolved_config, oidc_cache) = resolved;
     restore_oidc_tokens(&overlay.secrets.lookup, oidc_cache);
-    let live = overlay.live_config();
-    let mut config = live.lock().await;
-    let finished = finish_reload(&mut config, resolved_config);
-    drop(config);
+    let finished = finish_reload(&mut staged, resolved_config);
+    *live.lock().await = staged;
     Ok(finished)
 }
 
@@ -641,7 +645,7 @@ impl Fixture {
     ) -> Result<(), OverlayError> {
         let context = self.schedule.context();
         let cleanup = CleanupInputs {
-            scheduler: Some(&mut self.scheduler),
+            scheduler: CleanupTarget::Live(&mut self.scheduler),
             context: &context,
             job: noop_job(),
         };

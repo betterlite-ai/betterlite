@@ -1,0 +1,20 @@
+name: b8609-tinyfish-vault-field-403
+config: |
+  general_settings:
+    master_key: oracle-b8609-saas
+env:
+  TINYFISH_AGENT_API_BASE: "{{upstream}}"
+  TINYFISH_API_KEY: oracle-b8609-tinyfish-key
+request:
+  method: POST
+  path: /tinyfish/v1/automation/run
+  headers:
+    authorization: Bearer oracle-b8609-saas
+    content-type: application/json
+  body:
+    url: https://example.com
+    goal: Log in and read the account page.
+    use_vault: true
+    credential_item_ids: [cred-b8609]
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

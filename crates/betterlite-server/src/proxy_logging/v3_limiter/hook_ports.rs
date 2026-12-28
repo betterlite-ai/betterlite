@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_tokenizer::count::Counter;
@@ -21,7 +22,7 @@ use self::router_ports::{
 use self::tags::{FALLBACK_DEADLINE, HookTagResolver, StoreTagRows};
 
 mod estimation_ports;
-mod router_ports;
+pub(crate) mod router_ports;
 mod tags;
 mod tests;
 
@@ -31,8 +32,10 @@ pub struct HookPortInputs {
     pub tag_cache: Arc<dyn TagBudgetCache>,
     pub agents: Arc<AgentRegistry>,
     pub tokenizer: Arc<Counter>,
+    pub catalog: Arc<ModelCatalog>,
     pub failure_counters: Arc<RouterCounters<RoutingStateStore>>,
-    pub responses_cache: Arc<DualLocalCache>,
+    pub responses_cache: Arc<ToolCallStore>,
+    pub master_key: bool,
     pub deadline_seconds: f64,
 }
 
@@ -42,6 +45,7 @@ pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
         .ok()
         .filter(|deadline| Instant::now().checked_add(*deadline).is_some())
         .unwrap_or(FALLBACK_DEADLINE);
+    let translation = OwnedTranslation::new(Arc::clone(&inputs.router), inputs.catalog);
     HookPorts {
         agents: inputs.agents,
         health: Arc::new(HandleDeploymentHealth {
@@ -57,9 +61,10 @@ pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
             }),
             deadline,
         }),
-        translation: Arc::new(OwnedTranslation::new(Arc::clone(&inputs.router))),
+        translation: Arc::new(translation),
         responses: Arc::new(OwnedResponsesInput {
             cache: inputs.responses_cache,
+            master_key: inputs.master_key,
             limits: ApiLimits::default(),
         }),
         input_tokens: inputs.tokenizer,

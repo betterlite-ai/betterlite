@@ -1,0 +1,94 @@
+# A ?log_id= deep link loads its row with page_size 1 and request_id, the trace span link repeats that lookup thirty minutes either side of the span start,
+# the drawer reads the payload with the panel's start_date and the session with page_size 100. u-two sends the same requests for u-one's row and session and gets none of it.
+name: ui-logs-deep-link-details-session
+config: |
+  general_settings: {master_key: sk-logs-master}
+  model_list:
+    - model_name: alpha-chat
+      litellm_params: {model: openai/alpha-backend, api_key: oracle-key}
+      model_info: {id: id-alpha}
+    - model_name: beta-chat
+      litellm_params: {model: openai/beta-backend, api_key: oracle-key}
+      model_info: {id: id-beta}
+env: {ORACLE_CASE_GROUP: ui-logs-deep-link-details-session}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-one, user_email: one@example.org}
+      - {user_id: u-two, user_email: two@example.org}
+    keys:
+      - {token: sk-one, user_id: u-one, role: internal_user}
+      - {token: sk-two, user_id: u-two, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: one-a, call_type: acompletion, start_time: "2026-07-23 01:00:00", end_time: "2026-07-23 01:00:02", key_index: 0,
+          model: alpha-backend, model_id: id-alpha, model_group: alpha-chat, custom_llm_provider: openai, user: u-one,
+          session_id: sess-one, status: success, spend: 0.5, total_tokens: 30, prompt_tokens: 10, completion_tokens: 20,
+          metadata: {user_api_key_alias: one-key, user_api_key_user_id: u-one},
+          messages: [{role: user, content: first question}],
+          response: {id: chatcmpl-one-a, object: chat.completion, model: alpha-backend,
+            choices: [{index: 0, finish_reason: stop, message: {role: assistant, content: first answer}}]}}
+        - {request_id: one-b, call_type: acompletion, start_time: "2026-07-23 01:05:00", end_time: "2026-07-23 01:05:03",
+          completion_start_time: "2026-07-23 01:05:01", key_index: 0, litellm_call_id: call-one-b,
+          model: beta-backend, model_id: id-beta, model_group: beta-chat, custom_llm_provider: openai, user: u-one,
+          session_id: sess-one, status: success, cache_hit: "False", spend: 0.25, total_tokens: 12, prompt_tokens: 4, completion_tokens: 8,
+          metadata: {user_api_key_alias: one-key, user_api_key_user_id: u-one,
+            guardrail_information: [{guardrail_name: pii-mask, guardrail_mode: pre_call, guardrail_status: success, guardrail_response: masked}]},
+          request_tags: [support],
+          messages: [{role: system, content: be brief}, {role: user, content: second question}],
+          response: {id: chatcmpl-one-b, object: chat.completion, model: beta-backend,
+            choices: [{index: 0, finish_reason: stop, message: {role: assistant, content: second answer}}],
+            usage: {prompt_tokens: 4, completion_tokens: 8, total_tokens: 12}},
+          proxy_server_request: {model: beta-chat, messages: [{role: system, content: be brief}, {role: user, content: second question}]}}
+        - {request_id: two-x, call_type: acompletion, start_time: "2026-07-23 01:30:00", end_time: "2026-07-23 01:30:02", key_index: 1,
+          model: alpha-backend, model_id: id-alpha, model_group: alpha-chat, custom_llm_provider: openai, user: u-two,
+          session_id: sess-two, status: success, spend: 1.0, total_tokens: 40, prompt_tokens: 15, completion_tokens: 25,
+          metadata: {user_api_key_alias: two-key, user_api_key_user_id: u-two},
+          messages: [{role: user, content: other caller}], response: {id: chatcmpl-two-x, object: chat.completion}}
+steps:
+  # RequestLogsPanel opened with ?log_id=one-b: the panel's window, page 1 of size 1 and request_id, nothing else
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=1&request_id=one-b",
+      headers: &one {authorization: Bearer sk-one, content-type: application/json}, body: null}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # findLogById also resolves a client litellm_call_id, so a link that names it finds the same row
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=1&request_id=call-one-b",
+      headers: *one, body: null}
+    compare: *whole
+  # useSpanRequestLog: spanLogWindow pads the span start 01:05:00 by thirty minutes on both sides, in UTC
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-23+00%3A35%3A00&end_date=2026-07-23+01%3A35%3A00&page=1&page_size=1&request_id=one-b",
+      headers: *one, body: null}
+    compare: *whole
+  # useLogDetails: uiSpendLogDetailsCall sends start_date (the panel's window start, encodeURIComponent), never start_time
+  - request: {method: GET, path: "/spend/logs/ui/one-b?start_date=2026-07-22%2012%3A00%3A00", headers: *one, body: null}
+    compare: *whole
+  # the session drawer: sessionSpendLogsCall puts session_id first, then page 1 and SESSION_PAGE_SIZE 100
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-one&page=1&page_size=100", headers: *one, body: null}
+    compare: *whole
+  # u-two's deep link to u-one's row is refused, not answered with an empty page
+  - request: {method: GET,
+      path: "/spend/logs/ui?start_date=2026-07-22+12%3A00%3A00&end_date=2026-07-23+12%3A00%3A00&page=1&page_size=1&request_id=one-b",
+      headers: &two {authorization: Bearer sk-two, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "only the refusal wording may differ, type, param and code are compared"}
+  # u-two's payload read for u-one's row is refused before any payload store is read
+  - request: {method: GET, path: "/spend/logs/ui/one-b?start_date=2026-07-22%2012%3A00%3A00", headers: *two, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: "only the HTTPException text may differ, the detail object is compared"}
+  # u-two's session read for u-one's session id is scoped to u-two's own rows, so it pages over nothing
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-one&page=1&page_size=100", headers: *two, body: null}
+    compare: *whole
+  # u-two's own session still opens
+  - request: {method: GET, path: "/spend/logs/session/ui?session_id=sess-two&page=1&page_size=100", headers: *two, body: null}
+    compare: *whole

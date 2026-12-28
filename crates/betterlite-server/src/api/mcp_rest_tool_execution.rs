@@ -26,7 +26,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::error_body::unauthenticated;
-use crate::pre_call_step::PreCall;
+use crate::pre_call::step_port::PreCall;
 use crate::request_host::RequestHost;
 
 use self::flow::{CallToolRequest, call_tool_rest_api};

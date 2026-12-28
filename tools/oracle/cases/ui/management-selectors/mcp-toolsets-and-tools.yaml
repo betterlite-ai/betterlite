@@ -1,0 +1,42 @@
+# The inherited-grant display reads GET /v1/mcp/toolset as a bare array (toolset_id, toolset_name, tools), and
+# MCPToolPermissions reads GET /mcp-rest/tools/list?server_id=<id> with no provider headers and no
+# include_disabled_tools. The server answers on a closed local port, so the tool list comes back as the error
+# projection the selector shows. The server and toolset creates are setup.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4862-L4870
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3326-L3343
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L1157
+name: ui-management-selectors-mcp-toolsets-and-tools
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-management-selectors-mcp-toolsets-and-tools}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: {server_name: ticket_tools, alias: ticket_tools, url: "http://127.0.0.1:9/tickets", transport: http, auth_type: none}
+    captures: [{name: server-id, source: {body: {pointer: /server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: *admin
+      body: {toolset_name: triage, description: First-line triage, tools: [{server_id: "{{capture:server-id:raw}}", tool_name: search_tickets}]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /toolset_id, why: *id}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock},
+      {pointer: /tools/0/server_id, why: the tool names each peer's own server uuid4}]}
+  - request: {method: GET, path: /v1/mcp/toolset, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /0/toolset_id, why: *id}, {pointer: /0/created_at, why: *clock}, {pointer: /0/updated_at, why: *clock},
+      {pointer: /0/tools/0/server_id, why: the tool names each peer's own server uuid4}]}
+  - request: {method: GET, path: "/mcp-rest/tools/list?server_id={{capture:server-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error, why: &failure human error text from the failed upstream connection},
+      {pointer: /message, why: *failure}]}

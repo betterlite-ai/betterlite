@@ -121,13 +121,13 @@ def chat_reply(model: str, message: dict[str, JsonValue], finish: str) -> dict[s
     return reply
 
 
-def tool_call_message() -> dict[str, JsonValue]:
+def tool_call_message(call_id: str) -> dict[str, JsonValue]:
     arguments: dict[str, JsonValue] = {"queries": [SEARCH_QUERY]}
     function: dict[str, JsonValue] = {
         "name": TOOL_NAME,
         "arguments": json.dumps(arguments),
     }
-    call: dict[str, JsonValue] = {"id": TOOL_CALL_ID, "type": "function", "function": function}
+    call: dict[str, JsonValue] = {"id": call_id, "type": "function", "function": function}
     return {"role": "assistant", "content": None, "tool_calls": [call]}
 
 
@@ -155,6 +155,7 @@ class ResponsesServer(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__((HOST, 0), _Handler)
         self.calls = []
+        self.tool_call_id = TOOL_CALL_ID
         self.delay = 0.0
         self.active = 0
         self.max_active = 0
@@ -291,7 +292,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         reply = chat_reply(model, {"role": "assistant", "content": CONTENT}, "stop")
         if not has_tool_result(request):
-            reply = chat_reply(model, tool_call_message(), "tool_calls")
+            reply = chat_reply(model, tool_call_message(self.owner.tool_call_id), "tool_calls")
         self.reply(OK, reply)
 
     def stream(self, model: str) -> None:

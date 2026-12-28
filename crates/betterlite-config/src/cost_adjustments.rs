@@ -6,10 +6,14 @@ use rust_decimal::Decimal;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
+use crate::sections::settings::JsonValue;
+use serde::Deserialize as _;
 
 const ENV_MARKER: &str = "os.environ/";
 const STORE_MODEL_IN_DB: &str = "STORE_MODEL_IN_DB";
 const STORE_MODEL_IN_DB_PATH: &str = "general_settings.store_model_in_db";
+const DISCOUNT_PATH: &str = "litellm_settings.cost_discount_config";
+const MARGIN_PATH: &str = "litellm_settings.cost_margin_config";
 
 pub type CostAdjustmentMap = BTreeMap<String, CostAdjustmentValue>;
 
@@ -101,16 +105,37 @@ impl Section for Raw {
             store_model_in_db: effective_storage(self.general_settings.store_model_in_db, lookup)?,
             cost_discount_config: resolve_adjustment_entries(
                 AdjustmentKind::Discount,
-                "litellm_settings.cost_discount_config",
+                DISCOUNT_PATH,
                 self.litellm_settings.cost_discount_config,
             )?,
             cost_margin_config: resolve_adjustment_entries(
                 AdjustmentKind::Margin,
-                "litellm_settings.cost_margin_config",
+                MARGIN_PATH,
                 self.litellm_settings.cost_margin_config,
             )?,
         })
     }
+}
+
+// a stored litellm_settings row holds the map the config file does, so it goes through the same entry parser
+pub fn parse_stored_adjustments(
+    kind: AdjustmentKind,
+    value: &JsonValue,
+) -> Result<BTreeMap<String, AdjustmentEntry>, ConfigError> {
+    let prefix = match kind {
+        AdjustmentKind::Discount => DISCOUNT_PATH,
+        AdjustmentKind::Margin => MARGIN_PATH,
+    };
+    // setattr with None turns the adjustment off, since the cost calculator skips a falsy map
+    if value.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let config =
+        CostAdjustmentMap::deserialize(value).map_err(|_error| ConfigError::InvalidScalar {
+            path: prefix.to_owned(),
+            value: false,
+        })?;
+    resolve_adjustment_entries(kind, prefix, config)
 }
 
 pub fn resolve_adjustment_entries(

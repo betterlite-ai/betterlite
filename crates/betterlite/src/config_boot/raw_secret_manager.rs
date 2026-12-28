@@ -16,10 +16,12 @@ use betterlite_secret_managers::secret_lookup::manager::{ManagerState, SharedMan
 use betterlite_secret_managers::secret_lookup::{ManagerSource, SecretLookup, SecretRequest};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
+use betterlite_server_management::python_hooks::PythonHooks;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
 
 use super::error::ConfigBootError;
+use super::secret_manager::custom::ConfigFile;
 use super::secret_manager::select_secret_manager;
 
 const ENVIRONMENT_PREFIX: &str = "os.environ/";
@@ -51,14 +53,16 @@ pub enum RawSecretManagerError {
 pub struct RawSecretManager {
     pub lookup: SecretLookup,
     pub settings: Option<KeySettings>,
+    pub python_hooks: Arc<PythonHooks>,
 }
 
 impl RawSecretManager {
     #[must_use]
-    pub const fn new(lookup: SecretLookup) -> Self {
+    pub const fn new(lookup: SecretLookup, python_hooks: Arc<PythonHooks>) -> Self {
         Self {
             lookup,
             settings: None,
+            python_hooks,
         }
     }
 
@@ -90,10 +94,14 @@ impl RawSecretManager {
             self.settings = Some(resolved_settings(settings, &system, env)?);
         }
         let settings = self.settings.clone().unwrap_or_default();
+        let config_file = config_file_path.map(|file_path| ConfigFile {
+            path: file_path,
+            python_hooks: self.python_hooks.as_ref(),
+        });
         let state = select_secret_manager(
             Some(system.as_str()),
             &settings,
-            config_file_path,
+            config_file,
             env,
             litellm_ssl_verify,
         )?;

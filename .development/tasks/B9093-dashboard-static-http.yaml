@@ -115,6 +115,7 @@ dod:
     proof: [static-tests, asset-path-corpus]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::dashboard_assets::/) | test(/^app::edge::ui::/)'
   commands:
     - id: asset-settings
       why: Asset settings are described but never loaded from their real environment names.

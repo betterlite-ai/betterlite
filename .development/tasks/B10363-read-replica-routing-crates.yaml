@@ -259,7 +259,7 @@ scope:
     - crates/betterlite-server/src/auto_router_read_api/postgres.rs
     - crates/betterlite-server/src/auto_router_read_api/tests/**
     - crates/betterlite-server/src/auto_router_read_api/tests.rs
-    - crates/betterlite-server/src/endpoints/passthrough_config_reads/team_lookup.rs
+    - crates/betterlite-server-ops/src/endpoints/passthrough_config_reads/team_lookup.rs
     - crates/betterlite-server/src/key_list_filters/postgres.rs
     - crates/betterlite-server/src/key_list_filters/tests/**
     - crates/betterlite-server/src/key_list_filters/tests.rs
@@ -271,9 +271,9 @@ scope:
     - crates/betterlite-server/src/organization_create/creation.rs
     - crates/betterlite-server/src/organization_create/tests/**
     - crates/betterlite-server/src/organization_create/tests.rs
-    - crates/betterlite-server/src/roi_settings/repository.rs
-    - crates/betterlite-server/src/roi_settings/tests/**
-    - crates/betterlite-server/src/roi_settings/tests.rs
+    - crates/betterlite-server-ops/src/roi_settings/repository.rs
+    - crates/betterlite-server-ops/src/roi_settings/tests/**
+    - crates/betterlite-server-ops/src/roi_settings/tests.rs
     - crates/betterlite-server/src/routes/access_group_read.rs
     - crates/betterlite-server/src/routes/access_group_read/tests.rs
     - crates/betterlite-server/src/routes/access_group_write.rs

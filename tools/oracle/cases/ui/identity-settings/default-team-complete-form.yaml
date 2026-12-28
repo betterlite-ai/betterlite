@@ -1,0 +1,85 @@
+# TeamSSOSettings reads GET /get/default_team_settings and keeps values over its own defaults, then Save PATCHes
+# /update/default_team_settings with all seven fields together: max_budget, budget_duration, tpm_limit, rpm_limit, models,
+# team_member_permissions and organization_id. organization_id stays null, so no organization lookup runs. The answer's
+# settings drop the null fields but keep empty lists, and the reload shows that difference: after a save of empty lists
+# team_member_permissions reads [] where the untouched default read null.
+name: ui-identity-settings-default-team-complete-form
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-default-team-complete-form}
+upstream: []
+database:
+  seed:
+    users: [{user_id: team-admin, user_email: admin@example.com}]
+    keys: [{token: sk-team-admin, user_id: team-admin, role: proxy_admin}]
+steps:
+  # nothing saved: the model defaults, with models an empty list and team_member_permissions null
+  - request: &read {method: GET, path: /get/default_team_settings, headers: &admin {authorization: Bearer sk-team-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: {models: [], max_budget: null, budget_duration: null, tpm_limit: null, rpm_limit: null, team_member_permissions: null, organization_id: null}
+          rust: {models: [], max_budget: null, budget_duration: null, tpm_limit: null, rpm_limit: null, team_member_permissions: null, organization_id: null}
+          why: with no saved default_team_params every field keeps its DefaultTeamSSOParams default
+          link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L800-L848"
+  # the complete edited form: limits, a budget window, one model, two permissions and no organization
+  - request:
+      method: PATCH
+      path: /update/default_team_settings
+      headers: *admin
+      body: {max_budget: 250.5, budget_duration: 30d, tpm_limit: 50000, rpm_limit: 300, models: [seeded-model], team_member_permissions: [/key/generate, /key/update], organization_id: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings
+          reference: {models: [seeded-model], max_budget: 250.5, budget_duration: 30d, tpm_limit: 50000, rpm_limit: 300, team_member_permissions: [/key/generate, /key/update]}
+          rust: {models: [seeded-model], max_budget: 250.5, budget_duration: 30d, tpm_limit: 50000, rpm_limit: 300, team_member_permissions: [/key/generate, /key/update]}
+          why: the saved value is dumped without null fields, so organization_id is absent
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1001-L1072"
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: {models: [seeded-model], max_budget: 250.5, budget_duration: 30d, tpm_limit: 50000, rpm_limit: 300, team_member_permissions: [/key/generate, /key/update], organization_id: null}
+          rust: {models: [seeded-model], max_budget: 250.5, budget_duration: 30d, tpm_limit: 50000, rpm_limit: 300, team_member_permissions: [/key/generate, /key/update], organization_id: null}
+          why: the stored defaults are read back, with the absent organization as null again
+          link: *get
+  # every limit cleared to null, the model and permission pickers emptied
+  - request:
+      method: PATCH
+      path: /update/default_team_settings
+      headers: *admin
+      body: {max_budget: null, budget_duration: null, tpm_limit: null, rpm_limit: null, models: [], team_member_permissions: [], organization_id: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /settings, reference: {models: [], team_member_permissions: []}, rust: {models: [], team_member_permissions: []}, why: null fields are dropped from the saved value while empty lists stay, link: *update}
+  - request: *read
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values
+          reference: {models: [], max_budget: null, budget_duration: null, tpm_limit: null, rpm_limit: null, team_member_permissions: [], organization_id: null}
+          rust: {models: [], max_budget: null, budget_duration: null, tpm_limit: null, rpm_limit: null, team_member_permissions: [], organization_id: null}
+          why: the saved empty permission list reads back as [], not the null default
+          link: *get

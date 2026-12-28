@@ -29,7 +29,6 @@ pub(super) enum ChatReply {
     Triton { model: String, text: Option<String> },
 }
 
-// LiteLLM's ModelResponse over the shared Ollama reply shape; the reply's reasoning_content has no field here (docs/deviations/B10234.yaml).
 pub(super) fn chat_response(reply: ChatReply, client_model: Option<&str>) -> ChatResponse {
     let (model, created, counts, choices) = match reply {
         ChatReply::Ollama(ollama) => {
@@ -78,37 +77,57 @@ enum Choice {
 }
 
 fn rendered(choice: Choice) -> ChatChoice {
-    let (index, role, content, tool_calls, finish_reason) = match choice {
+    let (index, role, content, reasoning_content, tool_calls, finish_reason) = match choice {
         Choice::Ollama(ollama) => (
             ollama.index,
             ollama.message.role,
             ollama.message.content,
+            ollama.message.reasoning_content,
             ollama.message.tool_calls.map(openai_tool_calls),
-            Some(ollama.finish_reason),
+            ollama.finish_reason,
         ),
         Choice::Petals(petals) => (
             u32::try_from(petals.index).unwrap_or(u32::MAX),
             String::from(ASSISTANT_ROLE),
             Some(petals.content),
             None,
-            Some(petals.finish_reason),
+            None,
+            petals.finish_reason,
         ),
-        Choice::Triton(text) => (0, String::from(ASSISTANT_ROLE), text, None, None),
+        // Buffered generate and infer both use LiteLLM's default Choices finish reason.
+        Choice::Triton(text) => (
+            0,
+            String::from(ASSISTANT_ROLE),
+            text,
+            None,
+            None,
+            String::from(STOP_FINISH_REASON),
+        ),
     };
     ChatChoice {
         index,
-        message: AssistantMessage {
-            role,
-            content,
-            tool_calls,
-            annotations: None,
-            audio: None,
-            refusal: None,
-            provider_specific_fields: MessageProviderFields::default(),
-        },
-        finish_reason,
+        message: assistant_message(role, content, reasoning_content, tool_calls),
+        finish_reason: Some(finish_reason),
         logprobs: None,
         provider_specific_fields: BTreeMap::new(),
+    }
+}
+
+fn assistant_message(
+    role: String,
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<OpenAiToolCall>>,
+) -> AssistantMessage {
+    AssistantMessage {
+        role,
+        content,
+        reasoning_content,
+        tool_calls,
+        annotations: None,
+        audio: None,
+        refusal: None,
+        provider_specific_fields: MessageProviderFields::default(),
     }
 }
 

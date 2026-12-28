@@ -1,0 +1,15 @@
+kind: helper
+name: response-metadata-start-anchored-provider-duration
+call:
+  b10435:
+    window:
+      start: "2026-01-01T00:00:00.500000+00:00"
+      end: "2026-01-01T00:00:02.250000+00:00"
+      received_at: null
+      windows:
+        - [1767225600.6, 1767225600.7]
+      llm_api_duration_ms: 1234.56789
+      cache: null
+    stamp: null
+env: {}
+compare: {ignore: []}

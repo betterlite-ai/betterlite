@@ -135,8 +135,8 @@ fn resolve(
     };
     match family {
         Family::Fireworks => {
-            // main.py's fireworks_ai arm: the passed key, litellm.api_key and FIREWORKS_AI_API_KEY
-            match hosted_embedding::dispatch(ProviderId::FireworksAi, &call, settings) {
+            // main.py's fireworks_ai arm, over the key the credential step resolved
+            match hosted_embedding::dispatch(ProviderId::FireworksAi, &call) {
                 Some(Ok(resolved)) => Ok(resolved),
                 Some(Err(error)) => Err(chat_call::dispatch_error(error)),
                 None => Err(unavailable(platform)),

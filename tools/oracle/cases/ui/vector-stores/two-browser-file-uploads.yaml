@@ -1,0 +1,121 @@
+# CreateVectorStore uploads its files one at a time through ragIngestCall: a multipart body with the file and a
+# request field holding {ingest_options: {vector_store: {custom_llm_provider, vector_store_id?, ...providerParams},
+# litellm_vector_store_params}}, with only the authorization header, so the browser sets the boundary.
+# With OpenAI picked the form requires its api_key field and spreads it into ingest_options.vector_store, and LiteLLM
+# refuses that key before any upload (parse_rag_ingest_request), so the page stops on the first file and saves nothing.
+# The success run sends the same envelope without the key, so the server's OPENAI_API_KEY and OPENAI_API_BASE serve it.
+# The first file creates the store, uploads and attaches; the second names the vector_store_id the first answer
+# returned and only uploads and attaches. The refetched table then shows one row with both files in its metadata.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/vector-stores/_components/CreateVectorStore.tsx#L175-L207
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/vector_store_providers.tsx#L121-L130
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L490-L523
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/ingestion/openai_ingestion.py#L54-L142
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L257-L388
+name: ui-vector-stores-two-browser-file-uploads
+config: |
+  general_settings: {master_key: oracle-master}
+env:
+  ORACLE_CASE_GROUP: ui-vector-stores-two-browser-file-uploads
+  OPENAI_API_KEY: sk-server-openai
+  OPENAI_API_BASE: "{{upstream}}/v1"
+# the OpenAI calls in order: create the store, upload and attach the first file, upload and attach the second
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: vs_support_uploads, object: vector_store, created_at: 1741476542, name: litellm-rag-ingest,
+      usage_bytes: 0, file_counts: {in_progress: 0, completed: 0, failed: 0, cancelled: 0, total: 0},
+      status: completed, expires_after: null, expires_at: null, last_active_at: 1741476542, metadata: {}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-refunds, object: file, bytes: 47, created_at: 1741476543, filename: refunds.txt,
+      purpose: assistants, status: processed}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-refunds, object: vector_store.file, usage_bytes: 47, created_at: 1741476544,
+      vector_store_id: vs_support_uploads, status: completed, last_error: null}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-shipping, object: file, bytes: 38, created_at: 1741476545, filename: shipping.txt,
+      purpose: assistants, status: processed}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-shipping, object: vector_store.file, usage_bytes: 38, created_at: 1741476546,
+      vector_store_id: vs_support_uploads, status: completed, last_error: null}
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # the first of two picked files, OpenAI selected and its API key typed in, a name and a description given
+  - request:
+      method: POST
+      path: /rag/ingest
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: file, filename: refunds.md, content_type: text/markdown, text: "Refunds are issued within 14 days of delivery.\n"}
+          - name: request
+            text: '{"ingest_options":{"vector_store":{"custom_llm_provider":"openai","api_key":"sk-typed-in-the-form"},"litellm_vector_store_params":{"vector_store_name":"Support uploads","vector_store_description":"Two help center files"}}}'
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # nothing was saved: the table the page refetches on success has no row
+  - request:
+      method: GET
+      path: /vector_store/list
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the same first file without the key and with no vector_store_id yet, so the store is created; the page keeps its id
+  - request:
+      method: POST
+      path: /rag/ingest
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: file, filename: refunds.md, content_type: text/markdown, text: "Refunds are issued within 14 days of delivery.\n"}
+          - name: request
+            text: '{"ingest_options":{"vector_store":{"custom_llm_provider":"openai"},"litellm_vector_store_params":{"vector_store_name":"Support uploads","vector_store_description":"Two help center files"}}}'
+    captures: [{name: store-id, source: {body: {pointer: /vector_store_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /id, why: &ingest each peer mints its own ingest_<uuid4> id}
+        # an upstream selector counts the provider requests of the whole case, not of its step
+        - {pointer: /upstream/1/parts/1/filename, why: &stored the upload check renames each file to a fresh uuid4}
+  # the second file carries the first answer's vector_store_id, so it is only uploaded and attached
+  - request:
+      method: POST
+      path: /rag/ingest
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: file, filename: shipping.md, content_type: text/markdown, text: "Orders ship within two business days.\n"}
+          - name: request
+            text: '{"ingest_options":{"vector_store":{"custom_llm_provider":"openai","vector_store_id":"{{capture:store-id:raw}}"},"litellm_vector_store_params":{"vector_store_name":"Support uploads","vector_store_description":"Two help center files"}}}'
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type, openai-beta]
+      ignore:
+        - {pointer: /id, why: *ingest}
+        - {pointer: /upstream/3/parts/1/filename, why: *stored}
+  # onSuccess refetches the table: one saved row, both files appended to its ingested_files metadata
+  - request:
+      method: GET
+      path: /vector_store/list
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /data/0/created_at, why: &clock each peer stamps the row with its own database clock}
+        - {pointer: /data/0/updated_at, why: *clock}
+        - {pointer: /data/0/vector_store_metadata/ingested_files/0/filename, why: *stored}
+        - {pointer: /data/0/vector_store_metadata/ingested_files/0/ingested_at, why: *clock}
+        - {pointer: /data/0/vector_store_metadata/ingested_files/1/filename, why: *stored}
+        - {pointer: /data/0/vector_store_metadata/ingested_files/1/ingested_at, why: *clock}

@@ -1,0 +1,33 @@
+# a hosted_vllm model with no Files API only takes a managed input file, so a provider file id is refused
+name: batch-create-unmanaged-input-rejected
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: vllm-model
+      litellm_params:
+        model: hosted_vllm/batch-runner
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+env: {}
+request:
+  method: POST
+  path: /v1/batches
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    input_file_id: file-abc
+    endpoint: /v1/chat/completions
+    completion_window: 24h
+    model: vllm-model
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /error/message, why: "the upload guidance names the product that runs the batch, LiteLLM or betterlite"}

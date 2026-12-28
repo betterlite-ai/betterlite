@@ -17,6 +17,8 @@ use crate::operation::OperationError;
 pub enum LegacyError {
     #[error("message {index} content is not plain text")]
     Content { index: usize },
+    #[error("api_base not set. Set api_base or litellm.api_base for custom endpoints")]
+    CustomBase,
     #[error("the custom endpoint answer is not a data array holding a first text output")]
     CustomOutput,
     #[error("extra_body must be an object so it can expand into the request body")]

@@ -1,0 +1,9 @@
+kind: helper
+name: empty-table
+call:
+  b105:
+    blocked_words: []
+    text: anything at all
+env: {}
+compare:
+  ignore: []

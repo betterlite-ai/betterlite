@@ -1,0 +1,36 @@
+kind: probe
+name: auto-router-rollups-two-writers-same-session
+probes:
+- clock: {unix_millis: 1772323200000, monotonic_millis: 0}
+  samples: []
+  operation:
+    auto_router_rollups:
+      turns:
+        - request_id: turn-0
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: b
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          prompt_tokens: 4
+          completion_tokens: 8
+          spend: 0.5
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            usage_object: {cache_read_input_tokens: 3}
+        - request_id: turn-1
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: b
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          prompt_tokens: 9
+          completion_tokens: 3
+          spend: 0.125
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            usage_object: {cache_read_input_tokens: 3}

@@ -9,6 +9,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use rstest::rstest;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -17,7 +18,7 @@ use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs};
 use crate::s3_transport::option_value::OptionValue;
 
-use super::{build, tls_policy};
+use super::{batch_deps, build, tls_policy};
 
 fn inputs(source: &str) -> CatalogInputs {
     let config = ConfigLoader {
@@ -143,4 +144,21 @@ async fn callback_logger_builds_with_s3_verify_off() {
     timeout(Duration::from_secs(1), inputs.tracker.wait())
         .await
         .expect("the flush loop stops on shutdown");
+}
+
+#[rstest]
+#[case::set(
+    "litellm_settings:\n  cold_storage_custom_logger: s3_v2\n",
+    Some("s3_v2")
+)]
+#[case::unset("", None)]
+#[tokio::test]
+async fn cold_storage_logger_follows_the_config(
+    #[case] source: &str,
+    #[case] expected: Option<&str>,
+) {
+    let inputs = inputs(source);
+    let deps = batch_deps(&inputs, inputs.http.clone());
+    assert_eq!(deps.cold_storage_logger.as_deref(), expected);
+    assert!(inputs.tracker.is_empty());
 }

@@ -5,9 +5,6 @@ use std::collections::BTreeMap;
 use secrecy::ExposeSecret;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::vertex_credential_sources::credential_source::{
-    ConfiguredCredentials, CredentialSource,
-};
 use crate::vertex::VertexDispatchSettings;
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<VertexDispatchSettings, ConfigError> {
@@ -30,13 +27,10 @@ fn loads_absent_settings_as_none() {
     let absent = load("", &[]).unwrap();
     assert!(absent.project.is_none());
     assert!(absent.location.is_none());
-    assert!(absent.credentials.is_none());
     assert!(absent.generic_api_base.is_none());
-    assert!(absent.vertex_api_base.is_none());
     assert!(absent.gemini_api_base.is_none());
     assert!(absent.generic_api_key.is_none());
     assert!(absent.environment_key.is_none());
-    assert!(absent.palm_api_key.is_none());
     assert_eq!(
         absent.thinking.budgets,
         [128, 1, 128, 512, 1024, 2048, 4096, 0]
@@ -112,24 +106,18 @@ fn reads_the_module_settings_the_entries_use() {
     assert!(settings.gemini_api_base.is_none());
 }
 
+// the studio media and embedding calls still read GEMINI_API_BASE and the Studio key at load
 #[test]
-fn reads_the_environment_the_entries_use() {
+fn keeps_the_studio_base_and_key_from_the_environment() {
     let settings = load(
         "",
         &[
-            ("VERTEXAI_PROJECT", "env-project"),
-            ("VERTEXAI_LOCATION", "env-region"),
-            ("VERTEXAI_API_BASE", "env-vertex-base"),
             ("GEMINI_API_BASE", "env-gemini-base"),
             ("GOOGLE_API_KEY", "google-key"),
             ("GEMINI_API_KEY", "gemini-key"),
-            ("PALM_API_KEY", "palm-key"),
         ],
     )
     .unwrap();
-    assert_eq!(settings.project.as_deref(), Some("env-project"));
-    assert_eq!(settings.location.as_deref(), Some("env-region"));
-    assert_eq!(settings.vertex_api_base.as_deref(), Some("env-vertex-base"));
     assert_eq!(settings.gemini_api_base.as_deref(), Some("env-gemini-base"));
     assert_eq!(
         settings
@@ -138,66 +126,55 @@ fn reads_the_environment_the_entries_use() {
             .map(ExposeSecret::expose_secret),
         Some("google-key")
     );
-    assert_eq!(
-        settings
-            .palm_api_key
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("palm-key")
-    );
 }
 
+// LiteLLM's or chain reads an empty litellm setting as unset, and the chat reads its own name per call
 #[test]
 fn reads_an_empty_environment_as_unset() {
     let settings = load(
-        "litellm_settings:\n  api_base: \"\"\n  api_key: \"\"\n",
+        "litellm_settings:\n  api_base: \"\"\n  api_key: \"\"\n  vertex_project: \"\"\n  vertex_location: \"\"\n",
         &[
-            ("VERTEXAI_PROJECT", ""),
-            ("VERTEXAI_LOCATION", ""),
-            ("VERTEXAI_API_BASE", ""),
+            ("VERTEXAI_PROJECT", "env-project"),
+            ("VERTEXAI_LOCATION", "env-region"),
             ("GEMINI_API_BASE", ""),
             ("GOOGLE_API_KEY", ""),
             ("GEMINI_API_KEY", ""),
-            ("PALM_API_KEY", ""),
         ],
     )
     .unwrap();
     assert!(settings.project.is_none());
     assert!(settings.location.is_none());
     assert!(settings.generic_api_base.is_none());
-    assert!(settings.vertex_api_base.is_none());
     assert!(settings.gemini_api_base.is_none());
     assert!(settings.generic_api_key.is_none());
     assert!(settings.environment_key.is_none());
-    assert!(settings.palm_api_key.is_none());
 }
 
+// _complete_vertex_ai and _complete_vertex_ai_beta read these names through get_secret on every call, after the litellm tier
 #[test]
-fn litellm_settings_win_over_the_environment() {
-    let settings = load(
+fn leaves_the_chat_environment_names_to_the_call() {
+    let environment = [
+        ("VERTEXAI_PROJECT", "env-project"),
+        ("VERTEXAI_LOCATION", "env-region"),
+        (
+            "VERTEXAI_CREDENTIALS",
+            r#"{"type": "authorized_user", "client_id": "id", "client_secret": "secret", "refresh_token": "refresh"}"#,
+        ),
+        ("VERTEXAI_API_BASE", "env-vertex-base"),
+        ("PALM_API_KEY", "palm-key"),
+    ];
+    let unset = load("", &environment).unwrap();
+    assert!(unset.project.is_none());
+    assert!(unset.location.is_none());
+    assert!(unset.generic_api_base.is_none());
+    assert!(unset.generic_api_key.is_none());
+    let configured = load(
         "litellm_settings:\n  vertex_project: yaml-project\n  vertex_location: yaml-region\n",
-        &[
-            ("VERTEXAI_PROJECT", "env-project"),
-            ("VERTEXAI_LOCATION", "env-region"),
-        ],
+        &environment,
     )
     .unwrap();
-    assert_eq!(settings.project.as_deref(), Some("yaml-project"));
-    assert_eq!(settings.location.as_deref(), Some("yaml-region"));
-}
-
-#[test]
-fn an_empty_litellm_setting_falls_through_to_the_environment() {
-    let settings = load(
-        "litellm_settings:\n  vertex_project: \"\"\n  vertex_location: \"\"\n",
-        &[
-            ("VERTEXAI_PROJECT", "env-project"),
-            ("VERTEXAI_LOCATION", "env-region"),
-        ],
-    )
-    .unwrap();
-    assert_eq!(settings.project.as_deref(), Some("env-project"));
-    assert_eq!(settings.location.as_deref(), Some("env-region"));
+    assert_eq!(configured.project.as_deref(), Some("yaml-project"));
+    assert_eq!(configured.location.as_deref(), Some("yaml-region"));
 }
 
 #[test]
@@ -239,35 +216,4 @@ fn resolves_an_environment_reference_in_the_module_settings() {
             .map(ExposeSecret::expose_secret),
         Some("referenced-key")
     );
-}
-
-#[test]
-fn parses_the_environment_credentials_as_a_source() {
-    let authorized = r#"{"type": "authorized_user", "client_id": "id", "client_secret": "secret", "refresh_token": "refresh"}"#;
-    let parsed = load("", &[("VERTEXAI_CREDENTIALS", authorized)]).unwrap();
-    assert!(matches!(
-        parsed.credentials.as_deref(),
-        Some(ConfiguredCredentials::Source(_))
-    ));
-    assert!(matches!(
-        parsed.credentials.as_deref(),
-        Some(ConfiguredCredentials::Source(
-            CredentialSource::AuthorizedUser(_)
-        ))
-    ));
-}
-
-#[test]
-fn reads_empty_credentials_as_unset() {
-    let settings = load("", &[("VERTEXAI_CREDENTIALS", "")]).unwrap();
-    assert!(settings.credentials.is_none());
-}
-
-#[test]
-fn rejects_a_malformed_environment_credential() {
-    let settings = load(
-        "",
-        &[("VERTEXAI_CREDENTIALS", r#"{"type": "authorized_user"}"#)],
-    );
-    let _error = settings.unwrap_err();
 }

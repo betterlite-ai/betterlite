@@ -1,0 +1,41 @@
+name: b8662-totals-prometheus-escaped-key-and-required-db
+config: |
+  general_settings:
+    master_key: oracle-b8662-totals-prom
+env:
+  PROMETHEUS_URL: "{{upstream}}"
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /global/spend/logs
+      headers: {authorization: Bearer oracle-b8662-totals-prom}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message; the 500 status, internal_error type, param and code are the contract, and neither server may query Prometheus without a database"}
+  - request:
+      method: GET
+      path: /global/spend/logs?api_key=sk-b8662%22%7D%20or%20vector(1)%20%23%5C
+      headers: {authorization: Bearer oracle-b8662-totals-prom}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message; the 500 status, internal_error type, param and code are the contract, and neither server may query Prometheus without a database"}
+  - request:
+      method: GET
+      path: /global/spend
+      headers: {authorization: Bearer oracle-b8662-totals-prom}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "betterlite writes its own message; the 500 status, internal_error type, param and code are the contract, and neither server may query Prometheus without a database"}

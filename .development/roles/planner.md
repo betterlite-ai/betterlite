@@ -51,7 +51,7 @@ Checks:
 - Every run command passes shellcheck's default checks: `cargo gate shellcheck <task file>` runs it, and the hooks run it on every task file a change adds.
 - A config key is supported only when a named betterlite-config test loads it. A grep for its name in a seed doesn't count.
 - Cases use provider names, model names, config keys and env vars that LiteLLM accepts at the pinned commit, and rstest case names are Rust identifiers that start with a letter.
-- A task on the config, router or wire-format crates lists mutants in checks.optional. A task that parses bytes from outside (config, request bodies, SSE) names the decoder function and its input, and adds a cargo-fuzz target in the decoder's crate plus a check that replays its corpus. A task that only transforms parsed records has no fuzz target.
+- A task on the config, router or wire-format crates lists mutants in checks.optional. A task that lists mutants also sets checks.mutants_tests to a nextest filter over its own tests, the module prefixes its nextest checks already name (`test(/^proxy_logging::tests::/)`), or the baseline runs the whole package and hits the job limit. A task that parses bytes from outside (config, request bodies, SSE) names the decoder function and its input, and adds a cargo-fuzz target in the decoder's crate plus a check that replays its corpus. A task that only transforms parsed records has no fuzz target.
 - Run `cargo gate validate` until it prints valid, then commit.
 
 ## Final answer

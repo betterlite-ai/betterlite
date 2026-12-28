@@ -2,13 +2,14 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::agent_access::error::AgentAccessError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use super::joins::JoinError;
 use crate::agent_credentials::error::AgentCredentialsError;
 use crate::agent_endpoints::agent_reads::convert::AgentConvertError;
 use crate::agent_endpoints::agent_reads::features::AgentFeatureError;
-use crate::agent_endpoints::search::rank::{AgentSearchErrorBody, AgentSearchRouteError};
+use crate::agent_endpoints::search::rank::{AgentSearchErrorDetail, AgentSearchRouteError};
 
 // The failures GET /v1/agents answers after its typed steps, each with LiteLLM's status and detail.
 #[derive(Debug, thiserror::Error)]
@@ -43,7 +44,11 @@ impl IntoResponse for ListingRefusal {
             Self::Search(AgentSearchRouteError::Http(error)) => {
                 let code = StatusCode::from_u16(error.status_code)
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                (code, Json(AgentSearchErrorBody::from(&error))).into_response()
+                (
+                    code,
+                    Json(DetailBody::<AgentSearchErrorDetail>::from(&error)),
+                )
+                    .into_response()
             }
             Self::Search(AgentSearchRouteError::Embedding {
                 status_code: code,
@@ -90,11 +95,6 @@ pub(crate) fn internal_failure(detail: &str) -> Response {
         }),
     )
         .into_response()
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::model_info_v2::pipeline::Query;
 use form_urlencoded::parse;
 use serde::Serialize;
@@ -23,14 +24,9 @@ pub(super) struct QueryIssue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct QueryIssues(pub(super) Vec<QueryIssue>);
 
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<QueryIssue>,
-}
-
 impl IntoResponse for QueryIssues {
     fn into_response(self) -> Response {
-        let body = IssuesBody { detail: self.0 };
+        let body = DetailBody { detail: self.0 };
         (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
     }
 }

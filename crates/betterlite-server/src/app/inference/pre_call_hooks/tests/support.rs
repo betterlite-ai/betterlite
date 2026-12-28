@@ -14,6 +14,7 @@ use betterlite_auth::auth_tenant_budgets::alerts::{TenantAlert, TenantAlertSink}
 use betterlite_auth::current_spend::{CurrentSpendError, SpendQuery};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
@@ -102,7 +103,7 @@ pub(super) fn server_state() -> Arc<ServerState> {
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).expect("the executor");
     let state_shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -121,7 +122,7 @@ pub(super) fn router(entries: &[&str]) -> ProxyRouter {
     }
     .load(MODEL_LIST)
     .expect("the config loads");
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     parts.entries = entries
         .iter()
         .map(|entry| serde_json::from_str::<ModelEntry>(entry).expect("the model entry parses"))
@@ -386,9 +387,9 @@ impl SpendReader for SpendAnswer {
             Self::Unverifiable => Err(CurrentSpendError::Unverifiable {
                 counter_key: query.counter_key.to_owned(),
             }),
-            Self::Broken => Err(CurrentSpendError::Cache(SpendReadFailure {
-                message: String::from("the spend counter read failed"),
-            })),
+            Self::Broken => Err(CurrentSpendError::Cache(SpendReadFailure::Message(
+                String::from("the spend counter read failed"),
+            ))),
         }
     }
 }

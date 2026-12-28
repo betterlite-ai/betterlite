@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-vertex-and-gemini-seed
+call: {b10542: {calls: [{model: gemini-2.5-pro, custom_llm_provider: vertex_ai, base_model: null}, {model: mistral-large@2407, custom_llm_provider: vertex_ai, base_model: null}, {model: gemini-2.5-flash, custom_llm_provider: gemini, base_model: null}]}}
+env: {}
+compare: {ignore: []}

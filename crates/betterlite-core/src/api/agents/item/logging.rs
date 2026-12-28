@@ -6,7 +6,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use indexmap::IndexMap;
 
 // LiteLLM's pre_call and post_call write one logging object, so both land in the record B3502 passes
-pub(super) struct AgentHttpLogging<'record>(pub(super) &'record mut Logging);
+pub struct AgentHttpLogging<'record>(pub &'record mut Logging);
 
 impl AgentLogging for AgentHttpLogging<'_> {
     fn pre_call(&mut self, call: AgentPreCall<'_>) {

@@ -6,6 +6,7 @@ use betterlite_auth::auth_key_lookup::jwt::DatabaseJwtMappings;
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DatabaseClock};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::user_delete::error::UserDeleteError;
 use betterlite_server_management::user_delete::request::DeleteUserRequest;
@@ -13,7 +14,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::routes::tests::{empty_config, state_for};
 use crate::routes::user_delete::{Wiring, call_service};
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 
 use super::{audit_stack, local_invalidation};
 
@@ -28,7 +28,7 @@ async fn call_service_reports_the_session_error() {
     let state = state_for(&empty_config());
     let store = Arc::new(PostgresStore { pool: None });
     let jwt = DatabaseJwtMappings {
-        reader: store.as_ref().clone(),
+        stores: RoutedStores::writer_only(Arc::clone(&store)),
         default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
         tracker: Arc::new(DbLookupStallTracker {
             clock: DatabaseClock,
@@ -37,7 +37,7 @@ async fn call_service_reports_the_session_error() {
         tasks: TaskTracker::new(),
     };
     let invalidation = local_invalidation(&state).expect("the route installs a local invalidation");
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     let (audit, key_audit) = audit_stack(&state);
     assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
     assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));

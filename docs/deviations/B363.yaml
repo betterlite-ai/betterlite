@@ -1,0 +1,24 @@
+task: B363
+deviations:
+  - what: Python strategies cannot override either deployment selector, so strategy reinitialization has no Python override to reset.
+    why: B162 owns the SDK refusal of Router.set_custom_routing_strategy with NotImplementedError. Native dispatch stays an enum and the Python plugin contracts only filter candidates or classify a tier.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719-L14743
+  - what: A routing plugin's reply larger than 1048576 bytes is refused as reply_too_large before it is decoded, and the request stops there.
+    why: The task bounds the plugin_json parser so a plugin can't make the proxy decode an unbounded document; LiteLLM keeps any context object the plugin returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
+  - what: Startup loads every configured plugin before it runs the model_list deployment checks, so a config that has both a deployment check failure and a plugin that won't load stops on the plugin error.
+    why: Plugin loading awaits the Python host while the deployment checks and the router build are synchronous; both stop startup, and only the reported error differs when the config has both faults.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6911-L6925
+  - what: When the plugins leave no deployment, the stage returns an empty pool and the request gets the router's no-deployments error instead of a bare ValueError.
+    why: LiteLLM's ValueError reaches the client as a 500 for what is a policy refusal; the router's own no-deployments outcome answers with its 4xx error and the same refusal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13640-L13641
+  - what: The classifier plugin's candidate_models snapshot lists the tiers in tier order (built-in severity order, or the tier_definitions order), not in the order the config dict wrote them.
+    why: betterlite keeps the tier pools in a sorted map, and the snapshot is informational only, since the returned tier decides the pool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2323
+  - what: A router-level or tier routing plugin that runs longer than the Python hook deadline (30 seconds) fails the request as a timed-out plugin.
+    why: LiteLLM awaits plugin.run with no timeout, so one hung plugin holds the request open forever.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
+  - what: A Python plugin receives the context as a types.SimpleNamespace of the five RoutingContext fields, and the reply is read back from its attributes, not as a pydantic RoutingContext.
+    why: The proxy's embedded Python does not carry the betterlite wheel (the Docker image ships only the binary), so a plugin reads and mutates the same attributes but cannot call pydantic methods such as model_copy on the context.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L1164-L1185
+kept_bugs: []

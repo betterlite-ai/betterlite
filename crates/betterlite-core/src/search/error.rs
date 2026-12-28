@@ -5,6 +5,7 @@ use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_logging::logging_state::LoggingStateError;
+use betterlite_openai::search::credentials::live::CredentialReadError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
@@ -24,6 +25,8 @@ where
     Url(#[source] HookError),
     #[error("a search option cannot be encoded as JSON")]
     Encode(#[source] serde_json::Error),
+    #[error(transparent)]
+    Secret(#[from] CredentialReadError),
     #[error("the request timeout of {seconds} seconds is not a valid duration")]
     Timeout {
         seconds: f64,

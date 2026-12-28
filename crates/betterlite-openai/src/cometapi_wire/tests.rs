@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-use betterlite_config::sections::cometapi_embedding_credentials::Settings;
 use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use secrecy::SecretString;
@@ -440,24 +439,16 @@ fn embedding_complete_url_appends_embeddings(
     assert_eq!(embedding_url(api_base), expected_url);
 }
 
-fn environment(key: Option<&str>) -> Settings {
-    Settings {
-        api_key: key.map(SecretString::from),
-    }
-}
-
 #[rstest]
-#[case::nothing(None, None, "Bearer None")]
-#[case::environment_key(None, Some("env-key"), "Bearer env-key")]
-#[case::explicit_key(Some("explicit"), Some("env-key"), "Bearer explicit")]
-#[case::explicit_empty(Some(""), Some("env-key"), "Bearer ")]
-fn embedding_headers_read_only_the_primary_key(
+#[case::nothing(None, "Bearer None")]
+#[case::explicit_key(Some("explicit"), "Bearer explicit")]
+#[case::explicit_empty(Some(""), "Bearer ")]
+fn embedding_headers_carry_the_given_key(
     #[case] api_key: Option<&str>,
-    #[case] primary_key: Option<&str>,
     #[case] authorization: &str,
 ) {
     let key = api_key.map(SecretString::from);
-    let headers = validate_environment(&Headers::new(), key.as_ref(), &environment(primary_key));
+    let headers = validate_environment(&Headers::new(), key.as_ref());
     assert_eq!(
         headers,
         headers_of(&[
@@ -470,14 +461,13 @@ fn embedding_headers_read_only_the_primary_key(
 
 #[test]
 fn embedding_headers_let_the_caller_override_each_default() {
-    let settings = environment(Some("env-key"));
     let caller = headers_of(&[
         ("Authorization", "Bearer caller"),
         ("accept", "text/plain"),
         ("Content-Type", "text/xml"),
         ("authorization", "lower"),
     ]);
-    let merged = validate_environment(&caller, None, &settings);
+    let merged = validate_environment(&caller, None);
     assert_eq!(
         merged,
         headers_of(&[

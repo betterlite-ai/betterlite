@@ -1,0 +1,56 @@
+# B4725's toolset_detail_access_denied_403: a key without a grant for the toolset gets the 403, the admin reads the row
+name: mcp-toolset-get-detail-access-denied-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {ORACLE_CASE_GROUP: mcp-toolset-get-detail-access-denied-403}
+upstream: []
+database:
+  seed:
+    users:
+      - user_id: toolset-user
+    keys:
+      - token: sk-toolset-user
+        user_id: toolset-user
+        role: internal_user
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: private-toolset, tools: [{server_id: search-server, tool_name: search}]}
+    captures:
+      - {name: toolset_id, source: {body: {pointer: /toolset_id}}}
+    compare: &row
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+  - request:
+      method: GET
+      path: "/v1/mcp/toolset/{{capture:toolset_id:query}}"
+      headers: {authorization: Bearer sk-toolset-user}
+      body: null
+    captures:
+      - {name: denied, source: {body: {pointer: /detail/error}}}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v1/mcp/toolset/missing-toolset
+      headers: {authorization: Bearer sk-toolset-user}
+      body: null
+    captures:
+      - {name: missing_denied, source: {body: {pointer: /detail/error}}}
+    compare: *plain
+  - request:
+      method: GET
+      path: "/v1/mcp/toolset/{{capture:toolset_id:query}}"
+      headers: {authorization: Bearer sk-test-master}
+      body: null
+    captures:
+      - {name: detail_id, source: {body: {pointer: /toolset_id}}}
+    compare: *row

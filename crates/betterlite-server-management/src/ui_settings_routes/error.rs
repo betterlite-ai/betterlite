@@ -5,7 +5,7 @@ use axum::{Json, http::StatusCode};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_availability::{chain::Chain, projection::service_unavailable_error};
 use betterlite_db::database_faults::native::is_native_transport_error;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -46,11 +46,6 @@ pub enum UiSettingsRouteError {
     Encode(#[from] serde_json::Error),
     #[error("the caller identity could not be read")]
     Caller(#[source] serde_json::Error),
-}
-
-#[derive(Serialize)]
-struct DetailBody<Detail> {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

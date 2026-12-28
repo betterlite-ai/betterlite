@@ -1,0 +1,53 @@
+name: guardrails-legacy-callbacks-http-presidio-legacy-default-on
+# a default_on litellm_settings.guardrails item naming presidio builds the same roleless callback from its callback_args.presidio, so the model gets the masked text
+# the model answers 400 on purpose: a successful call runs the roleless callback's logging hook, which analyzes a copy again after the response and races the capture
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    guardrails:
+      - pii_masking:
+          callbacks: [presidio]
+          default_on: true
+          callback_args:
+            presidio:
+              presidio_analyzer_api_base: "{{upstream}}"
+              presidio_anonymizer_api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-legacy-presidio-default-on
+  body:
+    model: gpt-4o
+    messages:
+      - {role: user, content: My name is Jane Doe.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      - {entity_type: PERSON, start: 11, end: 19, score: 0.85}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      text: My name is <PERSON>.
+      items:
+        - {start: 11, end: 19, entity_type: PERSON, text: <PERSON>, operator: replace}
+  - status: 400
+    headers: {content-type: application/json}
+    body: {error: {message: "The oracle provider rejects this request.", type: invalid_request_error, param: null, code: oracle_rejected}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: each gateway writes its own wording around the provider error}

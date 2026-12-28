@@ -59,6 +59,7 @@ impl ScenarioCase {
             native_feature_eligibility: self.native_feature_eligibility,
             request: Box::new(Request::default()),
             upstream: self.upstream.clone(),
+            upstream_barrier: 0,
             compare: Box::new(Compare::default()),
             steps: None,
             database: self.database.clone(),

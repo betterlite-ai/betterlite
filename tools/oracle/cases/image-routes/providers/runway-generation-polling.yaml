@@ -1,0 +1,32 @@
+kind: http_scenario
+name: runway-generation-polling
+config: |-
+  model_list:
+    - model_name: runway-image
+      litellm_params:
+        model: runwayml/gen4_image
+        api_base: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  RUNWAYML_API_SECRET: sk-runway-env
+steps:
+  # LiteLLM polls the fixed api.dev.runwayml.com host, which no mock stands in for, so the step ends where the poll would start
+  - name: create-reply-without-a-task-id
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-image, prompt: a lighthouse, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, x-runway-version, content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy wraps the missing task id ValueError with its own prefix}

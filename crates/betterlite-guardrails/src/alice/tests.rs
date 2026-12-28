@@ -158,16 +158,14 @@ fn header_text(headers: &AxumHeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn empty_env(_name: &str) -> String {
-    String::new()
-}
-
-fn environment(name: &str) -> String {
-    match name {
-        "ALICE_API_KEY" => "env-alice-key".to_owned(),
-        "ALICE_API_BASE" => "https://env.alice.example/".to_owned(),
-        _ => String::new(),
-    }
+fn env_values() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("ALICE_API_KEY".to_owned(), "env-alice-key".to_owned()),
+        (
+            "ALICE_API_BASE".to_owned(),
+            "https://env.alice.example/".to_owned(),
+        ),
+    ])
 }
 
 fn guardrail(base: &str, fallback: UnreachableFallback, timeout: Duration) -> AliceGuardrail {
@@ -177,7 +175,7 @@ fn guardrail(base: &str, fallback: UnreachableFallback, timeout: Duration) -> Al
             api_base: Some(base.to_owned()),
             unreachable_fallback: Some(fallback),
         },
-        empty_env,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         timeout,
     )
@@ -779,7 +777,7 @@ fn alice_guardrail_missing_api_key_raises_missing_secrets() {
             api_base: None,
             unreachable_fallback: None,
         },
-        empty_env,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
@@ -796,7 +794,7 @@ fn alice_guardrail_an_empty_api_key_raises_missing_secrets() {
             api_base: None,
             unreachable_fallback: None,
         },
-        empty_env,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
@@ -812,7 +810,7 @@ fn alice_guardrail_reads_the_key_and_base_from_the_environment() {
             api_base: None,
             unreachable_fallback: None,
         },
-        environment,
+        &env_values(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )
@@ -836,7 +834,7 @@ fn alice_guardrail_defaults_api_base_and_fallback() {
             api_base: None,
             unreachable_fallback: None,
         },
-        empty_env,
+        &BTreeMap::<String, String>::new(),
         reqwest::Client::default(),
         Duration::from_secs(2),
     )

@@ -1,0 +1,70 @@
+kind: http_scenario
+name: decisions-composed-typesafe-systemone
+config: |-
+  model_list:
+    - model_name: jev
+      litellm_params:
+        model: typesafe/jev-latest
+        api_base: "{{upstream}}/v1/"
+        extra_headers:
+          Authorization: Bearer config-token-must-not-win
+          Content-Type: text/plain
+          x-decision-test: kept-as-configured
+  general_settings:
+    master_key: oracle-master
+  router_settings:
+    num_retries: 0
+env:
+  TYPESAFE_API_KEY: ts-oracle-env-key
+steps:
+  - name: v1-systemone-keeps-named-answers-and-the-provider-model
+    request:
+      method: POST
+      path: /v1/systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-ts-systemone-v1}
+      body: &request
+        model: jev
+        state: {ticket: 4411, text: "I was charged twice for this order and want one charge refunded today."}
+        questions:
+          is_refund: {type: noul, instructions: "Is the customer asking for a refund?"}
+          urgency:
+            type: choice
+            instructions: "How urgent is this?"
+            criteria: {low: "can wait a week", high: "needs action today"}
+          frustration:
+            type: score
+            instructions: "How frustrated is the customer?"
+            criteria: [calm, "mildly annoyed", angry]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: &reply
+          model: jev-2026-07-preview
+          provider_trace: trace-7c1
+          answers:
+            is_refund: {type: noul, noul: 0.91}
+            urgency: {type: choice, choice: high, confidence: 0.82, probabilities: {low: 0.18, high: 0.82}}
+            frustration:
+              type: score
+              score: 1.7
+              confidence: 0.66
+              legend: {"0": calm, "1": "mildly annoyed", "2": angry}
+              probabilities: {"0": 0.04, "1": 0.3, "2": 0.66}
+          usage: {input_tokens: 412, output_tokens: 9, cached_tokens: 128, cache_write_tokens: 16}
+    compare: &success
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-decision-test]
+      ignore: []
+      body: whole
+  - name: bare-systemone-alias-sends-the-same-upstream-call
+    request:
+      method: POST
+      path: /systemone
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: decisions-ts-systemone-bare}
+      body: *request
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: *reply
+    compare: *success

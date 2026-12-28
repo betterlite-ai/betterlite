@@ -1,0 +1,93 @@
+id: B10595
+title: The Python package's aresponses bridge runs the session merge, as LiteLLM's async handler does in an SDK process
+description: >-
+  In an SDK process litellm.aresponses over a chat-only model awaits the same async_response_api_handler the proxy
+  does (responses/litellm_completion_transformation/handler.py L97-L118). With a previous_response_id it runs
+  async_responses_api_session_handler (transformation.py L535-L600). The session lookup finds no rows, since
+  prisma_client is None outside the proxy (session_handler.py L290-L292), so the merge repairs tool results over the
+  request's own messages, sets litellm_trace_id to None, and raises BadRequestError when the request has no message at
+  all. betterlite-python's Bridge::respond (crates/betterlite-python/src/responses/bridge.rs) always calls the sync
+  response_handler, so an empty input with a previous_response_id goes to the provider as an empty message list.
+  BridgeCall.is_async is true on that path: the package's dispatch runs core's aresponses (responses/dispatch.rs), which
+  stamps "aresponses": true.
+
+
+  The branch. When call.is_async is true, respond runs B915's async_response_handler with a SessionHistory; when it is
+  false it keeps response_handler, as LiteLLM's sync handler never runs the hook. The history goes in a new child
+  bridge/history.rs (declare `mod history;` in bridge.rs), written as one literal at the call: repository and
+  cold_storage None, sleeper betterlite-core's TokioSleeper, lookup `SessionLookupSettings::default()` (B10594; with no
+  repository the lookup is never read), disable_spend_logs false, limits the ApiLimits the call's ResponseChatCall uses,
+  and input_cache and tool_calls both the tool-call cache B10445 hands the bridge, tool_calls through B10594's
+  ToolCallCache impl for DualLocalCache. The two None fields still need types: write `enum NoSessionStore {}` in
+  history.rs implementing SpendLogQuery and ColdStorageReader with bodies that match on the empty enum, so an SDK
+  process can never hold one and no code answers rows it doesn't have. AsyncCallError::Session with
+  SessionHistoryError::NoMessages becomes B10592's `BridgeError { message, class: Some(class) }` so Python raises
+  BadRequestError with status 400; every other error keeps bridge_error's message-only shape.
+
+
+  bridge.rs is at 293 lines before B10445 adds to it, and it must stay under 300: keep its change to the branch and the module line,
+  and move bridge_request or bridge_answer into a child file if it would pass that.
+
+
+  Tests. crates/betterlite-python/tests/test_responses_session_merge.py, over responses_server.py's ResponsesServer
+  chat path the way test_responses_create.py's test_trusted_chat_route drives it (GOOD_MODEL with
+  use_chat_completions_api=True, api_base the server's url, api_key GOOD_KEY), running betterlite and litellm in the
+  same venv: `test_aresponses_without_messages_raises_bad_request` (input [] and previous_response_id "resp_missing":
+  both raise BadRequestError with status 400 and the server sees no request) and
+  `test_aresponses_previous_response_id_reaches_the_provider` (input "hi" with a previous_response_id: both send the
+  same one-message chat body). Rust, in bridge/history/tests.rs (declare `mod tests;` in history.rs):
+  `history_maps_no_messages_to_bad_request` (the BridgeError carries the class).
+scope:
+  paths:
+    - crates/betterlite-python/src/responses/bridge.rs
+    - crates/betterlite-python/src/responses/bridge/history.rs
+    - crates/betterlite-python/src/responses/bridge/**
+    - crates/betterlite-python/tests/test_responses_session_merge.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/handler.py#L97-L118
+    why: The async bridge runs the session hook whenever previous_response_id is set, the sync one never does.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L535-L600
+    why: The merge, the repair and the BadRequestError when no message is left.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/session_handler.py#L266-L292
+    why: Without a prisma client the lookup answers no rows.
+dod:
+  - text: >-
+      The package's async bridge runs the session merge with no store, raises BadRequestError for a request without
+      messages and sends the provider what LiteLLM sends otherwise; the sync bridge is unchanged.
+    proof: [python-merge, history-tests]
+  - text: The Python responses tests and the package's strict checks still pass.
+    proof: [regressions, python-lint]
+checks:
+  optional: []
+  commands:
+    - id: history-tests
+      why: the async bridge maps the session error without its class, or skips the history
+      run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^responses::bridge::history::tests::/)'
+    - id: python-merge
+      why: the package's aresponses differs from LiteLLM's on a previous_response_id call
+      run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_session_merge.py
+    - id: regressions
+      why: the branch broke a responses test of the package
+      run: >-
+        test -f crates/betterlite-python/src/responses/bridge/history.rs &&
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^responses::/)' &&
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_create.py
+    - id: python-lint
+      why: the new test breaks the strict Python checks
+      run: >-
+        test -f crates/betterlite-python/tests/test_responses_session_merge.py &&
+        uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/tests &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The server bridge and the BridgeError class: B10592. The readers and SessionLookupSettings' Default: B10594. The bridge's shared tool-call cache: B10445."
+  - "Spend log rows and cold storage in an SDK process: LiteLLM's lookup has no prisma client there, so no row and no cold read can happen."
+pitfalls:
+  - "The empty enum keeps the generic SessionHistory honest: never give it a struct that answers an empty Vec, since nothing in an SDK process may pretend to have queried a database."
+  - "LiteLLM's session hook imports proxy_server inside the SDK; the oracle venv has the proxy installed, so its answer is the no-database one these tests expect."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

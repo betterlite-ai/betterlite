@@ -1,0 +1,35 @@
+name: batch-read-managed-requirement-precedes-model
+# with require_managed_files on, the managed-id check answers before the key's model grant is read: 500 for a unified id, 400 for a raw one
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    require_managed_files: true
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-read
+      model_info:
+        id: deploy_a
+env: {}
+database:
+  seed:
+    users: [{user_id: batch-read-owner}]
+    keys:
+      - {token: sk-batch-read-other, user_id: batch-read-owner, role: internal_user, models: [other]}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/batches/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDpkZXBsb3lfYTtsbG1fYmF0Y2hfaWQ6YmF0Y2hfYQ
+      body: null
+      headers: {authorization: Bearer sk-batch-read-other}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v1/batches/batch_a
+      body: null
+      headers: {authorization: Bearer sk-batch-read-other}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

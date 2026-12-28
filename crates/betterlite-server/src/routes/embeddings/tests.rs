@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::{EmbeddingError, dispatch_failure, embedding_port_failure, embedding_routes, render};
+use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::route_read_through::ModelReadThrough;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
@@ -343,7 +343,7 @@ async fn an_undispatchable_embedding_answers_internal_server_error(
     #[case] message: &str,
 ) {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let response = dispatch_failure(error, "call-8", None, &redactor);
+    let response = render(failed_route(error, &redactor), "call-8", None, None);
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
@@ -537,23 +537,34 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
     );
 }
 
-// the embeddings route hands the startup composition to the adapter, so the configured version and the startup key reach Azure
+// the embeddings route hands the server's composition to the adapter, so the configured version and the live key reach Azure
 #[tokio::test]
-async fn azure_embedding_uses_the_startup_composition() {
+async fn azure_embedding_reads_the_key_from_the_live_environment() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let source = format!(
         "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\nmodel_list:\n  - {{model_name: emb, litellm_params: {{model: azure/embed-up}}, model_info: {{id: dep-1}}}}\n"
     );
-    let environment = BTreeMap::from([("AZURE_API_KEY".to_owned(), "startup-key".to_owned())]);
     let config = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: BTreeMap::new(),
     }
     .load(&source)
     .expect("config");
     let executor =
-        chat_executor(&config, &environment, StdRng::seed_from_u64(1)).expect("executor");
-    let azure = azure_runtime::Slot::new(&config);
+        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let group = shared(
+        Arc::clone(&executor.model_cost),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .expect("shared");
+    group
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("AZURE_API_KEY".to_owned(), "live-key".to_owned());
+    let azure = azure_runtime::Slot::new(&config, &group);
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
@@ -567,7 +578,7 @@ async fn azure_embedding_uses_the_startup_composition() {
         lowered.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-06-01 "),
         "{sent}"
     );
-    assert!(lowered.contains("api-key: startup-key"), "{sent}");
+    assert!(lowered.contains("api-key: live-key"), "{sent}");
 }
 
 struct CountingVertex {
@@ -775,7 +786,7 @@ fn embedding_router(
     .load("model_list:\n")
     .expect("config");
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -791,6 +802,9 @@ fn embedding_router(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
+            legacy: None,
+            system_messages_first: false,
         },
     )
 }
@@ -917,5 +931,7 @@ async fn unknown_model_redacts_a_key_like_model() {
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
 
+mod call_hooks;
 mod regional;
 mod subscription;
+mod success_log;

@@ -175,16 +175,72 @@ pub(crate) fn shard_arguments(
         .iter()
         .map(|entry| entry.0)
         .fold(0, u64::saturating_add);
-    let heaviest = weighted.iter().map(|entry| entry.0).max();
-    if !only_edited || heaviest.unwrap_or(0).saturating_mul(u64::from(count)) <= total {
+    let heaviest = weighted
+        .iter()
+        .copied()
+        .max()
+        .filter(|entry| entry.0.saturating_mul(u64::from(count)) > total);
+    let Some(heavy) = heaviest else {
         return arguments(
             members,
             share(weighted, usize::from(index), usize::from(count)),
         );
+    };
+    if !only_edited {
+        return heavy_shards(members, weighted, heavy, total, (index, count));
     }
     arguments(members, names.iter().map(String::as_str).collect())
         .into_iter()
         .map(|flags| format!("{flags} --partition count:{index}/{count}"))
+        .collect()
+}
+
+// a part with under ten minutes of tests saves less than the extra build of the package it repeats
+const LEAST_PART_SECONDS: u64 = 600;
+
+// a full run gives the heavy package its rounded share of the shards and nextest splits its tests there, so only those shards build it; betterlite-server alone on one shard ran past 120 minutes in runs 50884251539, 50950752696 and 51123915614
+fn heavy_shards(
+    members: usize,
+    weighted: Vec<(u64, &str)>,
+    (heavy_seconds, heavy): (u64, &str),
+    total: u64,
+    (index, count): (u16, u16),
+) -> Vec<String> {
+    let rest: Vec<(u64, &str)> = weighted
+        .into_iter()
+        .filter(|entry| entry.1 != heavy)
+        .collect();
+    let most = if rest.is_empty() {
+        count
+    } else {
+        count.saturating_sub(1)
+    };
+    let rounded = heavy_seconds
+        .saturating_mul(u64::from(count))
+        .saturating_mul(2)
+        .saturating_add(total)
+        .checked_div(total.saturating_mul(2))
+        .unwrap_or(1)
+        .min(heavy_seconds.checked_div(LEAST_PART_SECONDS).unwrap_or(1))
+        .max(1);
+    let taken = u16::try_from(rounded).unwrap_or(most).min(most);
+    if index > taken {
+        return arguments(
+            members,
+            share(
+                rest,
+                usize::from(index.saturating_sub(taken)),
+                usize::from(count.saturating_sub(taken)),
+            ),
+        );
+    }
+    let whole = arguments(members, vec![heavy]);
+    if taken < 2 {
+        return whole;
+    }
+    whole
+        .into_iter()
+        .map(|flags| format!("{flags} --partition count:{index}/{taken}"))
         .collect()
 }
 

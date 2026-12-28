@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::{KeyFilter, RowWrite};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -28,27 +26,15 @@ use betterlite_server_spend::member_budget_patch::record::BudgetRecord;
 
 // _PrismaBudgetTable over B725: handle_budget_for_entity writes the tag's budget through the repository actions.
 pub(crate) struct TagBudgetTable {
-    store: Option<Arc<PostgresStore>>,
-    availability: Availability,
+    pub(crate) stores: Option<RoutedStores>,
 }
 
 impl TagBudgetTable {
-    pub(crate) fn new(store: Option<Arc<PostgresStore>>) -> Self {
-        Self {
-            store,
-            availability: Availability::default(),
-        }
-    }
-
     fn client(&self) -> Result<PrismaClient<'_>, MemberBudgetError> {
-        let Some(store) = self.store.as_deref() else {
+        let Some(stores) = self.stores.as_ref() else {
             return Err(MemberBudgetError::Access(DbError::NoDbConnected));
         };
-        Ok(PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &self.availability,
-        })
+        Ok(stores.client())
     }
 }
 

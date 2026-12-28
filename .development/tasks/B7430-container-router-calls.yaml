@@ -113,6 +113,7 @@ dod:
     proof: [direct-calls]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::container_router_calls::tests::/) | test(/^dispatch::container_call::tests::/) | test(/^router_container::tests::/)'
   commands:
     - id: route-types
       why: a route type, its name text or the catalog match is missing

@@ -4,6 +4,7 @@ P=${self%/*}
 main=${BETTERLITE_ROOT:-$(git -C "${P}" rev-parse --show-toplevel)}
 worktrees=${BETTERLITE_WORKTREES:-$(dirname "${main}")/betterlite-worktrees}
 L=${worktrees}/logs
+export BETTERLITE_LOGS=${L}
 maintenance() {
   if [[ -e "${main}/.git/betterlite/maintenance" ]] || [[ -e "${L}/maintenance.STOP" ]]; then
     echo "maintenance is active; no dispatch or background build started" >&2

@@ -1,4 +1,12 @@
-use betterlite_config::sections::deepseek_identity::DEFAULT_API_BASE;
+use crate::host_model_identity::defaults::HostDefaults;
+
+pub const DEFAULT_API_BASE: &str = "https://api.deepseek.com/beta";
+
+// the DeepSeek arm has no default key
+pub const DEFAULTS: HostDefaults = HostDefaults {
+    base: DEFAULT_API_BASE,
+    key: None,
+};
 
 const COMPLETIONS_SUFFIX: &str = "/chat/completions";
 

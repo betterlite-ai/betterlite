@@ -15,29 +15,16 @@ pub struct DispatchSettings<'settings> {
     pub headers: Option<&'settings BTreeMap<String, String>>,
     pub groq_key: Option<&'settings SecretString>,
     pub cloudflare_api_key: Option<&'settings SecretString>,
-    pub env_groq_api_key: Option<&'settings SecretString>,
-    pub env_groq_api_base: Option<&'settings str>,
-    pub env_cloudflare_api_key: Option<&'settings SecretString>,
-    pub env_cloudflare_api_base: Option<&'settings str>,
-    pub env_cloudflare_account_id: Option<&'settings str>,
-    pub env_fireworks_ai_api_key: Option<&'settings SecretString>,
 }
 
 impl<'settings> From<&'settings SectionSettings> for DispatchSettings<'settings> {
     fn from(settings: &'settings SectionSettings) -> Self {
-        let environment = &settings.environment;
         Self {
             api_base: settings.api_base.as_deref(),
             api_key: settings.api_key.as_ref(),
             headers: settings.headers.as_ref(),
             groq_key: settings.groq_key.as_ref(),
             cloudflare_api_key: settings.cloudflare_api_key.as_ref(),
-            env_groq_api_key: environment.groq_api_key.as_ref(),
-            env_groq_api_base: environment.groq_api_base.as_deref(),
-            env_cloudflare_api_key: environment.cloudflare_api_key.as_ref(),
-            env_cloudflare_api_base: environment.cloudflare_api_base.as_deref(),
-            env_cloudflare_account_id: environment.cloudflare_account_id.as_deref(),
-            env_fireworks_ai_api_key: environment.fireworks_ai_api_key.as_ref(),
         }
     }
 }

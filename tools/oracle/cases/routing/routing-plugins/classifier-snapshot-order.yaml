@@ -1,0 +1,23 @@
+kind: probe
+name: routing-plugins-classifier-snapshot-order
+compare:
+  expected_difference:
+    - pointer: /output/routing_plugins/seen/0
+      reference: [m-c1, m-c2, m-s, m-r, m-m]
+      rust: [m-s, m-m, m-c1, m-c2, m-r]
+      why: LiteLLM lists the classifier snapshot in the order the config wrote the tiers, while betterlite lists it in tier severity order; the returned tier, not the snapshot, decides the pool
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2323
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: classify
+        tiers:
+          COMPLEX: [m-c1, m-c2]
+          SIMPLE: [m-s]
+          REASONING: [m-r]
+          MEDIUM: [m-m]
+        classifier: {label: COMPLEX}
+        messages:
+          - {role: user, content: hello}

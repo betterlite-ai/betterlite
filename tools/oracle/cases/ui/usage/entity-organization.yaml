@@ -1,0 +1,67 @@
+name: ui-usage-entity-organization
+config: |
+  general_settings: {master_key: sk-test}
+  model_list:
+    - model_name: usage-gpt
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-public}
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-oracle-upstream, api_base: "{{upstream}}/v1"}
+      model_info: {id: mini-direct}
+env: {ORACLE_CASE_GROUP: ui-usage-entity-organization}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: usage-admin, user_email: admin@example.org}
+      - {user_id: olga, user_email: olga@example.org}
+      - {user_id: usage-viewer}
+    teams: [{team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-usage-admin, user_id: usage-admin, team_id: litellm-dashboard, role: proxy_admin}
+      - {token: sk-org-lead, user_id: olga, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer}
+    budgets:
+      - {budget_id: budget-north, user_id: usage-admin}
+      - {budget_id: budget-south, user_id: usage-admin}
+    finops:
+      key_metadata:
+        - {token: sk-org-lead, key_alias: Olga North, organization_id: org-north}
+      organizations:
+        - {organization_id: org-north, organization_alias: North Org, budget_id: budget-north, created_by: usage-admin, updated_by: usage-admin}
+        - {organization_id: org-south, organization_alias: South Org, budget_id: budget-south, created_by: usage-admin, updated_by: usage-admin}
+    organization_memberships:
+      - {user_id: olga, organization_id: org-north, user_role: org_admin}
+      - {user_id: olga, organization_id: org-south, user_role: internal_user}
+steps:
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=76649257d2afb1049adc86a5922d1c355bec9761efa52be0f24ae95f271c62d1&organization_ids=org-north%2Corg-south&exclude_organization_ids=org-south&timezone=-60",
+      headers: &admin {authorization: Bearer sk-usage-admin}, body: null}
+    compare: &json {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/organization/daily/activity/aggregated/keys?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=76649257d2afb1049adc86a5922d1c355bec9761efa52be0f24ae95f271c62d1&organization_ids=org-north%2Corg-south&exclude_organization_ids=org-south&timezone=-60&offset=0&limit=50",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated/search?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=76649257d2afb1049adc86a5922d1c355bec9761efa52be0f24ae95f271c62d1&organization_ids=org-north%2Corg-south&exclude_organization_ids=org-south&timezone=-60&search=Olga+North",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated/model_top_keys?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=76649257d2afb1049adc86a5922d1c355bec9761efa52be0f24ae95f271c62d1&organization_ids=org-north%2Corg-south&exclude_organization_ids=org-south&timezone=-60&model_group=gpt-4o-mini&by_model_group=false",
+      headers: *admin, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=76649257d2afb1049adc86a5922d1c355bec9761efa52be0f24ae95f271c62d1&organization_ids=org-north%2Corg-south&exclude_organization_ids=org-south&timezone=-60&export_type=daily_with_keys&format=json",
+      headers: *admin, body: null}
+    compare: &download {headers: [content-type, content-disposition, cache-control], headers_present: [content-type, content-disposition, cache-control], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/organization/daily/activity/export?start_date=2026-01-14&end_date=2026-01-16&model=gpt-4o-mini&api_key=76649257d2afb1049adc86a5922d1c355bec9761efa52be0f24ae95f271c62d1&organization_ids=org-north%2Corg-south&exclude_organization_ids=org-south&timezone=-60&export_type=daily&format=csv",
+      headers: *admin, body: null}
+    compare: *download
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north&timezone=-60",
+      headers: &olga {authorization: Bearer sk-org-lead}, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60",
+      headers: *olga, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&timezone=-60",
+      headers: *olga, body: null}
+    compare: *json
+  - request: {method: GET, path: "/organization/daily/activity/aggregated?start_date=2026-01-14&end_date=2026-01-16&organization_ids=org-north%2Corg-south&timezone=-60",
+      headers: {authorization: Bearer sk-usage-viewer}, body: null}
+    compare: *json

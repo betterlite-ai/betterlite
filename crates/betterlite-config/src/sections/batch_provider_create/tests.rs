@@ -22,19 +22,11 @@ litellm_settings:
   vertex_location: module-location
 ";
 
-const ALL_ENVIRONMENT: [(&str, &str); 12] = [
+const ALL_ENVIRONMENT: [(&str, &str); 4] = [
     ("OPENAI_BASE_URL", "https://base-url.example/v1"),
     ("OPENAI_API_BASE", "https://api-base.example/v1"),
     ("OPENAI_ORGANIZATION", "environment-org"),
     ("OPENAI_API_KEY", "openai-environment-key"),
-    ("AZURE_API_BASE", "https://azure.example"),
-    ("AZURE_API_VERSION", "2024-06-01"),
-    ("AZURE_OPENAI_API_KEY", "azure-openai-environment-key"),
-    ("AZURE_API_KEY", "azure-environment-key"),
-    ("AZURE_AD_TOKEN", "azure-ad-token"),
-    ("VERTEXAI_PROJECT", "environment-project"),
-    ("VERTEXAI_LOCATION", "environment-location"),
-    ("VERTEXAI_CREDENTIALS", "environment-credentials"),
 ];
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
@@ -101,38 +93,6 @@ fn openai_api_key(settings: &Settings) -> Option<String> {
     revealed(settings.openai_api_key.as_ref())
 }
 
-fn azure_api_base(settings: &Settings) -> Option<String> {
-    settings.azure_api_base.clone()
-}
-
-fn azure_api_version(settings: &Settings) -> Option<String> {
-    settings.azure_api_version.clone()
-}
-
-fn azure_openai_api_key(settings: &Settings) -> Option<String> {
-    revealed(settings.azure_openai_api_key.as_ref())
-}
-
-fn azure_api_key(settings: &Settings) -> Option<String> {
-    revealed(settings.azure_api_key.as_ref())
-}
-
-fn azure_ad_token(settings: &Settings) -> Option<String> {
-    revealed(settings.azure_ad_token.as_ref())
-}
-
-fn vertexai_project(settings: &Settings) -> Option<String> {
-    settings.vertexai_project.clone()
-}
-
-fn vertexai_location(settings: &Settings) -> Option<String> {
-    settings.vertexai_location.clone()
-}
-
-fn vertexai_credentials(settings: &Settings) -> Option<String> {
-    revealed(settings.vertexai_credentials.as_ref())
-}
-
 #[rstest]
 #[case::litellm_settings_api_base(
     "litellm_settings:\n  api_base: https://module.example/v1\n",
@@ -162,38 +122,30 @@ fn vertexai_credentials(settings: &Settings) -> Option<String> {
     Some("openai-key")
 )]
 #[case::environment_openai_api_key("", &[("OPENAI_API_KEY", "openai-environment-key")], openai_api_key, Some("openai-environment-key"))]
-#[case::environment_azure_api_base("", &[("AZURE_API_BASE", "https://azure.example")], azure_api_base, Some("https://azure.example"))]
 #[case::litellm_settings_api_version(
     "litellm_settings:\n  api_version: 2024-02-01\n",
     &[],
     api_version,
     Some("2024-02-01")
 )]
-#[case::environment_azure_api_version("", &[("AZURE_API_VERSION", "2024-06-01")], azure_api_version, Some("2024-06-01"))]
 #[case::litellm_settings_azure_key(
     "litellm_settings:\n  azure_key: azure-key\n",
     &[],
     azure_key,
     Some("azure-key")
 )]
-#[case::environment_azure_openai_api_key("", &[("AZURE_OPENAI_API_KEY", "azure-openai-environment-key")], azure_openai_api_key, Some("azure-openai-environment-key"))]
-#[case::environment_azure_api_key("", &[("AZURE_API_KEY", "azure-environment-key")], azure_api_key, Some("azure-environment-key"))]
-#[case::environment_azure_ad_token("", &[("AZURE_AD_TOKEN", "azure-ad-token")], azure_ad_token, Some("azure-ad-token"))]
 #[case::litellm_settings_vertex_project(
     "litellm_settings:\n  vertex_project: module-project\n",
     &[],
     vertex_project,
     Some("module-project")
 )]
-#[case::environment_vertexai_project("", &[("VERTEXAI_PROJECT", "environment-project")], vertexai_project, Some("environment-project"))]
 #[case::litellm_settings_vertex_location(
     "litellm_settings:\n  vertex_location: module-location\n",
     &[],
     vertex_location,
     Some("module-location")
 )]
-#[case::environment_vertexai_location("", &[("VERTEXAI_LOCATION", "environment-location")], vertexai_location, Some("environment-location"))]
-#[case::environment_vertexai_credentials("", &[("VERTEXAI_CREDENTIALS", "environment-credentials")], vertexai_credentials, Some("environment-credentials"))]
 fn loads_settings(
     #[case] source: &str,
     #[case] environment: &[(&str, &str)],
@@ -231,7 +183,7 @@ fn loads_every_module_key() {
 }
 
 #[test]
-fn loads_every_openai_and_azure_environment_key() {
+fn loads_every_openai_environment_key() {
     let loaded = load(ALL_KEYS, &ALL_ENVIRONMENT).unwrap();
     assert_eq!(
         loaded.openai_base_url.as_deref(),
@@ -249,40 +201,6 @@ fn loads_every_openai_and_azure_environment_key() {
         revealed(loaded.openai_api_key.as_ref()).as_deref(),
         Some("openai-environment-key")
     );
-    assert_eq!(
-        loaded.azure_api_base.as_deref(),
-        Some("https://azure.example")
-    );
-    assert_eq!(loaded.azure_api_version.as_deref(), Some("2024-06-01"));
-    assert_eq!(
-        revealed(loaded.azure_openai_api_key.as_ref()).as_deref(),
-        Some("azure-openai-environment-key")
-    );
-    assert_eq!(
-        revealed(loaded.azure_api_key.as_ref()).as_deref(),
-        Some("azure-environment-key")
-    );
-    assert_eq!(
-        revealed(loaded.azure_ad_token.as_ref()).as_deref(),
-        Some("azure-ad-token")
-    );
-}
-
-#[test]
-fn loads_every_vertex_environment_key() {
-    let loaded = load(ALL_KEYS, &ALL_ENVIRONMENT).unwrap();
-    assert_eq!(
-        loaded.vertexai_project.as_deref(),
-        Some("environment-project")
-    );
-    assert_eq!(
-        loaded.vertexai_location.as_deref(),
-        Some("environment-location")
-    );
-    assert_eq!(
-        revealed(loaded.vertexai_credentials.as_ref()).as_deref(),
-        Some("environment-credentials")
-    );
 }
 
 #[test]
@@ -298,23 +216,13 @@ fn defaults_are_unset() {
             loaded.openai_base_url,
             loaded.openai_api_base,
             loaded.openai_organization,
-            loaded.azure_api_base,
-            loaded.azure_api_version,
-            loaded.vertexai_project,
-            loaded.vertexai_location,
         ],
-        [
-            None, None, None, None, None, None, None, None, None, None, None, None
-        ]
+        [None, None, None, None, None, None, None, None]
     );
     assert!(loaded.api_key.is_none());
     assert!(loaded.openai_key.is_none());
     assert!(loaded.azure_key.is_none());
     assert!(loaded.openai_api_key.is_none());
-    assert!(loaded.azure_openai_api_key.is_none());
-    assert!(loaded.azure_api_key.is_none());
-    assert!(loaded.azure_ad_token.is_none());
-    assert!(loaded.vertexai_credentials.is_none());
 }
 
 #[test]
@@ -369,20 +277,13 @@ fn environment_reference_resolves_through_the_lookup() {
 fn empty_values_count_as_unset() {
     let loaded = load(
         "litellm_settings:\n  api_base: \"\"\n  api_key: \"\"\n",
-        &[
-            ("OPENAI_BASE_URL", ""),
-            ("OPENAI_API_KEY", ""),
-            ("AZURE_API_BASE", ""),
-            ("VERTEXAI_CREDENTIALS", ""),
-        ],
+        &[("OPENAI_BASE_URL", ""), ("OPENAI_API_KEY", "")],
     )
     .unwrap();
     assert!(loaded.api_base.is_none());
     assert!(loaded.api_key.is_none());
     assert!(loaded.openai_base_url.is_none());
     assert!(loaded.openai_api_key.is_none());
-    assert!(loaded.azure_api_base.is_none());
-    assert!(loaded.vertexai_credentials.is_none());
 }
 
 #[test]
