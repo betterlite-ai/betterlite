@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_db::database_replica::stores::RoutedStores;
@@ -10,12 +11,14 @@ use betterlite_mcp::server_record::OAuth2Flow;
 use betterlite_server_mcp::mcp::dcr_flows::{
     ClientStore as _, DcrUpdate, DcrUpdateOutcome, ServerRow,
 };
+use betterlite_server_ops::server_registries::mcp::{McpRegistry, McpRegistryInputs};
 use secrecy::SecretString;
 
 use super::update_request;
 use crate::app::mcp::state::McpState;
-use crate::routes::tests::{empty_config, state_for, state_over};
+use crate::routes::tests::{empty_config, executor_and_shared, state_for};
 use crate::shared_ports::tests::support::AgentDatabase;
+use crate::state::ServerState;
 
 const CLIENT: &str = r#"{"client_id":"docs-client","client_secret":"server-secret"}"#;
 
@@ -54,13 +57,31 @@ async fn no_database_fails_all_client_operations() {
     assert!(supplied.contains("token_url"));
 }
 
-#[tokio::test]
-async fn config_client_is_encrypted_and_reusable() {
-    let db = AgentDatabase::start().await;
+fn storage_state(db: &AgentDatabase) -> Arc<ServerState> {
     let mut config = empty_config();
     config.general_settings.cipher.signing_key = Some(SecretString::from("salt"));
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
-    let state = state_over(&config, Some(stores));
+    let (executor, mut shared) = executor_and_shared(&config, BTreeMap::new(), Some(stores));
+    // The in-memory registry starts with an empty config, but the DCR writer needs the flow's cipher.
+    let registry = McpRegistry::new(McpRegistryInputs {
+        config: &config,
+        db: shared.routed_db.clone(),
+        http: Arc::new(shared.http.clone()),
+        environment: &shared.environment,
+        tasks: shared.http.tracker.clone(),
+    });
+    shared.mcp_registry = Arc::new(registry.unwrap());
+    Arc::new(ServerState::new(
+        &config,
+        Arc::new(executor),
+        Arc::new(shared),
+    ))
+}
+
+#[tokio::test]
+async fn config_client_is_encrypted_and_reusable() {
+    let db = AgentDatabase::start().await;
+    let state = storage_state(&db);
     let mcp = McpState::shared(&state);
     let dcr = &mcp.oauth.flows.0.dcr;
     let credentials = serde_json::from_str(CLIENT).unwrap();
@@ -74,7 +95,8 @@ async fn config_client_is_encrypted_and_reusable() {
     let clear = dcr.decryptor.decrypt(&secret, "client_secret");
     assert_eq!(clear, "server-secret");
     assert_eq!(dcr.decryptor.decrypt("plain", "client_id"), "plain");
-    let insert = r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id,url) VALUES ('docs','https://docs.test')"#;
+    let insert = r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id, url, mcp_access_groups)
+                    VALUES ('docs', 'https://docs.test', '{}')"#;
     db.run(insert).await;
     let change = DcrUpdate {
         server_id: "docs".to_owned(),

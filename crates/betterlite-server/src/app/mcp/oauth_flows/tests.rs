@@ -6,7 +6,7 @@ use crate::routes::tests::{empty_config, state_for};
 use crate::state::auth_errors::AuthFailureHook;
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::{
-    conversion::AuthFailure,
+    conversion::{AuthFailure, as_proxy_exception},
     ports::{FailureHookCall, HookError},
 };
 use betterlite_core::api::request_destination::RequestData;
@@ -34,6 +34,7 @@ use betterlite_server_mcp::mcp::{
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use http::{HeaderMap, HeaderValue, StatusCode};
+use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -188,9 +189,24 @@ async fn one_redirect_policy_and_timeout_reach_both_flows() {
     assert_eq!(uris.unwrap(), ["app://host/oauth/cli"]);
 }
 
+fn browser_authorization() -> RequestParts {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-host", HeaderValue::from_static("spoof.test"));
+    RequestParts {
+        method: "GET".to_owned(),
+        uri: "https://gateway.test/v1/mcp/server/oauth/docs/authorize"
+            .parse()
+            .unwrap(),
+        headers,
+        client_ip: None,
+    }
+}
+
 #[tokio::test]
 async fn browser_uses_os_tokens_and_renders_the_client() {
-    let state = state_for(&empty_config());
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    let state = state_for(&config);
     let mcp = McpState::shared(&state);
     let oauth = &mcp.oauth;
     let handle = oauth.tokens.fresh_token();
@@ -206,14 +222,7 @@ async fn browser_uses_os_tokens_and_renders_the_client() {
     });
     assert!(page.contains("https://cli.example"));
     assert!(page.contains(&handle));
-    let mut headers = HeaderMap::new();
-    headers.insert("x-forwarded-host", HeaderValue::from_static("spoof.test"));
-    let request = RequestParts {
-        method: "GET".to_owned(),
-        uri: "https://gateway.test/authorize".parse().unwrap(),
-        headers,
-        client_ip: None,
-    };
+    let request = browser_authorization();
     let base = oauth.flows.request_base_url(&request);
     assert_eq!(base, "https://gateway.test");
     let root = oauth.root.lock().unwrap().take().unwrap();
@@ -224,7 +233,8 @@ async fn browser_uses_os_tokens_and_renders_the_client() {
     let gateway = &root.route_auth;
     let data = RequestData::new();
     let invalid = gateway.authenticate(&request, "bad\nkey", &data).await;
-    invalid.unwrap_err();
+    let failure = invalid.unwrap_err();
+    assert_eq!(as_proxy_exception(&failure).exception().code, "401");
 }
 
 struct FixedClock;

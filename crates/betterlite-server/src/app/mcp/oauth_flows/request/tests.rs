@@ -348,7 +348,7 @@ async fn cached_alias_keeps_the_required_team_id_timeout() {
 #[tokio::test]
 async fn signed_jwt_exchanges_select_the_requested_teams_behind_a_trusted_ingress() {
     let db = AgentDatabase::start().await;
-    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES ('red','Red'),('blue','Blue'),('other','Other');
+    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,models) VALUES ('red','Red','{}'),('blue','Blue','{}'),('other','Other','{}');
         INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red,blue}')"#).await;
     let jwks = signing_keys();
     let (state, router, id) = exchange_app(
@@ -482,8 +482,8 @@ async fn introspection_keeps_the_no_database_exception(#[case] custom: bool) {
 #[tokio::test]
 async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
     let db = AgentDatabase::start().await;
-    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES
-        ('red',chr(195)||chr(169)),('other',chr(233));
+    db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,models) VALUES
+        ('red',chr(195)||chr(169),'{}'),('other',chr(233),'{}');
         INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red}')"#).await;
     let jwks = signing_keys();
     let (state, router, id) = exchange_app(
