@@ -11,7 +11,7 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
-    StreamSetup, StreamWrapper, WrapperError,
+    StreamSetup, StreamWrapper, UsageDelivery, WrapperError,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -94,11 +94,14 @@ impl WrapperSource<'_> {
         };
         let mut wrapper = StreamWrapper::new(self.provider, setup);
         wrapper.decode.kind = self.kind;
+        if self.request.retain_stream_usage {
+            wrapper.usage_delivery = UsageDelivery::AsReported;
+        }
         let frames = Frames {
             source: Source::Reading(chunks),
             wrapper,
             model: self.model.to_owned(),
-            include_usage,
+            include_usage: include_usage || self.request.retain_stream_usage,
             provider: self.provider.to_owned(),
         };
         stream::unfold(frames, |mut state| async move {

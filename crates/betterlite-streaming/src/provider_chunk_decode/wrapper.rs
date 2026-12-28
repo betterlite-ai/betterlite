@@ -33,12 +33,20 @@ pub struct StreamSetup {
     pub next_id: fn() -> Uuid,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum UsageDelivery {
+    ClosingTotal,
+    // The proxy assembles totals itself, including on an interrupted stream.
+    AsReported,
+}
+
 // Everything CustomStreamWrapper keeps between chunks, minus the bytes it reads.
 pub struct StreamWrapper {
     pub shaper: ChunkShaper,
     pub decode: DecodeState,
     pub has_stream_options: bool,
     pub sent_stream_usage: bool,
+    pub usage_delivery: UsageDelivery,
 }
 
 impl StreamWrapper {
@@ -72,13 +80,21 @@ impl StreamWrapper {
             decode,
             has_stream_options: setup.stream_options.is_some(),
             sent_stream_usage: false,
+            usage_delivery: UsageDelivery::ClosingTotal,
         }
     }
 
     pub fn push(&mut self, chunk: &ProviderChunk) -> Result<Option<StreamChunk>, WrapperError> {
-        let Some(transformed) = chunk_creator(&mut self.shaper, &mut self.decode, chunk)
-            .map_err(WrapperError::Chunk)?
-        else {
+        let next = self.shaper.chunks.len();
+        let shaped = chunk_creator(&mut self.shaper, &mut self.decode, chunk)?;
+        if matches!(self.usage_delivery, UsageDelivery::AsReported) {
+            // The shaper already records usage-only updates when there is no visible delta.
+            if let Some(record) = shaped {
+                self.shaper.chunks.push(record);
+            }
+            return Ok(self.shaper.chunks.get(next).cloned());
+        }
+        let Some(transformed) = shaped else {
             return Ok(None);
         };
         self.record(transformed)
@@ -87,6 +103,10 @@ impl StreamWrapper {
     // The closing chunks: the finish reason when none went out yet, then the usage chunk when asked for.
     pub fn finish(&mut self) -> Option<Result<StreamChunk, WrapperError>> {
         if self.shaper.progress.sent_last_chunk {
+            // A synthetic zero total would hide the distinction between absent and reported usage.
+            if matches!(self.usage_delivery, UsageDelivery::AsReported) {
+                return None;
+            }
             if self.sent_stream_usage || !self.decode.options.send_stream_usage {
                 return None;
             }
@@ -129,7 +149,8 @@ impl StreamWrapper {
 }
 
 // is_model_response_stream_empty once the usage is stripped: a chunk with any field that still carries data goes out.
-fn is_stripped_chunk_empty(chunk: &StreamChunk) -> bool {
+#[must_use]
+pub fn is_stripped_chunk_empty(chunk: &StreamChunk) -> bool {
     if chunk
         .provider_specific_fields
         .as_ref()

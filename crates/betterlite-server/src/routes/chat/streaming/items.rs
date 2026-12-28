@@ -7,6 +7,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
+use betterlite_streaming::provider_chunk_decode::wrapper::is_stripped_chunk_empty;
+use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
@@ -18,7 +20,6 @@ use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
-use crate::stream_chunks::serialize::is_usage_artifact;
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 type Item = Result<StreamItem, StreamFailure>;
@@ -80,9 +81,7 @@ pub(crate) fn relay(source: UpstreamItems, row: &ChatDeployment, bill: Arc<Billi
                 Box::pin(reader.fail(failure)).await;
             }
             for item in read.items {
-                if !matches!(&item, Ok(StreamItem::Chunk(chunk)) if is_usage_artifact(chunk)) {
-                    yield item;
-                }
+                yield item;
             }
             match read.ending {
                 Ending::Open => {}
@@ -194,10 +193,16 @@ impl Reader {
         };
         self.remaining = left;
         let records = &self.billing.records;
-        match serde_json::from_slice(&sanitized) {
+        match serde_json::from_slice::<Chunk>(&sanitized) {
             Ok(chunk) => {
+                let skip = chunk.usage.is_some()
+                    && serde_json::from_slice(&sanitized)
+                        .is_ok_and(|record| is_stripped_chunk_empty(&record));
                 let mut log = records.lock().unwrap_or_else(PoisonError::into_inner);
                 log.push(chunk);
+                if skip {
+                    return Decoded::Skipped;
+                }
             }
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         }

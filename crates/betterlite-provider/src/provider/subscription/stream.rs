@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_openai::chat::ChatRequest;
@@ -9,6 +10,7 @@ use betterlite_openai::chatgpt::chat::normalizer::ChatGptToolCallNormalizer;
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::stream_usage_assembly::wire::{Chunk as BillingChunk, UsageSlot};
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream, Stream};
 
@@ -23,7 +25,7 @@ pub(super) fn answer(operation: &ChatOperation, response: StreamResponse) -> Ope
         parser: SseParser::default(),
         pending: VecDeque::new(),
         model: operation.model.clone(),
-        include_usage: uses_usage(&operation.request),
+        include_usage: operation.request.retain_stream_usage || uses_usage(&operation.request),
         failure: None,
         done: false,
     };
@@ -102,7 +104,18 @@ impl Source {
             return Some(Poll::Ready(None));
         }
         match Chunk::parse(event, &self.model, self.include_usage) {
-            Ok(Some(chunk)) => Some(Poll::Ready(Some(chunk))),
+            Ok(Some(mut chunk)) => {
+                // ChatUsage skips extensions, so restore the reported cost before tool normalization.
+                if let Some(usage) = &mut chunk.usage
+                    && let Ok(billing) = serde_json::from_slice::<BillingChunk>(event)
+                    && let UsageSlot::Key(Some(record)) = billing.usage
+                    && let Some(amount) = record.cost
+                    && let Ok(cost) = serde_json::to_value(decimal_json(amount))
+                {
+                    usage.passthrough.insert(String::from("cost"), cost);
+                }
+                Some(Poll::Ready(Some(chunk)))
+            }
             Ok(None) => None,
             Err(source) => {
                 self.failure = Some(StreamFailure::Chunk { source });

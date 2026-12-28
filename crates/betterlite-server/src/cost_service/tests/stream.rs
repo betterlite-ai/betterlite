@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::str;
 use std::sync::{Arc, Mutex};
@@ -8,12 +8,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::genai_chat_input::{TranslationContext, translate_generate_content};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::routes::CallType;
+use betterlite_core::schema::SchemaLimits;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -23,11 +26,27 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::completion_chat_bridge::chat_request;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::text_completion_request::CompletionRequest;
+use betterlite_provider::operation::{ChatOperation, OperationResult};
+use betterlite_provider::prepared::{PreparedRequest, Upstream};
+use betterlite_provider::provider::Adapter as _;
+use betterlite_provider::provider::subscription::{
+    Subscription, SubscriptionOperation, SubscriptionPrepared,
+};
+use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_streaming::provider_chunk_decode::wrapper::{
+    StreamSetup, StreamWrapper, UsageDelivery,
+};
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
@@ -37,6 +56,7 @@ use serde::Deserialize;
 use tempfile::TempDir;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use super::{CATALOG, hf_service, hidden_fields};
 use crate::api::responses_routes::processing::{CostInputs, cost_request, registration_key};
@@ -86,6 +106,55 @@ const RATES: &str = "      input_cost_per_token: 1\n      output_cost_per_token:
 const OPT_OUT: &str = "general_settings:\n  always_include_stream_usage: false\n";
 const HIDDEN: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#;
 
+#[test]
+fn translated_usage_defaults() {
+    let text =
+        CompletionRequest::parse(br#"{"model":"chat","prompt":"hello","stream":true}"#).unwrap();
+    let chat = chat_request(&text).unwrap();
+    assert!(chat.stream);
+    assert!(!chat.retain_stream_usage);
+    let (service, _log) = hf_service(1);
+    let capabilities = CatalogCapabilities {
+        chat_models: BTreeSet::from(["chat".to_owned()]),
+        text_models: BTreeSet::new(),
+    };
+    let context = TranslationContext {
+        resolution: &service.lookup.resolution(),
+        model_capabilities: &capabilities,
+        limits: SchemaLimits::default(),
+    };
+    let body = r#"{"model":"chat","contents":[{"role":"user","parts":[{"text":"hello"}]}]}"#;
+    let input = serde_json::from_str(body).unwrap();
+    let (genai, _) = translate_generate_content(&input, None, &context).unwrap();
+    assert_eq!(genai.messages.len(), 1);
+    assert!(!genai.retain_stream_usage);
+}
+
+#[test]
+fn no_synthetic_usage() {
+    let setup = StreamSetup {
+        model: "gpt-4o-mini".to_owned(),
+        stream_options: Some(StreamOptions {
+            include_usage: true,
+        }),
+        merge_reasoning_in_choices: false,
+        is_function_call: false,
+        base_hidden_params: BTreeMap::new(),
+        repeated_chunk_limit: 100,
+        now: system_instant,
+        next_id: Uuid::new_v4,
+    };
+    let mut wrapper = StreamWrapper::new("triton", setup);
+    wrapper.usage_delivery = UsageDelivery::AsReported;
+    let last = wrapper.finish().unwrap().unwrap();
+    assert!(last.usage.is_none());
+    assert_eq!(
+        last.choices.first().unwrap().finish_reason.as_deref(),
+        Some("stop")
+    );
+    assert!(wrapper.finish().is_none());
+}
+
 #[tokio::test]
 async fn fireworks_usage_opt_out() {
     let frames = format!("{FIRST}{LAST}{DONE}");
@@ -101,8 +170,58 @@ async fn fireworks_usage_opt_out() {
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     let sent = ChatRequest::parse(exchange.sent.as_bytes()).unwrap();
     assert_eq!(sent.stream_options.unwrap().include_usage, Some(false));
+    assert!(!exchange.sent.contains("retain_stream_usage"));
     assert!(!exchange.body.contains("prompt_tokens"));
     drain_tasks(&state).await;
+}
+
+fn subscription_request(member: Subscription) -> PreparedRequest {
+    let mut request = ChatRequest::parse(HIDDEN.as_bytes()).unwrap();
+    request.retain_stream_usage = true;
+    let operation = ChatOperation {
+        model: "gpt-4o-mini".to_owned(),
+        request,
+        control: ControlOptions::default(),
+    };
+    PreparedRequest::Subscription(SubscriptionPrepared {
+        member,
+        operation: SubscriptionOperation::Chat(Box::new(operation)),
+        stream: true,
+        body: Vec::new(),
+        client_model: None,
+    })
+}
+
+#[tokio::test]
+async fn hidden_subscription_usage() {
+    let reported = USAGE.replace(r#""total_tokens":5"#, r#""total_tokens":5,"cost":0.07"#);
+    let frames = format!("{FIRST}{reported}{DONE}");
+    let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let (_app, state) = booted(&config(&upstream.address.to_string(), RATES)).await;
+    let post = OutboundRequest {
+        method: Method::POST,
+        url: format!("http://{}/v1/chat/completions", upstream.address)
+            .parse()
+            .unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Json(HIDDEN.as_bytes().to_vec()),
+        deadline: Duration::from_secs(10),
+    };
+    let response = state.executor.client.send(post).await.unwrap();
+    let member = Subscription::Chatgpt;
+    let prepared = subscription_request(member);
+    let result = member
+        .decode(&prepared, Upstream::Streaming(response))
+        .unwrap();
+    let OperationResult::Regional(RegionalResult::Stream(events)) = result else {
+        panic!("expected a ChatGPT stream");
+    };
+    let (_, usage) = relay(events.collect().await, false).await;
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (2, 3));
+    assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]

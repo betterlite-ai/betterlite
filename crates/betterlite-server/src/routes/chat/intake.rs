@@ -60,7 +60,10 @@ impl PreparedChat {
             step.parts.extensions.insert(slot);
         } else if let Some(stream) = &mut self.stream {
             stream.parts.extensions.insert(slot);
+        } else {
+            return self;
         }
+        self.request.retain_stream_usage = self.request.stream;
         self
     }
 }
