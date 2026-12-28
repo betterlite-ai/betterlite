@@ -101,6 +101,8 @@ fn popped_kwargs(call: &TranscriptionCall) -> Params {
 // get_non_default_transcription_params plus the five signature options get_optional_params_transcription reads
 fn passed_params(kwargs: &Params, call: &TranscriptionCall) -> Params {
     let mut passed = non_default_kwargs(kwargs, Endpoint::Transcription);
+    // get_optional_params_transcription consumes this control before collecting provider fields.
+    passed.remove("drop_params");
     passed.insert(
         String::from("language"),
         call.language

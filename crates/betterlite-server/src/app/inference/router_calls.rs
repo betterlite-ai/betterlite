@@ -99,7 +99,7 @@ pub(crate) fn calls_over(
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
     executors.extend(fine_tuning_executors(state)?);
-    executors.push(rerank_executor(state)?);
+    executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }

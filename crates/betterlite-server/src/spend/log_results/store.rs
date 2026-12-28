@@ -1,6 +1,6 @@
 use async_trait::async_trait;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::{RowError, SpendLogRow};
 use serde::de::DeserializeOwned;
 use tokio_postgres::types::{ToSql, Type};
@@ -17,7 +17,7 @@ pub trait LogResultsStore: Send + Sync {
 }
 
 pub struct PostgresLogResults {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 impl PostgresLogResults {
@@ -26,7 +26,7 @@ impl PostgresLogResults {
     where
         Item: DeserializeOwned,
     {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let mut bound: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(params.len());
         for value in params {
             bound.push(value);

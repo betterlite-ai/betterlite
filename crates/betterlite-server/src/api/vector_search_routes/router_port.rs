@@ -27,20 +27,29 @@ use super::sdk::InvokeError;
 use crate::app::inference::attempt_metadata::AttemptMetadata;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::messages_call::plan::MessagesRouteInput;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 use crate::state::shared::routed_stores;
 
 pub(crate) const SEARCH: &str = "avector_store_search";
-const CREATE: &str = "avector_store_create";
+pub(crate) const CREATE: &str = "avector_store_create";
 
 type NamedExecutor = (String, Arc<dyn GenericCallExecutor>);
 
 // Router.avector_store_search and Router.avector_store_create; None while the proxy's router slot is empty, so the route calls the SDK itself
 #[async_trait]
 pub(crate) trait VectorStoreRouter: Send + Sync {
-    async fn search(&self, data: Object) -> Option<Result<Json, GenericError>>;
-    async fn create(&self, data: Object) -> Option<Result<Json, GenericError>>;
+    async fn search(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>>;
+    async fn create(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>>;
 }
 
 // factory_function's litellm.vector_stores.asearch and acreate: the merged arguments run the SDK call the route makes without a router
@@ -100,9 +109,8 @@ impl GenericCallExecutor for VectorStoreExecutor {
         let mut body = Box::pin(call)
             .await
             .map_err(|error| reraised(&error, redactor, &provider))?;
-        // GenericRequest carries no route record until B10434, so the step reads the merged arguments
         let update = MetadataUpdate {
-            logging: None,
+            logging: request.logging.as_ref(),
             call_type: &request.call_type,
             model: text(kwargs, "model"),
             request: kwargs,
