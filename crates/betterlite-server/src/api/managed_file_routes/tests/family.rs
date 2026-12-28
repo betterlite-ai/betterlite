@@ -163,6 +163,8 @@ async fn invalid_file_list(#[case] provider: &str, #[case] model: &str, #[case] 
 #[case::empty_model(get("/unknown-provider/v1/files/f?model="))]
 #[case::content(get("/unknown-provider/v1/files/f/content"))]
 #[case::list(get("/unknown-provider/v1/files"))]
+#[case::venice_upload(multipart("/veniceai/v1/files", &[("purpose", "assistants")]))]
+#[case::venice_content(get("/veniceai/v1/files/f/content"))]
 #[case::upload({
     let mut request = upload("openai", "assistants");
     *request.uri_mut() = "/unknown-provider/v1/files".parse().unwrap();
@@ -319,18 +321,24 @@ fn json_model(mut request: Request<Body>) -> Request<Body> {
 }
 
 #[rstest]
+#[case::query_upload(multipart("/veniceai/v1/files?model=m", &[("purpose", "assistants")]))]
 #[case::same_upload_provider(multipart(
     "/veniceai/v1/files",
     &[("purpose", "assistants"), ("model", "m")],
 ))]
 #[case::different_content_provider(get("/unknown-provider/v1/files/f/content?model=m"))]
+#[case::query_retrieve(get("/unknown-provider/v1/files/f?model=m"))]
+#[case::list_target(get("/unknown-provider/v1/files?target_model_names=m"))]
 #[case::json_content(json_model(get("/unknown-provider/v1/files/f/content")))]
 #[case::json_retrieve(json_model(get("/unknown-provider/v1/files/f")))]
 #[case::json_list(json_model(get("/unknown-provider/v1/files")))]
 #[case::json_delete(json_model(delete("/unknown-provider/v1/files/f")))]
 #[tokio::test]
 async fn unknown_model_provider(#[case] request: Request<Body>) {
-    let app = file_app("veniceai", "veniceai/gpt-4o", "http://127.0.0.1:1");
+    let (base, seen, _tasks) = upstream(StatusCode::OK, FILE).await;
+    let models = deployment("m", "d", &base).replace("openai/gpt-4o", "veniceai/gpt-4o");
+    let (state, _) = gateway(&format!("{models}files_settings: []"));
+    let app = router(state, Router::new(), Router::new());
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(
@@ -343,6 +351,7 @@ async fn unknown_model_provider(#[case] request: Request<Body>) {
         body.pointer("/error/message").unwrap(),
         "'veniceai' is not a valid LlmProviders"
     );
+    assert!(seen_lines(&seen).is_empty());
 }
 
 #[tokio::test]
