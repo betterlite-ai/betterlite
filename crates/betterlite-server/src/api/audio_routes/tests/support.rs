@@ -22,6 +22,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
+use betterlite_http_fixture::request::read_request;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -31,7 +32,17 @@ use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use rcgen::generate_simple_self_signed;
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    server::Acceptor,
+};
 use secrecy::SecretString;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
@@ -617,6 +628,76 @@ pub(super) async fn post_json(state: AudioState, uri: &str, body: &str) -> Respo
         Body::from(body.to_owned()),
     )
     .await
+}
+
+pub(super) async fn receive<T>(socket: &mut T) -> String
+where
+    T: AsyncRead + Unpin + Send,
+{
+    let mut buffer = Vec::new();
+    while read_request(&mut buffer.as_slice()).is_err() {
+        assert!(buffer.len() < 8192);
+        assert_ne!(socket.read_buf(&mut buffer).await.unwrap(), 0);
+    }
+    String::from_utf8(buffer).unwrap()
+}
+
+pub(super) fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
+    let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+    let mut server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+        .unwrap();
+    server.alpn_protocols.push(protocol.to_vec());
+    TlsAcceptor::from(Arc::new(server))
+}
+
+pub(super) async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {
+    let (mut socket, _peer) = proxy.accept().await.unwrap();
+    assert!(
+        receive(&mut socket)
+            .await
+            .starts_with(&format!("CONNECT {host}:443 "))
+    );
+    if establish {
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+    }
+    socket
+}
+
+pub(super) enum ConnectFailure {
+    BeforeReply,
+    Eof,
+    Reset,
+    Alert,
+}
+
+pub(super) async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
+    let establish = !matches!(failure, ConnectFailure::BeforeReply);
+    let initial = speech_tunnel(proxy, "speech.test", establish).await;
+    if !establish {
+        return;
+    }
+    // Wait for the ClientHello so the failure happens after the client accepted CONNECT.
+    let mut hello = LazyConfigAcceptor::new(Acceptor::default(), initial)
+        .await
+        .unwrap();
+    match failure {
+        ConnectFailure::BeforeReply | ConnectFailure::Eof => {}
+        ConnectFailure::Reset => hello.io.set_zero_linger().unwrap(),
+        // TLS fatal handshake_failure.
+        ConnectFailure::Alert => hello
+            .io
+            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
+            .await
+            .unwrap(),
+    }
 }
 
 pub(super) async fn body_json(response: Response) -> JsonValue {

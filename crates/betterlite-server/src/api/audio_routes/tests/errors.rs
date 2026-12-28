@@ -16,23 +16,22 @@ use betterlite_http_fixture::server::serve_each;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, join, select};
 use rstest::rstest;
-use rustls::server::Acceptor;
 use tokio::io::AsyncWriteExt as _;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::time::timeout;
-use tokio_rustls::LazyConfigAcceptor;
 use url::Url;
 
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
 use crate::api::audio_routes::{AudioState, render, transcription};
 
 use super::provider_reads::{
-    AUDIO, MINIMAX, RUNWAY, assert_envelope, configured_routes, receive, runway_poll, speech_tls,
+    AUDIO, MINIMAX, RUNWAY, assert_envelope, configured_routes, runway_poll,
 };
 use super::support::{
-    FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG, audio_state,
-    body_bytes, body_json, config_with, generic_failure, header_text, http_failure, multipart,
-    post, post_json, proxy_failure, transcription_form,
+    ConnectFailure, FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG,
+    audio_state, body_bytes, body_json, config_with, fail_tunnel, generic_failure, header_text,
+    http_failure, multipart, post, post_json, proxy_failure, receive, speech_tls, speech_tunnel,
+    transcription_form,
 };
 
 pub(super) async fn run() {
@@ -43,51 +42,6 @@ pub(super) async fn run() {
     speech_provider_failure().await;
     filename_none().await;
     empty_filename().await;
-}
-
-async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {
-    let (mut socket, _peer) = proxy.accept().await.unwrap();
-    assert!(
-        receive(&mut socket)
-            .await
-            .starts_with(&format!("CONNECT {host}:443 "))
-    );
-    if establish {
-        socket
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .await
-            .unwrap();
-    }
-    socket
-}
-
-enum ConnectFailure {
-    BeforeReply,
-    Eof,
-    Reset,
-    Alert,
-}
-
-async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
-    let establish = !matches!(failure, ConnectFailure::BeforeReply);
-    let initial = speech_tunnel(proxy, "speech.test", establish).await;
-    if !establish {
-        return;
-    }
-    // Wait for the ClientHello so the failure happens after the client accepted CONNECT.
-    let mut hello = LazyConfigAcceptor::new(Acceptor::default(), initial)
-        .await
-        .unwrap();
-    match failure {
-        ConnectFailure::BeforeReply | ConnectFailure::Eof => {}
-        ConnectFailure::Reset => hello.io.set_zero_linger().unwrap(),
-        // TLS fatal handshake_failure.
-        ConnectFailure::Alert => hello
-            .io
-            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
-            .await
-            .unwrap(),
-    }
 }
 
 fn proxy_routes(proxy: &TcpListener) -> AudioState {

@@ -16,7 +16,6 @@ use betterlite_core::api::deepgram::transcription::request::API_KEY_VARIABLE;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -26,24 +25,17 @@ use h2::Reason;
 use h2::server::handshake;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use rcgen::generate_simple_self_signed;
 use rstest::rstest;
-use rustls::{
-    ServerConfig,
-    crypto::aws_lc_rs,
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
-};
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
-use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use super::support::{
     BodyPreparation, FakeHooks, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post,
-    post_json, transcription_form,
+    post_json, receive, speech_tls, transcription_form,
 };
 use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::calls::AudioFailure;
@@ -423,18 +415,6 @@ async fn accept_post(listener: &TcpListener) -> TcpStream {
     socket
 }
 
-pub(super) async fn receive<T>(socket: &mut T) -> String
-where
-    T: AsyncRead + Unpin + Send,
-{
-    let mut buffer = Vec::new();
-    while read_request(&mut buffer.as_slice()).is_err() {
-        assert!(buffer.len() < 8192);
-        assert_ne!(socket.read_buf(&mut buffer).await.unwrap(), 0);
-    }
-    String::from_utf8(buffer).unwrap()
-}
-
 #[rstest]
 #[case::minimax(MINIMAX, TRUNCATED)]
 #[case::runway(RUNWAY, TRUNCATED)]
@@ -632,19 +612,6 @@ async fn speech_progressing_post(#[case] model: &str, #[case] body: &str) {
     } else {
         assert_envelope(response, 200, &JsonValue::Null).await;
     }
-}
-
-pub(super) fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
-    let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
-    let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
-    let mut server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
-        .unwrap();
-    server.alpn_protocols.push(protocol.to_vec());
-    TlsAcceptor::from(Arc::new(server))
 }
 
 #[tokio::test]
