@@ -5,16 +5,20 @@ use betterlite_cache::configuration::backend_construction::BackendConstructionEr
 use betterlite_cache::configuration::cache::Backend;
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_ops::semantic_cache::EmbeddingRouter as _;
+use secrecy::SecretString;
 use tracing::Level;
 
 use super::support::{
     AttachCall, RecordingCaches, cache_params, cache_runtime, capture_logs, dual_cache,
-    environment, refused_port, router_handle, standalone_cache,
+    environment, refused_port, router_handle, standalone_cache, wiring,
 };
 use crate::cache_settings_update::manager::{CacheReinit as _, CacheReinitError};
+use crate::redis_cache_wiring::build::RedisCacheRequest;
 use crate::shared_ports::cache::ConfigCacheSlot as _;
 use crate::shared_ports::cache::params::parse;
 
@@ -146,6 +150,33 @@ async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
     assert_eq!(caches.config.target.calls(), vec![AttachCall::Replaced]);
     let attached = caches.config.target.caches();
     assert!(Arc::ptr_eq(&attached[0], &resolved));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn semantic_cloud_target_drops_coordination_credentials() {
+    let refused = refused_port();
+    let address = refused.address;
+    let url = SecretString::from(format!("redis://user:private@{address}/2"));
+    let request = RedisCacheRequest {
+        overrides: RedisOverrides {
+            url: Some(Some(url)),
+            ..RedisOverrides::default()
+        },
+        family: RedisCacheFamily::Standalone,
+        namespace: None,
+        redis_flush_size: None,
+    };
+    let usage = wiring().build(request, &environment(&[])).await.unwrap();
+    let runtime = cache_runtime(
+        Some(Arc::new(usage)),
+        &RecordingCaches::new(false),
+        environment(&[]),
+        router_handle(false),
+        false,
+    );
+    let target = runtime.reinit.deps.cloud_target.as_ref().unwrap();
+    assert_eq!(target.ascii_serialization(), format!("redis://{address}"));
+    assert!(!format!("{target:?}").contains("private"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -25,7 +25,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_tokenizer::engine::selection::Selector;
 use thiserror::Error;
-use url::Url;
+use url::Origin;
 
 use self::backend::Prompt;
 use self::build::RedisKind;
@@ -41,7 +41,7 @@ pub struct SemanticDeps {
     pub sdk: Settings,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
-    pub cloud_target: Option<Url>,
+    pub cloud_target: Option<Origin>,
     pub client: ProxiedClient,
     pub env: BTreeMap<String, String>,
 }

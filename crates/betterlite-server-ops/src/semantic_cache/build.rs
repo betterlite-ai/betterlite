@@ -9,7 +9,7 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::live::LiveQdrantTransport;
 use betterlite_prompts::qdrant_semantic_cache::options::{QdrantEnv, QdrantSemanticOptions};
 use betterlite_prompts::qdrant_semantic_cache::ports::SystemUuid;
-use betterlite_prompts::redis_semantic_cache::live::SharedIndexConnector;
+use betterlite_prompts::redis_semantic_cache::live::{SharedIndexConnector, redis_origin};
 use betterlite_prompts::redis_semantic_cache::options::{
     DEFAULT_EMBEDDING_MODEL, RedisEnv, RedisSemanticOptions,
 };
@@ -17,7 +17,7 @@ use betterlite_prompts::valkey_semantic_cache::options::{ValkeyEnv, ValkeySemant
 use betterlite_router::semantic_embedding_inputs::resolve_embedding_timeout;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
-use url::Url;
+use url::{Origin, Url};
 
 use super::dispatch::Providers;
 use super::embedder::{QdrantEmbedder, RouterEmbedder};
@@ -42,11 +42,8 @@ impl Options<'_> {
         &self,
         field: &'static str,
     ) -> Result<Option<T>, SemanticBuildError> {
-        let Some(value) = self.params.get(field) else {
-            return Ok(None);
-        };
         // A serde error can contain the value of a secret.
-        serde_json::to_value(value)
+        serde_json::to_value(self.params.get(field))
             .and_then(serde_json::from_value)
             .map_err(|_error| SemanticBuildError::Invalid { field })
     }
@@ -142,13 +139,13 @@ impl Options<'_> {
         })
     }
 
-    fn redis_target(&self) -> Option<Url> {
-        if let Some(raw) = self.env("REDIS_URL") {
-            return Url::parse(&raw).ok();
+    fn redis_target(&self) -> Option<Origin> {
+        if let Some(raw) = self.deps.env.get("REDIS_URL").filter(|url| !url.is_empty()) {
+            return redis_origin(&Url::parse(raw).ok()?);
         }
         let host = self.env("REDIS_HOST")?;
         let port = self.env("REDIS_PORT").unwrap_or_else(|| "6379".to_owned());
-        Url::parse(&format!("redis://{host}:{port}")).ok()
+        redis_origin(&Url::parse(&format!("redis://{host}:{port}")).ok()?)
     }
 
     fn startup_nodes(&self) -> Result<Vec<String>, SemanticBuildError> {

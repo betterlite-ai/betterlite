@@ -9,10 +9,12 @@ use betterlite_cache::envelope::lookup::CacheLookup;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::redis_semantic_cache::index::SemanticIndex;
+use betterlite_prompts::redis_semantic_cache::live::redis_origin;
 use betterlite_prompts::redis_semantic_cache::{error::RedisSemanticError, ports as redis};
 use betterlite_prompts::valkey_semantic_cache::{error::ValkeySemanticError, ports as valkey};
 use rstest::rstest;
 use sha2::{Digest as _, Sha256};
+use url::Url;
 
 use super::{REDIS, SemanticBackend, VALKEY, build, deps, exercise};
 
@@ -238,4 +240,14 @@ async fn rejects_unrepresentable_ttl(#[case] text: &str, #[case] seconds: f64) {
         .unwrap_err();
     assert_eq!(pipeline.to_string(), error.to_string());
     assert!(index.stored.lock().unwrap().is_empty());
+}
+
+#[test]
+fn build_redis_target_excludes_userinfo_and_database() {
+    let url = Url::parse("rediss://user:private@cache/3?token=other").unwrap();
+    let target = redis_origin(&url).unwrap();
+    assert_eq!(target.ascii_serialization(), "rediss://cache:6379");
+    assert!(!format!("{target:?}").contains("private"));
+    let alternate = Url::parse("redis://cache:6379").unwrap();
+    assert_ne!(target, redis_origin(&alternate).unwrap());
 }

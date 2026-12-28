@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use redis::Value;
 use redis::cmd;
 use secrecy::{ExposeSecret as _, SecretString};
-use url::Url;
+use url::{Origin, Url};
 
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_factories::url::UrlClient;
@@ -106,7 +106,14 @@ impl SemanticIndexConnector for SharedIndexConnector {
 
 pub struct SharedIndexConnector {
     pub factory: Arc<LiveClientFactory>,
-    pub cloud_target: Option<Url>,
+    pub cloud_target: Option<Origin>,
+}
+
+#[must_use]
+pub fn redis_origin(url: &Url) -> Option<Origin> {
+    let host = url.host()?.to_owned();
+    let port = url.port().unwrap_or(6379);
+    Some(Origin::Tuple(url.scheme().to_owned(), host, port))
 }
 
 impl Default for SharedIndexConnector {
@@ -127,9 +134,7 @@ pub(crate) async fn open_index_client(
         Url::parse(url.expose_secret()).is_ok_and(|store| {
             store.username().is_empty()
                 && store.password().is_none()
-                && store.scheme() == target.scheme()
-                && store.host() == target.host()
-                && store.port().unwrap_or(6379) == target.port().unwrap_or(6379)
+                && redis_origin(&store).as_ref() == Some(target)
         })
     });
     let target = |credential_provider| {

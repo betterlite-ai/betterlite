@@ -888,7 +888,7 @@ async fn read_live_info(backend: &SemanticBackend) {
 #[tokio::test]
 async fn build_shared_factory(#[case] kind: &str, #[case] cloud: bool) {
     let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("redis://{}", first.local_addr().unwrap());
+    let url = format!("redis://user:private@{}/2", first.local_addr().unwrap());
     let mut inputs = deps(&[("REDIS_URL", &url)]);
     inputs.factory = Arc::new(LiveClientFactory::new(Some(Arc::new(CloudCredentials))));
     let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
