@@ -32,7 +32,7 @@ use crate::api::request_intake::IntakeCaller;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
-use crate::routes::tests::{executor_and_shared, state_for};
+use crate::routes::tests::{executor_and_shared, state_for, state_in};
 use crate::routing::router_weights::scope;
 use crate::server::chat_setup::entry::RowError;
 use crate::server::chat_setup::provider_call::CallError;
@@ -64,7 +64,6 @@ fn installed(list: &str, admitted: &str) -> Arc<ServerState> {
     assert!(shared.router.install(router_over(&config, entries)));
     Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
 }
-
 #[rstest]
 #[case::generated("")]
 #[case::duplicate("id: shared")]
@@ -93,7 +92,6 @@ async fn rejected_openai_endpoint_cannot_intercept_the_admitted_row(#[case] info
     assert!(sent.head.contains("authorization: Bearer selected"));
     assert!(matches!(rejected.finish(), Err(FixtureError::NoRequest)));
 }
-
 #[tokio::test]
 async fn installed_model_reference_reaches_the_hub() {
     let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
@@ -110,7 +108,6 @@ async fn installed_model_reference_reaches_the_hub() {
     assert_eq!(reply.data[0].embedding, [0.25_f64, 0.5_f64]);
     assert_eq!(upstream.finish().unwrap().line, "POST /hub HTTP/1.1");
 }
-
 #[tokio::test]
 async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
     let upstream = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
@@ -128,7 +125,6 @@ async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
     assert_mock(adapters::routes(state), adapters::TEXT, id, &[9.0]).await;
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
-
 #[tokio::test]
 async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
     let source = "model_list:
@@ -167,7 +163,6 @@ async fn assert_mock(router: Router, body: &str, id: &str, vector: &[f64]) {
     let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(result.data[0].embedding, vector);
 }
-
 #[tokio::test]
 async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
     let state = installed_hub(", weight: 3, rpm: 30, tpm: 120, timeout: 0.125");
@@ -181,7 +176,6 @@ async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
     let body = r#"{"model":"public","input":"hello"}"#;
     assert_mock(adapters::routes(state), body, &row.model_id, &[1.0]).await;
 }
-
 #[rstest]
 #[case::installed("huggingface/a/b")]
 #[case::rejected_adapter("openai/embed")]
@@ -198,7 +192,6 @@ async fn adapter_groups_include_team_names_and_exclude_unrelated_models(#[case] 
     let missing = body.replace("served", "unrelated");
     let _answer = post(router, &missing, StatusCode::BAD_REQUEST).await;
 }
-
 #[tokio::test]
 async fn invalid_installed_embedding_retains_its_typed_cause() {
     let state = installed_hub(", timeout: private-value");
@@ -211,7 +204,6 @@ async fn invalid_installed_embedding_retains_its_typed_cause() {
     let expected = "the embedding deployment could not be decoded";
     assert_eq!(reply.error.message, expected);
 }
-
 #[rstest]
 #[case::generated("")]
 #[case::declared("id: declared")]
@@ -256,7 +248,6 @@ fn with_refresh(state: ServerState, port: Arc<dyn ModelReadThrough>) -> Router {
     embedding_routes(chat, None, Some(port), state.embedding_runtimes())
         .layer(Extension(Arc::new(state)))
 }
-
 #[tokio::test]
 async fn blocked_model_skips_refresh() {
     let state = adapters::paired([HUB; 2], ["blocked: true"; 2]);
@@ -268,7 +259,6 @@ async fn blocked_model_skips_refresh() {
     assert_eq!(reply.error.code, "403");
     assert!(recorder.asked().is_empty());
 }
-
 #[tokio::test]
 async fn reserved_model_keeps_call_id() {
     let mut state = adapters::paired([HUB; 2], [RESERVED; 2]);
@@ -300,23 +290,21 @@ impl ModelReadThrough for Refresh {
         true
     }
 }
-
 #[tokio::test]
 async fn refresh_crosses_window_start() {
     let window =
         "access_windows: [{start: '12:00', end: '13:00', timezone: UTC, team_ids: [blue]}]";
     let mut state = adapters::paired([HUB; 2], [window; 2]);
-    Arc::get_mut(&mut state.executor).unwrap().clock = || SECONDS.take();
+    Arc::get_mut(&mut state.executor).unwrap().clock = || SECONDS.get();
     let router = state.shared.router.get().unwrap();
     let rows = mem::take(&mut *router.catalog.write().unwrap());
     let app = with_refresh(state, Arc::new(Refresh(router, rows)));
     let body = post(app, adapters::TEXT, StatusCode::BAD_REQUEST).await;
-    assert_eq!(SECONDS.get(), 0);
+    assert_eq!(SECONDS.get(), 43_200);
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
     let expected = "Deployment emb is reserved for another team until 13:00 UTC";
     assert_eq!(reply.error.message, expected);
 }
-
 #[tokio::test]
 async fn skipped_group_stays_absent_on_read_through() {
     let state = adapters::paired([REJECTED_HUB; 2], [""; 2]);
@@ -355,7 +343,6 @@ fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
     let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
     chat_executor(&config_for(source), &environment, StdRng::seed_from_u64(1))
 }
-
 #[test]
 fn unused_ca_does_not_block_chat() {
     let config = "litellm_settings: {ssl_verify: false}\nmodel_list:\n- model_name: chat\n  litellm_params: {model: openai/gpt-4}";
@@ -363,14 +350,39 @@ fn unused_ca_does_not_block_chat() {
     let [_, verified] = policies(&chat);
     assert!(verified.get().is_none());
 }
-
+#[tokio::test]
+async fn installed_verification_requires_the_missing_ca_before_dispatch() {
+    let source = STRICT.replace(", ssl_verify: true", "");
+    let config = config_for(&source);
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("missing.pem").display().to_string();
+    let state = state_in(
+        &config,
+        BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]),
+    );
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb
+  litellm_params: {{model: huggingface/a/b, ssl_verify: true, api_key: own, api_base: http://{}}}",
+        upstream.address
+    );
+    let entries = serde_saphyr::from_str(&list).unwrap();
+    assert!(state.shared.router.install(router_over(&config, entries)));
+    let body = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
+    let _error = post(
+        adapters::routes(state),
+        body,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
 #[test]
 fn embedding_ca_read_error_stays_typed_at_startup() {
     assert!(matches!(missing_ca(STRICT), Err(ChatSetupError::Client {
         source: PoolError::Client(TlsError::ReadCa(source))
     }) if source.kind() == ErrorKind::NotFound));
 }
-
 #[derive(serde::Deserialize)]
 struct ErrorFields {
     message: String,
@@ -381,7 +393,6 @@ struct ErrorFields {
     provider_specific_fields: Option<RouterFields>,
     litellm_call_id: Option<String>,
 }
-
 #[test]
 fn embedding_failure_returns_bad_request() {
     let error = EmbeddingError::Body {
@@ -393,7 +404,6 @@ fn embedding_failure_returns_bad_request() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(response.headers()["x-litellm-call-id"], "embedding-test");
 }
-
 #[tokio::test]
 async fn embedding_provider_failure_preserves_message() {
     let error = EmbeddingError::Provider {
@@ -413,7 +423,6 @@ async fn embedding_provider_failure_preserves_message() {
     assert_eq!(parsed.error.error_type, "throttling_error");
     assert_eq!(parsed.error.param, None);
 }
-
 #[rstest::rstest]
 #[case::plain("/embeddings")]
 #[case::versioned("/v1/embeddings")]
@@ -429,7 +438,6 @@ async fn embedding_route_rejects_malformed_body(#[case] path: &str) {
         .expect("response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
-
 #[rstest::rstest]
 #[case::invalid(400, "invalid_request_error", 400, "invalid_request_error", None)]
 #[case::rate_limit(429, "requests", 429, "throttling_error", None)]
@@ -480,7 +488,6 @@ async fn embedding_error_classification(
     assert_eq!(envelope.error.error_type, expected_type);
     assert_eq!(envelope.error.param.as_deref(), expected_param);
 }
-
 #[derive(serde::Deserialize)]
 struct MockEmbeddingReply {
     model: String,
@@ -488,14 +495,12 @@ struct MockEmbeddingReply {
     data: Vec<MockEmbeddingData>,
     usage: MockEmbeddingUsage,
 }
-
 #[derive(serde::Deserialize)]
 struct MockEmbeddingData {
     object: String,
     embedding: Vec<f64>,
     index: u32,
 }
-
 #[derive(serde::Deserialize)]
 struct MockEmbeddingUsage {
     #[serde(rename = "prompt_tokens")]
@@ -505,7 +510,6 @@ struct MockEmbeddingUsage {
     #[serde(rename = "total_tokens")]
     total: u64,
 }
-
 #[tokio::test]
 async fn mock_calls_behavior_tests_behavior() {
     let executor = executor_for(
@@ -525,7 +529,6 @@ async fn mock_calls_behavior_tests_behavior() {
     assert_eq!(reply.usage.completion, 0);
     assert_eq!(reply.usage.total, 0);
 }
-
 #[rstest::rstest]
 #[case::mock_deployment(true)]
 #[case::plain_deployment(false)]
@@ -561,19 +564,16 @@ async fn path_mock_model(input: &'static str) -> String {
     let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("reply");
     reply.model
 }
-
 #[tokio::test]
 async fn a_mock_embedding_answers_with_the_stripped_model() {
     let model = path_mock_model(r#"{"input":"hello"}"#).await;
     assert_eq!(model, "text-embedding-3-small");
 }
-
 #[tokio::test]
 async fn a_mock_embedding_answers_with_the_body_model() {
     let model = path_mock_model(r#"{"model":"alias","input":"hello"}"#).await;
     assert_eq!(model, "alias");
 }
-
 #[rstest]
 #[case::not_built(
     DispatchError::NotBuilt { entry: "embedding" },
@@ -603,7 +603,6 @@ async fn an_undispatchable_embedding_answers_internal_server_error(
     assert_eq!(reply.error.code, "500");
     assert_eq!(reply.error.message, message);
 }
-
 #[rstest]
 #[case::short_id("caller-call-1", true)]
 #[case::longest_id(&"a".repeat(256), true)]
@@ -639,7 +638,6 @@ async fn sent_to_provider(body: &str) -> String {
     let sent = service.finish().unwrap();
     format!("{}{}", sent.head, sent.body)
 }
-
 #[tokio::test]
 async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
     let sent = sent_to_provider(
@@ -648,7 +646,6 @@ async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
     assert!(!sent.contains("mock_response"), "{sent}");
     assert!(!sent.contains("mock_tool_calls"), "{sent}");
 }
-
 #[tokio::test]
 async fn router_controls_never_reach_the_embedding_provider() {
     let sent = sent_to_provider(
@@ -659,7 +656,6 @@ async fn router_controls_never_reach_the_embedding_provider() {
     assert!(!sent.contains("_router_weights"), "{sent}");
     assert!(!sent.contains("router_settings_override"), "{sent}");
 }
-
 #[rstest]
 #[case::mismatched_operation(CallError::Mismatched, 500, "internal_server_error")]
 #[case::transform_retry(
@@ -691,7 +687,6 @@ async fn provider_framework_tests_behavior(
     assert_eq!(reply.error.code, status.to_string());
     assert!(!reply.error.message.is_empty());
 }
-
 #[tokio::test]
 async fn an_unmocked_embedding_goes_through_the_provider_framework() {
     let executor = executor_for(
@@ -749,7 +744,6 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
 struct CountingVertex {
     calls: AtomicUsize,
 }
-
 #[async_trait]
 impl EmbeddingCall for CountingVertex {
     async fn embed(
@@ -773,7 +767,6 @@ async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
     let response = router.oneshot(request).await.unwrap();
     (response.status(), vertex.calls.load(Ordering::SeqCst))
 }
-
 #[rstest]
 #[case::vertex("vertex_ai/text-embedding-004", 1, StatusCode::INTERNAL_SERVER_ERROR)]
 #[case::mock(
@@ -812,7 +805,6 @@ impl EmbeddingCall for ModelingVertex {
         })
     }
 }
-
 #[tokio::test]
 async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
     let executor = executor_for(
@@ -842,7 +834,6 @@ impl RecordingReadThrough {
         self.asked.lock().unwrap().clone()
     }
 }
-
 #[async_trait]
 impl ModelReadThrough for RecordingReadThrough {
     async fn attempt_model(&self, model: &str) -> bool {
@@ -850,7 +841,6 @@ impl ModelReadThrough for RecordingReadThrough {
         self.answer
     }
 }
-
 #[derive(serde::Deserialize)]
 struct RouterFields {
     error: String,
@@ -898,7 +888,6 @@ async fn ask(
     let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
     (status, serde_json::from_slice(&bytes).expect("error body"))
 }
-
 #[tokio::test]
 async fn unknown_model_answers_litellm_text_on_the_v1_path() {
     let (status, reply) = ask("/v1/embeddings", r#"{"model":"nope","input":"hi"}"#, None).await;
@@ -910,7 +899,6 @@ async fn unknown_model_answers_litellm_text_on_the_v1_path() {
     assert_eq!(reply.error.code, "400");
     assert_eq!(reply.error.provider_specific_fields.unwrap().error, text);
 }
-
 #[tokio::test]
 async fn unknown_model_answers_litellm_text_on_an_engines_path() {
     let (status, reply) = ask(
@@ -922,7 +910,6 @@ async fn unknown_model_answers_litellm_text_on_an_engines_path() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error.message, litellm_text("nope"));
 }
-
 #[rstest]
 #[case::retry(true)]
 #[case::declined(false)]
@@ -936,7 +923,6 @@ async fn unknown_model_asks_read_through_once(#[case] retry: bool) {
     assert_eq!(reply.error.message, litellm_text("nope"));
     assert_eq!(recorder.asked(), ["nope"]);
 }
-
 #[tokio::test]
 async fn unknown_model_without_a_model_never_asks_the_read_through() {
     let recorder = RecordingReadThrough::new(true);
@@ -946,7 +932,6 @@ async fn unknown_model_without_a_model_never_asks_the_read_through() {
     assert_eq!(reply.error.message, litellm_text("None"));
     assert!(recorder.asked().is_empty());
 }
-
 #[tokio::test]
 async fn unknown_model_redacts_a_key_like_model() {
     let (status, reply) = ask(

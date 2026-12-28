@@ -63,6 +63,12 @@ pub(crate) fn embedding_routes(
 ) -> Router {
     let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
     let policies = vertex::policies(&executor);
+    let log = Arc::new(TracingCallLog);
+    let dispatch = Arc::new(Dispatch::new(
+        executor.deployments.clone(),
+        Arc::new(NoRules),
+        log,
+    ));
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
@@ -71,6 +77,7 @@ pub(crate) fn embedding_routes(
     router.with_state(EmbeddingState {
         executor,
         calls,
+        dispatch,
         vertex,
         workers: Arc::default(),
         policies: Arc::new(policies),
@@ -85,6 +92,7 @@ pub(crate) fn embedding_routes(
 struct EmbeddingState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn EmbeddingCall>,
+    dispatch: Arc<Dispatch>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     workers: Arc<Workers>,
     policies: Arc<vertex::Policies>,
@@ -96,7 +104,6 @@ struct EmbeddingState {
 }
 
 // what a stepped request adds to its call: the cache lookup its data asked for and the route's failure exit
-#[derive(Default)]
 struct StepParts {
     attempt: Option<Box<CacheAttempt>>,
     failure: Option<StepFailure>,
@@ -117,7 +124,8 @@ async fn embeddings(
 ) -> Response {
     let started = Instant::now();
     let path_model = model_in_path.map(|Path(model)| model);
-    if let (Some(server), Some(data)) = (caller.server.clone(), request_data(&body)) {
+    let step_inputs = (caller.server.clone(), request_data(&body));
+    if let (Some(server), Some(data)) = step_inputs {
         let request = StepRequest {
             server,
             parts: &parts,
@@ -135,9 +143,10 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&mut state, model.as_deref(), &caller, None).await {
+    let route = read_through::route(&mut state, model.as_deref(), &caller, None, &call_id);
+    let deployment = match Box::pin(route).await {
         Ok(deployment) => deployment,
-        Err(error) => return Box::pin(stepped::refused(&state, None, error, &call_id)).await,
+        Err(reply) => return reply,
     };
     let call = RouteCall {
         id: &call_id,
@@ -146,7 +155,11 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    execute(&state, request, &deployment, call, StepParts::default()).await
+    let bare = StepParts {
+        attempt: None,
+        failure: None,
+    };
+    execute(&state, request, &deployment, call, bare).await
 }
 
 async fn execute(
@@ -159,9 +172,11 @@ async fn execute(
     let requested = request.model.clone();
     let redactor = &state.executor.redactor;
     let pending = match Box::pin(looked_up(parts.attempt, &mut request)).await {
-        Lookup::Answered(answer) => {
-            let logged = Logged::CacheHit;
-            let served = Served { answer, logged };
+        Lookup::Answered(hit) => {
+            let served = Served {
+                answer: hit,
+                logged: Logged::CacheHit,
+            };
             return Box::pin(answered(served, requested, deployment, call, redactor)).await;
         }
         Lookup::Call(kept) => kept,
@@ -172,9 +187,7 @@ async fn execute(
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     };
-    let log = Arc::new(TracingCallLog);
-    let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
-    match dispatch_embedding(&dispatch, dispatch_request, call.stepped.as_mut()).await {
+    match dispatch_embedding(&state.dispatch, dispatch_request, call.stepped.as_mut()).await {
         Ok(result) => {
             let served = finished(pending, result);
             Box::pin(answered(served, requested, deployment, call, redactor)).await

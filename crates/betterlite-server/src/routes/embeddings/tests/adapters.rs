@@ -944,7 +944,6 @@ fn explicit_embedding_deployment_ids_survive_credential_binding(
     assert_eq!(row.model_id, "pinned");
     assert!(state.executor.client.deployments.contains_key("pinned"));
 }
-
 #[test]
 fn unknown_unqualified_embeddings_do_not_select_bedrock() {
     let executor = super::embedding_executor();
@@ -957,7 +956,7 @@ fn unknown_unqualified_embeddings_do_not_select_bedrock() {
 
 const CUSTOM_PROVIDER: &str = "model_list:
 - {model_name: emb, litellm_params: {model: my-llm/my-model}}
-- {model_name: other, litellm_params: {model: huggingface/org/embed}}
+- {model_name: other, model_info: {team_id: red, team_public_model_name: unrelated}, litellm_params: {model: huggingface/org/embed}}
 litellm_settings:
   custom_provider_map:
   - {provider: my-llm, custom_handler: legacy_settings_handler.handler}";
@@ -990,7 +989,9 @@ async fn installed_router_keeps_the_custom_embedding_handler() {
     shared.legacy_providers = Arc::new(legacy);
     shared.python_hooks = Arc::new(hooks);
     let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
-    let body = post(routes(Arc::clone(&state)), TEXT, StatusCode::OK).await;
+    let key = super::caller_through_key_stage(r#"{"team_id":"red"}"#);
+    let app = routes(Arc::clone(&state)).layer(Extension(key));
+    let body = post(app, TEXT, StatusCode::OK).await;
     if let Some(loaded) = installed {
         host.attach(|py| loaded.bind(py).del_item(name).unwrap());
     }
