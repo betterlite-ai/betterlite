@@ -539,10 +539,10 @@ fn with_proxy(address: &str) -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }
 
-async fn submit_speech<T: SpeechTransport>(
-    transport: &T,
-    url: Url,
-) -> Result<StreamReply, TransportError> {
+async fn submit_speech<T>(transport: &T, url: Url) -> Result<StreamReply, TransportError>
+where
+    T: SpeechTransport,
+{
     let request = OutboundRequest {
         method: Method::POST,
         url,
