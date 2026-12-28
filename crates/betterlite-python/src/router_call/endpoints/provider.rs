@@ -72,8 +72,6 @@ pub(in crate::router_call) fn entries(
     let calls = Calls(Arc::clone(&state), Arc::clone(&clock));
     let resources = Resources::build(&settings, &state)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
-    let mut transport = client.clone();
-    transport.limits.body_bytes = 0x0200_0000;
     let exchange_policy = Arc::new(resolve_httpx(&env));
     let exchange = ProxiedClient::outbound(&exchange_policy).map_err(internal)?;
     let executor: Executor = Arc::new(Provider {
@@ -81,7 +79,7 @@ pub(in crate::router_call) fn entries(
         moderation: Client {
             state: Arc::clone(&state),
             clock: Arc::clone(&clock),
-            transport: Arc::new(transport),
+            transport: Arc::new(client.clone()),
             exchange: Arc::new(exchange),
             exchange_policy,
             cached: Mutex::default(),

@@ -634,6 +634,42 @@ fn endpoint_moderation_headers() {
 }
 
 #[test]
+fn endpoint_moderation_redirect() {
+    let server = serve_each(vec![
+        reply("307 Temporary Redirect", &[("Location", "/next")], ""),
+        reply("200 OK", &[], MODERATION),
+    ])
+    .unwrap();
+    send_moderation(server.address, &[("DEFAULT_MAX_RETRIES", "0")]).unwrap();
+    let requests = server.finish().unwrap();
+    let [first, redirected] = requests.as_slice() else {
+        panic!("expected one redirect");
+    };
+    assert!(first.line.starts_with("POST /v1/moderations "));
+    assert!(redirected.line.starts_with("POST /next "));
+    assert_eq!(redirected.body, first.body);
+    assert_eq!(arguments(&redirected.body), arguments(r#"{"input":"hi"}"#));
+    assert!(redirected.head.contains("authorization: Bearer sk-test"));
+    assert!(redirected.head.contains("x-stainless-retry-count: 0"));
+}
+
+#[test]
+fn endpoint_redirect_credentials() {
+    let target = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
+    let location = format!("http://{}/next", target.address);
+    let redirect = reply("307 Temporary Redirect", &[("Location", &location)], "");
+    let source = serve(redirect, Duration::ZERO).unwrap();
+    let settings = [("OPENAI_CUSTOM_HEADERS", "X-Secret: only-first")];
+    send_moderation(source.address, &settings).unwrap();
+    let original = source.finish().unwrap();
+    let forwarded = target.finish().unwrap();
+    assert!(original.head.contains("only-first"));
+    assert!(forwarded.line.starts_with("POST /next "));
+    assert!(!forwarded.head.contains("authorization:"));
+    assert!(!forwarded.head.contains("only-first"));
+}
+
+#[test]
 fn endpoint_moderation_order() {
     let settings = [
         ("OPENAI_PROJECT_ID", "proj-local"),

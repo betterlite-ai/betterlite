@@ -1,3 +1,4 @@
+use super::provider::media::client::Transport;
 use betterlite_config::proxy::bypass::resolve_httpx;
 use std::future::ready;
 
@@ -67,14 +68,24 @@ impl IdentityExchange {
     }
 }
 
+impl Transport for IdentityExchange {
+    fn post(
+        &self,
+        request: OutboundRequest,
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        assert_eq!(
+            request.url.as_str(),
+            "https://api.openai.com/v1/moderations"
+        );
+        ready(Ok(self.moderation(&request.headers)))
+    }
+}
+
 impl WorkloadIdentityTransport for IdentityExchange {
     fn send_buffered(
         &self,
         request: OutboundRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
-        if request.url.as_str() == "https://api.openai.com/v1/moderations" {
-            return ready(Ok(self.moderation(&request.headers)));
-        }
         Self::check_exchange(request);
         let mut count = self.exchanges.lock().unwrap();
         *count = count.saturating_add(1);

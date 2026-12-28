@@ -1,7 +1,8 @@
 use super::{
-    ChatDeployment, Duration, EndpointError, GenericError, HeaderMap, ModerationError,
-    ModerationResponse, ProxiedClient, ResponseHeaders, SessionState, Timestamp, TransportError,
-    UpstreamResponse, WorkloadIdentityTransport, argument, moderation_failure, transport,
+    ChatDeployment as Deployment, Duration, EndpointError, GenericError, HeaderMap,
+    ModerationError, ModerationResponse, ProxiedClient, ResponseHeaders, SessionState, Timestamp,
+    TransportError, UpstreamResponse, WorkloadIdentityTransport, argument, moderation_failure,
+    transport,
 };
 use crate::images::error::context as error_context;
 use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
@@ -28,6 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use url::Url;
 type Checked<T> = Result<T, GenericError>;
 type Reply = Result<UpstreamResponse, TransportError>;
+type Sent = Checked<(Reply, bool)>;
 pub(super) type Parsed = Checked<ModerationResponse>;
 const PLACEHOLDER: &str = "Bearer workload-identity-auth";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
@@ -40,8 +42,17 @@ pub(in crate::router_call::endpoints) struct Client<T = ProxiedClient> {
     pub(in crate::router_call::endpoints) exchange_policy: Arc<ProxyPolicy>,
     pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<Auth<T>>>>,
 }
-impl<T: WorkloadIdentityTransport> Client<T> {
-    fn identity(&self, deployment: &ChatDeployment) -> Result<Option<Arc<Auth<T>>>, IdentityError> {
+pub(in crate::router_call::endpoints) trait Transport {
+    fn post(&self, request: OutboundRequest) -> impl Future<Output = Reply> + Send;
+}
+impl Transport for ProxiedClient {
+    async fn post(&self, request: OutboundRequest) -> Reply {
+        let response = self.send_following(request).await?;
+        response.buffered(0x0200_0000).await
+    }
+}
+impl<T: Transport + WorkloadIdentityTransport> Client<T> {
+    fn identity(&self, deployment: &Deployment) -> Result<Option<Arc<Auth<T>>>, IdentityError> {
         let environment = WorkloadIdentityEnvironment {
             env_api_key: self.state.defaults.api_keys.first(),
             litellm_api_base: None,
@@ -61,20 +72,14 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         });
         Ok(Some(Arc::clone(auth)))
     }
-    pub(super) async fn send(
-        &self,
-        deployment: &ChatDeployment,
-        url: Url,
-        body: Vec<u8>,
-        attempt: u64,
-    ) -> Checked<(Reply, bool)> {
+    pub(super) async fn send(&self, to: &Deployment, url: Url, body: Vec<u8>, retry: u64) -> Sent {
         let state = &self.state;
         let failure = |error: IdentityError| {
             plain_error(&state.redactor.redact_internal_details(&error.to_string()))
         };
-        let identity = self.identity(deployment).map_err(failure)?;
-        let mut fields = headers(state, deployment, identity.is_some())?;
-        fields.insert("x-stainless-retry-count", HeaderValue::from(attempt));
+        let identity = self.identity(to).map_err(failure)?;
+        let mut fields = headers(state, to, identity.is_some())?;
+        fields.insert("x-stainless-retry-count", HeaderValue::from(retry));
         let placeholder = fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]);
         let bearer = if let Some(auth) = identity.filter(|_| placeholder) {
             let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
@@ -90,7 +95,7 @@ impl<T: WorkloadIdentityTransport> Client<T> {
             None
         };
         // HTTPX applies URL credentials only after the SDK has authenticated the request.
-        if let Some(value) = deployment.authorization.as_ref().or(bearer.as_ref()) {
+        if let Some(value) = to.authorization.as_ref().or(bearer.as_ref()) {
             let mut field =
                 HeaderValue::from_str(value.expose_secret()).map_err(EndpointError::Invalid)?;
             field.set_sensitive(true);
@@ -102,13 +107,12 @@ impl<T: WorkloadIdentityTransport> Client<T> {
             query: Vec::new(),
             headers: fields,
             body: RequestBody::Json(body),
-            deadline: deployment.timeout,
+            deadline: to.timeout,
         };
-        Ok((self.transport.send_buffered(post).await, bearer.is_some()))
+        Ok((self.transport.post(post).await, bearer.is_some()))
     }
 }
 pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: Url) -> Parsed {
-    // ConfiguredBase already removed userinfo. The Python SDK exception needs the request destination.
     url.set_query(None);
     url.set_fragment(None);
     let response = result.map_err(|error| {
@@ -138,7 +142,7 @@ fn check_proxy(route: Option<&ProxyRoute>) -> Checked<()> {
         .then_some(())
         .ok_or_else(|| argument("proxy", "a supported HTTP proxy URL"))
 }
-fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Checked<HeaderMap> {
+fn headers(state: &SessionState, target: &Deployment, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
     check_proxy(state.client.policy.route(&target.endpoint))?;
     let json = "application/json";
@@ -151,9 +155,7 @@ fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Che
         let missing = ModerationError::MissingApiKey;
         return Err(moderation_failure(missing, &target.litellm_model, state));
     }
-    if let Some(value) = bearer {
-        headers.insert("Authorization", value);
-    }
+    headers.extend(bearer.map(|value| ("Authorization", value)));
     if let Some(custom) = env.get(CUSTOM) {
         if custom.len() > LIMIT {
             return Err(argument(CUSTOM, "at most 64 KiB"));

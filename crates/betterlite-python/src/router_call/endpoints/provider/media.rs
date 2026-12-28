@@ -214,7 +214,7 @@ pub(in crate::router_call::endpoints) async fn model_free<T>(
     sleeper: &dyn Sleeper,
 ) -> client::Parsed
 where
-    T: WorkloadIdentityTransport,
+    T: client::Transport + WorkloadIdentityTransport,
 {
     let retries = u64::try_from(client.state.default_max_retries)
         .map_err(|_negative| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
