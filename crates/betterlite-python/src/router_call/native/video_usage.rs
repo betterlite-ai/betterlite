@@ -1,20 +1,19 @@
-use std::{convert::Infallible, sync::Arc, time::SystemTime};
-
+use super::{GenericOutcome, ProxyRouter, RouterCaches, WrapperClock};
 use async_trait::async_trait;
 use betterlite_logging::datadog_llm_obs::values::as_text;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::{
+    decisions::Json, model_catalog_keys::ModelCostKeys, resolution::ResolutionError,
+};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::fallback_attempts::metadata::ROUTER_METADATA_BUCKETS;
+use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo as GroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router::model_group_usage::counters::UsageCounterCache;
 use betterlite_router::model_group_usage::metadata::GroupMetadata;
-use betterlite_router::model_group_usage::response_headers::{
-    ResponseHeadersRequest, set_response_headers,
-};
+use betterlite_router::model_group_usage::response_headers as usage_headers;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
@@ -29,9 +28,7 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use futures_util::FutureExt as _;
 use serde_json::Number;
-
-use super::{GenericOutcome, ProxyRouter, RouterCaches, WrapperClock};
-
+use std::{convert::Infallible, sync::Arc, time::SystemTime};
 const LIST: &str = "avideo_list";
 struct Observed<T>(T, Arc<Usage>);
 struct Fresh(Executor);
@@ -40,7 +37,6 @@ struct Usage {
     caches: RouterCaches,
     clock: Arc<dyn WrapperClock>,
 }
-
 pub(super) fn install(
     parts: &mut RouterGenericParts,
     entries: &mut [(String, Executor)],
@@ -74,7 +70,6 @@ impl GenericFallbacks for Observed<Arc<dyn GenericFallbacks>> {
     fn update(&self, model: &str, request: &mut Args, metadata_key: &str) -> Result<(), Error> {
         self.0.update(model, request, metadata_key)
     }
-
     async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
         let function = run.request.get("original_generic_function");
         if function.and_then(as_text) != Some(LIST) {
@@ -101,7 +96,7 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
             .lookup
             .get_model_list(model_group, None)
             .map_err(|error| plain_error(&error.to_string()))?;
-        let headers = ResponseHeadersRequest {
+        let headers = usage_headers::ResponseHeadersRequest {
             response: Response::Object(page),
             model_group,
             request_kwargs: Some(&request),
@@ -110,42 +105,45 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
             cache: usage,
             now: SystemTime::from(usage.clock.now()),
         };
-        let stamped = set_response_headers(headers)
-            .await
-            .map_err(|error| plain_error(&error.to_string()))?;
-        let Response::Object(body) = stamped else {
+        let stamped = usage_headers::set_response_headers(headers).await;
+        let page_response = stamped.map_err(|error| plain_error(&error.to_string()))?;
+        let Response::Object(body) = page_response else {
             return Err(GenericError::from(plain_error("expected a video page")));
         };
         Ok(GenericOutcome::Json(Json::Object(body)))
     }
 }
+#[derive(Debug, thiserror::Error)]
+enum MetadataError {
+    #[error("pending local group lookup")]
+    Pending,
+    #[error("video model group lookup failed: {0}")]
+    Group(#[from] GroupInfoError<ResolutionError>),
+}
 #[async_trait]
 impl GroupMetadata for Usage {
-    type Error = GenericError;
+    type Error = MetadataError;
     async fn cached_group_info(&self, model_group: &str) -> Result<Option<GroupInfo>, Self::Error> {
         let installed = InstalledRouter::new(&self.router);
-        let catalog = CatalogSnapshot {
-            catalog: &installed.snapshot,
-        };
+        let snapshot = &installed.snapshot;
+        let catalog = CatalogSnapshot { catalog: snapshot };
         let resolution = &installed.resolution;
-        let costs = self.router.cost_map_snapshot();
+        let cost_map = &self.router.cost_map_snapshot();
         let sources = GroupSources {
             deployment_info: &installed.metadata(&catalog),
             providers: &ContextProviderResolver { resolution },
             parameters: &ChatParams {
                 resolution,
-                cost_map: &costs,
+                cost_map,
             },
-            cost_map: &costs,
+            cost_map,
             fast_mode_catalog: &self.router.fast_mode,
         };
-        let queries = self.router.catalog_queries(&installed.snapshot);
+        let queries = self.router.catalog_queries(snapshot);
         let mut keys = ModelCostKeys::default();
         // The Python router uses only the local cost map. Its registry lock cannot cross an await.
         let read = queries.cached_model_group_info(&sources, model_group, &mut keys);
-        read.now_or_never()
-            .ok_or_else(|| plain_error("pending local group lookup"))?
-            .map_err(|error| GenericError::from(plain_error(&error.to_string())))
+        Ok(read.now_or_never().ok_or(MetadataError::Pending)??)
     }
 }
 #[async_trait]

@@ -12,7 +12,8 @@ use betterlite_router_ports::router_caches::generic_attempts::{
     ExecutorCallbacks, MessagesCallbacks,
 };
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
-use betterlite_sdk::call_wrapper::{ports::WrapperClock, target::CallTarget};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
@@ -40,7 +41,6 @@ use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
 const UNSUPPORTED_PASSTHROUGH: &str =
     "the call type answered an HTTP passthrough reply the router bridge cannot carry";
-
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
