@@ -1,9 +1,24 @@
+use std::time::Duration;
+
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientSource, WriteRequest, WriteTransport,
+};
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_speech::SpeechReply;
 use betterlite_openai::openai_base_config::Object;
+use http::{HeaderMap, HeaderValue, Method};
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 
 use super::super::speech::prepare;
+use super::support::{logging, redactor};
+use crate::api::speech_http::error::SpeechError;
 use crate::api::speech_http::{SpeechCall, SpeechParams};
 use crate::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput};
 
@@ -58,4 +73,108 @@ fn eden_speech_prefers_the_selected_config_and_omits_a_mapping_voice() {
     assert!(!fields.contains_key("voice"));
     assert_eq!(fields.get("input").unwrap(), "hello");
     assert!(prepare(call(), None, None, &empty).is_err());
+}
+
+#[derive(Clone, Copy)]
+struct SpeechUpstream {
+    status: u16,
+}
+
+impl ClientSource for SpeechUpstream {
+    type Client = Self;
+
+    fn client(&self, ssl_verify: Option<bool>) -> Result<Self, ClientError> {
+        assert_eq!(ssl_verify, Some(true));
+        Ok(*self)
+    }
+}
+
+impl WriteTransport for SpeechUpstream {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+        assert_eq!(request.method, Method::POST);
+        assert_eq!(request.url.as_str(), "https://mock/v3/audio/speech");
+        assert_eq!(request.timeout, Some(Duration::from_secs(5)));
+        assert_eq!(request.headers["authorization"], "Bearer global-key");
+        assert_eq!(request.headers["content-type"], "application/json");
+        assert_eq!(request.headers["x-trace"], "speech-call");
+        let RequestBody::Json(payload) = request.body else {
+            panic!("expected a JSON speech request");
+        };
+        let body: Object = serde_json::from_slice(&payload).unwrap();
+        let expected: Object = serde_json::from_str(
+            r#"{"model":"openai/tts-1","input":"hello","voice":"alloy","response_format":"mp3","speed":2}"#,
+        )
+        .unwrap();
+        assert_eq!(body, expected);
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("audio/mpeg"));
+        headers.insert("x-edenai-cost", HeaderValue::from_static("0.125"));
+        let bytes = if self.status == 200 {
+            b"ID3\0\xff".to_vec()
+        } else {
+            b"quota exhausted".to_vec()
+        };
+        Ok(UpstreamResponse {
+            status: self.status,
+            headers,
+            body: bytes,
+        })
+    }
+}
+
+async fn speech_reply(status: u16) -> Result<SpeechReply, SpeechError> {
+    let extra = SpeechHeaders::from([("x-trace".to_owned(), "speech-call".to_owned())]);
+    let params = SpeechParams {
+        api_key: None,
+        api_base: None,
+        ssl_verify: Some(true),
+    };
+    let call = SpeechCall {
+        model: "openai/tts-1",
+        input: "hello",
+        voice: None,
+        optional_params: &serde_json::from_str(r#"{"response_format":"mp3","speed":2}"#).unwrap(),
+        litellm_params: &Object::new(),
+        extra_headers: Some(&extra),
+        params: &params,
+        timeout: Some(Duration::from_secs(5)),
+    };
+    let settings = EdenAiEnv {
+        api_key: Some(SecretString::from("env-key")),
+        api_base: Some("https://mock/v3/".to_owned()),
+        global_api_key: Some(SecretString::from("global-key")),
+    };
+    let voice = SpeechVoice::Name("alloy".to_owned());
+    let prepared = prepare(call, Some(&voice), None, &settings).unwrap();
+    let masker = redactor();
+    let (mut state, env) = logging(&masker);
+    let mut log = LogContext {
+        state: &mut state,
+        env: &env,
+    };
+    prepared
+        .dispatch(&SpeechUpstream { status }, &mut log)
+        .await
+}
+
+#[tokio::test]
+async fn eden_speech_dispatch_preserves_binary_audio_and_header_cost() {
+    let reply = speech_reply(200).await.unwrap();
+    assert_eq!(reply.content.body, b"ID3\0\xff");
+    assert_eq!(reply.content.headers["content-type"], "audio/mpeg");
+    assert_eq!(reply.response_cost, Some(Decimal::new(125, 3)));
+}
+
+#[tokio::test]
+async fn eden_speech_dispatch_rejects_an_error_before_wrapping_audio() {
+    let Err(SpeechError::Provider(failure)) = speech_reply(429).await else {
+        panic!("expected a provider error");
+    };
+    assert_eq!(failure.status_code, 429);
+    assert_eq!(failure.message, "quota exhausted");
+    assert!(!failure.status_code_is_synthesized);
 }
