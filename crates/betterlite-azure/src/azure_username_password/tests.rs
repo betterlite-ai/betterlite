@@ -922,3 +922,26 @@ fn account_failure_stops_oidc(#[case] client_info: &str, #[case] json: bool) {
         assert!(matches!(source, RecordError::ClientInfoBase64(_)));
     }
 }
+
+#[rstest]
+#[case::account(
+    r#"{"id_token_claims":{"aud":"client"}}"#,
+    "Authentication failed: 'sub'"
+)]
+#[case::invalid_client(
+    r#"{"client_info":"YmFk"}"#,
+    "Authentication failed: invalid client_info"
+)]
+#[case::oauth(
+    r#"{"error":"invalid_grant","id_token_claims":{"aud":"client"}}"#,
+    "Authentication failed: invalid_grant"
+)]
+#[case::missing_access(
+    r#"{"expires_in":"soon"}"#,
+    "Authentication failed: the token response is missing access_token"
+)]
+fn account_before_missing_access(#[case] body: &str, #[case] message: &str) {
+    let rejected = grant::grant(403, None, body).unwrap_err();
+    assert_eq!(rejected.wire_status(), Some(403));
+    assert_eq!(rejected.to_string(), message);
+}

@@ -128,10 +128,12 @@ fn decode_identity(raw: &str, client_id: &str, now: i64) -> Result<IdentityClaim
     Ok(id.claims)
 }
 
+type ClaimKeys = IndexMap<String, IgnoredAny>;
+
 fn check_account(client_info: Option<&str>, subject: bool) -> Result<(), RecordError> {
     if let Some(raw) = client_info {
         let bytes = URL_SAFE_NO_PAD_INDIFFERENT.decode(raw)?;
-        let info: IndexMap<String, IgnoredAny> = serde_json::from_slice(&bytes)?;
+        let info: ClaimKeys = serde_json::from_slice(&bytes)?;
         if info.contains_key("uid") && info.contains_key("utid") {
             return Ok(());
         }
@@ -155,13 +157,7 @@ impl Throttle {
         self.0.truncate(1024);
     }
 
-    fn lookup(
-        &mut self,
-        now: i64,
-        key: [&String; 4],
-        provided: &SecretString,
-    ) -> Option<&GrantReply> {
-        let password = provided.expose_secret().as_bytes();
+    fn lookup(&mut self, now: i64, key: [&String; 4], password: &[u8]) -> Option<&GrantReply> {
         self.0.retain(|entry| entry.0.contains(&now));
         for (_, entry) in &self.0 {
             if let Cached::Grant(previous, secret, reply) = entry

@@ -1,6 +1,5 @@
 use std::num::ParseIntError;
 
-use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -15,7 +14,7 @@ use crate::azure_client_secret::transport::{Clock, HttpMethod};
 
 use super::record::{self, AuthenticationRecord, RecordError};
 use super::transport::{HttpRequest, ReplyError, Transport};
-use super::{Cached, Throttle, check_account, decode_identity};
+use super::{Cached, ClaimKeys, Throttle, check_account, decode_identity};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -86,7 +85,7 @@ struct AccessEnvelope {
     id_token: Option<SecretString>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ClaimsEnvelope<Claims = IdentityClaims> {
     id_token_claims: Option<Claims>,
     client_info: Option<String>,
@@ -115,20 +114,6 @@ struct RealmEnvelope {
     account_type: Option<String>,
 }
 
-fn missing_token(envelope: AccessEnvelope, attached: bool) -> PasswordTokenError {
-    let detail = envelope
-        .error_description
-        .and_then(|field| field.into_text(false))
-        .filter(|text| !text.is_empty());
-    let Some(error) = envelope.error else {
-        return PasswordTokenError::AccessTokenMissing { message: detail };
-    };
-    PasswordTokenError::OAuth {
-        description: detail,
-        code: error.into_text(attached),
-    }
-}
-
 fn identity_claims(
     bytes: &[u8],
     envelope: &AccessEnvelope,
@@ -137,7 +122,12 @@ fn identity_claims(
 ) -> Result<ClaimsEnvelope, PasswordTokenError> {
     let raw = envelope.id_token.as_ref();
     let decode = |token: &SecretString| decode_identity(token.expose_secret(), client_id, now);
-    let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> = serde_json::from_slice(bytes)?;
+    let supplied: ClaimsEnvelope<ClaimKeys> =
+        if envelope.error.is_none() || envelope.access_token.is_some() {
+            serde_json::from_slice(bytes)?
+        } else {
+            ClaimsEnvelope::default()
+        };
     if envelope.error.is_none() {
         let subject = match (supplied.id_token_claims, raw) {
             (Some(claims), _) if !claims.is_empty() => claims.contains_key("sub"),
@@ -145,17 +135,18 @@ fn identity_claims(
             (_, None) => true,
         };
         check_account(supplied.client_info.as_deref(), subject)?;
-        if let Some(TextField::Text(value)) = &envelope.expires_in
+        if envelope.access_token.is_some()
+            && let Some(TextField::Text(value)) = &envelope.expires_in
             && let Err(source) = value.parse::<i64>()
         {
             return Err(PasswordTokenError::InvalidExpiry(value.clone(), source));
         }
     }
-    let Some(token) = raw else {
+    if raw.is_none() && envelope.access_token.is_some() {
         return Ok(serde_json::from_slice(bytes)?);
-    };
+    }
     Ok(ClaimsEnvelope {
-        id_token_claims: Some(decode(token)?),
+        id_token_claims: raw.map(decode).transpose()?,
         client_info: supplied.client_info,
     })
 }
@@ -167,9 +158,6 @@ pub(super) fn decode_password_token(
     attached: bool,
 ) -> Result<PasswordToken, PasswordTokenError> {
     let envelope: AccessEnvelope = serde_json::from_slice(bytes)?;
-    if envelope.id_token.is_none() && envelope.access_token.is_none() {
-        return Err(missing_token(envelope, attached));
-    }
     let claims = identity_claims(bytes, &envelope, client_id, now)?;
     let access_token = match envelope.access_token {
         Some(TextField::Text(token)) => token,
@@ -178,7 +166,19 @@ pub(super) fn decode_password_token(
                 field: "access_token",
             });
         }
-        None => return Err(missing_token(envelope, attached)),
+        None => {
+            let detail = envelope
+                .error_description
+                .and_then(|field| field.into_text(false));
+            let message = detail.filter(|text| !text.is_empty());
+            let Some(error) = envelope.error else {
+                return Err(PasswordTokenError::AccessTokenMissing { message });
+            };
+            return Err(PasswordTokenError::OAuth {
+                description: message,
+                code: error.into_text(attached),
+            });
+        }
     };
     // the SDK builds the authentication record before it reads the expiry, so a bare access token fails here
     let record = record::build(
@@ -186,16 +186,15 @@ pub(super) fn decode_password_token(
         claims.client_info.as_deref(),
     )
     .map_err(PasswordTokenError::Record)?;
-    let token = decode_client_secret_token(bytes).map_err(PasswordTokenError::Shared)?;
-    let refresh_on = match token.refresh_in {
-        Some(delay) => Some(now.checked_add(delay).ok_or(TokenExpiryOverflow)?),
-        None => token.refresh_on,
-    };
+    let mut token = decode_client_secret_token(bytes)?;
+    if let Some(delay) = token.refresh_in {
+        token.refresh_on = Some(now.checked_add(delay).ok_or(TokenExpiryOverflow)?);
+    }
     Ok(PasswordToken {
         access_token,
         expires_in: token.expires_in,
         token_type: token.token_type,
-        refresh_on,
+        refresh_on: token.refresh_on,
         record,
     })
 }
@@ -271,10 +270,11 @@ pub fn request_token(
 ) -> Result<PasswordToken, UsernamePasswordError> {
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
     let now = clock.now_unix_seconds();
-    let endpoint = &authority.token_endpoint;
     let user = &input.username;
+    let endpoint = &authority.token_endpoint;
     let key = [endpoint, &input.client_id, user, &decorated];
-    if let Some(reply) = throttle.lookup(now, key, &input.password) {
+    let password = input.password.expose_secret().as_bytes();
+    if let Some(reply) = throttle.lookup(now, key, password) {
         return reply.decode(&input.client_id, now);
     }
     reject_federated(transport, &authority.instance, user, throttle, clock)?;
