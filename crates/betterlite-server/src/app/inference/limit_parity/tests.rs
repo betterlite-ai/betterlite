@@ -311,12 +311,17 @@ async fn child_keeps_parent_stash(#[case] child: Child) {
     assert!(!stash.answers_call(Some(child::CALL)));
     timeout(WAIT, child.charge(set, &slot, hash)).await.unwrap();
     assert_eq!(count(&app.proxy, &tokens).await, reserved.checked_add(20));
-    {
+    let (parent_tokens, slot_held, reservation_released) = {
         let state = stash.state.lock().unwrap();
-        assert_eq!(state.reserved_tokens, reserved);
-        assert!(state.parallel_slot.is_some());
-        assert!(!state.reservation_released)
+        (
+            state.reserved_tokens,
+            state.parallel_slot.is_some(),
+            state.reservation_released,
+        )
     };
+    assert_eq!(parent_tokens, reserved);
+    assert!(slot_held);
+    assert!(!reservation_released);
     app.refused("max_parallel_requests").await;
     hold.finish(parent).await;
     app.check_charge(&tokens, 27).await;
