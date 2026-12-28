@@ -4,39 +4,31 @@ use std::sync::atomic::Ordering;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_models::decisions::Json;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor as _, GenericOutcome};
 use rstest::rstest;
 
-use super::{CONFIG, SECOND, call, cooling, generic_stream, keys, load, stream_parts, target_for};
+use super::{
+    CONFIG, SECOND, call, cooling, generic_stream, keys, limited, load, stream_parts, target_for,
+};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
 #[rstest]
-#[case::async_text("atext_completion", true)]
-#[case::sync_text("text_completion", true)]
-#[case::unrelated("aembedding", false)]
+#[case::async_text("atext_completion")]
+#[case::sync_text("text_completion")]
 #[tokio::test]
-async fn generic_attempts_text_projection(#[case] name: &str, #[case] text: bool) {
-    let body =
-        serde_json::from_str(r#"{"kind":"chunks","chunks":["{}"],"router_text_usage":9}"#).unwrap();
-    let target = target_for(Ok(GenericOutcome::Json(body)));
-    let result = target.call(call(SECOND, name)).await.unwrap();
-    let GenericOutcome::Json(Json::Object(fields)) = result else {
-        panic!("lost text reply")
-    };
-    assert_eq!(fields.contains_key("router_text_usage"), !text);
-    assert_eq!(
-        fields.get("chunks").unwrap(),
-        &serde_json::from_str::<Json>(r#"["{}"]"#).unwrap()
-    );
+async fn generic_attempts_text_projection(#[case] name: &str) {
+    let item = br#""hello""#.to_vec();
+    let (target, mut stream, source) =
+        generic_stream(name, VecDeque::from([Ok(item.clone())])).await;
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(item));
+    assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 1);
     assert_eq!(target.counters.successes_for_minute(SECOND), 1);
-    assert_eq!(
-        target.counters.read(&keys(SECOND).tpm).unwrap_or_default(),
-        if text { 9 } else { 0 }
-    );
+    assert_eq!(target.counters.read(&keys(SECOND).tpm), Some(19));
 }
 
 #[rstest]
@@ -117,5 +109,23 @@ async fn generic_attempts_content_policy(#[case] payload: &str, #[case] cooled: 
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     assert_eq!(target.counters.failures_for_minute(SECOND), 1);
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(target.counters.read(&keys(SECOND).rpm), Some(1));
+}
+
+#[rstest]
+#[case::async_text("atext_completion")]
+#[case::sync_text("text_completion")]
+#[tokio::test]
+async fn generic_attempts_text_iteration(#[case] name: &str) {
+    let items = VecDeque::from([Err(GenericError::from(limited().class))]);
+    let (target, mut stream, _) = generic_stream(name, items).await;
+    assert_eq!(
+        stream.next_chunk().await.unwrap_err().class(),
+        limited().class
+    );
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert!(cooling(&target).await.is_empty());
+    assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(target.counters.failures_for_minute(SECOND), 1);
     assert_eq!(target.counters.read(&keys(SECOND).rpm), Some(1));
 }

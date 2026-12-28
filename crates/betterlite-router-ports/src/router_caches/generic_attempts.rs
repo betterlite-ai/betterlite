@@ -74,15 +74,9 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
                 let stream = ExecutorStream { inner, monitor };
                 Ok(GenericOutcome::Stream(Box::new(stream)))
             }
-            Ok(GenericOutcome::Json(mut body)) => {
+            Ok(GenericOutcome::Json(body)) => {
                 let name = attempt.call_type.as_str();
                 let text = matches!(name, "text_completion" | "atext_completion");
-                if let (true, Json::Object(fields)) = (text, &mut body)
-                    && let Some(Json::Number(tokens)) = fields.shift_remove("router_text_usage")
-                {
-                    attempt.success(tokens.as_i64().unwrap_or_default());
-                    return Ok(GenericOutcome::Json(body));
-                }
                 if !text || object_field(&body, "router_chat_messages").is_none() {
                     attempt.success(total_tokens(&body));
                 }
@@ -179,14 +173,20 @@ impl Monitor {
         let Some(attempt) = self.attempt.take() else {
             return;
         };
+        let name = attempt.call_type.as_str();
         let bytes = match step {
             Ok(part) => part.as_deref(),
-            Err(FailedChunk::Messages(error)) => {
-                return attempt.failure(&message_class(error), None).await;
+            Err(FailedChunk::Messages(e)) => return attempt.failure(&message_class(e), None).await,
+            // An SDK iteration error has no HTTP status or headers from the successful open.
+            Err(FailedChunk::Executor(error))
+                if matches!(name, "text_completion" | "atext_completion") =>
+            {
+                let raw = plain_error(&error.to_string());
+                return attempt.failure(&raw, None).await;
             }
             Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
         };
-        let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
+        let responses = matches!(name, "responses" | "aresponses");
         for value in self.events(bytes, responses, &chunks) {
             if responses {
                 match response_terminal(&value, &attempt) {
@@ -233,14 +233,14 @@ impl Monitor {
             return;
         }
         // Only Messages splits input, caches and cumulative output across different events.
-        for key in [
+        let fields = [
             "input_tokens",
             "output_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
             "iterations",
             "total_tokens",
-        ] {
+        ];
+        let cache = ["cache_read_input_tokens", "cache_creation_input_tokens"];
+        for key in fields.into_iter().chain(cache) {
             if let Some(count) = usage.get(key) {
                 self.usage.insert(key.to_owned(), count.clone());
             }
