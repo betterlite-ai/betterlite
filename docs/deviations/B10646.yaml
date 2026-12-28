@@ -1,0 +1,6 @@
+task: B10646
+deviations:
+  - what: Model-free moderation rejects negative DEFAULT_MAX_RETRIES before sending a request and names the invalid setting.
+    why: The pinned OpenAI client makes no requests and reaches an assertion after an empty retry loop. A configuration error tells the operator which value to correct.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L381-L422
+kept_bugs: []

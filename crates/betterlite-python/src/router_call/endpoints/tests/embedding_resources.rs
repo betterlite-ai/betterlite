@@ -1,22 +1,23 @@
 use super::provider::Registry;
 use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
+use crate::responses::session::SessionState;
 use betterlite_http::{error::HttpError, proxy::UpstreamResponse};
 use betterlite_http_fixture::server::serve_each;
+use betterlite_openai::moderation_request::ModerationRequest;
+use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use jiff::Timestamp;
-use rand::{SeedableRng as _, rngs::StdRng};
+use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
+use std::io::ErrorKind;
+use std::net::TcpListener;
 use std::sync::Mutex;
 
-fn model_free_call(
-    replies: Vec<Vec<u8>>,
+fn send_moderation(
+    address: SocketAddr,
     settings: &[(&str, &str)],
-) -> (Result<GenericOutcome, GenericError>, Vec<SentRequest>) {
-    let server = serve_each(replies).unwrap();
+) -> Result<GenericOutcome, GenericError> {
     let mut env = BTreeMap::from([
-        (
-            "OPENAI_BASE_URL".to_owned(),
-            format!("http://{}/v1", server.address),
-        ),
+        ("OPENAI_BASE_URL".to_owned(), format!("http://{address}/v1")),
         ("OPENAI_API_KEY".to_owned(), "sk-test".to_owned()),
     ]);
     env.extend(
@@ -37,7 +38,15 @@ fn model_free_call(
         logging: None,
         caller: None,
     };
-    let answer = get_runtime().block_on(executor.call(request));
+    get_runtime().block_on(executor.call(request))
+}
+
+fn model_free_call(
+    replies: Vec<Vec<u8>>,
+    settings: &[(&str, &str)],
+) -> (Result<GenericOutcome, GenericError>, Vec<SentRequest>) {
+    let server = serve_each(replies).unwrap();
+    let answer = send_moderation(server.address, settings);
     let requests = server.finish().unwrap();
     for (count, sent) in requests.iter().enumerate() {
         assert!(sent.line.starts_with("POST /v1/moderations "));
@@ -333,6 +342,8 @@ fn endpoint_model_free_retry() {
 #[case::empty("408 Request Timeout", "", "", 3)]
 #[case::unrecognized("409 Conflict", "False", "3", 4)]
 #[case::permanent("499 Error", "unknown", "3", 1)]
+#[case::redirect_force("300 Multiple Choices", "true", "1", 2)]
+#[case::redirect_veto("300 Multiple Choices", "false", "1", 1)]
 fn endpoint_model_free_limits(
     #[case] status: &str,
     #[case] directive: &str,
@@ -428,7 +439,7 @@ fn endpoint_model_free_backoff(#[case] seconds: &str) {
     });
     let delay =
         Registry::moderation_delay(&result, Duration::from_secs(8), Timestamp::UNIX_EPOCH, &rng);
-    assert!((Duration::from_secs(6)..=Duration::from_secs(8)).contains(&delay.unwrap()));
+    assert!((Duration::from_secs(6)..Duration::from_secs(8)).contains(&delay.unwrap()));
 }
 
 #[test]
@@ -437,7 +448,7 @@ fn endpoint_model_free_transport() {
     let now = Timestamp::UNIX_EPOCH;
     let wait = Duration::from_millis(500);
     let delay = Registry::moderation_delay(&Err(HttpError::Timeout), wait, now, &rng);
-    assert!((Duration::from_millis(375)..=wait).contains(&delay.unwrap()));
+    assert!((Duration::from_millis(375)..wait).contains(&delay.unwrap()));
     let too_large = Err(HttpError::TooLarge { limit: 1 });
     assert_eq!(
         Registry::moderation_delay(&too_large, wait, now, &rng),
@@ -446,9 +457,103 @@ fn endpoint_model_free_transport() {
     let mut headers = HeaderMap::new();
     headers.insert("x-should-retry", "true".parse().unwrap());
     let success = Ok(UpstreamResponse {
-        status: 399,
+        status: 299,
         headers,
         body: Vec::new(),
     });
     assert_eq!(Registry::moderation_delay(&success, wait, now, &rng), None);
+}
+
+#[test]
+fn endpoint_negative_retries() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let setting = "DEFAULT_MAX_RETRIES";
+    let answer = send_moderation(listener.local_addr().unwrap(), &[(setting, "-1")]);
+    let Err(error) = answer else {
+        panic!("negative retry budget accepted")
+    };
+    assert!(error.to_string().contains(setting));
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[rstest]
+#[case::redirect("300 Multiple Choices", "true", None)]
+#[case::conflict("429 Rate Limited", "false", Some("true"))]
+#[case::repeated("429 Rate Limited", "false", Some("false"))]
+fn endpoint_moderation_retry_hint(
+    #[case] status: &str,
+    #[case] first: &str,
+    #[case] second: Option<&str>,
+) {
+    let mut headers = vec![("X-Should-Retry", first), ("retry-after-ms", "1")];
+    if let Some(value) = second {
+        headers.push(("x-should-retry", value));
+    }
+    let replies = vec![
+        reply(status, &headers, "{}"),
+        reply("200 OK", &[], MODERATION),
+    ];
+    let (answer, requests) = model_free_call(replies, &[]);
+    assert_eq!(requests.len(), 2);
+    assert!(matches!(
+        answer.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+}
+
+struct RetryWaits(Mutex<Vec<Duration>>);
+
+#[async_trait]
+impl Sleeper for RetryWaits {
+    async fn sleep(&self, duration: Duration) {
+        self.0.lock().unwrap().push(duration);
+    }
+}
+
+#[test]
+fn endpoint_moderation_schedule() {
+    let repeated = [("retry-after", "121"), ("retry-after", "1")];
+    let mut replies = vec![reply("500 Server Error", &repeated, "{}"); 6];
+    let headers = [
+        ("retry-after-ms", "123000"),
+        ("retry-after-ms", "3"),
+        ("retry-after", "1.25"),
+    ];
+    replies.push(reply("429 Rate Limited", &headers, "{}"));
+    replies.push(reply("200 OK", &[], MODERATION));
+    let server = serve_each(replies).unwrap();
+    let config = r#"{"environment":{"OPENAI_API_KEY":"sk-test"}}"#;
+    let base = format!("http://{}/v1", server.address);
+    let tools = NativeToolCalls::new().unwrap();
+    let state = SessionState::build(config, tools.cache).unwrap();
+    let deployment = TextSession::build(config)
+        .unwrap()
+        .moderation_deployment("omni-moderation-latest", None, Some(base))
+        .unwrap();
+    let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
+    let waits = RetryWaits(Mutex::new(Vec::new()));
+    let mut random = state.executor.random.lock().unwrap().clone();
+    let send = Registry::model_free(&state, &deployment, &request, 7, &waits);
+    get_runtime().block_on(send).unwrap();
+    assert_eq!(server.finish().unwrap().len(), 8);
+    let mut expected = [500_u64, 1000, 2000, 4000, 8000, 8000]
+        .map(|millis| {
+            Duration::from_millis(millis).mul_f64(random.random::<f64>().mul_add(-0.25, 1.0))
+        })
+        .to_vec();
+    expected.push(Duration::from_millis(1250));
+    assert_eq!(waits.0.into_inner().unwrap(), expected);
+}
+
+#[test]
+fn endpoint_moderation_refused() {
+    let reserved = RefusedPort::bind().unwrap();
+    let Err(error) = send_moderation(reserved.address, &[("DEFAULT_MAX_RETRIES", "0")]) else {
+        panic!("expected a connection failure");
+    };
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.kind, "APIConnectionError");
+    assert!(payload.response_headers.is_none());
+    assert!(payload.sdk_body.is_none());
 }

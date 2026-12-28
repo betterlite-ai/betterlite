@@ -24,6 +24,8 @@ from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
+from betterlite.exceptions._http import Request
+from betterlite.exceptions._openai_base import APIConnectionError, APITimeoutError
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
@@ -220,9 +222,19 @@ class BoundCall:
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,
     ) -> Answer:
         kwargs.update(custom_llm_provider=custom_llm_provider, client=client)
-        with calls.native_errors():
+        try:
             raw = await self.native.acall(self.call_type, self.request(kwargs))
-            return answer_from(self.call_type, raw, kwargs)
+        except _native.NativeError as error:
+            if self.call_type == "moderation" and kwargs.get("model") is None:
+                failure = calls.FAILURE.validate_json(str(error))
+                if "response_headers" not in failure:
+                    request = Request(method="POST", url="https://api.openai.com/v1/moderations")
+                    if failure["type"] == "Timeout":
+                        raise APITimeoutError(request) from error
+                    if failure["type"] == "APIConnectionError":
+                        raise APIConnectionError(request=request) from error
+            raise calls.router_error(error) from error
+        return answer_from(self.call_type, raw, kwargs)
 
 
 class Caller(Protocol[Reply_co]):
