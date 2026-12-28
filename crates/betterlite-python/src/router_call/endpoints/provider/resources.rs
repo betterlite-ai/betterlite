@@ -26,7 +26,6 @@ use betterlite_config::sections::{Section as _, openai_credentials};
 use betterlite_core::api::container_file_endpoints::call::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::response_synthetic_events::builder::build_unstamped_events;
 use betterlite_core::api::responses_create::bridge::Created;
-use betterlite_core::api::responses_stream_driver::source::PrefetchedSource;
 use betterlite_core::api::responses_stream_driver::synthetic::CHUNK_SIZE;
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_openai::credentials::LiteLlmGlobals;
@@ -179,14 +178,9 @@ async fn responses(
                 build_unstamped_events(&mut answer.response, CHUNK_SIZE).map_err(internal)?;
             let mut items = Vec::with_capacity(events.len());
             for event in events {
-                items.push(Ok(
-                    serde_json::to_vec(&event).map_err(EndpointError::Invalid)?
-                ));
+                items.push(serde_json::to_vec(&event).map_err(EndpointError::Invalid)?);
             }
-            let source = PrefetchedSource::new(items);
-            Ok(GenericOutcome::Stream(Box::new(Relay::Events(Box::new(
-                source,
-            )))))
+            Ok(GenericOutcome::Stream(Box::new(Relay::synthetic(items)?)))
         }
         Created::Chat(_) => Err(status(
             Some(500),

@@ -417,26 +417,49 @@ async fn endpoint_response_usage(
     );
 }
 
+#[rstest]
+#[case::below(-1)]
+#[case::exact(0)]
+#[case::above(1)]
 #[tokio::test]
-async fn endpoint_synthetic_usage() {
+async fn endpoint_synthetic_boundary(#[case] offset: isize) {
+    let size = ApiLimits::default()
+        .max_event_bytes
+        .checked_add_signed(offset)
+        .unwrap();
+    let mut bytes =
+        br#"{"type":"response.completed","response":{"usage":{"total_tokens":12}}}"#.to_vec();
+    bytes.resize(size, b' ');
+    let event: Json = serde_json::from_slice(&bytes).unwrap();
+    let mut relay = Relay::synthetic(vec![bytes.clone()]).unwrap();
+    assert_eq!(relay.chunks(), None);
+    assert_eq!(relay.next_chunk().await.unwrap(), Some(bytes));
+    assert_eq!(relay.chunks(), (offset > 0).then(|| vec![event]));
+    assert_eq!(relay.chunks(), None);
+    assert_eq!(relay.next_chunk().await.unwrap(), None);
+}
+
+#[rstest]
+#[case::missing(false, None)]
+#[case::large_missing(true, None)]
+#[case::large_reported(true, Some(123))]
+#[tokio::test]
+async fn endpoint_synthetic_usage(#[case] large: bool, #[case] total: Option<i64>) {
     let mut response = mock_responses_api_response(Some("Hi")).unwrap();
-    response.usage = None;
+    if total.is_none() {
+        response.usage = None;
+    }
+    if large {
+        response.instructions = Some("x".repeat(ApiLimits::default().max_event_bytes));
+    }
     let (router, mut stream, server) = endpoint_response_stream(
         "application/json",
         &serde_json::to_string(&response).unwrap(),
         r#"{"model":"g","input":"hello","_websearch_interception_converted_stream":true}"#,
     )
     .await;
-    let terminal = last_response_event(stream.as_mut()).await;
-    let result = object_field(&terminal, "response").unwrap();
-    assert!(matches!(
-        object_field(result, "usage"),
-        None | Some(Json::Null)
-    ));
-    assert_eq!(
-        object_field(&terminal, "type"),
-        Some(&Json::Text("response.completed".to_owned()))
-    );
+    let terminal = last_response_event(&router, stream.as_mut()).await;
+    assert_synthetic_usage(&terminal, response.instructions, total);
     assert!(
         server
             .finish()
@@ -451,16 +474,42 @@ async fn endpoint_synthetic_usage() {
             .counters
             .read(&endpoint_keys(CHAT_MODEL).tpm)
             .unwrap_or_default(),
-        0
+        total.unwrap_or_default()
     );
 }
 
-async fn last_response_event(stream: &mut dyn GenericStream) -> Json {
-    let mut last = None;
-    while let Some(bytes) = stream.next_chunk().await.unwrap() {
-        last = Some(bytes);
+fn assert_synthetic_usage(terminal: &Json, instructions: Option<String>, total: Option<i64>) {
+    let result = object_field(terminal, "response").unwrap();
+    if let Some(text) = instructions {
+        assert_eq!(
+            object_field(result, "instructions"),
+            Some(&Json::Text(text))
+        );
     }
-    serde_json::from_slice(&last.unwrap()).unwrap()
+    match object_field(result, "usage") {
+        None | Some(Json::Null) => assert_eq!(total, None),
+        Some(usage) => assert_eq!(
+            object_field(usage, "total_tokens"),
+            Some(&Json::Number(Number::from(total.unwrap())))
+        ),
+    }
+}
+
+async fn last_response_event(router: &NativeRouter, stream: &mut dyn GenericStream) -> Json {
+    while let Some(bytes) = stream.next_chunk().await.unwrap() {
+        let event: Json = serde_json::from_slice(&bytes).unwrap();
+        let counters = &router.caches.counters;
+        assert_eq!(stream.chunks(), None);
+        if object_field(&event, "type") == Some(&Json::Text("response.completed".to_owned())) {
+            assert_eq!(counters.successes_for_minute("first"), 1);
+            assert_eq!(stream.next_chunk().await.unwrap(), None);
+            return event;
+        }
+        assert_eq!(counters.successes_for_minute("first"), 0);
+        assert_eq!(counters.failures_for_minute("first"), 0);
+        assert_eq!(counters.read(&endpoint_keys(CHAT_MODEL).rpm), None);
+    }
+    panic!("missing synthetic response.completed")
 }
 
 #[rstest]
