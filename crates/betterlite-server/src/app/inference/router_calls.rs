@@ -51,6 +51,7 @@ use crate::app::inference::route_ports::rerank_executor;
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
+use crate::app::inference::video_runtime;
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
@@ -120,6 +121,7 @@ fn assemble(
     let mut listed = container_executors(&containers);
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
+    listed.extend(video_runtime::executors());
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
