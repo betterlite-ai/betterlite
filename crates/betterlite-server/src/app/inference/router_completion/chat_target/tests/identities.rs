@@ -11,8 +11,9 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rstest::rstest;
 
-use super::{answering, assert_bearer, attempt, installed, target};
-use crate::app::inference::router_completion::identity::file_id;
+use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target};
+use crate::app::inference::completion_target::targets::DeploymentPick;
+use crate::app::inference::router_completion::identity::{catalog_ids, file_id, startup_ids};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, state_from};
@@ -55,10 +56,10 @@ async fn filtered_catalog_uses_the_active_rows_client(#[case] first: &str, #[cas
 async fn an_exact_executor_key_takes_precedence_over_a_generated_alias() {
     let state = installed("127.0.0.1:1".parse().unwrap());
     let mut chat = target(&state);
-    let rows = Arc::get_mut(&mut chat.rows).unwrap();
+    let rows = Arc::get_mut(&mut chat.picker.rows).unwrap();
     rows.startup.insert("dep-two".to_owned(), 0);
     let request = attempt(r#","model_info":{"id":"dep-two"}"#);
-    let picked = chat.pick(&request).unwrap();
+    let picked = chat.picker.pick(&request).unwrap();
     assert_eq!(picked.model_id, "dep-two");
     assert_eq!(picked.litellm_model, "openai/gpt-4o-mini");
 }
@@ -131,18 +132,28 @@ model_list:
     assert_eq!(file_id(&config, 0, &exported), Some(original));
 }
 
-#[test]
-fn bedrock_runtime_preserves_keys_resolved_before_yaml_exports() {
-    let yaml = "environment_variables: {ROW_KEY: exported}
+#[rstest]
+#[case::credentials("api_key")]
+#[case::user("user")]
+#[case::service_tier("service_tier")]
+#[case::effort("reasoning_effort")]
+#[case::cache_key("prompt_cache_key")]
+#[case::retention("prompt_cache_retention")]
+#[case::safety("safety_identifier")]
+#[case::verbosity("verbosity")]
+#[case::keepalive("keepalive_seconds")]
+#[case::protocol("realtime_protocol")]
+fn bedrock_runtime_preserves_keys_resolved_before_yaml_exports(#[case] field: &str) {
+    let yaml = format!("environment_variables: {{ROW_KEY: exported}}
 model_list:
   - model_name: aws
-    litellm_params: {model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false, api_key: os.environ/ROW_KEY}
+    litellm_params: {{model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false, {field}: os.environ/ROW_KEY}}
   - model_name: aws
-    litellm_params: {model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false, api_key: exported}";
-    let (config, exported) = load_before_exports(yaml);
-    let expected = serde_json::from_str(
-        r#"{"model":"bedrock/m","aws_region_name":"us-east-1","ssl_verify":false,"api_key":"original"}"#
-    ).unwrap();
+    litellm_params: {{model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false, {field}: exported}}");
+    let (config, exported) = load_before_exports(&yaml);
+    let expected = serde_json::from_str(&format!(
+        r#"{{"model":"bedrock/m","aws_region_name":"us-east-1","ssl_verify":false,"{field}":"original"}}"#
+    )).unwrap();
     assert_eq!(
         file_id(&config, 0, &exported),
         Some(generate_model_id("aws", &expected))
@@ -165,4 +176,110 @@ model_list:
         identity(&bedrock.ids, Some(&deployments[1].model_id)),
         Some(1)
     );
+}
+
+#[test]
+fn identity_keeps_loaded_request_numbers_and_flags_before_exports() {
+    let yaml = "environment_variables: {VALUE: '9', FLAG: 'false'}
+model_list:
+  - model_name: aws
+    litellm_params:
+      model: bedrock/m
+      max_parallel_requests: os.environ/VALUE
+      mock_response: os.environ/VALUE
+      temperature: os.environ/VALUE
+      top_p: os.environ/VALUE
+      n: os.environ/VALUE
+      max_tokens: os.environ/VALUE
+      max_completion_tokens: os.environ/VALUE
+      presence_penalty: os.environ/VALUE
+      frequency_penalty: os.environ/VALUE
+      seed: os.environ/VALUE
+      top_logprobs: os.environ/VALUE
+      parallel_tool_calls: os.environ/FLAG
+      logprobs: os.environ/FLAG
+      store: os.environ/FLAG
+      use_xai_oauth: os.environ/FLAG";
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("VALUE".to_owned(), "1".to_owned()),
+            ("FLAG".to_owned(), "true".to_owned()),
+        ]),
+    }
+    .load(yaml)
+    .unwrap();
+    let exported = BTreeMap::from([
+        ("VALUE".to_owned(), "9".to_owned()),
+        ("FLAG".to_owned(), "false".to_owned()),
+    ]);
+    let expected = serde_json::from_str(
+        r#"{"model":"bedrock/m","max_parallel_requests":"1","mock_response":"1","temperature":"1","top_p":"1","n":"1","max_tokens":"1","max_completion_tokens":"1","presence_penalty":"1","frequency_penalty":"1","seed":"1","top_logprobs":"1","parallel_tool_calls":true,"logprobs":true,"store":true,"use_xai_oauth":true}"#
+    ).unwrap();
+    assert_eq!(
+        file_id(&config, 0, &exported),
+        Some(generate_model_id("aws", &expected))
+    );
+}
+
+#[rstest]
+#[case::regional_second(1)]
+#[case::regional_first(0)]
+#[tokio::test]
+async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_collisions(
+    #[case] regional: usize,
+) {
+    let mut rows = ["{model: bedrock/m}"; 2];
+    rows[regional] = "{model: bedrock/m, aws_region_name: us-east-1}";
+    let yaml = format!(
+        "model_list:\n  - model_name: aws\n    litellm_params: {}\n  - model_name: aws\n    litellm_params: {}",
+        rows[0], rows[1]
+    );
+    let env = BTreeMap::new();
+    let state = state_from(&yaml, &env);
+    let first = file_id(&state.config, 0, &env).unwrap();
+    let second = file_id(&state.config, 1, &env).unwrap();
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.generated_ids = vec![Some(first.clone()), Some(second.clone())];
+    parts.entries[regional].litellm_params.insert(
+        "aws_region_name".to_owned(),
+        Json::Text("us-east-1".to_owned()),
+    );
+    let router = ProxyRouter::build(parts).unwrap();
+    let aliases = startup_ids(&state.config, &env);
+    let installed_ids = catalog_ids(&state.config, &router.catalog_snapshot(), &aliases);
+    assert_eq!(installed_ids.get(&first), Some(&0));
+    assert_eq!(installed_ids.get(&second), Some(&1));
+    assert!(state.shared.router.install(router));
+    let picker = target(&state).picker;
+    let request = |id: &str| attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
+    let first_pick = picker.pick(&request(&first)).unwrap();
+    let second_pick = picker.pick(&request(&second)).unwrap();
+    let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
+    let ids = &runtime.bedrock.as_ref().unwrap().ids;
+    assert_eq!(identity(ids, Some(&first_pick.model_id)), Some(0));
+    assert_eq!(identity(ids, Some(&second_pick.model_id)), Some(1));
+}
+
+#[tokio::test]
+async fn cache_deployment_picker_needs_only_the_gateway_and_row_inputs() {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let source = target(&state).picker;
+    let rows = &source.rows;
+    assert!(Arc::ptr_eq(&rows.model_cost, &state.executor.model_cost));
+    assert_eq!(rows.environment, state.shared.environment);
+    assert_eq!(
+        rows.defaults.request_timeout,
+        state.config.litellm_settings.request_timeout
+    );
+    let picker: Arc<dyn DeploymentPick> = Arc::new(ChatTarget {
+        client: source.client,
+        rows: source.rows,
+        leg: Leg::Async,
+    });
+    assert!(Arc::ptr_eq(
+        &picker.client().calls.executor,
+        &state.executor
+    ));
+    let request = attempt(r#","model_info":{"id":"dep-two"}"#);
+    assert_eq!(picker.pick(&request).unwrap().model_id, "dep-two");
 }

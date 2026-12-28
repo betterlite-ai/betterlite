@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -75,7 +77,46 @@ fn loaded_reference(config: &Config, index: usize, field: &str) -> Option<String
         "aws_role_name" => aws?.role_name.clone(),
         "aws_sts_endpoint" => aws?.sts_endpoint.clone(),
         "aws_external_id" => aws?.external_id.clone(),
-        _ => None,
+        _ => section_reference(config, index, field),
+    }
+}
+
+fn section_reference(config: &Config, index: usize, field: &str) -> Option<String> {
+    let sections = &config.sections;
+    match field {
+        "request_timeout" => sections
+            .routing_timeouts
+            .deployments
+            .get(index)?
+            .request_timeout
+            .as_ref()
+            .map(ToString::to_string),
+        "keepalive_seconds" => match sections.assistant_keepalive.deployments.get(index)? {
+            Some(PingSetting::Text(text)) => Some(text.clone()),
+            Some(PingSetting::Seconds(_)) | None => None,
+        },
+        "mock_response" => match sections.mock_response.deployments.get(index)? {
+            Some(MockResponse::Text(text)) => Some(text.clone()),
+            Some(MockResponse::Object(_) | MockResponse::Numbers(_)) | None => None,
+        },
+        "max_parallel_requests" => sections
+            .deployment_clients
+            .deployments
+            .get(index)?
+            .max_parallel_requests
+            .as_ref()
+            .map(ToString::to_string),
+        "realtime_protocol" => sections
+            .realtime_deployments
+            .deployments
+            .get(index)?
+            .clone(),
+        "use_xai_oauth" => sections
+            .xai_oauth_settings
+            .deployments
+            .get(index)
+            .map(ToString::to_string),
+        _ => request_reference(config, index, field),
     }
 }
 
@@ -116,16 +157,17 @@ pub(crate) fn startup_ids(
 ) -> BTreeMap<String, usize> {
     let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     let mut ids = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    let mut explicit = BTreeMap::new();
     for (index, entry) in parts.entries.iter_mut().enumerate() {
-        if entry.model_info.contains_key("id") {
+        if let Some(Json::Text(id)) = entry.model_info.get("id") {
+            explicit.insert(id.clone(), index);
             continue;
         }
-        ids.insert(
-            generate_model_id(&entry.model_name, &entry.litellm_params),
-            index,
-        );
+        ids.entry(generate_model_id(&entry.model_name, &entry.litellm_params))
+            .or_insert(index);
         if let Some(key) = file_id(config, index, env) {
-            ids.insert(key, index);
+            files.insert(key, index);
         }
         let params = &mut entry.litellm_params;
         let declared = params.len();
@@ -134,6 +176,9 @@ pub(crate) fn startup_ids(
             ids.insert(generate_model_id(&entry.model_name, params), index);
         }
     }
+    // A partial typed entry can hash to the complete file ID of a different row in the same group.
+    ids.extend(files);
+    ids.extend(explicit);
     ids
 }
 
@@ -199,4 +244,37 @@ pub(super) fn catalog_ids(
         }
     }
     ids
+}
+
+fn request_reference(config: &Config, index: usize, field: &str) -> Option<String> {
+    let params = config
+        .sections
+        .deployment_request_params
+        .deployments
+        .get(index)?;
+    match field {
+        "user" => params.user.clone(),
+        "service_tier" => params.service_tier.clone(),
+        "reasoning_effort" => params.reasoning_effort.clone(),
+        "prompt_cache_key" => params.prompt_cache_key.clone(),
+        "prompt_cache_retention" => params.prompt_cache_retention.clone(),
+        "safety_identifier" => params.safety_identifier.clone(),
+        "verbosity" => params.verbosity.clone(),
+        "temperature" => params.temperature.as_ref().map(ToString::to_string),
+        "top_p" => params.top_p.as_ref().map(ToString::to_string),
+        "n" => params.choice_count.as_ref().map(ToString::to_string),
+        "max_tokens" => params.max_tokens.as_ref().map(ToString::to_string),
+        "max_completion_tokens" => params
+            .max_completion_tokens
+            .as_ref()
+            .map(ToString::to_string),
+        "presence_penalty" => params.presence_penalty.as_ref().map(ToString::to_string),
+        "frequency_penalty" => params.frequency_penalty.as_ref().map(ToString::to_string),
+        "seed" => params.seed.as_ref().map(ToString::to_string),
+        "top_logprobs" => params.top_logprobs.as_ref().map(ToString::to_string),
+        "parallel_tool_calls" => params.parallel_tool_calls.as_ref().map(ToString::to_string),
+        "logprobs" => params.logprobs.as_ref().map(ToString::to_string),
+        "store" => params.store.as_ref().map(ToString::to_string),
+        _ => None,
+    }
 }
