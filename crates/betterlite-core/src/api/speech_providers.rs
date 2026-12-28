@@ -131,7 +131,7 @@ fn retry_submission(
 ) -> bool {
     if let TransportError::Connect(source) = error {
         // Hyper-util wraps CONNECT reads in a private tunnel error, so stop before its nested socket reset.
-        let mut causes = successors(source.source(), |cause| cause.source())
+        let mut causes = successors(source.source(), |&cause| cause.source())
             .take_while(|cause| cause.to_string() != "tunnel error: io error establishing tunnel");
         return source.is_dns()
             || client.policy.route(source.url().unwrap_or(url)).is_none()
@@ -154,7 +154,7 @@ fn retry_submission(
     if !(before_headers || httpx && matches!(error, TransportError::Body(_))) {
         return false;
     }
-    successors(error.source(), |source| source.source()).any(|source| retry_cause(source, httpx))
+    successors(error.source(), |&source| source.source()).any(|source| retry_cause(source, httpx))
 }
 
 fn retry_error(failure: TransportError) -> TransportError {

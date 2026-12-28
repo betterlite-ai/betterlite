@@ -85,7 +85,6 @@ where
     }
 }
 
-// Buffer within each attempt so a payload read failure cannot replay an accepted submission.
 async fn post(
     client: &ProxiedClient,
     mut request: OutboundRequest,
@@ -160,11 +159,14 @@ where
     }
 }
 
-async fn submit<T: SpeechTransport>(
+async fn submit<T>(
     client: &T,
     request: OutboundRequest,
     provider: &str,
-) -> Result<UpstreamResponse, SpeechCallError> {
+) -> Result<UpstreamResponse, SpeechCallError>
+where
+    T: SpeechTransport,
+{
     let mut reply = client.send(request).await.map_err(|source| {
         let message = source.to_string();
         if matches!(
