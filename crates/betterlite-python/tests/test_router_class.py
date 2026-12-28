@@ -30,7 +30,6 @@ import betterlite._router_types as router_models
 from betterlite import Router, exceptions
 from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
-from betterlite._completion.classes import Chat
 from betterlite._completion.completion import settle_outcome
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
@@ -344,7 +343,7 @@ def test_build_chat(*, asynchronous: bool) -> None:
         entry["litellm_params"] = {**params, "timeout": 2}
         defaults: dict[str, JsonValue] = {"acompletion": asynchronous}
         router = Router([entry], timeout=12, num_retries=0, default_litellm_params=defaults)
-        assert router.chat.__class__ is Chat
+        assert router.chat.params is router.default_litellm_params
         assert router.chat.completions.router_obj is router
         assert router.chat.params["timeout"] == router.timeout
         outcome = router.chat.completions.create(messages=PROMPT, model="chat")

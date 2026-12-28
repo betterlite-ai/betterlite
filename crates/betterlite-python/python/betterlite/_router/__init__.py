@@ -13,7 +13,7 @@ from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
-from betterlite._router.chat import chat_result, prepare_chat, router_chat
+from betterlite._router.chat import RouterChat, chat_result, prepare_chat
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -161,7 +161,7 @@ class Router(RouterCalls, RouterEndpoints):
         self.default_litellm_params = settings.call_defaults(
             default_litellm_params, timeout, caching_groups,
         )
-        self.chat = router_chat(self.default_litellm_params, self)
+        self.chat = RouterChat(self.default_litellm_params, self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)

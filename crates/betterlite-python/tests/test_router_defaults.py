@@ -21,11 +21,12 @@ ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
 def check_chat_timeout(entry: dict[str, JsonValue], *, asynchronous: bool) -> None:
     timeout = httpx.Timeout(8, connect=1)
     router = Router([entry], num_retries=0, default_litellm_params={
-        "timeout": timeout, "acompletion": asynchronous,
+        "model": "chat", "timeout": timeout, "acompletion": asynchronous,
     })
     assert router.chat.params["timeout"] == timeout
-    assert router.default_litellm_params["timeout"] is not timeout
-    outcome = router.chat.completions.create(messages=PROMPT, model="chat")
+    assert router.chat.params["timeout"] is router.default_litellm_params["timeout"]
+    assert router.chat.params["timeout"] is not timeout
+    outcome = router.chat.completions.create(messages=PROMPT)
     assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
 
 
