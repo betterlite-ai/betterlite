@@ -316,6 +316,7 @@ async fn generator_bills_the_actual_closing_report(
         model: String::from("chat"),
         include_usage,
         executor: Arc::clone(&server.executor),
+        counter: counter(&server),
         hidden: JsonObject::new(),
         end,
     };
@@ -347,10 +348,10 @@ async fn generator_bills_the_actual_closing_report(
 
 #[tokio::test]
 async fn done_discards_the_rest_of_the_batch() {
-    let events = format!("{EARLY}{DONE}{UPDATE}\n\n");
-    let mut upstream = stream::iter([Ok(events.into_bytes())]).boxed();
+    let input = format!("{EARLY}{DONE}{UPDATE}\n\n");
+    let mut upstream = stream::iter([Ok(input.into_bytes())]).boxed();
     let mut parser = SseParser::default();
-    let batch = next_batch(
+    let (events, finished) = next_batch(
         &mut upstream,
         &mut parser,
         &Origin::Bedrock,
@@ -358,9 +359,9 @@ async fn done_discards_the_rest_of_the_batch() {
     )
     .await
     .unwrap();
-    assert!(batch.finished);
+    assert!(finished);
     assert_eq!(
-        batch.events,
+        events,
         [EARLY.trim().strip_prefix("data: ").unwrap().as_bytes()]
     );
 }
@@ -375,6 +376,7 @@ fn source_for(
         model: String::from("chat"),
         include_usage: true,
         executor: Arc::clone(&server.executor),
+        counter: counter(server),
         hidden: JsonObject::new(),
         end,
     }

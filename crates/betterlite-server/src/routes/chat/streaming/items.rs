@@ -11,9 +11,10 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
 use betterlite_provider::stream_frames::reported_usage::{Accumulator, Closing};
+use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
-use tokio::task::JoinSet;
+use tokio::{runtime::Handle, task::JoinSet};
 
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
@@ -32,6 +33,7 @@ pub(crate) struct UpstreamItems {
     pub(crate) model: String,
     pub(crate) include_usage: bool,
     pub(crate) executor: Arc<ChatExecutor>,
+    pub(crate) counter: Arc<Counter>,
     pub(crate) hidden: JsonObject,
     pub(crate) end: StreamEnd,
 }
@@ -88,27 +90,19 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
     .boxed()
 }
 
-pub(super) struct Batch {
-    pub(super) events: Vec<Vec<u8>>,
-    pub(super) finished: bool,
-}
-
 // A final unterminated SSE event can still carry the provider's last usage report.
 pub(super) async fn next_batch(
     upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
     parser: &mut SseParser,
     origin: &Origin,
     usage: &Accumulator,
-) -> io::Result<Batch> {
+) -> io::Result<(Vec<Vec<u8>>, bool)> {
     let read = upstream.next().await.transpose().map_err(timed_out);
     if matches!(read, Err(HttpError::Request(_)))
         && let Origin::Provider(provider) = origin
         && usage.accepts_disconnect(&provider.slug)
     {
-        return Ok(Batch {
-            events: Vec::new(),
-            finished: true,
-        });
+        return Ok((Vec::new(), true));
     }
     let next = read.map_err(io::Error::other)?;
     let mut events = match next.as_deref() {
@@ -119,16 +113,17 @@ pub(super) async fn next_batch(
     if let Some(position) = done {
         events.truncate(position);
     }
-    Ok(Batch {
-        events,
-        finished: next.is_none() || done.is_some(),
-    })
+    Ok((events, next.is_none() || done.is_some()))
 }
 
-pub(super) async fn close(usage: &mut Accumulator) -> io::Result<Vec<Closing>> {
+pub(super) async fn close(
+    usage: &mut Accumulator,
+    counter: &Arc<Counter>,
+) -> io::Result<Vec<Closing>> {
     let mut collected = mem::take(usage);
+    let tokens = Arc::clone(counter);
     let mut jobs = JoinSet::new();
-    jobs.spawn_blocking(move || collected.finish());
+    jobs.spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())));
     jobs.join_next()
         .await
         .ok_or_else(|| io::Error::other("missing stream assembly"))?
@@ -146,12 +141,34 @@ struct Reader {
 impl Reader {
     async fn read(&mut self) -> Read {
         let upstream = &mut self.source.upstream;
-        let batch = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
-            Ok(batch) => batch,
+        let batch = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
+        let (events, finished) = match batch {
+            Ok(pair) => pair,
             Err(error) => return failed_read(&error),
         };
-        let mut items = Vec::with_capacity(batch.events.len());
-        for event in batch.events {
+        let mut read = self.decoded(events);
+        if !finished || matches!(read.ending, Ending::Failed) {
+            return read;
+        }
+        let frames = match close(&mut self.usage, &self.source.counter).await {
+            Ok(frames) => frames,
+            Err(error) => {
+                read.items.push(Err(relay_failure(&error)));
+                read.ending = Ending::Failed;
+                return read;
+            }
+        };
+        read.ending = Ending::Finished;
+        for frame in frames {
+            let item = self.logged_chunk(frame.body);
+            read.items.extend(frame.visible.then_some(Ok(item)));
+        }
+        read
+    }
+
+    fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
+        let mut items = Vec::with_capacity(events.len());
+        for event in events {
             match self.decode(&event) {
                 Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
                 Decoded::Skipped => {}
@@ -164,26 +181,10 @@ impl Reader {
                 }
             }
         }
-        if !batch.finished {
-            return Read {
-                items,
-                ending: Ending::Open,
-            };
+        Read {
+            items,
+            ending: Ending::Open,
         }
-        let ending = match close(&mut self.usage).await {
-            Ok(frames) => {
-                for frame in frames {
-                    let item = self.logged_chunk(frame.body);
-                    items.extend(frame.visible.then_some(Ok(item)));
-                }
-                Ending::Finished
-            }
-            Err(error) => {
-                items.push(Err(relay_failure(&error)));
-                Ending::Failed
-            }
-        };
-        Read { items, ending }
     }
 
     fn decode(&mut self, event: &[u8]) -> Decoded {

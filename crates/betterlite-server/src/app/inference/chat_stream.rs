@@ -221,6 +221,7 @@ fn stream_source(
             .as_ref()
             .is_some_and(|chosen| chosen.include_usage == Some(true)),
         executor: input.executor,
+        counter: input.counter,
         hidden: hidden.clone(),
         end: StreamEnd {
             logging,
@@ -265,7 +266,10 @@ where
 }
 
 // _hidden_params: the deployment id the keepalive lookup reads and process_response_headers over httpx's header dict
-fn hidden_params(deployment: &ChatDeployment, upstream_headers: &HeaderMap) -> JsonObject {
+pub(crate) fn hidden_params(
+    deployment: &ChatDeployment,
+    upstream_headers: &HeaderMap,
+) -> JsonObject {
     let headers = flatten_headers(upstream_headers);
     let additional = process_response_headers(HeaderSource::Upstream(&headers));
     JsonObject::from([

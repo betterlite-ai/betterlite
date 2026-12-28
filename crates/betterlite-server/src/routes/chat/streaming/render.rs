@@ -17,7 +17,7 @@ use crate::routes::chat::call_hooks::Hooked;
 use crate::routes::chat::failure::internal_failure;
 use crate::routes::chat::headers::stream_headers;
 use crate::routes::chat::{CallContext, ChatRouteState, PreparedChat, Stepped};
-use crate::routes::completions::streaming::chunks::{Origin, first_answer};
+use crate::routes::completions::streaming::chunks::first_answer;
 
 pub(crate) async fn render_stream(
     answer: ChatStreamAnswer,
@@ -57,10 +57,11 @@ pub(crate) async fn render_stream(
             }
         }
         None => relay_bytes(
-            answer.body,
+            answer,
             &request,
-            Origin::from(deployment),
+            deployment,
             Arc::clone(&state.executor),
+            Arc::clone(&state.counter),
         )
         .boxed(),
     };
