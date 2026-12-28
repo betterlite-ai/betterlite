@@ -1,3 +1,4 @@
+mod tests;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -51,21 +52,23 @@ impl History {
                 self.parser = SseParser::default();
                 break;
             }
+            let report: Report = serde_json::from_slice(&frame).map_err(SdkError::Decode)?;
+            let Some(usage) = report.usage else {
+                continue;
+            };
+            // collect_stream bounds visible chunks separately, so a full buffer can still receive a usage report.
             self.budget
                 .charge(frame.len())
                 .map_err(|error| SdkError::Other {
                     message: error.to_string(),
                 })?;
-            let report: Report = serde_json::from_slice(&frame).map_err(SdkError::Decode)?;
-            if let Some(usage) = report.usage {
-                let incoming = UsageCounts {
-                    prompt: Some(usage.prompt_tokens),
-                    completion: Some(usage.completion_tokens),
-                    cache_creation: None,
-                    cache_read: None,
-                };
-                self.counts = absorb_usage_counts(self.counts, incoming);
-            }
+            let incoming = UsageCounts {
+                prompt: Some(usage.prompt_tokens),
+                completion: Some(usage.completion_tokens),
+                cache_creation: None,
+                cache_read: None,
+            };
+            self.counts = absorb_usage_counts(self.counts, incoming);
         }
         Ok(())
     }
