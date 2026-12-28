@@ -2,6 +2,7 @@ use std::fmt::Display;
 use std::io;
 use std::sync::{Arc, PoisonError};
 
+use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -15,6 +16,7 @@ use futures_util::stream::BoxStream;
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
+use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
@@ -52,11 +54,14 @@ enum Decoded {
 
 // the generator writes its own [DONE], so the provider's never becomes an item
 pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
+    let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
+    let messages = source.end.log.collected().messages;
+    let usage = Accumulator::new(source.include_usage, &messages, header);
     let mut reader = Reader {
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
-        usage: Accumulator::default(),
+        usage,
     };
     async_stream::stream! {
         loop {
@@ -90,12 +95,19 @@ pub(super) struct Batch {
 pub(super) async fn next_batch(
     upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
     parser: &mut SseParser,
+    origin: &Origin,
+    usage: &Accumulator,
 ) -> io::Result<Batch> {
-    let next = upstream
-        .next()
-        .await
-        .transpose()
-        .map_err(io::Error::other)?;
+    let next = match upstream.next().await {
+        Some(Err(HttpError::Request(error)))
+            if !error.is_timeout()
+                && usage.finish_reason.is_some()
+                && matches!(origin, Origin::Provider(provider) if matches!(provider.slug.as_str(), "openai" | "azure")) =>
+        {
+            None
+        }
+        other => other.transpose().map_err(io::Error::other)?,
+    };
     let mut events = match next.as_deref() {
         Some(bytes) => parser.push(bytes).map_err(io::Error::other)?,
         None => parser.finish(),
@@ -119,7 +131,8 @@ struct Reader {
 
 impl Reader {
     async fn read(&mut self) -> Read {
-        let batch = match next_batch(&mut self.source.upstream, &mut self.parser).await {
+        let upstream = &mut self.source.upstream;
+        let batch = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
             Ok(batch) => batch,
             Err(error) => return failed_read(&error),
         };
@@ -148,13 +161,14 @@ impl Reader {
 
     fn finished(&mut self, mut items: Vec<Item>) -> Read {
         match self.usage.finish() {
-            Ok(Some(body)) => {
-                let closing = self.logged_chunk(body);
-                if self.source.include_usage {
-                    items.push(Ok(closing));
+            Ok(frames) => {
+                for frame in frames {
+                    let item = self.logged_chunk(frame.body);
+                    if frame.visible {
+                        items.push(Ok(item));
+                    }
                 }
             }
-            Ok(None) => {}
             Err(error) => {
                 items.push(Err(relay_failure(&error)));
                 return Read {
@@ -179,12 +193,23 @@ impl Reader {
         };
         match client_frame(&sanitized, &source.model, &mut self.usage, &self.origin) {
             Ok(Some(body)) => Decoded::Chunk(body),
-            Ok(None) => Decoded::Skipped,
+            Ok(None) => {
+                if let Some(report) = self.usage.last_report.take() {
+                    self.log(report);
+                }
+                Decoded::Skipped
+            }
             Err(error) => Decoded::Failed(relay_failure(&error)),
         }
     }
 
-    fn logged_chunk(&self, body: JsonObject) -> StreamItem {
+    fn log(&self, mut body: JsonObject) {
+        if !self.source.hidden.is_empty() {
+            body.insert(
+                String::from("_hidden_params"),
+                Json::Object(self.source.hidden.clone()),
+            );
+        }
         self.source
             .end
             .log
@@ -192,7 +217,16 @@ impl Reader {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .chunks
-            .push(body.clone());
+            .push(body);
+    }
+
+    fn logged_chunk(&mut self, body: JsonObject) -> StreamItem {
+        let billed = self
+            .usage
+            .last_report
+            .take()
+            .unwrap_or_else(|| body.clone());
+        self.log(billed);
         StreamItem::Chunk(StreamChunk {
             body,
             kind: ChunkKind::ModelStream,

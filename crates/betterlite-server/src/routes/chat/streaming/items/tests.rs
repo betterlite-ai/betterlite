@@ -3,9 +3,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use crate::routes::chat::streaming::relay::TextSource;
+use crate::routes::completions::streaming::pump::{Pump, next_frame};
 use axum::http::StatusCode;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_http::error::HttpError;
-use betterlite_http_fixture::reply::reply;
+use betterlite_http::proxy::JsonPost;
+use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -15,6 +19,10 @@ use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
+use betterlite_openai::text_completion_transport::error::{
+    ErrorSource, ErrorStatus, TextCompletionError,
+};
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject as HiddenParams;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
@@ -23,6 +31,7 @@ use betterlite_streaming::streamed_response_assembly::cost::{
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
@@ -34,16 +43,14 @@ use crate::app::inference::chat_stream::{
     snapshot::ChunkLog,
     tests::{DONE, booted, config},
 };
-use crate::routes::chat::streaming::{
-    relay::relay_bytes,
-    tests::bedrock_exchange,
-};
+use crate::routes::chat::streaming::{relay::relay_bytes, tests::bedrock_exchange};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 use crate::state::ServerState;
-use crate::stream_chunks::StreamItem;
+use crate::stream_chunks::{StreamChunk, StreamItem};
+use crate::stream_cleanup::ports::RequestLogging as _;
 
 fn failure(
     error_type: FailureType,
@@ -190,18 +197,24 @@ async fn relay_closes_once_after_the_stop(
     assert_visible(&frames, cost);
 }
 
-#[tokio::test]
-async fn bedrock_runtime_preserves_price_through_later_counts() {
-    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
-    let update = UPDATE.replace(r#""cost":0"#, r#""cost":null"#);
-    let content = EARLY.replace(r#""role":"assistant","#, "");
-    let events = format!("{content}{STOP}{update}\n\n{DONE}");
-    let response = reply("200 OK", &[("content-type", "text/event-stream")], &events);
+const GATEWAY_REQUEST: &str = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+
+async fn bedrock_frames(events: &str) -> Vec<String> {
+    let response = reply("200 OK", &[("content-type", "text/event-stream")], events);
     let (status, _, text, _) =
-        bedrock_exchange("bedrock/chat_completions/test", request, response).await;
+        bedrock_exchange("bedrock/chat_completions/test", GATEWAY_REQUEST, response).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let mut frames: Vec<_> = text.split_terminator("\n\n").map(str::to_owned).collect();
     assert_eq!(frames.pop().as_deref(), Some("data: [DONE]"));
+    frames
+}
+
+#[tokio::test]
+async fn bedrock_runtime_preserves_price_through_later_counts() {
+    let update = UPDATE.replace(r#""cost":0"#, r#""cost":null"#);
+    let content = EARLY.replace(r#""role":"assistant","#, "");
+    let events = format!("{content}{STOP}{update}\n\n{DONE}");
+    let frames = bedrock_frames(&events).await;
     assert_visible(&frames, Some("0.0125"));
     assert!(frames[0].contains(r#""role":"assistant""#));
     assert!(frames[2].contains(r#""total_tokens":7"#));
@@ -285,7 +298,7 @@ async fn generator_bills_the_actual_closing_report(
         .unwrap();
     assert_visible(&visible, include_usage.then_some(expected));
     let collected = log.collected();
-    assert_eq!(collected.chunks.len(), if tail == UPDATE {4} else {3});
+    assert_eq!(collected.chunks.len(), if tail == UPDATE { 4 } else { 3 });
     let billed = serde_json::to_value(collected.chunks.last().unwrap()).unwrap();
     let price = billed.pointer("/usage/cost").unwrap();
     assert_eq!(price.as_number().unwrap().to_string(), expected);
@@ -304,7 +317,14 @@ async fn done_discards_the_rest_of_the_batch() {
     let events = format!("{EARLY}{DONE}{UPDATE}\n\n");
     let mut upstream = stream::iter([Ok(events.into_bytes())]).boxed();
     let mut parser = SseParser::default();
-    let batch = next_batch(&mut upstream, &mut parser, false).await.unwrap();
+    let batch = next_batch(
+        &mut upstream,
+        &mut parser,
+        &Origin::Bedrock,
+        &Accumulator::default(),
+    )
+    .await
+    .unwrap();
     assert!(batch.finished);
     assert_eq!(
         batch.events,
@@ -312,13 +332,17 @@ async fn done_discards_the_rest_of_the_batch() {
     );
 }
 
-fn source_for(server: &Arc<ServerState>, end: StreamEnd, frames: Vec<Result<Vec<u8>, HttpError>>) -> UpstreamItems {
+fn source_for(
+    server: &Arc<ServerState>,
+    end: StreamEnd,
+    frames: Vec<Result<Vec<u8>, HttpError>>,
+) -> UpstreamItems {
     UpstreamItems {
         upstream: stream::iter(frames).boxed(),
         model: String::from("chat"),
-        include_usage:true,
+        include_usage: true,
         executor: Arc::clone(&server.executor),
-        hidden:JsonObject::new(),
+        hidden: JsonObject::new(),
         end,
     }
 }
@@ -327,120 +351,328 @@ fn source_for(server: &Arc<ServerState>, end: StreamEnd, frames: Vec<Result<Vec<
 #[case::disconnect(false)]
 #[case::provider_error(true)]
 #[tokio::test]
-async fn partial_stream_keeps_the_private_price(#[case] read_error:bool) {
+async fn partial_stream_keeps_the_private_price(#[case] read_error: bool) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (end, _state) = logged_end(&server);
     let log = end.log.clone();
+    let logging = Arc::clone(&end.logging);
     let failure = b"data: {\"error\":{\"message\":\"failed\"}}\n\n".to_vec();
-    let source=source_for(&server,end,vec![Ok(EARLY.as_bytes().to_vec()),Ok(failure)]);
-    let mut output=upstream_items(source, server.executor.deployments.first().unwrap());
-    let StreamItem::Chunk(first)=output.next().await.unwrap().unwrap() else { panic!("missing content") };
+    let source = source_for(
+        &server,
+        end,
+        vec![Ok(EARLY.as_bytes().to_vec()), Ok(failure)],
+    );
+    let mut output = upstream_items(source, server.executor.deployments.first().unwrap());
+    let StreamItem::Chunk(first) = output.next().await.unwrap().unwrap() else {
+        panic!("missing content");
+    };
     assert!(!first.body.contains_key("usage"));
     if read_error {
         output.next().await.unwrap().unwrap_err();
         assert!(output.next().await.is_none());
     }
     drop(output);
-    let logged=serde_json::to_value(log.collected().chunks).unwrap();
-    assert_eq!(logged.pointer("/0/usage/cost").unwrap().to_string(),"0.0125");
-    assert_eq!(logged.pointer("/0/usage/total_tokens").unwrap(),6);
-    assert_eq!(logged.as_array().unwrap().len(),1);
+    let collected = log.collected();
+    assert_eq!(collected.chunks.len(), 1);
+    let assembled = logging
+        .assemble_partial(&JsonObject::new(), &collected.chunks, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let billed = serde_json::to_value(assembled).unwrap();
+    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.0125");
+    assert_eq!(billed.pointer("/usage/total_tokens").unwrap(), 6_i64);
 }
 
 #[rstest]
 #[case::header("", "0.123")]
 #[case::body_zero(r#","cost":0"#, "0")]
 #[tokio::test]
-async fn private_header_is_only_a_fallback(#[case] body: &str, #[case] expected:&str) {
+async fn private_header_is_only_a_fallback(#[case] body: &str, #[case] expected: &str) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (end, state) = logged_end(&server);
     let log = end.log.clone();
-    let priced = EARLY.replace(r#","cost":0.0125"#,body);
-    let stopped = STOP.replace(r#""created":7"#,r#""created":7,"service_tier":"priority""#);
-    let mut source=source_for(&server,end,vec![Ok(format!("{priced}{stopped}{DONE}").into_bytes())]);
-    source.hidden=serde_json::from_str(r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":"0.123"}}"#).unwrap();
-    let items:Vec<_>=upstream_items(source,server.executor.deployments.first().unwrap()).try_collect().await.unwrap();
-    let StreamItem::Chunk(last)=items.last().unwrap() else {panic!("missing usage")};
-    let closing=serde_json::to_value(&last.body).unwrap();
-    assert_eq!(closing.pointer("/usage/cost").unwrap().to_string(),expected);
+    let priced = EARLY.replace(r#","cost":0.0125"#, body);
+    let stopped = STOP.replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#);
+    let mut source = source_for(
+        &server,
+        end,
+        vec![Ok(format!("{priced}{stopped}{DONE}").into_bytes())],
+    );
+    source.hidden = serde_json::from_str(
+        r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":"0.123"}}"#,
+    )
+    .unwrap();
+    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    let closing = serde_json::to_value(&last_chunk(&items).body).unwrap();
+    assert_eq!(
+        closing.pointer("/usage/cost").unwrap().to_string(),
+        expected
+    );
     assert!(closing.get("_hidden_params").is_none());
-    let private=serde_json::to_value(log.collected().chunks).unwrap();
-    assert_eq!(private.pointer("/2/_hidden_params/additional_headers/llm_provider-x-litellm-response-cost").unwrap(),"0.123");
-    let locked=state.lock().unwrap();
-    let billed=serde_json::to_value(&locked.parked.assembled.as_ref().unwrap().response).unwrap();
-    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(),expected);
-    assert_eq!(billed.get("service_tier").unwrap(),"priority");
+    let private = serde_json::to_value(log.collected().chunks).unwrap();
+    assert_eq!(
+        private
+            .pointer("/2/_hidden_params/additional_headers/llm_provider-x-litellm-response-cost")
+            .unwrap(),
+        "0.123"
+    );
+    check_billed_tier(&state, expected);
+}
+
+fn last_chunk(items: &[StreamItem]) -> &StreamChunk {
+    let StreamItem::Chunk(last) = items.last().unwrap() else {
+        panic!("missing closing usage");
+    };
+    last
+}
+
+fn check_billed_tier(state: &Mutex<LoggingState>, expected: &str) {
+    let locked = state.lock().unwrap();
+    let billed = serde_json::to_value(&locked.parked.assembled.as_ref().unwrap().response).unwrap();
+    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), expected);
+    assert_eq!(billed.get("service_tier").unwrap(), "priority");
 }
 
 #[rstest]
 #[case::done(DONE)]
 #[case::eof("")]
 #[tokio::test]
-async fn requested_estimate_closes_both_callers(#[case] tail:&str) {
-    let (_app,server)=booted(&config("127.0.0.1:1","")).await;
-    let (end,_state)=logged_end(&server);
-    let text=EARLY.replace(r#","usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.0125}"#,"");
-    let data=format!("{text}{STOP}{tail}");
-    let source=source_for(&server,end,vec![Ok(data.as_bytes().to_vec())]);
-    let items:Vec<_>=upstream_items(source,server.executor.deployments.first().unwrap()).try_collect().await.unwrap();
-    assert_eq!(items.len(),3);
-    let StreamItem::Chunk(last)=items.last().unwrap() else {panic!("missing estimate")};
-    let closing=serde_json::to_value(&last.body).unwrap();
-    assert_eq!(closing.pointer("/usage/completion_tokens").unwrap(),1);
+async fn requested_estimate_closes_both_callers(#[case] tail: &str) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _state) = logged_end(&server);
+    let text = EARLY.replace(
+        r#","usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.0125}"#,
+        "",
+    );
+    let data = format!("{text}{STOP}{tail}");
+    let source = source_for(&server, end, vec![Ok(data.as_bytes().to_vec())]);
+    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 3);
+    let closing = serde_json::to_value(&last_chunk(&items).body).unwrap();
+    assert_eq!(closing.pointer("/usage/completion_tokens").unwrap(), 1_i64);
     assert!(closing.pointer("/usage/cost").is_none());
-    let request=ChatRequest::parse(ASK.replace("[]",r#"[{"role":"user","content":"hi"}]"#).as_bytes()).unwrap();
-    let upstream=stream::iter([Ok(data.into_bytes())]).boxed();
-    let origin=Origin::Provider(ProviderOrigin::new("azure"));
-    let frames:Vec<_>=relay_bytes(upstream,&request,origin,Arc::clone(&server.executor)).try_collect().await.unwrap();
-    assert_eq!(frames.len(),4);
-    let estimated:Closing=serde_json::from_slice(&frames[2][6..]).unwrap();
-    assert_eq!(estimated.usage.completion_tokens,1);
+    let request = ChatRequest::parse(
+        ASK.replace("[]", r#"[{"role":"user","content":"hi"}]"#)
+            .as_bytes(),
+    )
+    .unwrap();
+    let upstream = stream::iter([Ok(data.into_bytes())]).boxed();
+    let origin = Origin::Provider(ProviderOrigin::new("azure"));
+    let frames: Vec<_> = relay_bytes(upstream, &request, origin, Arc::clone(&server.executor))
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    let estimated: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
+    assert_eq!(estimated.usage.completion_tokens, 1);
     assert!(estimated.usage.prompt_tokens > 0);
-    assert_eq!(frames[3].as_ref(),DONE.as_bytes());
+    assert_eq!(frames[3].as_ref(), DONE.as_bytes());
 }
 
 #[rstest]
 #[case::combined(r#","finish_reason":"stop""#)]
 #[case::missing("")]
 #[tokio::test]
-async fn one_stop_precedes_the_price(#[case] finish:&str) {
+async fn one_stop_precedes_the_price(#[case] finish: &str) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (end, _state) = logged_end(&server);
-    let content=EARLY.replace(r#""index":0"#, &format!(r#""index":0{finish}"#));
-    let source=source_for(&server,end,vec![Ok(content.into_bytes())]);
-    let output:Vec<_>=upstream_items(source,server.executor.deployments.first().unwrap()).map_ok(|item| {
-        let StreamItem::Chunk(chunk)= item else {panic!("missing chunk")};
-        serde_json::to_string(&chunk.body).unwrap()
-    }).try_collect().await.unwrap();
-    assert_visible(&output,Some("0.0125"));
+    let content = EARLY.replace(r#""index":0"#, &format!(r#""index":0{finish}"#));
+    let source = source_for(&server, end, vec![Ok(content.into_bytes())]);
+    let output: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .map_ok(|item| {
+            let StreamItem::Chunk(chunk) = item else {
+                panic!("missing chunk");
+            };
+            serde_json::to_string(&chunk.body).unwrap()
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    assert_visible(&output, Some("0.0125"));
     assert!(!output[0].contains("finish_reason"));
 }
 
 #[tokio::test]
 async fn timeout_after_stop_still_fails() {
-    let (_app,server)=booted(&config("127.0.0.1:1","")).await;
-    let (end,_state)=logged_end(&server);
-    let source=source_for(&server,end,vec![Ok(format!("{EARLY}{STOP}").into_bytes()),Err(HttpError::Timeout)]);
-    let mut items=upstream_items(source,server.executor.deployments.first().unwrap());
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _state) = logged_end(&server);
+    let source = source_for(
+        &server,
+        end,
+        vec![
+            Ok(format!("{EARLY}{STOP}").into_bytes()),
+            Err(HttpError::Timeout),
+        ],
+    );
+    let mut items = upstream_items(source, server.executor.deployments.first().unwrap());
     items.next().await.unwrap().unwrap();
     items.next().await.unwrap().unwrap();
     items.next().await.unwrap().unwrap_err();
     assert!(items.next().await.is_none());
 }
 
+async fn disconnected_read(state: &ServerState) -> HttpError {
+    let mut response = reply("200 OK", &[], "truncated");
+    response.pop().unwrap();
+    let serving = serve(response, Duration::ZERO).unwrap();
+    let post = JsonPost {
+        url: format!("http://{}/v1/chat/completions", serving.address)
+            .parse()
+            .unwrap(),
+        authorization: SecretString::from("Bearer test"),
+        headers: Vec::new(),
+        body: ASK.as_bytes().to_vec(),
+        timeout: Duration::from_secs(5),
+        body_limit: 1024,
+    };
+    let error = state.executor.client.post_json(post).await.unwrap_err();
+    serving.finish().unwrap();
+    assert!(matches!(error, HttpError::Request(_)));
+    error
+}
+
 #[rstest]
-#[case::openai_finished("openai/gpt-4o",STOP)]
-#[case::azure_finished("azure/gpt-4o",STOP)]
-#[case::early_read("openai/gpt-4o","")]
+#[case::openai_finished("openai", STOP, true)]
+#[case::azure_finished("azure", STOP, true)]
+#[case::early_read("openai", "", false)]
+#[case::other_provider("anthropic", STOP, false)]
 #[tokio::test]
-async fn truncated_direct_response(#[case] model:&str, #[case] stop:&str) {
-    let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
-    let events=format!("{EARLY}{stop}missing");
-    let mut response=reply("200 OK",&[("content-type","text/event-stream")],&events);
-    response.truncate(response.len()-7);
-    let (status,_,text,_)=bedrock_exchange(model,request,response).await;
-    assert_eq!(status,StatusCode::OK,"{text}");
-    assert_eq!(text.contains("[DONE]"), !stop.is_empty(),"{text}");
-    assert_eq!(text.contains(r#""cost":0.0125"#),!stop.is_empty(),"{text}");
-    assert_eq!(text.contains("error"),stop.is_empty(),"{text}");
+async fn truncated_direct_response(
+    #[case] provider: &str,
+    #[case] stop: &str,
+    #[case] complete: bool,
+) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let upstream = stream::iter([
+        Ok(format!("{EARLY}{stop}").into_bytes()),
+        Err(disconnected_read(&server).await),
+    ])
+    .boxed();
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let origin = Origin::Provider(ProviderOrigin::new(provider));
+    let mut frames: Vec<_> = relay_bytes(upstream, &request, origin, Arc::clone(&server.executor))
+        .collect()
+        .await;
+    if complete {
+        assert_eq!(frames.pop().unwrap().unwrap().as_ref(), DONE.as_bytes());
+        let visible: Vec<_> = frames
+            .into_iter()
+            .map(|frame| String::from_utf8(frame.unwrap().to_vec()).unwrap())
+            .collect();
+        assert_visible(&visible, Some("0.0125"));
+    } else {
+        frames.pop().unwrap().unwrap_err();
+        assert_eq!(frames.len(), if stop.is_empty() { 1 } else { 2 });
+    }
+}
+
+#[tokio::test]
+async fn priced_annotation_reaches_the_client() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _state) = logged_end(&server);
+    let annotation = EARLY.replace(r#""role":"assistant","content":"paid""#,r#""annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org","title":"a","start_index":0,"end_index":1}}]"#);
+    let source = source_for(
+        &server,
+        end,
+        vec![Ok(format!("{EARLY}{annotation}{STOP}{DONE}").into_bytes())],
+    );
+    let frames: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    let StreamItem::Chunk(citation) = &frames[1] else {
+        panic!("missing annotation");
+    };
+    let rendered = serde_json::to_value(&citation.body).unwrap();
+    let path = "/choices/0/delta/annotations/0/url_citation/url";
+    assert_eq!(rendered.pointer(path).unwrap(), "https://example.org");
+    assert!(rendered.get("usage").is_none());
+}
+
+// A Converse message, its stop and then metadata with both guardrail trace and usage.
+#[tokio::test]
+async fn converse_trace_follows_stop_before_usage() {
+    let events = STANDARD.decode("AAAAdgAAAFKW1freCzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsicm9sZSI6ImFzc2lzdGFudCJ9bzw4ZAAAAJUAAABXicuzXgs6ZXZlbnQtdHlwZQcAEWNvbnRlbnRCbG9ja0RlbHRhDTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjAsImRlbHRhIjp7InRleHQiOiJ5ZXMifX1foPMdAAAAegAAAFHKLEZlCzpldmVudC10eXBlBwALbWVzc2FnZVN0b3ANOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJzdG9wUmVhc29uIjoiZW5kX3R1cm4ifWENQ0YAAADCAAAATmeTCEULOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06bWVzc2FnZS10eXBlBwAFZXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InVzYWdlIjp7ImlucHV0VG9rZW5zIjozLCJvdXRwdXRUb2tlbnMiOjIsInRvdGFsVG9rZW5zIjo1fSwidHJhY2UiOnsiZ3VhcmRyYWlsIjp7ImFjdGlvbiI6Ik5PTkUifX19OOsDOw==").unwrap();
+    let mut response = reply(
+        "200 OK",
+        &[("content-type", "application/vnd.amazon.eventstream")],
+        &" ".repeat(events.len()),
+    );
+    response.truncate(response.len().saturating_sub(events.len()));
+    response.extend(events);
+    let (status, _, text, _) = bedrock_exchange(
+        "bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0",
+        GATEWAY_REQUEST,
+        response,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let stop = text.find(r#""finish_reason":"stop""#).unwrap();
+    let guardrail = text
+        .find(r#""trace":{"guardrail":{"action":"NONE"}}"#)
+        .unwrap();
+    let usage = text.find(r#""total_tokens":5"#).unwrap();
+    assert!(stop < guardrail && guardrail < usage, "{text}");
+    assert_eq!(text.matches(r#""usage":"#).count(), 1);
+}
+
+#[tokio::test]
+async fn bedrock_holds_opening_usage_until_content() {
+    let opening = UPDATE.replace(r#""id":"c""#, r#""id":"held""#);
+    let next = EARLY.replace(r#","cost":0.0125"#, "");
+    let events = format!("{opening}\n\n{next}{STOP}{DONE}");
+    let frames = bedrock_frames(&events).await;
+    assert_visible(&frames, Some("0"));
+    assert!(!frames[0].contains("held"));
+    assert!(frames[2].contains(r#""total_tokens":6"#));
+}
+
+#[tokio::test]
+async fn text_bridge_writes_done_at_eof() {
+    let source = TextSource {
+        stream: stream::empty().boxed(),
+        model: String::from("chat"),
+        include_usage: true,
+    };
+    let (frame, remaining) = next_frame(Pump::new(source)).await.unwrap();
+    assert_eq!(frame.unwrap().as_ref(), DONE.as_bytes());
+    assert!(next_frame(remaining).await.is_none());
+}
+
+#[tokio::test]
+async fn text_bridge_stops_on_error_without_done() {
+    let error = TextCompletionError {
+        status: ErrorStatus::Code(422),
+        message: String::from("Missing model or messages"),
+        headers: None,
+        source: Box::new(ErrorSource::Raised),
+    };
+    let late = serde_json::from_str(STOP.trim().strip_prefix("data: ").unwrap()).unwrap();
+    let source = TextSource {
+        stream: stream::iter([Err(error), Ok(late)]).boxed(),
+        model: String::from("chat"),
+        include_usage: false,
+    };
+    let (frame, remaining) = next_frame(Pump::new(source)).await.unwrap();
+    assert!(matches!(frame, Err(HttpError::Timeout)));
+    assert!(next_frame(remaining).await.is_none());
+}
+
+#[tokio::test]
+async fn bedrock_merges_successive_post_stop_reports() {
+    let counts = UPDATE
+        .replace(r#","cost":0"#, "")
+        .replace(r#""completion_tokens":3"#, r#""completion_tokens":5"#);
+    let events = format!("{EARLY}{STOP}{UPDATE}\n\n{counts}\n\n{DONE}");
+    let frames = bedrock_frames(&events).await;
+    assert_visible(&frames, Some("0"));
+    assert!(frames[2].contains(r#""total_tokens":9"#));
 }
