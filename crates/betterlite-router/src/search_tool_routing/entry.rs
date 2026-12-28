@@ -1,5 +1,6 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 
@@ -22,6 +23,65 @@ pub struct SearchToolEntry {
     pub search_tool_name: Option<String>,
     pub litellm_params: SearchToolParams,
     pub search_tool_info: Option<Json>,
+}
+
+// Router.__init__ keeps even incomplete tools. Only selection requires a provider.
+pub fn search_tools_from_value(value: Json) -> Result<Vec<SearchToolEntry>, UserConfigRefusal> {
+    match value {
+        Json::Null => Ok(Vec::new()),
+        Json::List(entries) => entries.into_iter().map(user_entry).collect(),
+        Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
+            Err(invalid("must be a list"))
+        }
+    }
+}
+
+fn user_entry(entry: Json) -> Result<SearchToolEntry, UserConfigRefusal> {
+    let Json::Object(mut fields) = entry else {
+        return Err(invalid("entries must be objects"));
+    };
+    let mut params = match fields.shift_remove("litellm_params") {
+        None | Some(Json::Null) => JsonMap::new(),
+        Some(Json::Object(params)) => params,
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(invalid("litellm_params must be an object"));
+        }
+    };
+    let search_tool_info = match fields.shift_remove("search_tool_info") {
+        None | Some(Json::Null) => None,
+        Some(info @ Json::Object(_)) => Some(info),
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(invalid("search_tool_info must be an object"));
+        }
+    };
+    Ok(SearchToolEntry {
+        search_tool_id: take_text(&mut fields, "search_tool_id")?,
+        search_tool_name: take_text(&mut fields, "search_tool_name")?,
+        litellm_params: SearchToolParams {
+            search_provider: take_text(&mut params, "search_provider")?,
+            api_key: take_text(&mut params, "api_key")?.map(SecretString::from),
+            api_base: take_text(&mut params, "api_base")?,
+            extra: params,
+        },
+        search_tool_info,
+    })
+}
+
+fn take_text(fields: &mut JsonMap, key: &str) -> Result<Option<String>, UserConfigRefusal> {
+    match fields.shift_remove(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Text(text)) => Ok(Some(text)),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Err(invalid(&format!("{key} must be a string")))
+        }
+    }
+}
+
+fn invalid(detail: &str) -> UserConfigRefusal {
+    UserConfigRefusal::Invalid {
+        message: format!("search_tools {detail}"),
+        param: Some("search_tools".to_owned()),
+    }
 }
 
 // router.search_tools: replaced as a whole, so a reader keeps the snapshot it started from
