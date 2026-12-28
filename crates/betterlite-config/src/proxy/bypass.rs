@@ -32,13 +32,20 @@ impl ProxyPolicy {
 }
 
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
+    let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
     exclusions.split(',').map(str::trim).any(|entry| {
-        if let Some(scheme) = entry.strip_suffix("://") {
-            // HTTPX replaces identical mounts, but a scheme mount outranks the all:// fallback.
-            return scheme.eq_ignore_ascii_case(target.scheme())
-                || scheme.eq_ignore_ascii_case("all") && !scheme_proxy;
+        // A bare wildcard clears all mounts. An identical mount replaces the proxy.
+        if entry == "*" || entry.strip_suffix("://") == Some(proxy_scheme) {
+            return true;
         }
-        entry == "*" || pattern(entry).is_some_and(|pattern| matches_url(&pattern, target))
+        pattern(entry).is_some_and(|pattern| {
+            // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
+            let specific =
+                pattern.port().is_some() || pattern.host_str().is_some_and(|host| host != "*");
+            let preferred =
+                specific || proxy_scheme == "all" && pattern.scheme() == target.scheme();
+            preferred && matches_url(&pattern, target)
+        })
     })
 }
 
@@ -47,7 +54,7 @@ fn pattern(entry: &str) -> Option<Url> {
         return None;
     }
     if let Some((scheme, authority)) = entry.split_once("://") {
-        if authority.starts_with(':') {
+        if authority.is_empty() || authority.starts_with(':') {
             return Url::parse(&format!("{scheme}://*{authority}")).ok();
         }
         return Url::parse(entry).ok();

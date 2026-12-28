@@ -699,6 +699,8 @@ fn speech_httpx_proxy_url_matching(
 #[case::scheme_mount("HTTPS_PROXY", "all://", true)]
 #[case::all_mount("ALL_PROXY", "all://", false)]
 #[case::same_scheme("HTTPS_PROXY", "https://", false)]
+#[case::same_priority("ALL_PROXY", "all://*", true)]
+#[case::scheme_beats_all("ALL_PROXY", "https://*", false)]
 #[case::host_mount("HTTPS_PROXY", "runwayml.com", false)]
 #[case::port_mount("HTTPS_PROXY", "https://:8443", false)]
 #[test]
