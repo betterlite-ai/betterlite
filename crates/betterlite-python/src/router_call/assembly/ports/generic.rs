@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_router_ports::call_ports::controls::FallbackControlsAdapter;
@@ -115,22 +116,34 @@ pub(crate) fn build(
 ) -> Result<(Arc<RouterGeneric>, Services), BuildError> {
     let catalog = wiring.router.catalog_snapshot();
     let deployments = catalog.models.iter().map(|model| &model.litellm_params);
-    let paths: Vec<_> = deployments
+    let plans = &wiring.plans;
+    let mut targets = Vec::new();
+    let content = &plans.content_policy_fallbacks;
+    let special = plans.context_window_fallbacks.iter().chain(content);
+    for entry in plans.fallbacks.iter().chain(special) {
+        match entry {
+            FallbackChainEntry::Target(target) => targets.push(target),
+            FallbackChainEntry::Group(groups) => targets.extend(groups.values().flatten()),
+        }
+    }
+    let bundles = targets.into_iter().filter_map(|target| match target {
+        FallbackTarget::Parameters(params) => params.parameters.get("ssl_verify")?.as_str(),
+        FallbackTarget::Model(_) => None,
+    });
+    let configured = deployments.chain([&wiring.settings.default_litellm_params]);
+    let paths: Vec<_> = configured
         .clone()
-        .chain([&wiring.settings.default_litellm_params])
         .filter_map(|params| as_text(params.get("ssl_verify")?))
+        .chain(bundles)
         .collect();
-    let mut executors = generic_executors(&wiring.client, &paths)
+    let environment = wiring.router.lookup.resolution().environment;
+    let mut executors = generic_executors(&wiring.client, &paths, environment)
         .map_err(|source| BuildError::Messages(Box::new(source)))?;
     let parts = parts_of(wiring, completion, executors.messages);
     // Keep the endpoint registry's blocking aliases and use the SDK for the nine async calls.
     entries.retain(|(name, _)| !executors.additional.iter().any(|(video, _)| video == name));
     executors.additional.extend(entries);
-    destination::guard(
-        &mut executors.additional,
-        deployments.chain([&wiring.settings.default_litellm_params]),
-        &wiring.plans,
-    );
+    destination::guard(&mut executors.additional, configured, plans);
     let generic = RouterGeneric::new(parts.clone(), executors.additional.clone())
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
     let services = Services {

@@ -1,5 +1,6 @@
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -33,9 +34,10 @@ pub(super) struct Executors {
 pub(super) fn generic_executors(
     client: &ProxiedClient,
     paths: &[&str],
+    environment: &BTreeMap<String, String>,
 ) -> Result<Executors, SessionError> {
     let messages = MessagesCore::build("{}")?;
-    let mut additional = video_executors(video_entries(client, &messages, paths)?);
+    let mut additional = video_executors(video_entries(client, &messages, paths, environment)?);
     for (_, executor) in &mut additional {
         *executor = Arc::new(PythonVideo(Arc::clone(executor)));
     }
@@ -49,9 +51,9 @@ fn video_entries(
     client: &ProxiedClient,
     messages: &MessagesCore,
     paths: &[&str],
+    environment: &BTreeMap<String, String>,
 ) -> Result<VideoEntries, SessionError> {
     let host = &messages.host;
-    let environment = &host.environment;
     let pool = Pool::new(&runtime_config(), environment, client, Some(paths))
         .map_err(|source| CompletionError::Tls { source })?;
     let snapshot = CatalogSnapshot::from(Arc::clone(&host.catalog));

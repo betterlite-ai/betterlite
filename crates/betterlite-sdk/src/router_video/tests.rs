@@ -4,8 +4,7 @@ mod executor_calls_media;
 mod executor_calls_setup;
 use self::executor_calls_setup::provider_client;
 
-use super::client::{EditLog, Fields, Provider};
-use crate::call_wrapper::ports::WrapperClock as _;
+use super::client::{Entry, Fields, Provider};
 use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
 use betterlite_core::api::video_character_calls::error::CharacterProviderFailure as _;
@@ -31,10 +30,6 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_privacy::request::Decision;
 use http::{HeaderMap, Method};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -569,7 +564,7 @@ fn executor_calls_generation_options(#[case] timeout: Option<JsonValue>, #[case]
     if let Some(value) = timeout {
         fields.insert("timeout".to_owned(), value);
     }
-    let generation = Fields(fields).generation_request(&provider).unwrap();
+    let generation = Fields(fields).generation(&provider).unwrap();
     assert_eq!(generation.prompt, "dawn");
     assert_eq!(generation.user.as_deref(), Some("author"));
     assert_eq!(generation.kwargs, request(&[("tag", text("keep"))]));
@@ -894,27 +889,9 @@ fn executor_calls_share_the_status_decoder() {
 
 #[rstest]
 fn executor_calls_record_edit_details() {
-    let sdk = provider_client();
-    let clock = SessionClock::start();
-    let state = logging_state("video_edit", None, &sdk.redactor, &SessionIds, &clock).unwrap();
-    let env = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
-        redactor: &sdk.redactor,
-        log: &TracingSink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: clock.now(),
-    };
-    let log = EditLog {
-        state: &state,
-        env: &env,
-    };
+    let entry = Entry(Arc::new(provider_client()), VideoCallKind::Edit);
+    let transport = entry.0.pool.select(None);
+    let log = entry.prepare(plain_args(&[]), &transport).unwrap();
     log.pre_call(&VideoPreCall {
         input: "rain",
         api_key: "fixture",

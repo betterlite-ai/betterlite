@@ -328,7 +328,7 @@ const MOCK_MESSAGES_REQUEST: &str = r#"{
 async fn request_executors_dispatch_messages_with_deployment_metadata() {
     let environment = BTreeMap::new();
     let client = outbound_client(&environment).unwrap();
-    let executors = generic_executors(&client, &[]).unwrap();
+    let executors = generic_executors(&client, &[], &environment).unwrap();
     let names = executors
         .additional
         .iter()

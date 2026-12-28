@@ -34,8 +34,7 @@ use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
-use betterlite_sdk::router_video::client::VideoClient;
-use betterlite_sdk::router_video::client::pool::Pool;
+use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::batch_calls::batch_calls;

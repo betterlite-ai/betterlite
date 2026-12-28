@@ -1,14 +1,15 @@
-use betterlite_core::api::video_character_calls::error::{CharacterCallError, failure};
+use super::{Answer, Job, JsonValue, PoisonError, RequestMap, Session, invalid, json};
 use betterlite_core::api::video_character_calls::{
     CharacterCallDeps, CreateCharacterCall, DEFAULT_PROVIDER, GetCharacterCall,
     avideo_create_character, avideo_get_character,
+    error::{CharacterCallError, failure},
 };
 use betterlite_core::api::video_character_transport::service::CharacterTransport;
 use betterlite_core::api::video_edit_call as edit;
-use betterlite_core::api::video_edit_transport::config::VideoLogging;
-use betterlite_core::api::video_edit_transport::handler::VideoTransport;
-use betterlite_core::api::video_edit_transport::seams::{
-    SharedErrorConvert, VideoLoggingHandle, VideoPreCall,
+use betterlite_core::api::video_edit_transport::{
+    config::VideoLogging,
+    handler::VideoTransport,
+    seams::{SharedErrorConvert, VideoLoggingHandle, VideoPreCall},
 };
 use betterlite_core::api::video_extension_call as extension;
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
@@ -17,8 +18,6 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
-
-use super::{Answer, EditLog, Job, JsonValue, PoisonError, RequestMap, Session, invalid, json};
 
 macro_rules! character {
     ($session:ident, $ty:ident, $call:ident, $unsupported:ident, $($key:ident: $value:expr),+ $(,)?) => {{
@@ -75,10 +74,8 @@ macro_rules! invoke {
             extra_body: $body.as_ref(),
             kwargs: &$fields.kwargs()?,
         };
-        let object = $api::$call(&deps, &request)
-            .await
-            .map_err(|error| error.class)?;
-        json(&object)
+        let response = $api::$call(&deps, &request).await;
+        json(&response.map_err(|error| error.class)?)
     }};
 }
 
@@ -95,13 +92,9 @@ pub(super) async fn get_character(mut session: Session<'_>) -> Answer {
     )
 }
 
-pub(super) async fn change(session: Session<'_>, job: Job) -> Answer {
-    let log = EditLog {
-        state: &session.logging,
-        env: &session.env,
-    };
-    let transport = VideoTransport::new(session.provider.clients, &log, &SharedErrorConvert);
-    let mut fields = session.fields;
+pub(super) async fn change(mut session: Session<'_>, job: Job) -> Answer {
+    let mut fields = std::mem::take(&mut session.fields);
+    let transport = VideoTransport::new(session.provider.clients, &session, &SharedErrorConvert);
     if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
         let body = serde_json::from_str(raw).map_err(|_syntax| invalid("extra_body"))?;
         fields.0.insert("extra_body".to_owned(), body);
@@ -121,7 +114,7 @@ pub(super) async fn change(session: Session<'_>, job: Job) -> Answer {
     }
 }
 
-impl VideoLoggingHandle for EditLog<'_, '_> {
+impl VideoLoggingHandle for Session<'_> {
     fn pre_call(&self, call: &VideoPreCall<'_>) -> Result<(), PrePostError> {
         let headers = call
             .headers
@@ -141,12 +134,12 @@ impl VideoLoggingHandle for EditLog<'_, '_> {
                 passthrough: RequestMap::from([("video_id".to_owned(), id)]),
             },
         };
-        let mut logging = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        pre_call(&mut logging, &request, self.env).map(|_output| ())
+        let mut logging = self.logging.lock().unwrap_or_else(PoisonError::into_inner);
+        pre_call(&mut logging, &request, &self.env).map(|_output| ())
     }
 
     fn logging_object(&self) -> VideoLogging {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.logging.lock().unwrap_or_else(PoisonError::into_inner);
         VideoLogging {
             model_call_details: state.model_call_details.clone(),
         }

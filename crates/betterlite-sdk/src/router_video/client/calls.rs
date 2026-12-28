@@ -1,4 +1,5 @@
 use super::provider::retrieve::decode_page;
+use super::{Answer, JsonValue as Value, PoisonError, Session, VideoReply, json, plain_error};
 use betterlite_core::api::video_content_call::error::VideoContentCallError as Content;
 use betterlite_core::api::video_content_call::handler::ContentTransportHandler;
 use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentRequest};
@@ -16,8 +17,6 @@ use betterlite_core::api::video_status_transport as status;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_redact::secret::Redactor;
-
-use super::{Answer, JsonValue, PoisonError, Session, VideoReply, json, plain_error};
 
 // Status and content use separate SDK types with the same lookup arguments except for variant.
 macro_rules! retrieve {
@@ -40,11 +39,10 @@ macro_rules! retrieve {
 }
 
 macro_rules! page_call {
-    ($session:ident, $ty:ident, $wrapper:ident, $call:ident $(, $context:expr)?; $($key:ident: $value:expr),+ $(,)?) => {{
+    ($session:ident, $ty:ident, $wrapper:ident, $call:ident $(, $context:expr)?; $($key:ident),+ $(,)?) => {{
         let call = read_args!($session.fields, $ty, extra;
             custom_llm_provider, api_key, api_base, api_version, extra_headers, extra_query,
-            extra_body, mock_response, litellm_metadata, litellm_call_id, user;
-            $($key: $value,)+
+            extra_body, mock_response, litellm_metadata, litellm_call_id, user, $($key),+;
             timeout: Some($session.fields.timeout_seconds()?),
         );
         let deps = VideoCallDeps {
@@ -65,7 +63,7 @@ impl Session<'_> {
         let sdk = self.provider.sdk;
         let snapshot = sdk.catalog.model_cost.load();
         let context = &sdk.catalog.context(&snapshot);
-        let request = self.fields.generation_request(&self.provider)?;
+        let request = self.fields.generation(&self.provider)?;
         let caller = VideoGenerationCaller {
             providers: self.provider,
             handler: TransportGenerationHandler,
@@ -116,24 +114,19 @@ impl Session<'_> {
         let id = info.and_then(|model| model.get("id")).cloned();
         let group = |key: &str| fields.get(key)?.get("model_group").cloned();
         let route = group("litellm_metadata").or_else(|| group("metadata"));
-        let result = page_call!(self, VideoListCall, ListRequest, avideo_list, context;
-            after: self.fields.take("after")?,
-            limit: self.fields.take("limit")?,
-            order: self.fields.take("order")?,
-        );
+        let result =
+            page_call!(self, VideoListCall, ListRequest, avideo_list, context; after, limit, order);
         let mut reply = match result {
             Ok(page) => json(&page)?,
             Err(failed) if sdk.python_router => recover_page(failed, &sdk.redactor)?,
             Err(failed) => return Err(failed.class),
         };
-        let empty = || JsonValue::Object(VideoOptions::new());
-        if let (Some(model), VideoReply::Json(JsonValue::Object(output))) = (id, &mut reply)
-            && let JsonValue::Object(hidden) = output.entry("_hidden_params").or_insert_with(empty)
+        let empty = || Value::Object(VideoOptions::new());
+        if let (Some(model), VideoReply::Json(Value::Object(output))) = (id, &mut reply)
+            && let Value::Object(hidden) = fill(output, "_hidden_params", empty())
         {
-            hidden.entry("model_id").or_insert(model);
-            if let JsonValue::Object(headers) =
-                hidden.entry("additional_headers").or_insert_with(empty)
-            {
+            fill(hidden, "model_id", model);
+            if let Value::Object(headers) = fill(hidden, "additional_headers", empty()) {
                 let key = "x-litellm-model-group".to_owned();
                 headers.insert(key, route.unwrap_or_default());
             }
@@ -142,10 +135,7 @@ impl Session<'_> {
     }
 
     pub(super) async fn remix(mut self) -> Answer {
-        let result = page_call!(self, VideoRemixCall, RemixRequest, avideo_remix;
-            video_id: self.fields.take("video_id")?,
-            prompt: self.fields.take("prompt")?,
-        );
+        let result = page_call!(self, VideoRemixCall, RemixRequest, avideo_remix; video_id, prompt);
         json(&result.map_err(|failed| failed.class)?)
     }
 }
@@ -165,4 +155,12 @@ fn recover_page(mut failed: VideoCallFailure, redactor: &Redactor) -> Answer {
         return Err(failure(failed.error, "openai", redactor).class);
     }
     Err(failed.class)
+}
+
+fn fill<'map>(fields: &'map mut VideoOptions, key: &str, default: Value) -> &'map mut Value {
+    let value = fields.entry(key).or_insert(Value::Null);
+    if value.is_null() {
+        *value = default;
+    }
+    value
 }

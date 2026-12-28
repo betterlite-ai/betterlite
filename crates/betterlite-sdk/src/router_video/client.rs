@@ -1,12 +1,13 @@
 pub mod pool;
 mod provider;
-
-use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
-
+use self::pool::{Pool, Transport};
+use super::executor::{VideoEntries, VideoEntry};
+use super::{Arc, JsonValue, RequestMap, VideoCallArgs, VideoReply, async_trait, plain_error};
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
+use crate::router_container::stack::logging_state;
 use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::video_generation_call::VideoGenerationRequest;
+use betterlite_core::api::video_generation_call::VideoGenerationRequest as Generation;
 use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_router_calls::types::{VideoCallKind as Kind, VideoUpload};
 use betterlite_core::operation::video_edit::Job;
@@ -20,12 +21,8 @@ use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_redact::secret::Redactor;
 use serde::{Serialize, de::DeserializeOwned};
-
-use self::pool::{Pool, Transport};
-use super::executor::{VideoEntries, VideoEntry};
-use super::{Arc, JsonValue, RequestMap, VideoCallArgs, VideoReply, async_trait, plain_error};
-use crate::call_wrapper::ports::{IdSource, WrapperClock};
-use crate::router_container::stack::logging_state;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 // Pull the fields named by each SDK signature before forwarding the remaining kwargs.
 macro_rules! read_args {
@@ -52,9 +49,6 @@ pub struct VideoClient {
     pub python_router: bool,
     pub drop_params: bool,
 }
-
-struct Entry(Arc<VideoClient>, Kind);
-
 impl VideoClient {
     #[must_use]
     pub fn entries(self) -> VideoEntries {
@@ -74,21 +68,15 @@ impl VideoClient {
     }
 }
 
+pub(super) struct Entry(pub(super) Arc<VideoClient>, pub(super) Kind);
 type Answer = Result<VideoReply, ErrorClass>;
-
-struct Session<'sdk> {
+pub(super) struct Session<'sdk> {
     fields: Fields,
     provider: Provider<'sdk>,
     logging: Mutex<LoggingState>,
     env: PrePostEnv<'sdk>,
     timeout: Duration,
 }
-
-pub(super) struct EditLog<'call, 'sdk> {
-    pub(super) state: &'call Mutex<LoggingState>,
-    pub(super) env: &'call PrePostEnv<'sdk>,
-}
-
 pub(super) struct Provider<'sdk> {
     pub(super) sdk: &'sdk VideoClient,
     pub(super) clients: &'sdk Transport,
@@ -124,7 +112,7 @@ impl VideoEntry for Entry {
 }
 
 impl Entry {
-    fn prepare<'sdk>(
+    pub(super) fn prepare<'sdk>(
         &'sdk self,
         mut args: VideoCallArgs,
         clients: &'sdk Transport,
@@ -165,23 +153,19 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Fields(pub(super) VideoOptions);
-
 impl Fields {
-    pub(super) fn generation_request(
-        mut self,
-        provider: &Provider<'_>,
-    ) -> Result<VideoGenerationRequest, ErrorClass> {
+    pub(super) fn generation(mut self, provider: &Provider<'_>) -> Result<Generation, ErrorClass> {
         if let Some(value @ JsonValue::Number(_)) = self.0.get_mut("seconds") {
             *value = JsonValue::String(value.to_string());
         }
-        Ok(read_args!(self, VideoGenerationRequest, kwargs;
+        Ok(read_args!(self, Generation, kwargs;
             prompt, model, size, user, seconds, custom_llm_provider, extra_headers, extra_body, extra_query;
             timeout: Some(self.timeout_seconds()?),
             input_reference: self.media("input_reference", provider)?,
         ))
     }
-
     fn take<T>(&mut self, key: &'static str) -> Result<T, ErrorClass>
     where
         T: DeserializeOwned,
@@ -189,20 +173,17 @@ impl Fields {
         serde_json::from_value(self.0.remove(key).unwrap_or_default())
             .map_err(|_invalid| invalid(key))
     }
-
     fn duration(&mut self) -> Result<Option<Duration>, ErrorClass> {
         self.take::<Option<f64>>("timeout")?
             .map(Duration::try_from_secs_f64)
             .transpose()
             .map_err(|_invalid| invalid("timeout"))
     }
-
     // The SDK treats None as the configured timeout, while these signatures default to 600.
     fn timeout_seconds(&mut self) -> Result<f64, ErrorClass> {
         self.take::<Option<f64>>("timeout")
             .map(|value| value.unwrap_or(DEFAULT_TIMEOUT_SECONDS))
     }
-
     fn media(
         &mut self,
         key: &'static str,
@@ -213,7 +194,6 @@ impl Fields {
         }
         Ok(self.take::<Option<String>>(key)?.map(SuppliedMedia::Text))
     }
-
     fn kwargs(self) -> Result<RequestMap, ErrorClass> {
         serde_json::from_value(JsonValue::Object(self.0))
             .map_err(|error| plain_error(&format!("the video arguments do not convert: {error}")))

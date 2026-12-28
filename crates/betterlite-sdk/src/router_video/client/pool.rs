@@ -1,6 +1,6 @@
 use super::{Arc, ErrorClass, JsonValue, invalid, plain_error};
 use async_trait::async_trait;
-use betterlite_config::tls::{TlsPolicy, TlsPolicyError, Verification};
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
 use betterlite_core::api::video_character_transport::clients as character;
@@ -9,9 +9,7 @@ use betterlite_core::api::video_edit_transport::seams::VideoClientSource as Edit
 use betterlite_core::api::video_remix_list_transport::client as remix;
 use betterlite_core::api::video_status_transport::clients as status;
 use betterlite_core::api::video_status_transport::records::StatusRequest;
-use betterlite_core::api::videos_http_transport::client::{
-    ClientError, ClientRequest, ClientSource,
-};
+use betterlite_core::api::videos_http_transport::client as video;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{ClientError as BuildError, Params};
 use betterlite_http::proxy::pool::PoolError;
@@ -19,23 +17,30 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
 use character::{AsyncSender, CharacterClients, SyncSender};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in crate::router_video) struct Clients {
     pub(in crate::router_video) http: ProxiedClient,
     characters: AsyncSender,
 }
-
 type Built<T> = Result<T, BuildError>;
 type Cached = Result<Arc<Clients>, ErrorClass>;
-
-pub struct Pool {
-    default: Cached,
-    overrides: BTreeMap<bool, Cached>,
-    paths: BTreeMap<String, Cached>,
+impl Clients {
+    fn connect(client: &ProxiedClient, tls: TlsPolicy, shared: bool) -> Built<Arc<Self>> {
+        let http = if shared {
+            client.clone()
+        } else {
+            ProxiedClient::outbound_with_tls(&client.policy, &tls)?
+        };
+        let mut source = HttpClients::new(tls, Arc::clone(&client.policy));
+        let characters = source.select_async(&Params::new(), None)?;
+        Ok(Arc::new(Self { http, characters }))
+    }
 }
 
+pub struct Pool(HashMap<JsonValue, Cached>);
 impl Pool {
     pub fn new(
         config: &Config,
@@ -43,52 +48,49 @@ impl Pool {
         client: &ProxiedClient,
         python_bundles: Option<&[&str]>,
     ) -> Result<Self, TlsPolicyError> {
-        let policy = TlsPolicy::resolve(config, environment, None)?;
-        let failed = |error: BuildError| plain_error(&error.to_string());
-        let build = |tls: TlsPolicy| -> Built<Arc<Clients>> {
-            let http = if python_bundles.is_none() && tls == policy {
-                client.clone()
-            } else {
-                ProxiedClient::outbound_with_tls(&client.policy, &tls)?
-            };
-            let mut source = HttpClients::new(tls, Arc::clone(&client.policy));
-            let characters = source.select_async(&Params::new(), None)?;
-            Ok(Arc::new(Clients { http, characters }))
-        };
-        let mut overrides = BTreeMap::new();
-        for verify in [true, false] {
-            let tls = TlsPolicy::resolve(config, environment, Some(verify))?;
-            if tls != policy {
-                overrides.insert(verify, build(tls).map_err(failed));
+        let mut vars = environment.clone();
+        if python_bundles.is_some() {
+            vars.retain(|key, path| key != "SSL_CERT_FILE" || Path::new(path).exists());
+        }
+        let policy = TlsPolicy::resolve(config, &vars, None)?;
+        let verified = TlsPolicy::resolve(config, &vars, Some(true))?;
+        let build = |mut tls: TlsPolicy| {
+            let missing = |path: &str| !Path::new(path).exists();
+            if tls.ca_file.as_deref().is_some_and(missing) {
+                tls.clone_from(&verified);
             }
+            let shared = python_bundles.is_none() && tls == policy;
+            Clients::connect(client, tls, shared).map_err(|error| plain_error(&error.to_string()))
+        };
+        let default = build(policy.clone());
+        let mut cache = HashMap::new();
+        for flag in [true, false] {
+            let tls = TlsPolicy::resolve(config, &vars, Some(flag))?;
+            let transport = if tls == policy {
+                default.clone()
+            } else {
+                build(tls)
+            };
+            cache.insert(JsonValue::Bool(flag), transport);
         }
-        let mut paths = BTreeMap::new();
+        cache.insert(JsonValue::Null, default);
         for &path in python_bundles.unwrap_or_default() {
-            paths.entry(path.to_owned()).or_insert_with(|| {
-                let mut tls = policy.clone();
-                tls.verification = Verification::CaFile(path.to_owned());
-                tls.ca_file = Some(path.to_owned());
-                build(tls).map_err(failed)
-            });
+            let value = path
+                .strip_prefix("os.environ/")
+                .map_or(path, |key| environment.get(key).map_or("", String::as_str));
+            vars.insert("SSL_VERIFY".to_owned(), value.to_owned());
+            let tls = TlsPolicy::resolve(config, &vars, None)?;
+            let key = JsonValue::String(path.to_owned());
+            cache.entry(key).or_insert_with(|| build(tls));
         }
-        Ok(Self {
-            paths,
-            default: build(policy.clone()).map_err(failed),
-            overrides,
-        })
+        Ok(Self(cache))
     }
 
     pub(in crate::router_video) fn select(&self, verify: Option<&JsonValue>) -> Transport {
-        let clients = match verify {
-            None | Some(JsonValue::Null) => Some(&self.default),
-            Some(JsonValue::Bool(flag)) => Some(self.overrides.get(flag).unwrap_or(&self.default)),
-            Some(JsonValue::String(path)) => self.paths.get(path),
-            Some(_) => None,
-        };
+        let key = verify.unwrap_or(&JsonValue::Null);
+        let clients = self.0.get(key).cloned();
         Transport {
-            clients: clients
-                .cloned()
-                .unwrap_or_else(|| Err(invalid("ssl_verify"))),
+            clients: clients.unwrap_or_else(|| Err(invalid("ssl_verify"))),
             requested: AtomicBool::new(false),
         }
     }
@@ -99,7 +101,6 @@ pub struct Transport {
     pub(in crate::router_video) clients: Cached,
     pub(super) requested: AtomicBool,
 }
-
 impl Transport {
     fn ready<E>(&self, unavailable: E) -> Result<&Clients, E> {
         self.requested.store(true, Ordering::Relaxed);
@@ -125,9 +126,9 @@ impl CharacterClients for &Transport {
     }
 }
 
-impl ClientSource for Transport {
+impl video::ClientSource for Transport {
     type Client = ProxiedClient;
-    fn client(&self, _: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
+    fn client(&self, _: video::ClientRequest<'_>) -> Result<Self::Client, video::ClientError> {
         Ok(self.ready(PoolError::Closed)?.http.clone())
     }
 }
