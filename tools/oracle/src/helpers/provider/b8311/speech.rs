@@ -5,7 +5,7 @@ use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_provider::api::speech_http::{SpeechCall, SpeechParams};
 use betterlite_provider::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput};
 use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
-use betterlite_provider::gateway_provider_dispatch::speech::prepare;
+use betterlite_provider::gateway_provider_dispatch::speech::{Prepared, prepare};
 use secrecy::SecretString;
 use serde_json::json;
 
@@ -48,8 +48,13 @@ pub(super) fn run(case: &Case) -> HelperResult {
         timeout: None,
     };
     let prepared = prepare(call, case.voice.as_ref(), None, &env).or_value_error()?;
+    view(&prepared)
+}
+
+fn view(prepared: &Prepared<'_>) -> HelperResult {
     let config = prepared.config();
     let request = &prepared.call;
+    let params = request.params;
     let headers = config.validate_environment(
         &SpeechHeaders::new(),
         request.model,
