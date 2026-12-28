@@ -14,6 +14,13 @@ deviations:
       never provided. Parser and client errors can include those values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L436-L437
   - what: >-
+      Slow replies to Redis connection setup commands such as AUTH and SELECT
+      can exhaust socket_connect_timeout even when socket_timeout is longer.
+    why: >-
+      redis-rs 1.8.1 includes setup in its async connect timeout. It applies
+      the per-command response timeout only after setup completes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L509-L606
+  - what: >-
       A Redis cluster user denied PING cannot run otherwise permitted
       synchronous commands such as INFO or GET.
     why: >-

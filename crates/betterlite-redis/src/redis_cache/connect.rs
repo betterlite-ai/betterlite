@@ -1,9 +1,8 @@
 use std::io;
 use std::sync::Arc;
 
-use redis::RedisError;
+use redis::{RedisError, cmd};
 use secrecy::ExposeSecret;
-use tokio::time::timeout;
 
 use super::RedisCache;
 use super::error::RedisCacheError;
@@ -142,8 +141,8 @@ fn with_default_socket_timeout(mut overrides: RedisOverrides) -> RedisOverrides 
 }
 
 // redis-rs wraps the last seed error as an I/O error with only its display text in the detail.
-fn handshake_timed_out(error: &ClientReuseError) -> bool {
-    let ClientReuseError::Live(LiveClientError::Redis(source)) = error else {
+fn handshake_timed_out(error: &LiveClientError) -> bool {
+    let LiveClientError::Redis(source) = error else {
         return false;
     };
     source.is_timeout()
@@ -154,21 +153,26 @@ fn handshake_timed_out(error: &ClientReuseError) -> bool {
 }
 
 async fn read_version(transport: &RedisTransport) -> Result<RedisVersionValue, RedisCacheError> {
-    let opened = if let RedisClient::Cluster(record) = &transport.async_record {
-        let limits = timeouts(record.socket_timeout, record.socket_connect_timeout)?;
-        let budget = limits.connect.saturating_add(limits.response);
-        let handshake = timeout(budget, transport.async_client())
-            .await
-            .map_err(ClientReuseError::from)?;
-        match handshake {
-            Err(error) if handshake_timed_out(&error) => return Err(RedisCacheError::from(error)),
-            result => result,
-        }
+    let family = if let RedisClient::Cluster(record) = &transport.async_record {
+        timeouts(record.socket_timeout, record.socket_connect_timeout)?;
+        RedisCacheFamily::Cluster
     } else {
-        transport.async_client().await
+        RedisCacheFamily::Standalone
     };
+    // A timed-out INFO can hold up later replies on a multiplexed connection.
+    let opened = transport
+        .factory
+        .open_async(&transport.async_record, transport.pool.as_ref())
+        .await;
     let reply = match opened {
-        Ok(client) => RedisCacheAdmin::startup_info(&client).await,
+        Ok(client) => client
+            .query(&cmd("INFO"))
+            .await
+            .map_err(RedisAdminError::from)
+            .and_then(|value| RedisCacheAdmin::decode_info(family, value)),
+        Err(error) if family == RedisCacheFamily::Cluster && handshake_timed_out(&error) => {
+            return Err(RedisCacheError::from(ClientReuseError::from(error)));
+        }
         Err(error) => Err(RedisAdminError::from(error)),
     };
     let Ok(info) = reply else {

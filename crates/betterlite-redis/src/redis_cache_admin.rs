@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::join;
 use indexmap::IndexMap;
 use redis::{RedisError, Value, cmd, from_redis_value};
-use tokio::runtime::Handle;
+use tokio::time::timeout;
 
 use self::connection_test::{ConnectionTestResult, connection_test_result, fresh_connection_ping};
 use self::health::{ASYNC_PING, ping_commands};
@@ -29,6 +29,7 @@ use crate::redis_client_reuse::service_hooks::ServiceHooks;
 use crate::redis_client_reuse::store::RedisClientStore;
 use crate::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
+use crate::redis_live_client::connection_info::timeouts;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 
 const SYNC_PING: &str = "sync_ping";
@@ -132,44 +133,48 @@ impl RedisCacheAdmin {
         tracing::error!("LiteLLM Redis Cache PING: - Got exception from REDIS : {error}");
     }
 
-    pub async fn setup_health_pings(self: &Arc<Self>) {
-        // A synchronous cluster connection can block on its first PING before it has a read timeout.
-        if matches!(self.transport.async_record, RedisClient::Cluster(_)) {
-            let probe = async {
-                let client = self.transport.async_client().await?;
-                client.ping().await.map_err(ClientReuseError::from)
-            };
-            let (_ping, reply) = join(self.ping(None), probe).await;
-            self.record_startup_ping(reply);
-            return;
-        }
-        // litellm creates a task for the async ping and moves on, so startup never waits on it
-        let pinging = Arc::clone(self);
-        drop(Handle::current().spawn(async move {
-            drop(pinging.ping(None).await);
-        }));
-        let probing = Arc::clone(self);
-        let task = Handle::current()
-            .spawn_blocking(move || probing.transport.sync_client.query::<String>(&cmd("PING")));
-        if let Ok(reply) = task.await {
-            self.record_startup_ping(reply);
+    async fn startup_client(&self) -> Result<LiveAsyncClient, ClientReuseError> {
+        let opening = self.transport.async_client();
+        match self.transport.async_record {
+            RedisClient::Direct(_) | RedisClient::Url(_) => {
+                let limits = timeouts(
+                    self.settings.socket_timeout,
+                    self.settings.socket_connect_timeout,
+                )?;
+                timeout(limits.connect, opening).await?
+            }
+            // Discovery can require several connections and commands, each with its own timeout.
+            RedisClient::Cluster(_) | RedisClient::Sentinel(_) => opening.await,
         }
     }
 
-    // litellm's _setup_health_pings calls redis_client.ping() directly: no success event, no caller
-    fn record_startup_ping<T>(&self, reply: Result<T, ClientReuseError>) {
-        if let Err(source) = reply {
-            let error = RedisAdminError::from(source);
-            tracing::error!(error = %error, "Error connecting to Sync Redis client");
-            self.hooks.failure(
-                &ServiceEvent {
-                    call_type: SYNC_STARTUP_PING,
-                    duration: Duration::ZERO,
-                    key: None,
-                },
-                &error,
-            );
-        }
+    pub async fn setup_health_pings(&self) {
+        let started = Instant::now();
+        let error = match self.startup_client().await {
+            Ok(client) => {
+                let ping = ping_commands(&client, self.hooks.as_ref(), None);
+                let (_ping, reply) = join(ping, client.ping()).await;
+                let Err(source) = reply else {
+                    return;
+                };
+                RedisAdminError::from(source)
+            }
+            Err(source) => {
+                let failure = RedisAdminError::from(source);
+                self.record_ping_failure(ASYNC_PING, started, None, &failure);
+                failure
+            }
+        };
+        // LiteLLM only emits the sync startup event on failure.
+        tracing::error!(error = %error, "Error connecting to Sync Redis client");
+        self.hooks.failure(
+            &ServiceEvent {
+                call_type: SYNC_STARTUP_PING,
+                duration: Duration::ZERO,
+                key: None,
+            },
+            &error,
+        );
     }
 
     pub async fn delete_cache_keys(&self, keys: &[String]) -> Result<(), RedisAdminError> {
@@ -219,17 +224,6 @@ impl RedisCacheAdmin {
         Ok(parse_client_list(&text)?)
     }
 
-    pub(crate) async fn startup_info(
-        client: &LiveAsyncClient,
-    ) -> Result<IndexMap<String, InfoValue>, RedisAdminError> {
-        let family = if matches!(client, LiveAsyncClient::Cluster(_)) {
-            RedisCacheFamily::Cluster
-        } else {
-            RedisCacheFamily::Standalone
-        };
-        Self::decode_info(family, client.query(&cmd("INFO")).await?)
-    }
-
     pub fn info(&self) -> Result<IndexMap<String, InfoValue>, RedisAdminError> {
         Self::decode_info(
             self.transport.family,
@@ -237,7 +231,7 @@ impl RedisCacheAdmin {
         )
     }
 
-    fn decode_info(
+    pub(crate) fn decode_info(
         family: RedisCacheFamily,
         reply: Value,
     ) -> Result<IndexMap<String, InfoValue>, RedisAdminError> {

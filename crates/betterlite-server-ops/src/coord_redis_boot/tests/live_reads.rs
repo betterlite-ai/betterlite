@@ -444,15 +444,22 @@ async fn live_fallback_checks_the_response_timeout_even_with_a_connect_timeout()
     assert_invalid_timeout(&error, "socket_timeout", "51.25");
 }
 
-async fn serve_node(stream: TcpStream, port: u16, info_delay: Duration) {
+async fn serve_node(stream: TcpStream, port: u16, info_delay: Duration, mut discovery: Duration) {
     sleep(Duration::from_millis(10)).await;
     let mut frames = Framed::new(stream, ValueCodec::default());
     let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
     while let Some(Ok(frame)) = frames.next().await {
         let args = from_redis_value::<Vec<String>>(frame).unwrap();
         let reply = match args[0].as_str() {
-            "PING" => b"+PONG\r\n".as_slice(),
-            "CLUSTER" => slots.as_bytes(),
+            "PING" => {
+                sleep(discovery).await;
+                b"+PONG\r\n".as_slice()
+            }
+            "CLUSTER" => {
+                sleep(discovery).await;
+                discovery = Duration::ZERO;
+                slots.as_bytes()
+            }
             "INFO" => {
                 sleep(info_delay).await;
                 b"$21\r\nredis_version:8.1.0\r\n\r\n"
@@ -465,13 +472,13 @@ async fn serve_node(stream: TcpStream, port: u16, info_delay: Duration) {
     }
 }
 
-async fn redis_node(tasks: &mut JoinSet<()>, info_delay: Duration) -> u16 {
+async fn redis_node(tasks: &mut JoinSet<()>, info_delay: Duration, discovery: Duration) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tasks.spawn(async move {
         let mut sessions = JoinSet::new();
         while let Ok((stream, _peer)) = listener.accept().await {
-            sessions.spawn(serve_node(stream, port, info_delay));
+            sessions.spawn(serve_node(stream, port, info_delay, discovery));
         }
         sessions.shutdown().await;
     });
@@ -481,7 +488,7 @@ async fn redis_node(tasks: &mut JoinSet<()>, info_delay: Duration) -> u16 {
 #[tokio::test]
 async fn live_standalone_info_uses_the_longer_response_timeout() {
     let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::from_millis(200)).await;
+    let port = redis_node(&mut tasks, Duration::from_millis(200), Duration::ZERO).await;
     let config = params(&format!(
         r#"{{"host":"127.0.0.1","port":{port},"socket_connect_timeout":0.1,"socket_timeout":5}}"#
     ));
@@ -505,15 +512,22 @@ async fn live_standalone_info_uses_the_longer_response_timeout() {
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::slow_info(Duration::from_millis(200), 5.0_f64, 8)]
+#[case::stalled_info(Duration::from_secs(3), 0.2_f64, wiring().default_major_version)]
 #[tokio::test]
-async fn live_fallback_attaches_after_info_outlasts_the_connect_timeout() {
+async fn live_fallback_attaches_after_info_outlasts_the_connect_timeout(
+    #[case] delay: Duration,
+    #[case] response: f64,
+    #[case] version: u32,
+) {
     let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::from_millis(200)).await;
+    let port = redis_node(&mut tasks, delay, Duration::ZERO).await;
     let reader = manager(&[
         ("REDIS_HOST", "127.0.0.1"),
         ("REDIS_PORT", &port.to_string()),
         ("REDIS_SOCKET_CONNECT_TIMEOUT", "0.1"),
-        ("REDIS_SOCKET_TIMEOUT", "5"),
+        ("REDIS_SOCKET_TIMEOUT", &response.to_string()),
     ]);
     let secrets = live_with_reader(reader, None, Arc::default());
     let caches = RecordingCaches::default();
@@ -529,13 +543,13 @@ async fn live_fallback_attaches_after_info_outlasts_the_connect_timeout() {
         &attach,
     )
     .await
-    .expect("INFO has its own response timeout");
+    .expect("the fallback PING can succeed independently of INFO");
     assert_eq!(
         cache.transport.settings.socket_connect_timeout,
         Some(0.1_f64)
     );
-    assert_eq!(cache.transport.settings.socket_timeout, Some(5.0_f64));
-    assert_eq!(cache.redis_major_version, 8);
+    assert_eq!(cache.transport.settings.socket_timeout, Some(response));
+    assert_eq!(cache.redis_major_version, version);
     assert!(Arc::ptr_eq(&cache, &caches.spend.caches()[0]));
     tasks.shutdown().await;
 }
@@ -559,9 +573,25 @@ async fn live_standalone_health_failure_keeps_the_configured_client() {
 }
 
 #[tokio::test]
+async fn live_cluster_discovery_gives_each_reply_its_own_timeout() {
+    let mut tasks = JoinSet::new();
+    let port = redis_node(&mut tasks, Duration::ZERO, Duration::from_millis(350)).await;
+    let config = params(&format!(
+        r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_connect_timeout":0.1,"socket_timeout":0.5}}"#
+    ));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let cache = build_usage_redis(&config, &wiring(), &secrets)
+        .await
+        .unwrap();
+    assert_eq!(cache.redis_major_version, 8);
+    assert!(cache.admin.ping(None).await.unwrap());
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
 async fn live_cluster_info_timeout_keeps_the_default_version() {
     let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::from_secs(2)).await;
+    let port = redis_node(&mut tasks, Duration::from_secs(2), Duration::ZERO).await;
     let config = params(&format!(
         r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_timeout":0.3}}"#
     ));
@@ -576,7 +606,7 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
 #[tokio::test]
 async fn live_cluster_only_fallback_builds_from_the_manager_nodes() {
     let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::ZERO).await;
+    let port = redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await;
     let name = "REDIS_CLUSTER_NODES";
     let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
     let reader = manager(&[(name, &nodes)]);
@@ -599,7 +629,7 @@ async fn live_cluster_only_fallback_builds_from_the_manager_nodes() {
 #[tokio::test]
 async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout() {
     let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::ZERO).await;
+    let port = redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await;
     let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
     let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes)]);
     let env = environment(&[

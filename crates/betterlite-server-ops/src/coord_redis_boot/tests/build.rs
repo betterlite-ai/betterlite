@@ -149,6 +149,39 @@ async fn build_usage_redis_builds_a_plain_client() {
     assert_eq!(cache.transport.settings.port, Some(i64::from(port)));
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn build_usage_redis_bounds_a_full_unix_accept_queue() {
+    use std::io::ErrorKind;
+    use std::time::Duration;
+
+    use tempfile::tempdir;
+    use tokio::net::{UnixSocket, UnixStream};
+    use tokio::time::timeout;
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("redis.sock");
+    let socket = UnixSocket::new_stream().unwrap();
+    socket.bind(&path).unwrap();
+    // Linux admits one pending connection even with a zero backlog.
+    let _listener = socket.listen(0).unwrap();
+    let _queued = UnixStream::connect(&path).await.unwrap();
+    let full = UnixStream::connect(&path).await.unwrap_err();
+    assert_eq!(full.kind(), ErrorKind::WouldBlock);
+    let config = params(&format!(
+        r#"{{"url":"redis+unix://{}","socket_connect_timeout":0.1,"socket_timeout":5}}"#,
+        path.display()
+    ));
+    let wire = wiring();
+    let secrets = live(no_environment());
+    let build = build_usage_redis(&config, &wire, &secrets);
+    let cache = timeout(Duration::from_millis(500), build)
+        .await
+        .expect("a full queue must not block the startup probe")
+        .unwrap();
+    assert_eq!(cache.redis_major_version, wire.default_major_version);
+}
+
 #[tokio::test]
 async fn build_usage_redis_builds_a_cluster_client() {
     let refused = RefusedPort::bind().unwrap();
