@@ -21,7 +21,7 @@ config: |-
     disable_cooldowns: true
 env:
   DISABLE_AIOHTTP_TRUST_ENV: "true"
-  NO_PROXY: "127.0.0.1,localhost"
+  NO_PROXY: ".api.dev.runwayml.com"
   HTTPS_PROXY: "{{runway_proxy}}"
   SSL_CERT_FILE: "{{upstream_ca}}"
   RUNWAYML_POLLING_TIMEOUT: "15"

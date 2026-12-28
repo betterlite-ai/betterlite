@@ -138,10 +138,16 @@ fn child_scenario<'input>(
     for key in ["HTTPS_PROXY", "https_proxy"] {
         active.env.insert(key.to_owned(), tls.base_url.clone());
     }
+    let bypass = scenario
+        .env
+        .get("no_proxy")
+        .or_else(|| scenario.env.get("NO_PROXY"))
+        .map_or_else(
+            || String::from("localhost,127.0.0.1"),
+            |configured| format!("localhost,127.0.0.1,{configured}"),
+        );
     for key in ["NO_PROXY", "no_proxy"] {
-        active
-            .env
-            .insert(key.to_owned(), "localhost,127.0.0.1".to_owned());
+        active.env.insert(key.to_owned(), bypass.clone());
     }
     Cow::Owned(active)
 }
