@@ -96,5 +96,5 @@ pitfalls:
   - BedrockOtherOperation::Embedding takes OperationRequest::BedrockOther. Its dispatch rejects a plain OperationRequest::Embedding.
 review_level: standard
 budget:
-  max_changed_lines: 1000
+  max_changed_lines: 1100
   max_new_expects: 0
