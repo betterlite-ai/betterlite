@@ -228,11 +228,16 @@ async fn local_tool_reply_limit(#[case] excess: usize, #[case] status: StatusCod
     assert_eq!(tool_reply(reply.into_response()).await.status(), status);
 }
 
+#[rstest]
+#[case::missing_resource_data(
+    r#"{"content":[{"type":"resource","resource":{"uri":"file:///empty"}}]}"#
+)]
+#[case::non_finite_priority(
+    r#"{"content":[{"type":"text","text":"ok","annotations":{"priority":1e400}}]}"#
+)]
 #[tokio::test]
-async fn invalid_tool_result_returns_http_failure() {
-    let response = Response::new(Body::from(
-        r#"{"content":[{"type":"resource","resource":{"uri":"file:///empty"}}]}"#,
-    ));
+async fn invalid_tool_result_returns_http_failure(#[case] input: &'static str) {
+    let response = Response::new(Body::from(input));
     assert_eq!(
         tool_reply(response).await.status(),
         StatusCode::INTERNAL_SERVER_ERROR

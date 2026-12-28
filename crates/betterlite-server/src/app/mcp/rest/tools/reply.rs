@@ -2,7 +2,7 @@ use betterlite_mcp::{
     sampling_convert::content::SamplingRole, wire_compat::result_conversion::Theme,
 };
 use betterlite_prompts::arguments::json::{Json, Object};
-use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 // The REST endpoint includes the SDK's null defaults. MCP protocol replies use their own wire model.
@@ -64,20 +64,24 @@ struct BlockFields {
 #[serde(rename_all = "camelCase")]
 struct Annotations {
     audience: Option<Vec<SamplingRole>>,
-    #[serde(default, deserialize_with = "priority")]
-    priority: Option<f64>,
+    priority: Option<Priority>,
     last_modified: Option<String>,
 }
 
-fn priority<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    // Tagged content buffers arbitrary-precision fractions as maps that f64 cannot read directly.
-    Option::<Number>::deserialize(deserializer)?
-        .map(f64::deserialize)
-        .transpose()
-        .map_err(D::Error::custom)
+// Number handles the arbitrary-precision representation buffered inside tagged content.
+#[derive(Deserialize, Serialize)]
+#[serde(try_from = "Number")]
+struct Priority(f64);
+
+impl TryFrom<Number> for Priority {
+    type Error = &'static str;
+
+    fn try_from(number: Number) -> Result<Self, Self::Error> {
+        number
+            .as_f64()
+            .map(Self)
+            .ok_or("annotation priority must be a finite number")
+    }
 }
 
 #[derive(Deserialize, Serialize)]
