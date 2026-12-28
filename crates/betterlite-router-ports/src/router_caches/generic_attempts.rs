@@ -156,6 +156,11 @@ fn message_class(error: &MessagesExecuteError) -> ErrorClass {
     provider_class(status, &error.to_string())
 }
 
+enum FailedChunk<'error> {
+    Messages(&'error MessagesExecuteError),
+    Executor(&'error GenericError),
+}
+
 struct Monitor {
     attempt: Option<Attempt>,
     parser: Option<SseParser>,
@@ -196,15 +201,24 @@ impl Monitor {
             .collect()
     }
 
-    async fn observe(&mut self, bytes: Option<&[u8]>, chunks: Option<Vec<Json>>) {
+    async fn observe<F>(&mut self, step: Result<&Option<Vec<u8>>, FailedChunk<'_>>, chunks: F)
+    where
+        F: FnOnce() -> Option<Vec<Json>>,
+    {
         let Some(attempt) = self.attempt.take() else {
             return;
+        };
+        let bytes = match step {
+            Ok(part) => part.as_deref(),
+            Err(FailedChunk::Messages(error)) => {
+                return attempt.failure(&message_class(error), None).await;
+            }
+            Err(FailedChunk::Executor(error)) => return attempt.generic_failure(error).await,
         };
         for value in self.events(bytes) {
             if let Some(error) = decode_messages_sse_value(&value).messages_error() {
                 let class = provider_class(Some(error.status), &error.message);
-                attempt.failure(&class, None).await;
-                return;
+                return attempt.failure(&class, None).await;
             }
             self.record(&value);
         }
@@ -213,7 +227,7 @@ impl Monitor {
             return;
         }
         if self.usage.is_empty() {
-            for chunk in chunks.iter().flatten() {
+            for chunk in chunks().iter().flatten() {
                 self.record(chunk);
             }
         }
@@ -243,15 +257,8 @@ struct MessagesStream {
 impl MessagesExecuteStream for MessagesStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
         let result = self.inner.next_chunk().await;
-        match &result {
-            Ok(Some(bytes)) => self.monitor.observe(Some(bytes), None).await,
-            Ok(None) => self.monitor.observe(None, self.source.chunks()).await,
-            Err(error) => {
-                if let Some(attempt) = self.monitor.attempt.take() {
-                    attempt.failure(&message_class(error), None).await;
-                }
-            }
-        }
+        let step = result.as_ref().map_err(FailedChunk::Messages);
+        self.monitor.observe(step, || self.source.chunks()).await;
         result
     }
 }
@@ -264,19 +271,12 @@ struct ExecutorStream {
 #[async_trait]
 impl GenericStream for ExecutorStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        let result = self.inner.next_chunk().await;
-        match &result {
-            Ok(Some(bytes)) => self.monitor.observe(Some(bytes), None).await,
-            Ok(None) => self.monitor.observe(None, self.inner.chunks()).await,
-            Err(error) => {
-                if let Some(attempt) = self.monitor.attempt.take() {
-                    attempt.generic_failure(error).await;
-                }
-            }
-        }
+        let inner = self.inner.as_mut();
+        let result = inner.next_chunk().await;
+        let step = result.as_ref().map_err(FailedChunk::Executor);
+        self.monitor.observe(step, move || inner.chunks()).await;
         result
     }
-
     async fn close(&mut self) {
         self.monitor.attempt = None;
         self.inner.close().await;

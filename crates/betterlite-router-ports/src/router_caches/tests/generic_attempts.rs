@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -460,20 +460,24 @@ async fn generic_attempts_batch_error() {
 }
 
 #[derive(Default)]
-struct Source(AtomicBool);
+struct Source {
+    read: AtomicBool,
+    history_reads: AtomicUsize,
+}
 
 impl MessagesStreamSource for Source {
     fn hidden_params(&self) -> HiddenParams {
         HiddenParams::from([(
             "read".to_owned(),
-            Json::Bool(self.0.load(Ordering::Relaxed)),
+            Json::Bool(self.read.load(Ordering::Relaxed)),
         )])
     }
     fn has_buffered_provider_output(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.read.load(Ordering::Relaxed)
     }
     fn chunks(&self) -> Option<Vec<Json>> {
-        None
+        self.history_reads.fetch_add(1, Ordering::Relaxed);
+        Some(vec![serde_json::from_str(BODY).unwrap()])
     }
     fn messages(&self) -> Option<Vec<Json>> {
         Some(vec![Json::Text("body".to_owned())])
@@ -491,7 +495,7 @@ struct Parts<E> {
 #[async_trait]
 impl MessagesExecuteStream for Parts<MessagesExecuteError> {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        self.source.0.store(true, Ordering::Relaxed);
+        self.source.read.store(true, Ordering::Relaxed);
         self.items.pop_front().transpose()
     }
 }
@@ -499,12 +503,12 @@ impl MessagesExecuteStream for Parts<MessagesExecuteError> {
 #[async_trait]
 impl GenericStream for Parts<GenericError> {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        self.source.0.store(true, Ordering::Relaxed);
+        self.source.read.store(true, Ordering::Relaxed);
         self.items.pop_front().transpose()
     }
     async fn close(&mut self) {
         self.items.clear();
-        self.source.0.store(false, Ordering::Relaxed);
+        self.source.read.store(false, Ordering::Relaxed);
     }
     fn hidden_params(&self) -> HiddenParams {
         self.source.hidden_params()
@@ -513,7 +517,7 @@ impl GenericStream for Parts<GenericError> {
         self.source.has_buffered_provider_output()
     }
     fn chunks(&self) -> Option<Vec<Json>> {
-        Some(vec![serde_json::from_str(BODY).unwrap()])
+        self.source.chunks()
     }
     fn messages(&self) -> Option<Vec<Json>> {
         self.source.messages()
@@ -525,24 +529,29 @@ impl GenericStream for Parts<GenericError> {
 
 async fn generic_stream(
     items: VecDeque<Result<Vec<u8>, GenericError>>,
-) -> (Callbacks<Reply<GenericOutcome>>, Box<dyn GenericStream>) {
+) -> (
+    Callbacks<Reply<GenericOutcome>>,
+    Box<dyn GenericStream>,
+    Arc<Source>,
+) {
+    let source = Arc::new(Source::default());
     let parts = Parts {
         items,
-        source: Arc::new(Source::default()),
+        source: Arc::clone(&source),
     };
     let target = target_for(Ok(GenericOutcome::Stream(Box::new(parts))));
     let outcome = target.call(call(SECOND, "aresponses")).await.unwrap();
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("stream")
     };
-    (target, stream)
+    (target, stream, source)
 }
 
 #[tokio::test]
 async fn generic_attempts_stream() {
     let first = BODY.as_bytes().to_vec();
     let last = br#"{"response":{"usage":{"input_tokens":11,"output_tokens":12}}}"#.to_vec();
-    let (target, mut stream) =
+    let (target, mut stream, source) =
         generic_stream(VecDeque::from([Ok(first.clone()), Ok(last.clone())])).await;
     assert!(!stream.has_buffered_provider_output());
     assert_eq!(stream.model().as_deref(), Some("live"));
@@ -563,14 +572,18 @@ async fn generic_attempts_stream() {
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     stream.close().await;
     assert!(!stream.has_buffered_provider_output());
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 1);
     assert_success(&target, 23);
 }
 
 #[tokio::test]
 async fn generic_attempts_saved_usage() {
-    let (target, mut stream) = generic_stream(VecDeque::from([Ok(vec![1])])).await;
+    let (target, mut stream, source) = generic_stream(VecDeque::from([Ok(vec![1])])).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 1);
     assert_success(&target, 19);
 }
 
@@ -582,7 +595,7 @@ async fn generic_attempts_event_limit() {
     let mut large = BODY.as_bytes().to_vec();
     large.resize(limit.saturating_add(1), b' ');
     let items = VecDeque::from([Ok(exact.clone()), Ok(large.clone())]);
-    let (target, mut stream) = generic_stream(items).await;
+    let (target, mut stream, _source) = generic_stream(items).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(exact));
     assert_eq!(stream.next_chunk().await.unwrap(), Some(large));
     assert_eq!(stream.next_chunk().await.unwrap(), None);
@@ -592,10 +605,11 @@ async fn generic_attempts_event_limit() {
 #[tokio::test]
 async fn generic_attempts_raw_error() {
     let error = br#"{"type":"error","error":{"type":"rate_limit_error"}}"#.to_vec();
-    let (target, mut stream) = generic_stream(VecDeque::from([Ok(error.clone())])).await;
+    let (target, mut stream, source) = generic_stream(VecDeque::from([Ok(error.clone())])).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(error));
     assert_eq!(cooling(&target).await, [SECOND]);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.failures_for_minute(SECOND), 1);
 }
@@ -607,7 +621,7 @@ async fn generic_attempts_stream_error() {
         error: Arc::new(MessagesExecuteError::AdvisorNotBuilt),
     };
     let items = VecDeque::from([Ok(vec![1]), Err(GenericError::from(failure))]);
-    let (target, mut stream) = generic_stream(items).await;
+    let (target, mut stream, source) = generic_stream(items).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     assert!(cooling(&target).await.is_empty());
     assert_eq!(
@@ -616,6 +630,7 @@ async fn generic_attempts_stream_error() {
     );
     assert_eq!(cooling(&target).await, [SECOND]);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
     assert_eq!(target.counters.read(&keys(SECOND).rpm), Some(1));
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.failures_for_minute(SECOND), 1);
@@ -623,10 +638,12 @@ async fn generic_attempts_stream_error() {
 
 #[tokio::test]
 async fn generic_attempts_close() {
-    let (target, mut stream) = generic_stream(VecDeque::from([Ok(vec![1]), Ok(vec![2])])).await;
+    let (target, mut stream, source) =
+        generic_stream(VecDeque::from([Ok(vec![1]), Ok(vec![2])])).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     stream.close().await;
     assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.failures_for_minute(SECOND), 0);
 }
