@@ -7,11 +7,15 @@ use betterlite_redact::secret::Redactor;
 use strum::VariantArray as _;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+
 // speech()'s own failures before litellm's exception mapping runs
 #[derive(Debug, Error)]
 pub enum SpeechCallError {
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     // the litellm.BadRequestError speech raises for a refused voice or a missing config
     #[error("{message}")]
     BadRequest { message: String },
@@ -143,12 +147,12 @@ pub fn exception(
             failure: SpeechFailure::Class { class },
             message: message.clone(),
         },
-        SpeechCallError::Unmapped { message, .. } | SpeechCallError::Internal { message } => {
-            SpeechException {
-                failure: SpeechFailure::Class { class: "Exception" },
-                message: message.clone(),
-            }
-        }
+        SpeechCallError::Unmapped { .. }
+        | SpeechCallError::Secret(_)
+        | SpeechCallError::Internal { .. } => SpeechException {
+            failure: SpeechFailure::Class { class: "Exception" },
+            message: error.to_string(),
+        },
     }
 }
 

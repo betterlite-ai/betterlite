@@ -14,7 +14,8 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionRequest, ResolvedModel, resolve,
 };
 use betterlite_openai::groq_stt::GroqSttMapper;
-use secrecy::SecretString;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::call::TranscriptionCall;
@@ -22,7 +23,8 @@ use super::dispatch::TranscriptionDispatch;
 use super::error::TranscriptionError;
 use super::is_openai_audio_provider;
 
-pub(super) mod key_chains;
+use crate::api::resource_sdk_settings::live_chains::{LiveChainError, ReadAs, live_value};
+use crate::api::speech_call::service::OpenAiSpeech;
 
 // has_native_transcription_endpoint is true for exactly these two provider configs
 const NATIVE_ENDPOINT_CONFIGS: [AudioTranscriptionConfigTag; 2] = [
@@ -185,4 +187,100 @@ where
         return Some(groq);
     }
     dispatch.mapper(slug, config)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CredentialScheme {
+    Azure,
+    OpenAi,
+}
+
+pub(super) enum BranchCredentials {
+    Azure(AzureCredentials),
+    OpenAi(OpenAiCredentials),
+}
+
+pub struct OpenAiCredentials {
+    pub api_base: String,
+    pub api_key: Option<SecretString>,
+    pub organization: Option<String>,
+}
+
+pub(super) struct AzureCredentials {
+    pub api_base: Option<String>,
+    pub api_version: Option<String>,
+    pub api_key: Option<SecretString>,
+    pub azure_ad_token: Option<SecretString>,
+}
+
+pub(super) async fn credentials(
+    scheme: CredentialScheme,
+    plan: &Plan,
+    call: &TranscriptionCall,
+    settings: &Settings,
+    secrets: &LiveSecrets,
+) -> Result<BranchCredentials, LiveChainError> {
+    let base = plan.api_base.as_deref();
+    let key = plan.api_key.as_ref();
+    match scheme {
+        CredentialScheme::OpenAi => {
+            let found = openai_credentials(&plan.slug, base, key, settings, secrets).await?;
+            Ok(BranchCredentials::OpenAi(found))
+        }
+        CredentialScheme::Azure => {
+            let read = ReadAs::SecretStr;
+            let bases = [base, settings.api_base.as_deref()];
+            let versions = [&call.api_version, &settings.api_version].map(Option::as_deref);
+            let token = [call
+                .azure_ad_token
+                .as_ref()
+                .map(SecretString::expose_secret)];
+            let keys = [key, settings.api_key.as_ref(), settings.azure_key.as_ref()];
+            let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
+            let api_base = live_value(secrets, &bases, &["AZURE_API_BASE"], read).await?;
+            let api_version = live_value(secrets, &versions, &["AZURE_API_VERSION"], read).await?;
+            let azure_ad_token = live_value(secrets, &token, &["AZURE_AD_TOKEN"], read).await?;
+            let api_key = live_value(secrets, &tiers, &["AZURE_API_KEY"], read).await?;
+            Ok(BranchCredentials::Azure(AzureCredentials {
+                api_base: api_base.map(|value| value.expose_secret().to_owned()),
+                api_version: api_version.map(|value| value.expose_secret().to_owned()),
+                api_key,
+                azure_ad_token,
+            }))
+        }
+    }
+}
+
+pub async fn openai_credentials(
+    provider: &str,
+    base: Option<&str>,
+    key: Option<&SecretString>,
+    settings: &Settings,
+    secrets: &LiveSecrets,
+) -> Result<OpenAiCredentials, LiveChainError> {
+    let read = ReadAs::Secret;
+    let api_base = OpenAiSpeech::base(secrets, [base, settings.api_base.as_deref()]).await?;
+    let keys = [key, settings.api_key.as_ref()];
+    let [given, global] = keys.map(|tier| tier.map(SecretString::expose_secret));
+    // B9210 keeps the OpenAI key and organization off third-party transcription hosts.
+    if !matches!(provider, "openai" | "litellm_proxy") {
+        return Ok(OpenAiCredentials {
+            api_base,
+            api_key: live_value(secrets, &[given, global], &[], read).await?,
+            organization: None,
+        });
+    }
+    let org = [settings.organization.as_deref()];
+    let organization = live_value(secrets, &org, &["OPENAI_ORGANIZATION"], read).await?;
+    let openai = settings
+        .openai_key
+        .as_ref()
+        .map(SecretString::expose_secret);
+    let tiers = [given, global, openai];
+    let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], read).await?;
+    Ok(OpenAiCredentials {
+        api_base,
+        api_key,
+        organization: organization.map(|value| value.expose_secret().to_owned()),
+    })
 }

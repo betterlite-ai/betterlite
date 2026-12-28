@@ -10,6 +10,8 @@ use betterlite_openai::api::audio_file_input::AudioFileError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
+
 use crate::dispatch::error::DispatchError;
 
 // what a downstream operation reports to exception_type: the text it reads and the raised message
@@ -37,6 +39,8 @@ where
 {
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
+    #[error(transparent)]
+    Secret(#[from] LiveChainError),
     #[error(transparent)]
     Audio(#[from] AudioFileError),
     #[error(transparent)]
@@ -118,6 +122,7 @@ where
                 error_str: source.error_str(),
             },
             Self::UnmappedProvider
+            | Self::Secret(_)
             | Self::InvalidResponse { .. }
             | Self::CachedResponseNotObject
             | Self::CachedField { .. }
