@@ -325,7 +325,7 @@ async fn speech_retries_connect() {
     let transport = SpeechClients {
         shared: &provider_at(refused.address),
         tasks: &client(),
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: false,
         runway_versions: &[],
@@ -372,7 +372,7 @@ async fn speech_uses_deployment_tls() {
     let transport = SpeechClients {
         shared: &shared,
         tasks: &client(),
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: false,
         runway_versions: &[],

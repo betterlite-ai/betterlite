@@ -31,7 +31,7 @@ use super::support::{
     ConnectFailure, FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG,
     audio_state, body_bytes, body_json, config_with, fail_tunnel, generic_failure, header_text,
     http_failure, multipart, post, post_json, proxy_failure, receive, reject_untrusted_poll,
-    speech_tls, speech_tunnel, transcription_form, trusted_submission,
+    serve_untrusted_artifact, speech_tls, speech_tunnel, transcription_form, trusted_submission,
 };
 
 pub(super) async fn run() {
@@ -303,19 +303,18 @@ async fn speech_override_poll_tls() {
 #[tokio::test]
 async fn speech_override_shared_poll() {
     let created = reply("200 OK", &[], r#"{"id":"job"}"#);
-    let audio = serve_each(vec![reply("200 OK", &[], "ID3")]).unwrap();
-    let address = audio.address;
-    let done = format!(r#"{{"status":"SUCCEEDED","output":["http://{address}/audio"]}}"#);
+    let audio = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = audio.local_addr().unwrap();
+    let done = format!(r#"{{"status":"SUCCEEDED","output":["https://{address}/audio"]}}"#);
     let server = serve_each(vec![created, reply("200 OK", &[], &done)]).unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'http://{base}/shared', api_key: deployed, timeout: 2}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{base}'"
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'http://{base}/shared', api_key: deployed, ssl_verify: true, timeout: 2}}\nlitellm_settings: {{ssl_verify: false}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{base}'\n  NO_PROXY: '{address}'"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let response = post_json(state, "/v1/audio/speech", RUNWAY_BODY).await;
+    let request = post_json(state, "/v1/audio/speech", RUNWAY_BODY);
+    let (response, ()) = join(request, serve_untrusted_artifact(&audio)).await;
     assert_eq!(body_bytes(response).await, b"ID3");
-    let downloads = audio.finish().unwrap();
-    assert!(!downloads.first().unwrap().head.contains("authorization:"));
     let calls = server.finish().unwrap();
     assert_eq!(
         calls.first().unwrap().line,

@@ -74,7 +74,7 @@ impl LocalRunway {
         SpeechClients {
             shared: &self.http,
             tasks: &self.http,
-            poll_base: None,
+            shared_poll: None,
             deployment: Some("voice"),
             httpx: false,
             runway_versions: &[],
@@ -572,7 +572,7 @@ async fn speech_retries_proxy_dns() {
     let transport = SpeechClients {
         shared: &shared,
         tasks: &shared,
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: false,
         runway_versions: &[],
@@ -618,7 +618,7 @@ async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
     let transport = SpeechClients {
         shared: &shared,
         tasks: &shared,
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: false,
         runway_versions: &[],
@@ -641,7 +641,7 @@ async fn speech_httpx_proxy_refusal() {
     let transport = SpeechClients {
         shared: &initial,
         tasks: &initial,
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: true,
         runway_versions: &[],
@@ -667,7 +667,7 @@ async fn speech_httpx_connect_rejection() {
     let transport = SpeechClients {
         shared: &initial,
         tasks: &initial,
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: true,
         runway_versions: &[],
@@ -696,7 +696,7 @@ async fn speech_retry_exhausted() {
         // The provider matches NO_PROXY, so the direct connection still permits one retry.
         shared: &with_proxy(&proxy.address.to_string()),
         tasks: &client(),
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx: false,
         runway_versions: &[],
@@ -748,7 +748,7 @@ async fn speech_no_replay(#[case] httpx: bool, #[case] response: &[u8]) {
     let transport = SpeechClients {
         shared: &client(),
         tasks: &client(),
-        poll_base: None,
+        shared_poll: None,
         deployment: Some("voice"),
         httpx,
         runway_versions: &[],

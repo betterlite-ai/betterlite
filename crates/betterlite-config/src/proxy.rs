@@ -97,8 +97,11 @@ impl ProxyPolicy {
 
     #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
-        lookup(
-            bypasses_http(self, url),
+        if bypasses_http(self, url) {
+            return None;
+        }
+        self.lookup(
+            None,
             &[
                 (&self.primary, url.scheme()),
                 (&self.primary, "all"),
@@ -128,21 +131,21 @@ impl ProxyPolicy {
                 (&self.primary, "http"),
             ]
         };
-        let excluded = bypass_target.is_some_and(|target| bypasses(&self.no_proxy, &target));
-        lookup(excluded, candidates)
+        self.lookup(bypass_target.as_deref(), candidates)
     }
-}
 
-fn lookup<'policy>(
-    excluded: bool,
-    candidates: &[(&'policy BTreeMap<String, ProxyRoute>, &str)],
-) -> Option<&'policy ProxyRoute> {
-    if excluded {
-        return None;
+    fn lookup<'policy>(
+        &'policy self,
+        bypass_target: Option<&str>,
+        candidates: &[(&'policy BTreeMap<String, ProxyRoute>, &str)],
+    ) -> Option<&'policy ProxyRoute> {
+        if bypass_target.is_some_and(|target| bypasses(&self.no_proxy, target)) {
+            return None;
+        }
+        candidates
+            .iter()
+            .find_map(|(routes, scheme)| routes.get(*scheme))
     }
-    candidates
-        .iter()
-        .find_map(|(routes, scheme)| routes.get(*scheme))
 }
 
 fn environment_proxies(environment: &BTreeMap<String, String>) -> BTreeMap<String, String> {

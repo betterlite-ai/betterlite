@@ -83,14 +83,14 @@ fn production_routes(
         let id = executor.deployments.first().unwrap().model_id.clone();
         client.deployments = Arc::new(BTreeMap::from([(id, initial)]));
     }
+    let mut local = environment.clone();
     let mut dependencies = shared(Arc::clone(&executor.model_cost), client, environment).unwrap();
-    let local = key
-        .into_iter()
-        .map(|name| (name.to_owned(), String::from("shadowed")))
-        .collect();
+    if let Some(name) = key {
+        local.insert(name.to_owned(), String::from("shadowed"));
+    }
     dependencies.live_secrets = live_with_reader(
         Arc::clone(reader),
-        key.map(|name| vec![name.to_owned()]),
+        Some(key.into_iter().map(str::to_owned).collect()),
         Arc::new(AsyncMutex::new(local)),
     );
     dependencies.secrets = Arc::clone(&dependencies.live_secrets.lookup);
@@ -239,20 +239,15 @@ async fn speech_override_target_key(#[case] provider: &str, #[case] key: &str) {
     let server = serve_each(vec![reply("400 Bad Request", &[], "{}")]).unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_base: 'http://{base}', timeout: 2}}"
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_base: 'http://{base}', timeout: 2}}\nenvironment_variables:\n  {key}: target"
     );
     let config = config_with(&source, &[("OPENAI_API_KEY", "original")]);
     let reader = Arc::new(RecordingReader::default());
-    reader
-        .answers
-        .lock()
-        .unwrap()
-        .insert(key.to_owned(), String::from("target"));
-    let state = configured_routes(config, Some(key), &reader, None);
+    let state = configured_routes(config, None, &reader, None);
     let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
     let response = post_json(state, SPEECH, &body).await;
     assert!(!response.status().is_success());
-    assert_eq!(*reader.reads.lock().unwrap(), [key]);
+    assert!(reader.reads.lock().unwrap().is_empty());
     let calls = server.finish().unwrap();
     let sent = &calls.first().unwrap().head;
     assert!(sent.contains("authorization: Bearer target\r\n"));

@@ -155,7 +155,7 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
     let transport = SpeechClients {
         shared: &provider_at(refused.as_ref().map_or(address, |port| port.address)),
         tasks: &client(),
-        poll_base: None,
+        shared_poll: None,
         // Single attempts also exercise timeouts while consuming a streaming speech reply.
         deployment: refused.as_ref().map(|_| "voice"),
         httpx: false,

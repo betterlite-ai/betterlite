@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 use std::vec::IntoIter;
 
 use async_trait::async_trait;
@@ -45,6 +46,7 @@ use secrecy::SecretString;
 use tokio::fs::write;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
 use tower::ServiceExt as _;
 
@@ -682,6 +684,21 @@ pub(super) async fn reject_untrusted_poll(listener: &TcpListener, trusted: TlsAc
     let (poll, _address) = listener.accept().await.unwrap();
     // A different certificate on the same origin must fail before the poll sends its bearer.
     speech_tls(b"http/1.1").accept(poll).await.unwrap_err();
+}
+
+pub(super) async fn serve_untrusted_artifact(listener: &TcpListener) {
+    let (socket, _peer) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stream = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+    let request = receive(&mut stream).await;
+    assert!(request.starts_with("GET /audio "));
+    assert!(!request.contains("authorization:"));
+    stream
+        .write_all(&reply("200 OK", &[], "ID3"))
+        .await
+        .unwrap();
 }
 
 pub(super) async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {

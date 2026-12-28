@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::speech::result::SpeechTransport;
@@ -246,10 +246,13 @@ where
 {
     async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
         // A shared deployment credential must stay on the configured origin during polling too.
-        let target = match self.poll_base {
-            Some(base) => Url::parse(&format!("{}{}", base.trim_end_matches('/'), url.path()))
-                .map_err(|source| TransportError::RedirectUrl { source })?,
-            None => url,
+        let (target, client) = match &self.shared_poll {
+            Some((base, shared)) => (
+                Url::parse(&format!("{}{}", base.trim_end_matches('/'), url.path()))
+                    .map_err(|source| TransportError::RedirectUrl { source })?,
+                shared,
+            ),
+            None => (url, self.tasks),
         };
         let request = OutboundRequest {
             method: Method::GET,
@@ -259,7 +262,7 @@ where
             body: RequestBody::Empty,
             deadline: GET_DEADLINE,
         };
-        self.fetch(request, self.tasks.limits.body_bytes).await
+        fetch(client, request, client.limits.body_bytes).await
     }
 }
 
@@ -272,15 +275,23 @@ where
         request: OutboundRequest,
         max_bytes: usize,
     ) -> Result<UpstreamResponse, TransportError> {
-        let reply = self.tasks.send_following(request).await?;
-        // A body timeout lacks the URL that the initial request error carries.
-        let url = reply.response.url().clone();
-        reply.buffered(max_bytes).await.map_err(|error| {
-            if let TransportError::Deadline(source) = error {
-                TransportError::Deadline(source.with_url(url))
-            } else {
-                error
-            }
-        })
+        fetch(self.tasks, request, max_bytes).await
     }
+}
+
+async fn fetch(
+    client: &ProxiedClient,
+    request: OutboundRequest,
+    max_bytes: usize,
+) -> Result<UpstreamResponse, TransportError> {
+    let reply = client.send_following(request).await?;
+    // A body timeout lacks the URL that the initial request error carries.
+    let url = reply.response.url().clone();
+    reply.buffered(max_bytes).await.map_err(|error| {
+        if let TransportError::Deadline(source) = error {
+            TransportError::Deadline(source.with_url(url))
+        } else {
+            error
+        }
+    })
 }
