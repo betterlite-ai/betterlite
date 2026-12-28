@@ -2,14 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use super::PreviewFactory;
+use super::{PreviewFactory, SharedServices};
 use crate::api::mcp_preview_routes::runner::ClientFactory as _;
 use crate::app::mcp::state::McpState;
+use crate::auth::route_match::admit;
+use crate::routes::tests::empty_config;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http::mcp_sigv4::McpSigV4Settings;
+use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::mcp_preview::{PreviewRequest, prepare::prepare_client};
+use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
+use betterlite_server_mcp::mcp::upstream_client::ports::{AwsSigner as _, CallbackFactory as _};
 use rstest::rstest;
 use secrecy::SecretString;
 use std::sync::Arc;
@@ -120,4 +126,46 @@ async fn preview_uses_presented_token() {
         auth.headers.get("Authorization").unwrap(),
         "Bearer preview-only"
     );
+}
+
+#[test]
+fn preview_admission_is_exact() {
+    admit("/mcp-rest/test/connection", "POST").unwrap();
+    admit("/mcp-rest/test/tools/list", "POST").unwrap();
+    admit("/mcp-rest/test/tools/delete", "POST").unwrap_err();
+    admit("/mcp-rest/test/connection", "GET").unwrap_err();
+}
+
+#[tokio::test]
+async fn preview_shares_client_services() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let services = SharedServices(Arc::clone(&mcp.upstream.as_ref().unwrap().clients));
+    let handlers = services.handlers(
+        CallerCapture {
+            user_api_key_auth: None,
+            raw_headers: None,
+            client_ip: None,
+        },
+        ClientCapabilities {
+            sampling: true,
+            elicitation: true,
+        },
+    );
+    assert!(handlers.sampling.is_some());
+    assert!(handlers.elicitation.is_some());
+    let signer = services
+        .signer(McpSigV4Settings {
+            aws_access_key_id: Some(SecretString::from("preview")),
+            aws_secret_access_key: Some(SecretString::from("example")),
+            aws_session_token: None,
+            aws_region_name: Some("eu-west-2".to_owned()),
+            aws_service_name: Some("execute-api".to_owned()),
+            aws_role_name: None,
+            aws_session_name: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(signer.service_name, "execute-api");
+    assert_eq!(signer.region_name, "eu-west-2");
 }
