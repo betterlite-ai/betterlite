@@ -586,7 +586,7 @@ async fn embedder_ollama_forwards_embedding_options() {
     install(&models, &base);
     let mut fields = deployment("ollama/nomic", &base, None);
     let native: RequestMap = serde_json::from_str(
-        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","num_ctx":512,"options":{"num_gpu":1},"azure_ad_token":"unused","litellm_metadata":{"routing":"internal"}}"#,
+        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","num_ctx":512,"options":{"num_gpu":1},"azure_ad_token":"unused","litellm_call_id":"unused","aws_region_name":"unused","authorization":"unused","num_batch":null}"#,
     )
     .unwrap();
     fields.extend(native);
@@ -846,7 +846,7 @@ async fn embedder_voyage_contextual_query() {
         |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
             assert_eq!(headers["authorization"], "Bearer voyage-test");
             let expected: RequestMap = serde_json::from_str(
-                r#"{"model":"voyage-context-3","inputs":["hello"],"input_type":"query"}"#,
+            r#"{"model":"voyage-context-3","inputs":["hello"],"input_type":"query","encoding_format":"float"}"#,
             )
             .unwrap();
             assert_eq!(body, expected);
@@ -862,6 +862,10 @@ async fn embedder_voyage_contextual_query() {
     fields.insert(
         "input_type".to_owned(),
         ModelValue::Text("query".to_owned()),
+    );
+    fields.insert(
+        "encoding_format".to_owned(),
+        ModelValue::Text("float".to_owned()),
     );
     models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
     let _routing = attach(&mut inputs, &models);

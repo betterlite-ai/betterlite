@@ -26,6 +26,8 @@ use tokio_util::task::TaskTracker;
 
 use super::{CallError, Params, Providers, Reply, embedding_options};
 
+mod tests;
+
 pub struct VertexRuntime {
     cache: Arc<CredentialCache>,
     refresh: CredentialRefresh,

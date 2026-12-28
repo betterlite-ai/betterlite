@@ -3,10 +3,15 @@
 use std::sync::Arc;
 use std::{ptr, thread};
 
-use axum::{Json, Router, http::HeaderMap, routing::post};
+use axum::{
+    Json, Router,
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_router::semantic_embeddings::EmbeddingFailure as _;
 use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
 
@@ -70,6 +75,44 @@ async fn embedder_routes_databricks() {
         cache.embedder.embed("hello", None).await.unwrap(),
         [0.75_f32]
     );
+}
+
+#[tokio::test]
+async fn embedder_databricks_uses_sdk_credentials_and_keeps_status() {
+    let route = post(|headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bearer sdk-secret");
+        StatusCode::TOO_MANY_REQUESTS
+    });
+    let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
+    let config = ConfigLoader {
+        lookup: Default::default(),
+    }
+    .load(&format!(
+        "litellm_settings: {{api_base: {base}, api_key: sdk-secret}}"
+    ))
+    .unwrap();
+    let mut inputs = deps(&[]);
+    inputs.sdk = config.sections.resource_sdk_settings;
+    let args =
+        serde_json::from_str(r#"{"model":"databricks/bge-large","input":"hello","timeout":1}"#)
+            .unwrap();
+    let Err(error) = Providers::new(&inputs).embed(args).await else {
+        panic!("expected Databricks rate limit");
+    };
+    assert_eq!(error.status_code(), Some(429_u16));
+}
+
+#[tokio::test]
+async fn embedder_infinity_forwards_modality() {
+    let route = post(|Json(body): Json<RequestMap>| async move {
+        assert_eq!(body["modality"].as_str(), Some("text"));
+        r#"{"object":"list","model":"native","data":[{"object":"embedding","index":0,"embedding":[0.75]}]}"#
+    });
+    let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
+    let inputs = deps(&[]);
+    let args = serde_json::from_str(&format!(r#"{{"model":"infinity/native","input":"hello","api_base":"{base}","timeout":1,"modality":"text"}}"#)).unwrap();
+    let found = Providers::new(&inputs).embed(args).await.unwrap();
+    assert_eq!(found.data[0].embedding, [0.75_f64]);
 }
 
 #[tokio::test]
