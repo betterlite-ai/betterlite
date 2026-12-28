@@ -210,7 +210,7 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
     match resolve(server, eligible.get(index)?) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
         Err(error) => {
-            tracing::warn!(%error, "invalid embedding row");
+            tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
             let reason = "the embedding deployment could not be decoded";
             refused(reason.to_owned(), 500)
         }
