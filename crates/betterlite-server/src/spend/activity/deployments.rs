@@ -134,10 +134,10 @@ impl DeploymentProviders for LiveDeployments<Arc<RouterHandle>> {
         let snapshot = router.catalog_snapshot();
         let indexes = router.indexes_snapshot();
         let queries = router.catalog_queries(&snapshot, &indexes);
-        Ok(queries
-            .lookup
-            .get_deployment(model_id)?
-            .and_then(|row| self.provider(&row.litellm_params)))
+        match queries.lookup.get_deployment(model_id)? {
+            Some(deployment) => Ok(self.provider(&deployment.litellm_params)),
+            None => Ok(None),
+        }
     }
 }
 

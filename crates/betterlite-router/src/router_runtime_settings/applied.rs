@@ -92,13 +92,6 @@ impl AppliedSettings {
                 self.context_window_fallbacks = Some(chain_entries(value)?);
             }
             "optional_pre_call_checks" => self.optional_pre_call_checks = pre_call_checks(value)?,
-            _ => self.apply_routing(key, value)?,
-        }
-        Ok(())
-    }
-
-    fn apply_routing(&mut self, key: &str, value: &JsonValue) -> Result<(), AppliedValueError> {
-        match key {
             "model_group_alias" => {
                 let aliases = section::<deployment_catalog::Raw>(key, value)?;
                 self.model_group_alias = Some(aliases.model_group_alias);
