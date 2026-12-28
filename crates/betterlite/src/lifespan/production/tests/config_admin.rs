@@ -43,7 +43,8 @@ use super::lifespan_cases::{
     startup_database_environment,
 };
 use super::support::{
-    detached_startup, environment_map, execute_sql, load_config, provision, set_general_settings,
+    detached_startup, environment_map, execute_sql, load_config, provision, refused_port,
+    set_general_settings,
 };
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -598,7 +599,7 @@ async fn vault_server() -> (String, JoinSet<()>) {
         )
         .route(
             "/v1/secret/data/REDIS_HOST",
-            routing::get(|| async { r#"{"data":{"data":{"key":"redis.internal"}}}"# }),
+            routing::get(|| async { r#"{"data":{"data":{"key":"127.0.0.1"}}}"# }),
         )
         .route(
             "/v1/secret/data/CACHE_HOST",
@@ -628,6 +629,32 @@ async fn oneshot_ui_reads_uncached_ptu_flag_after_vault_override() {
     let after = app.ui_settings().await;
     assert_eq!(after["values"][key], JsonValue::Bool(true));
     assert_eq!(after["source"][key], "config");
+    app.stop().await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneshot_coordination_source_reads_the_boot_vault() {
+    let (address, mut tasks) = vault_server().await;
+    let yaml = CONFIG.replace(
+        "  store_model_in_db: true",
+        "  store_model_in_db: true
+  key_management_system: hashicorp_vault
+  key_management_settings:
+    hosted_keys: [REDIS_HOST]",
+    );
+    let refused = refused_port();
+    let port = refused.address.port().to_string();
+    let env = [
+        ("HCP_VAULT_ADDR", address.as_str()),
+        ("HCP_VAULT_TOKEN", "unused"),
+        ("REDIS_PORT", port.as_str()),
+    ];
+    let app = Gateway::start(&yaml, &env).await;
+    assert!(!app.launch.environment.contains_key("REDIS_HOST"));
+    let body = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let settings: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(settings["source"], "environment");
     app.stop().await;
     tasks.shutdown().await;
 }

@@ -11,7 +11,9 @@ use betterlite_secret_managers::{
     secret_read_dispatch::{
         SecretManagerClient,
         conjur_http::ConjurHttpTransport,
-        http_transport::{HttpExchange, TlsVerification},
+        http_transport::{
+            ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse, TlsVerification,
+        },
         protocols::SyncSecretReader,
         reqwest_exchange::ReqwestExchange,
         settings::SecretManagerSettings,
@@ -36,12 +38,30 @@ use betterlite_server_ops::{
         store::VaultStore,
     },
 };
-use tokio::time::Instant;
+use tokio::{runtime::Handle, task::block_in_place, time::Instant};
 
 use crate::state::{ServerState, audit_sink::Parts};
 
 type Vault = HashicorpSecretManager<VaultHttpTransport>;
 type Cyber = CyberArkSecretManager<ConjurHttpTransport>;
+
+// Config loading runs on a plain thread. LiveSecrets runs the same reader on
+// Tokio's blocking pool, where reqwest's blocking exchange rejects the runtime handle.
+#[derive(Default)]
+pub struct ManagerExchange(ReqwestExchange);
+
+impl HttpExchange for ManagerExchange {
+    fn send(&self, request: HttpRequest) -> ExchangeFuture<'_> {
+        self.0.send(request)
+    }
+
+    fn send_blocking(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        match Handle::try_current() {
+            Ok(handle) => block_in_place(|| handle.block_on(self.0.send(request))),
+            Err(_outside) => self.0.send_blocking(request),
+        }
+    }
+}
 
 pub(super) fn overrides(
     state: &ServerState,
@@ -118,7 +138,7 @@ impl Control {
         Self {
             manager: Arc::clone(&shared.secrets.manager),
             settings: state.config.sections.key_management_settings.clone(),
-            exchange: Arc::new(ReqwestExchange::default()),
+            exchange: Arc::new(ManagerExchange::default()),
             tls,
         }
     }
