@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_models::cost_breakdown::CostBreakdown;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
@@ -90,7 +92,8 @@ impl Adapter for OpenAi {
         };
         let (mut head, lease, body) = response.into_parts();
         head.headers_mut().remove(CONTENT_LENGTH);
-        let frames = consolidate(body, &chat.http.body, deployment.stream_context());
+        let runtime = deployment.anthropic.as_ref().map(Arc::clone);
+        let frames = consolidate(body, &chat.http.body, runtime);
         Ok(Streaming(StreamResponse::from_stream(head, lease, frames)))
     }
     fn decode(
@@ -147,23 +150,12 @@ pub(crate) enum ReportedCost {
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
-#[serde_with::skip_serializing_none]
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub(crate) model: String,
     pub(crate) stream_options: Option<StreamOptions>,
-    pub(crate) service_tier: Option<String>,
-    #[serde(skip_serializing)]
     pub(crate) messages: Option<Vec<Message>>,
-    pub(crate) web_search_options: Option<Search>,
-    pub(crate) tools: Option<Vec<Search>>,
-}
-#[serde_with::skip_serializing_none]
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Search {
-    r#type: Option<String>,
-    search_context_size: Option<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

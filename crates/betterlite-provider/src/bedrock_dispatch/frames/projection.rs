@@ -1,13 +1,12 @@
 use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
 use crate::openai_dispatch::{Options, ReportedCost};
-use crate::prepared::deployment::StreamContext;
 use crate::stream_frames::{Event, ProviderOrigin, StreamUsageState as State, WrapperSource};
 use betterlite_bedrock::converse_events::response::{ConverseChunk, ConverseDelta};
 use betterlite_bedrock::{converse_usage::Usage as ConverseUsage, invoke_events::DecoderClock};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::stream::{chunk_parser, rename_reasoning};
 use betterlite_openai::chat_choices::wire::{StreamDelta, StreamReply};
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
@@ -29,7 +28,8 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk as Record;
 use futures_util::{TryStreamExt as _, stream::BoxStream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Number, from_slice, from_value, to_value, to_vec};
-use std::{io, sync::PoisonError};
+use std::io;
+use std::sync::{Arc, PoisonError};
 #[derive(Deserialize, Serialize)]
 pub(crate) struct ReportedUsage<Tokens> {
     #[serde(flatten)]
@@ -217,7 +217,7 @@ fn finish_frame(last: &mut Event, shaper: &mut ChunkShaper) -> io::Result<Vec<u8
     encode(last).map_err(io::Error::other)
 }
 type Frames = BoxStream<'static, io::Result<Vec<u8>>>;
-pub fn consolidate(body: BodyStream, request: &[u8], context: Option<StreamContext>) -> Frames {
+pub fn consolidate(body: BodyStream, request: &[u8], runtime: Option<Arc<Runtime>>) -> Frames {
     let mut options = from_slice::<Options>(request).unwrap_or_default();
     Box::pin(async_stream::try_stream! {
         let (mut input, mut remaining) = (events(body), TransportLimits::DEFAULT.body_bytes);
@@ -250,7 +250,7 @@ pub fn consolidate(body: BodyStream, request: &[u8], context: Option<StreamConte
                 yield finish_frame(&mut last, &mut stream.shaper)?;
             }
             if stream.decode.options.send_stream_usage {
-                last.summarize(options, &chunks, cost, context.as_ref()).await?;
+                last.summarize(options, &chunks, cost, runtime.as_deref()).await?;
                 yield encode(&last).map_err(io::Error::other)?;
             }
         }

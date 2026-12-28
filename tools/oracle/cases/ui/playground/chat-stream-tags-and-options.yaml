@@ -10,35 +10,6 @@ config: |
       litellm_params: {model: openai/brief, api_base: "{{upstream}}", api_key: oracle-brief}
     - model_name: detailed
       litellm_params: {model: openai/long, api_base: "{{upstream}}", api_key: oracle-long}
-    - model_name: multilingual
-      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-priced}
-    - model_name: base-override
-      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-override}
-      model_info: {base_model: gpt-4o-2024-05-13}
-    - model_name: custom-price
-      litellm_params:
-        model: openai/custom-price-upstream
-        api_base: "{{upstream}}"
-        api_key: oracle-custom
-        input_cost_per_token: 0.00001
-        output_cost_per_token: 0.00002
-    - model_name: long-context
-      litellm_params: {model: openai/gpt-5.4, api_base: "{{upstream}}", api_key: oracle-long-context}
-    - model_name: partial-price
-      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-partial}
-      model_info: {input_cost_per_token: 0.00001}
-    - model_name: cached-price
-      litellm_params:
-        model: openai/gpt-4o
-        api_base: "{{upstream}}"
-        api_key: oracle-cached
-        input_cost_per_token: 0.00001
-        output_cost_per_token: 0.00002
-    - model_name: info-tier
-      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-info-tier}
-      model_info:
-        output_cost_per_token: 0.00002
-        tiered_pricing: [{range: [1, 100], input_cost_per_token: 0.00002}]
   guardrails:
     - guardrail_name: word-filter
       litellm_params:
@@ -159,12 +130,12 @@ upstream:
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-priced","object":"chat.completion.chunk","created":1700000026,"model":"upstream-alias","choices":[{"index":0,"delta":{"content":"hello world 世界"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-multilingual","object":"chat.completion.chunk","created":1700000026,"model":"upstream-alias","choices":[{"index":0,"delta":{"content":"hello world 世界"},"finish_reason":null}]}'
       - '[DONE]'
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-upload","object":"chat.completion.chunk","created":1700000026,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-upload","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
       - '[DONE]'
   - status: 200
     headers: *sse
@@ -178,33 +149,33 @@ upstream:
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-high","object":"chat.completion.chunk","created":1700000026,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-high","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
       - '[DONE]'
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-priority","object":"chat.completion.chunk","created":1700000027,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"service_tier":"priority","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":"0.001"}}'
+      - '{"id":"chatcmpl-priority","object":"chat.completion.chunk","created":1700000027,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"service_tier":"priority","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":"0.001"}}'
       - '[DONE]'
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-version","object":"chat.completion.chunk","created":1700000027,"model":"gpt-4o-2024-05-13","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":{"total_cost":0.001}}}'
+      - '{"id":"chatcmpl-version","object":"chat.completion.chunk","created":1700000027,"model":"brief-v2","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":{"total_cost":0.001}}}'
       - '[DONE]'
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-requested-priority","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+      - '{"id":"chatcmpl-requested-priority","object":"chat.completion.chunk","created":1700000028,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
       - '[DONE]'
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-served-default","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"service_tier":"default"}'
+      - '{"id":"chatcmpl-served-default","object":"chat.completion.chunk","created":1700000028,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"service_tier":"default"}'
       - '[DONE]'
   - status: 200
     headers: *sse
     events:
-      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":null}],"usage":null}'
-      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"gpt-4o-2024-05-13","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":null}],"usage":null}'
+      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"brief-v2","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
       - '[DONE]'
   # The wrapper rejects the next repeated content after 100 identical chunks.
   - status: 200
@@ -311,39 +282,6 @@ upstream:
       - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
       - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
       - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-base-override","object":"chat.completion.chunk","created":1700000030,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-custom-price","object":"chat.completion.chunk","created":1700000030,"model":"custom-price-upstream","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-long-context","object":"chat.completion.chunk","created":1700000030,"model":"gpt-5.4","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":300000,"completion_tokens":2,"total_tokens":300002}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-partial-price","object":"chat.completion.chunk","created":1700000031,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - >-
-        {"id":"chatcmpl-cached-price","object":"chat.completion.chunk","created":1700000032,"model":"gpt-4o",
-        "choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],
-        "usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":3}}}
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-info-tier","object":"chat.completion.chunk","created":1700000033,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
       - '[DONE]'
 steps:
   - request:
@@ -490,7 +428,7 @@ steps:
       headers: [content-type, x-litellm-model-group]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization, content-type]
-      ignore: &three-timestamps
+      ignore:
         - {pointer: /0/created, why: *timestamp}
         - {pointer: /1/created, why: *timestamp}
         - {pointer: /2/created, why: *timestamp}
@@ -521,31 +459,23 @@ steps:
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
-        litellm_trace_id: playground-trace-priced
+        model: concise
+        litellm_trace_id: playground-trace-multilingual
         messages: [{role: user, content: Hi}]
         stream: true
         stream_options: {include_usage: true}
-    compare: &priced
-      headers: [content-type, x-litellm-model-group]
-      headers_present: [x-litellm-call-id]
-      upstream_headers: [authorization, content-type]
-      ignore: *three-timestamps
-      numeric:
-        - pointer: /2/usage/cost
-          absolute_tolerance: 0.000000000001
-          why: LiteLLM multiplies token rates in binary floating point
+    compare: *combined
   - request:
       method: POST
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-upload
         messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *priced
+    compare: *combined
   - request:
       method: POST
       path: /chat/completions
@@ -562,18 +492,18 @@ steps:
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-high
         messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"detail": "high", "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *priced
+    compare: *combined
   - request:
       method: POST
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-priority
         messages: [{role: user, content: Say hello.}]
         stream: true
@@ -584,7 +514,7 @@ steps:
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-version
         messages: [{role: user, content: Say hello.}]
         stream: true
@@ -595,7 +525,7 @@ steps:
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-requested-priority
         service_tier: priority
         messages: [{role: user, content: Say hello.}]
@@ -607,19 +537,19 @@ steps:
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-served-default
         service_tier: priority
         messages: [{role: user, content: Say hello.}]
         stream: true
         stream_options: {include_usage: true}
-    compare: *priced
+    compare: *combined
   - request:
       method: POST
       path: /chat/completions
       headers: *auth
       body:
-        model: multilingual
+        model: concise
         litellm_trace_id: playground-trace-later-version
         messages: [{role: user, content: Say hello.}]
         stream: true
@@ -741,69 +671,3 @@ steps:
         - {pointer: /98/created, why: LiteLLM timestamps the stream on receipt}
         - {pointer: /99/created, why: LiteLLM timestamps the stream on receipt}
         - {pointer: /100/error/message, why: The proxy replaces provider diagnostics with a fixed message}
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: base-override
-        litellm_trace_id: playground-trace-base-override
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: custom-price
-        litellm_trace_id: playground-trace-custom-price
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: long-context
-        litellm_trace_id: playground-trace-long-context
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *priced
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: partial-price
-        litellm_trace_id: playground-trace-partial-price
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *priced
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: cached-price
-        litellm_trace_id: playground-trace-cached-price
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *priced
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: info-tier
-        litellm_trace_id: playground-trace-info-tier
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *priced

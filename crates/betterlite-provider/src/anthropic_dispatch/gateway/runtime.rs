@@ -5,8 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::option_primitives::OptionDefaults;
-use betterlite_bedrock::model_name_normalizers::name_normalizers;
-use betterlite_config::cost_adjustments::{AdjustmentKind as Kind, Settings};
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
@@ -17,27 +15,26 @@ use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::cost::completion::lookup::CatalogLookup as Prices;
-use betterlite_core::cost::completion::lookup::{LookupError, LookupSettings, NoHfConfig};
-use betterlite_cost::adjustments::apply_cost_adjustment;
+use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
-use betterlite_models::provider_defaults_a::policies::{MantleEndpoint, ProviderPolicies};
+use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::{decisions::Json, model_catalog_keys::ModelCostKeys};
-use betterlite_prompts::factory::{PromptFactory, hub::Hub};
+use betterlite_prompts::factory::PromptFactory;
+use betterlite_prompts::factory::hub::Hub;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_tokenizer::engine::Engine;
+use betterlite_tokenizer::engine::assets::bundled;
+use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
-use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError};
-use jiff::tz::TimeZoneDatabase;
-use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
@@ -47,12 +44,12 @@ use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::BedrockRuntime;
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
-use crate::prepared::deployment::StreamPrices as Rates;
 use crate::self_hosted_dispatch::runtime::MediaSource;
 
 pub struct AnthropicBases {
     pub globals: Globals,
 }
+
 impl AnthropicBases {
     #[must_use]
     pub fn new(config: &Config) -> Self {
@@ -67,11 +64,11 @@ impl AnthropicBases {
         }
     }
 }
+
 pub struct RequestFlags {
     pub modify_params: bool,
     pub disable_add_prefix_to_prompt: bool,
 }
-type MediaFetcher = Fetcher<SystemResolver>;
 pub struct AnthropicRuntime {
     pub counter: Counter,
     pub bedrock: Option<BedrockRuntime>,
@@ -79,9 +76,6 @@ pub struct AnthropicRuntime {
     pub settings: AnthropicSettings,
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
-    pub stream_prices: Rates,
-    pub adjustments: Settings,
-    pub database: TimeZoneDatabase,
     pub map: ModelCostMap,
     pub patterns: CandidatePatterns,
     pub source: RawCatalog,
@@ -90,7 +84,7 @@ pub struct AnthropicRuntime {
     pub known_model_names: BTreeSet<String>,
     pub custom_providers: BTreeSet<String>,
     pub credentials: GlobalCredentials,
-    pub fetcher: MediaFetcher,
+    pub fetcher: Fetcher<SystemResolver>,
     pub defaults: OptionDefaults,
     pub legacy_defaults: OptionValues,
     pub budgets: Budgets,
@@ -107,11 +101,13 @@ pub struct AnthropicRuntime {
     pub max_error_body_bytes: usize,
     pub secrets: LiveSecrets,
 }
+
 impl fmt::Debug for AnthropicRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AnthropicRuntime").finish_non_exhaustive()
     }
 }
+
 impl AnthropicRuntime {
     #[rustfmt::skip]
     pub(crate) async fn bedrock_payload(&self, inputs: &Inputs<'_>, mantle: Option<MantleEndpoint>) -> Result<Payload, OperationError> {
@@ -122,16 +118,7 @@ impl AnthropicRuntime {
         let mut capabilities = context::capability_environment(self, &resolution, &mut keys);
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
-    pub(crate) fn adjust(&self, cost: Decimal) -> Option<Decimal> {
-        let rates = &self.adjustments;
-        let apply = |kind, amount, entries| {
-            apply_cost_adjustment(kind, amount, Some("openai"), entries)
-                .ok()
-                .map(|value| value.final_cost)
-        };
-        let net = apply(Kind::Discount, cost, &rates.cost_discount_config)?;
-        apply(Kind::Margin, net, &rates.cost_margin_config)
-    }
+
     pub fn new(
         config: &Config,
         media_source: &dyn MediaSource,
@@ -140,27 +127,25 @@ impl AnthropicRuntime {
         secrets: LiveSecrets,
     ) -> Result<Self, RuntimeError> {
         let media = media_source.media_client(config);
-        let bytes = (BundledCatalog::default().asset)()?;
+        let (map, source, patterns) = bundled_catalogs()?;
         let options = &config.sections.anthropic_option_primitives;
+        let defaults = option_defaults(&options.litellm_settings);
         Ok(Self {
             counter: runtime_counter(config, &media.client, &catalog)?,
             bedrock: None,
             bases: AnthropicBases::new(config),
             settings: settings(config),
             beta,
-            stream_prices: prices(config, &bytes, &catalog)?,
             catalog,
-            map: ModelCostMap::parse(&bytes)?,
-            patterns: CandidatePatterns::new()?,
-            source: serde_json::from_slice(&bytes)?,
-            adjustments: config.sections.cost_adjustments.clone(),
-            database: TimeZoneDatabase::bundled(),
+            map,
+            patterns,
+            source,
             provider_catalog: Catalog::new(),
             environment: environment(config),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::from(config),
-            defaults: option_defaults(&options.litellm_settings),
+            defaults,
             legacy_defaults: legacy_defaults(config),
             budgets: config.sections.anthropic_capability_catalog,
             max_tokens: options.default_chat_max_tokens,
@@ -179,6 +164,8 @@ impl AnthropicRuntime {
         })
     }
 }
+
+// The legacy surface keeps the raw option values; the Messages surface reads the typed defaults instead.
 fn legacy_defaults(config: &Config) -> OptionValues {
     config
         .sections
@@ -186,6 +173,7 @@ fn legacy_defaults(config: &Config) -> OptionValues {
         .litellm_settings
         .clone()
 }
+
 // Both flags change how a request is assembled, and neither is per call.
 const fn request_flags(config: &Config) -> RequestFlags {
     let inner = &config.sections.anthropic_response.inner;
@@ -194,6 +182,7 @@ const fn request_flags(config: &Config) -> RequestFlags {
         disable_add_prefix_to_prompt: inner.global_disable_prefix,
     }
 }
+
 #[must_use]
 pub fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader {
     BetaConfigLoader::new(
@@ -202,6 +191,7 @@ pub fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader 
         ApiLimits::default(),
     )
 }
+
 // The Messages surface never reads the legacy prompt factory, so its hub never resolves.
 const fn prompt_factory() -> PromptFactory {
     PromptFactory {
@@ -209,12 +199,14 @@ const fn prompt_factory() -> PromptFactory {
         hub: Hub::Unreachable,
     }
 }
+
 fn hf() -> HfConfigClient<NoHfConfig> {
     HfConfigClient {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     }
 }
+
 fn settings(config: &Config) -> AnthropicSettings {
     let credentials = &config.sections.anthropic_credentials;
     AnthropicSettings {
@@ -225,38 +217,33 @@ fn settings(config: &Config) -> AnthropicSettings {
         anthropic_version: AnthropicSettings::default().anthropic_version,
     }
 }
-fn prices(config: &Config, raw: &[u8], models: &Arc<ModelCatalog>) -> Result<Rates, RuntimeError> {
-    let setup = || LookupSettings {
-        known_model_names: BTreeSet::new(),
-        custom_providers: BTreeSet::new(),
-        environment: environment(config),
-        policies: ProviderPolicies::default(),
-        globals: GlobalCredentials::from(config),
-        normalizers: name_normalizers(),
-    };
-    let lookup = |entries: &[u8]| Prices::new(entries, Arc::clone(models), setup()).map(Arc::new);
-    let bundled = lookup(raw)?;
-    let (rows, entries) = Rates::entries(config, &bundled)?;
-    let registered = lookup(&entries)?;
-    Ok(Rates {
-        rows,
-        registered,
-        catalog: bundled,
-    })
+
+fn bundled_catalogs() -> Result<(ModelCostMap, RawCatalog, CandidatePatterns), RuntimeError> {
+    let bytes = (BundledCatalog::default().asset)()?;
+    let source = serde_json::from_slice(&bytes)?;
+    let patterns = CandidatePatterns::new()?;
+    Ok((ModelCostMap::parse(&bytes)?, source, patterns))
 }
+
 fn engine() -> Result<Engine, RuntimeError> {
     let encoding = Encoding::Cl100kBase;
     let vocabulary = bundled(encoding).ok_or(RuntimeError::MissingVocabulary)?;
     let engine = TiktokenEngine::from_bpe_file(encoding, &vocabulary)?;
     Ok(Engine::Tiktoken(Arc::new(engine)))
 }
+
 fn environment(config: &Config) -> BTreeMap<String, String> {
     config
         .environment_variables
         .iter()
-        .filter_map(|(key, value)| Some((key.clone(), value.as_ref()?.expose_secret().to_owned())))
+        .filter_map(|(name, value)| {
+            value
+                .as_ref()
+                .map(|secret| (name.clone(), secret.expose_secret().to_owned()))
+        })
         .collect()
 }
+
 fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {
     OptionDefaults {
         max_tokens: values.max_tokens,
@@ -268,11 +255,11 @@ fn option_defaults(values: &PrimitiveOptionValues) -> OptionDefaults {
         system: values.system.clone(),
     }
 }
+
 mod tests;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
-    #[error(transparent)]
-    Lookup(#[from] LookupError),
     #[error(transparent)]
     Count(#[from] CountError),
     #[error(transparent)]
