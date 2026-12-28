@@ -72,25 +72,50 @@ pub(crate) fn take_user_config(data: &mut RequestData) -> Option<Json> {
     data.shift_remove("user_config")
 }
 
+const FALLBACK_FIELDS: [&str; 4] = [
+    "fallbacks",
+    "default_fallbacks",
+    "context_window_fallbacks",
+    "content_policy_fallbacks",
+];
+
+fn check_field(name: &str, value: &Json) -> Result<(), UserConfigRefusal> {
+    if URL_DESTINATION_FIELDS.contains(&name)
+        || (matches!(name, "model" | "file_id")
+            && matches!(value, Json::Text(text) if destination::reject(text).is_err()))
+    {
+        return Err(UserConfigRefusal::Invalid {
+            message: format!("user_config cannot set a destination through {name}"),
+            param: Some(name.to_owned()),
+        });
+    }
+    if FALLBACK_FIELDS.contains(&name) {
+        check_fallbacks(value)
+    } else {
+        check_destinations(value)
+    }
+}
+
+// In a fallback chain, a map of lists names groups, even if a group is named api_base.
+fn check_fallbacks(value: &Json) -> Result<(), UserConfigRefusal> {
+    match value {
+        Json::List(items) => items.iter().try_for_each(check_fallbacks),
+        Json::Object(groups) if groups.values().all(|item| matches!(item, Json::List(_))) => {
+            groups.values().try_for_each(check_fallbacks)
+        }
+        Json::Text(_) => check_field("model", value),
+        Json::Object(_) => check_destinations(value),
+        Json::Null | Json::Bool(_) | Json::Number(_) => Ok(()),
+    }
+}
+
 // These routes use the proxy's provider credentials, so reject client destinations before building any calls.
 fn check_destinations(value: &Json) -> Result<(), UserConfigRefusal> {
     match value {
         Json::List(items) => items.iter().try_for_each(check_destinations),
-        Json::Object(fields) => {
-            for (name, field) in fields {
-                if URL_DESTINATION_FIELDS.contains(&name.as_str())
-                    || (matches!(name.as_str(), "model" | "file_id")
-                        && matches!(field, Json::Text(text) if destination::reject(text).is_err()))
-                {
-                    return Err(UserConfigRefusal::Invalid {
-                        message: format!("user_config cannot set a destination through {name}"),
-                        param: Some(name.clone()),
-                    });
-                }
-                check_destinations(field)?;
-            }
-            Ok(())
-        }
+        Json::Object(fields) => fields
+            .iter()
+            .try_for_each(|(name, field)| check_field(name, field)),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => Ok(()),
     }
 }
@@ -101,18 +126,11 @@ impl UserRouterSource {
         document: Json,
     ) -> Result<UserRouter, UserConfigRefusal> {
         if let Json::Object(fields) = &document {
-            [
-                "model_list",
-                "search_tools",
-                "default_litellm_params",
-                "fallbacks",
-                "default_fallbacks",
-                "context_window_fallbacks",
-                "content_policy_fallbacks",
-            ]
-            .into_iter()
-            .filter_map(|name| fields.get(name))
-            .try_for_each(check_destinations)?;
+            ["model_list", "search_tools", "default_litellm_params"]
+                .into_iter()
+                .chain(FALLBACK_FIELDS)
+                .filter_map(|name| fields.get_key_value(name))
+                .try_for_each(|(name, value)| check_field(name, value))?;
         }
         self.build(document).await
     }

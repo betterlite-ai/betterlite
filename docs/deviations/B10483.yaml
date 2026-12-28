@@ -2,7 +2,7 @@ task: B10483
 deviations:
   - what: >-
       Rerank, search, decisions and SystemOne reject destination overrides in user_config
-      deployments and search tools before looking up provider credentials.
+      deployments, search tools and fallback targets before looking up provider credentials.
     why: >-
       This security fix prevents requests to caller-chosen hosts and keeps proxy credentials
       from reaching those hosts, even when client-side credentials are enabled.
@@ -15,8 +15,9 @@ deviations:
       through a fallback when the primary deployment fails.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L47-L48
   - what: >-
-      Search returns HTTP 400 when retries and fallbacks end with no matching user tool
-      or a selected tool without search_provider.
+      Search returns HTTP 400 when the primary user tool is missing or lacks
+      search_provider and the fallback chain fails. A denied fallback still reports
+      the access error when no provider ran.
     why: >-
       The caller can correct either configuration error. LiteLLM re-raises the selection
       exception and returns HTTP 500.

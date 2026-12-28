@@ -18,6 +18,7 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolList};
+use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -193,12 +194,37 @@ impl SearchTargets {
         let originals = tools.entries();
         let mut scoped = originals.to_vec();
         for (index, tool) in scoped.iter_mut().enumerate() {
+            tool.litellm_params.extra.shift_remove("fallback_depth");
             tool.litellm_params
                 .extra
                 .insert("model".to_owned(), Json::Number(Number::from(index)));
         }
         tools.replace(scoped);
         Self(originals)
+    }
+
+    // Selection failures never reach the provider executor, so recover them from its original tool list.
+    pub(super) fn selection_error(&self, name: &str) -> Option<SearchToolRoutingError> {
+        let mut matches = self
+            .0
+            .iter()
+            .filter(|tool| tool.search_tool_name.as_deref() == Some(name))
+            .peekable();
+        if matches.peek().is_none() {
+            return Some(SearchToolRoutingError::NotFound {
+                name: name.to_owned(),
+            });
+        }
+        matches
+            .any(|tool| {
+                tool.litellm_params
+                    .search_provider
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+            })
+            .then(|| SearchToolRoutingError::ProviderMissing {
+                name: name.to_owned(),
+            })
     }
 
     pub(super) fn current_tool(&self, args: &mut RequestMap) -> Result<&str, GenericError> {

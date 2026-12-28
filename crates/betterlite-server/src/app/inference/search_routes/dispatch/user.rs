@@ -1,6 +1,7 @@
 mod tests;
 
-use std::sync::Arc;
+use std::mem;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -26,19 +27,15 @@ pub(super) async fn search(
 ) -> Result<Json, ProxyHookError> {
     let user = steps.users.build_for_call(config).await.map_err(refusal)?;
     let caller = Arc::new(key.clone());
-    let provider = ToolProvider {
-        authorized: match args.get("search_tool_name") {
-            Some(Json::Text(name)) => Some(name.clone()),
-            None | Some(_) => None,
-        },
-        teams: Arc::clone(&steps.teams),
-        caller: Arc::clone(&caller),
-        client: Arc::clone(&steps.client),
-    };
     // factory_function binds these separately and the search adapter receives only kwargs.
     args.shift_remove("custom_llm_provider");
     args.shift_remove("client");
-    let executor = SearchHops::new(provider, &user.router)?;
+    let executor = Arc::new(SearchHops::new(
+        steps,
+        &user.router,
+        &args,
+        Arc::clone(&caller),
+    )?);
     let request = GenericRequest {
         call_type: "asearch".to_owned(),
         args,
@@ -49,9 +46,9 @@ pub(super) async fn search(
         .calls
         .call_types
         .search
-        .search(request, Arc::new(executor))
+        .search(request, Arc::<SearchHops>::clone(&executor))
         .await
-        .map_err(|error| steps.failure(&user_error(error.class())))?;
+        .map_err(|error| steps.failure(&executor.exhausted(error.class())))?;
     let GenericOutcome::Json(Json::Object(mut fields)) = outcome else {
         return Err(ProxyHookError::Other("expected a search object".to_owned()));
     };
@@ -60,9 +57,9 @@ pub(super) async fn search(
 }
 
 // The adapter keeps selection failures unclassified for retries and passes only their text to the route.
-fn user_error(class: ErrorClass) -> ErrorClass {
+fn selection_failure(class: &ErrorClass) -> bool {
     let ErrorClass::Unclassified(context) = class else {
-        return class;
+        return false;
     };
     let message = &context.message;
     let missing = message.starts_with("Search tool '")
@@ -70,26 +67,88 @@ fn user_error(class: ErrorClass) -> ErrorClass {
     let provider = message
         .starts_with("search_provider not found in litellm_params for search tool '")
         && message.ends_with('\'');
-    if missing || provider {
-        return ErrorClass::BadRequest(Box::new(ResponseDetails::from(*context)));
-    }
-    ErrorClass::Unclassified(context)
+    missing || provider
+}
+
+#[derive(Default)]
+enum Primary {
+    #[default]
+    Pending,
+    SelectionFailed,
+    AttemptFailed(ErrorClass),
 }
 
 struct SearchHops {
     provider: ToolProvider,
     targets: SearchTargets,
+    name: Option<String>,
+    depth: Option<Json>,
+    primary: Mutex<Primary>,
 }
 
 impl SearchHops {
-    fn new(provider: ToolProvider, user: &RouterHandle) -> Result<Self, ProxyHookError> {
+    fn new(
+        steps: &SearchSteps,
+        user: &RouterHandle,
+        args: &RequestMap,
+        caller: Arc<UserAPIKeyAuth>,
+    ) -> Result<Self, ProxyHookError> {
         let router = user
             .get()
             .ok_or_else(|| ProxyHookError::Other("missing user router".to_owned()))?;
+        let name = match args.get("search_tool_name").or_else(|| args.get("model")) {
+            Some(Json::Text(name)) => Some(name.clone()),
+            None | Some(_) => None,
+        };
+        let provider = ToolProvider {
+            authorized: name
+                .as_ref()
+                .filter(|_| args.contains_key("search_tool_name"))
+                .cloned(),
+            teams: Arc::clone(&steps.teams),
+            caller,
+            client: Arc::clone(&steps.client),
+        };
+        let depth = args
+            .get("fallback_depth")
+            .filter(|value| !matches!(value, Json::Null))
+            .cloned();
         Ok(Self {
             provider,
             targets: SearchTargets::bind(&router.search_tools),
+            name,
+            depth,
+            primary: Mutex::default(),
         })
+    }
+
+    // A parameterized fallback can reuse the same name. Only retries at the initial depth replace the error.
+    fn record(&self, depth: Option<&Json>, class: &ErrorClass, allowed: bool) {
+        let mut primary = self.primary.lock().unwrap_or_else(PoisonError::into_inner);
+        if depth == self.depth.as_ref() {
+            *primary = Primary::AttemptFailed(class.clone());
+        } else if allowed && matches!(*primary, Primary::Pending) {
+            *primary = Primary::SelectionFailed;
+        }
+    }
+
+    // The adapter returns the last failed hop, but LiteLLM raises the failure that triggered fallbacks.
+    fn exhausted(&self, last: ErrorClass) -> ErrorClass {
+        let primary = mem::take(&mut *self.primary.lock().unwrap_or_else(PoisonError::into_inner));
+        match primary {
+            Primary::AttemptFailed(class) => return class,
+            Primary::Pending if !selection_failure(&last) => return last,
+            Primary::Pending | Primary::SelectionFailed => {}
+        }
+        let Some(reason) = self
+            .name
+            .as_deref()
+            .and_then(|name| self.targets.selection_error(name))
+        else {
+            return last;
+        };
+        let details = ResponseDetails::for_provider(reason.to_string(), None, "");
+        ErrorClass::BadRequest(Box::new(details))
     }
 }
 
@@ -97,16 +156,15 @@ impl SearchHops {
 impl GenericCallExecutor for SearchHops {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let name = self.targets.current_tool(&mut request.args)?;
-        self.provider
-            .check_target(name)
-            .await
-            .map_err(|error| grant_failure(error).class)?;
-        request.args.shift_remove("fallback_depth");
-        let body = self
-            .provider
-            .client
-            .selected(request.args)
-            .await
+        let depth = request.args.shift_remove("fallback_depth");
+        let grant = self.provider.check_target(name).await;
+        let allowed = grant.is_ok();
+        let result = match grant {
+            Ok(()) => self.provider.client.selected(request.args).await,
+            Err(error) => Err(grant_failure(error)),
+        };
+        let body = result
+            .inspect_err(|error| self.record(depth.as_ref(), &error.class, allowed))
             .map_err(|error| error.class)?;
         Ok(GenericOutcome::Json(body))
     }

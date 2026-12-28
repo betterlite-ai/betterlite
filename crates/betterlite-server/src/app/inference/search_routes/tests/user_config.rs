@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::search::records::SearchResponse;
@@ -106,6 +106,14 @@ async fn user_search_only_contacts_the_users_web_tool(#[case] installed: bool) {
     r#"{"fallbacks":[{"web":[{"model":"backup","api_base":"https://example.org"}]}]}"#,
     "api_base"
 )]
+#[case::group_and_override(
+    r#"{"fallbacks":[{"api_base":[{"model":"web","base_url":"https://example.org"}]}]}"#,
+    "through base_url"
+)]
+#[case::group_and_url(
+    r#"{"fallbacks":[{"api_base":["openai/https://example.org"]}]}"#,
+    "through model"
+)]
 #[case::fallback_model(
     r#"{"default_fallbacks":[{"model":"openai/https://example.org"}]}"#,
     "through model"
@@ -187,6 +195,10 @@ fn search_hop_restores_only_the_selected_provider_model() {
     web.litellm_params
         .extra
         .insert("model".to_owned(), model.clone());
+    web.litellm_params.extra.insert(
+        "fallback_depth".to_owned(),
+        Json::Text("ignored".to_owned()),
+    );
     let mut other = search_tool("other");
     other
         .litellm_params
@@ -194,6 +206,7 @@ fn search_hop_restores_only_the_selected_provider_model() {
         .insert("model".to_owned(), Json::Null);
     let tools = SearchToolList::new(vec![search_tool("web"), web, other]);
     let targets = SearchTargets::bind(&tools);
+    assert!(targets.selection_error("web").is_none());
     let snapshot = tools.entries();
     let mut entries = snapshot
         .iter()
@@ -204,6 +217,7 @@ fn search_hop_restores_only_the_selected_provider_model() {
     let missing = targets.current_tool(&mut first).unwrap_err();
     assert!(missing.to_string().contains("missing search tool"));
     let mut second = entries.next().unwrap();
+    assert!(!second.contains_key("fallback_depth"));
     assert_eq!(targets.current_tool(&mut second).unwrap(), "web");
     assert_eq!(second.get("model"), Some(&model));
     let mut third = entries.next().unwrap();
@@ -262,6 +276,151 @@ async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
     let (status, bytes) = send(app, "/search/missing", Some(&body)).await;
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[tokio::test]
+async fn api_base_is_a_valid_fallback_group_name() {
+    let user = upstream(SERPER);
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"api_base":["web"]}}],"search_tools":[{WEB}]}}}}"#
+    );
+    let (status, bytes) = send(
+        mounted(&state, master_caller()),
+        "/search/api_base",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[tokio::test]
+async fn missing_fallback_preserves_primary_model_denial() {
+    let user = upstream(SERPER);
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let app = team_app(&state, TeamAnswer::Granted);
+    let body = format!(
+        r#"{{"model":"web","query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"web":["missing"]}}],"search_tools":[{WEB}]}}}}"#
+    );
+    let (status, bytes) = send(app, "/search", Some(&body)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{bytes:?}");
+    assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn missing_fallback_preserves_primary_rate_limit() {
+    let wire = reply(
+        "429 Too Many Requests",
+        &SEARCH_HEADERS,
+        "primary throttled",
+    );
+    let user = serve(wire, Duration::ZERO).unwrap();
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"web":["missing"]}}],"search_tools":[{WEB}]}}}}"#
+    );
+    let (status, bytes) = send(mounted(&state, master_caller()), "/search/web", Some(&body)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{bytes:?}");
+    let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.error.code, "429");
+    assert!(
+        answer.error.message.contains("primary throttled"),
+        "{bytes:?}"
+    );
+    assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[rstest]
+#[case::failed(
+    "500 Internal Server Error",
+    "backup failed",
+    StatusCode::TOO_MANY_REQUESTS
+)]
+#[case::success("200 OK", SERPER, StatusCode::OK)]
+#[tokio::test]
+async fn same_group_fallback_after_rate_limit(
+    #[case] status_line: &str,
+    #[case] answer: &str,
+    #[case] expected: StatusCode,
+) {
+    let user = serve_each(vec![
+        reply(
+            "429 Too Many Requests",
+            &SEARCH_HEADERS,
+            "primary throttled",
+        ),
+        reply(status_line, &SEARCH_HEADERS, answer),
+    ])
+    .unwrap();
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"fallback_depth":1,"max_fallbacks":3,"user_config":{{"fallbacks":[{{"web":[{{"model":"web","query":"retry"}}]}}],"search_tools":[{WEB}]}}}}"#
+    );
+    let (status, bytes) = send(mounted(&state, master_caller()), "/search/web", Some(&body)).await;
+    assert_eq!(status, expected, "{bytes:?}");
+    let sent = user.finish().unwrap();
+    let [first, second] = sent.as_slice() else {
+        panic!("expected two search attempts");
+    };
+    assert!(first.body.contains("rust"));
+    assert!(second.body.contains("retry"));
+}
+
+#[rstest]
+#[case::absent("", "Search tool 'primary' not found")]
+#[case::incomplete(
+    r#"{"search_tool_name":"primary"},"#,
+    "search_provider not found in litellm_params for search tool 'primary'"
+)]
+#[tokio::test]
+async fn failed_provider_fallback_preserves_primary_selection_error(
+    #[case] primary: &str,
+    #[case] detail: &str,
+) {
+    let wire = reply("429 Too Many Requests", &SEARCH_HEADERS, "backup throttled");
+    let user = serve(wire, Duration::ZERO).unwrap();
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"primary":["web"]}}],"search_tools":[{primary}{WEB}]}}}}"#
+    );
+    let (status, bytes) = send(
+        mounted(&state, master_caller()),
+        "/search/primary",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert!(answer.error.message.contains(detail), "{bytes:?}");
+    assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[tokio::test]
+async fn missing_tools_report_the_primary_name() {
+    let state = state_for(&empty_config());
+    let body =
+        r#"{"query":"rust","num_retries":0,"user_config":{"fallbacks":[{"primary":["missing"]}]}}"#;
+    let (status, bytes) = send(
+        mounted(&state, master_caller()),
+        "/search/primary",
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        answer
+            .error
+            .message
+            .contains("Search tool 'primary' not found"),
+        "{bytes:?}"
+    );
 }
 
 #[rstest]
