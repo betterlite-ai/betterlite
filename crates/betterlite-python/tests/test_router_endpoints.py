@@ -210,13 +210,16 @@ def test_calls_moderation_base(field: str, monkeypatch: pytest.MonkeyPatch) -> N
         assert not trusted.calls
 
 
-def test_calls_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("admin", ["", GOOD_KEY])
+def test_calls_missing_key(monkeypatch: pytest.MonkeyPatch, admin: str) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "")
-    monkeypatch.setenv("OPENAI_ADMIN_KEY", "")
-    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer custom")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", admin)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "" if admin else "Authorization: Bearer custom")
     with closing(EndpointServer()) as server:
-        monkeypatch.setenv("OPENAI_BASE_URL", server.url)
-        with pytest.raises(sdk.OpenAIError, match="Missing credentials"):
+        base = server.url.replace("://", "://u:p@") if admin else server.url
+        monkeypatch.setenv("OPENAI_BASE_URL", base)
+        expected = TypeError if admin else sdk.OpenAIError
+        with pytest.raises(expected, match="authentication" if admin else "Missing credentials"):
             asyncio.run(router_for(None, GOOD_MODEL).amoderation(input="hi"))
         assert not server.calls
 
@@ -790,10 +793,8 @@ VIDEO_ERROR_CASES: tuple[tuple[str, dict[str, CallValue]], ...] = (
 def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> None:
     with rejecting_provider(400, "sora-2", kind="bad_input") as router:
         methods = {
-            "avideo_generation": router.avideo_generation,
-            "avideo_edit": router.avideo_edit,
-            "avideo_remix": router.avideo_remix,
-            "avideo_extension": router.avideo_extension,
+            "avideo_generation": router.avideo_generation, "avideo_edit": router.avideo_edit,
+            "avideo_remix": router.avideo_remix, "avideo_extension": router.avideo_extension,
             "avideo_create_character": router.avideo_create_character,
             "avideo_get_character": router.avideo_get_character,
         }
@@ -806,8 +807,7 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
 def test_calls_video_list(channel: str | None) -> None:
     limits = {"rpm": 7, "tpm": 120}
     marker: dict[str, JsonValue] = {"_litellm_router_usage_counted_tokens": 0}
-    defaults: dict[str, JsonValue] = marker.copy() if channel is None else {}
-    defaults["model_group"] = "misc"
+    defaults: dict[str, JsonValue] = {"model_group": "misc", **(marker if channel is None else {})}
     with closing(VideoServer()) as server:
         router = router_for(server.url, "sora-2", limits=limits, metadata=defaults)
         args: dict[str, CallValue] = {} if channel is None else {channel: marker}
