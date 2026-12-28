@@ -1,8 +1,8 @@
 use super::{
-    ChatDeployment as Route, Duration, GenericError, HeaderMap, IdentityError, Invalid,
-    ModerationError, ModerationRequest as Input, ModerationResponse, ResponseHeaders,
-    SessionState as Session, Timestamp, TransportError, UpstreamResponse, argument, convert,
-    moderation_failure, transport,
+    Calls, ChatDeployment as Route, Duration, Exchange, GenericError, HeaderMap, Identity,
+    IdentityError, Invalid, ModerationError, ModerationRequest as Input, ModerationResponse,
+    OutboundRequest, ResponseHeaders, SessionState as Session, Timestamp, TransportError,
+    UpstreamResponse, argument, authorized, convert, moderation_failure, transport,
 };
 use crate::images::error::context as error_context;
 use IdentityError::{TokenUnusable, Transport as Network};
@@ -66,7 +66,26 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
     let data = encode(&boundary, &parts).map_err(transport)?;
     Ok(RequestBody::Bytes { content_type, data })
 }
-fn connection_failure(error: &IdentityError) -> bool {
+pub(super) async fn send_attempt<T: Exchange>(
+    calls: &Calls<T>,
+    deployment: &Route,
+    outbound: OutboundRequest,
+    identity: Option<&Identity>,
+) -> Checked<Reply> {
+    let state = &calls.0;
+    let auth = identity.map(|config| calls.auth(config, None));
+    let backup = auth.as_ref().map(|_| outbound.clone());
+    let result = authorized(outbound, deployment, auth.as_deref(), state).await?;
+    if matches!(&result, Ok(response) if response.status == 401)
+        && let (Some(config), Some(rejected), Some(original)) = (identity, auth, backup)
+    {
+        let refreshed = calls.auth(config, Some(&rejected));
+        return authorized(original, deployment, Some(refreshed.as_ref()), state).await;
+    }
+    Ok(result)
+}
+
+const fn connection_failure(error: &IdentityError) -> bool {
     matches!(
         error,
         TokenUnusable | Network(Connect(_) | Request(_) | Body(_) | TooManyRedirects { .. })
@@ -94,8 +113,9 @@ pub(super) fn finish(result: Reply, model: &str, state: &Session, mut url: Url) 
     if (200..300).contains(&response.status) {
         ModerationResponse::parse(&response.body).map_err(ModerationError::Response)
     } else {
-        let response = Box::new(response);
-        Err(ModerationError::Provider { response })
+        Err(ModerationError::Provider {
+            response: Box::new(response),
+        })
     }
     .map_err(|error| moderation_failure(error, model, state))
 }
@@ -155,6 +175,12 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
     now: Timestamp,
     rng: &Mutex<StdRng>,
 ) -> Option<Duration> {
+    if let Err(error) = result
+        && !matches!(error, Network(Deadline(_) | ConnectTimeout(_)))
+        && !connection_failure(error)
+    {
+        return None;
+    }
     if let Ok(response) = result {
         let headers = ResponseHeaders::from(&response.headers);
         let [hint, millis, standard] =
@@ -177,11 +203,6 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             let duration = Duration::try_from_secs_f64(delay).ok()?;
             return (delay <= 120.0_f64).then_some(duration);
         }
-    } else if let Err(error) = result
-        && !matches!(error, Network(Deadline(_) | ConnectTimeout(_)))
-        && !connection_failure(error)
-    {
-        return None;
     }
     let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
     Some(backoff.mul_f64(random.random::<f64>().mul_add(-0.25, 1.0)))

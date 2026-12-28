@@ -314,6 +314,17 @@ fn endpoint_identity_replay() {
     assert!(first.head.contains("authorization: Bearer exchanged"));
     assert!(replay.head.contains("authorization: Bearer refreshed"));
     assert!(later.head.contains("authorization: Bearer refreshed"));
+    assert_multipart_replay(first, replay, later);
+    assert!(
+        requests
+            .iter()
+            .all(|sent| sent.head.contains("x-stainless-retry-count: 0"))
+    );
+    assert_eq!(case.exchange.exchanges.load(Ordering::SeqCst), 2);
+    assert!(case.waits.0.lock().unwrap().is_empty());
+}
+
+fn assert_multipart_replay(first: &SentRequest, replay: &SentRequest, later: &SentRequest) {
     assert_eq!(replay.body, first.body);
     let prefix = "content-type: multipart/form-data; boundary=";
     let boundary = first
@@ -333,13 +344,6 @@ fn endpoint_identity_replay() {
         line.strip_prefix(prefix)
             .is_some_and(|next| !next.is_empty() && next != boundary)
     }));
-    assert!(
-        requests
-            .iter()
-            .all(|sent| sent.head.contains("x-stainless-retry-count: 0"))
-    );
-    assert_eq!(case.exchange.exchanges.load(Ordering::SeqCst), 2);
-    assert!(case.waits.0.lock().unwrap().is_empty());
 }
 
 #[rstest]
