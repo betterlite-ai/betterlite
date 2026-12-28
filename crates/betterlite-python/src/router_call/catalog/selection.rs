@@ -14,7 +14,7 @@ use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deploym
 use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_core::candidates::deployment_ids;
-use betterlite_router::router_core::pipeline::{self, StrategyRoute};
+use betterlite_router::router_core::pipeline::{self, StrategyRoute, healthy};
 use betterlite_router::router_core::route::{RouteContext, RoutePolicy, RouteRequest};
 use betterlite_router::router_core::services::{
     Cancelled, CoolingDeploymentsFuture as Cooling, RouteServices,
@@ -219,10 +219,9 @@ impl View {
         mode: Strategy,
         sync: bool,
     ) -> PyResult<String> {
-        let base = self.live.services.as_ref();
         let context = RouteContext {
             request: &self.request(),
-            services: if sync { base } else { self },
+            services: if sync { &*self.live.services } else { self },
             limits: &self.live.limits,
             params: &self.live.params,
             policy: RoutePolicy::default(),
@@ -233,17 +232,18 @@ impl View {
             Some(mismatch) => invalid(mismatch),
             None => routing_error(&self.model, &error),
         };
-        let lookup = CatalogResolver {
-            catalog: &self.snapshot,
-            model_group_alias: &self.aliases,
-            model_alias_map: &BTreeMap::new(),
-            view: self,
+        let resolved = {
+            let lookup = CatalogResolver {
+                catalog: &self.snapshot,
+                model_group_alias: &self.aliases,
+                model_alias_map: &BTreeMap::new(),
+                view: self,
+            };
+            pipeline::prepare(&lookup, &context, &mut route).map_err(failed)?
         };
-        let resolved = pipeline::prepare(&lookup, &context, &mut route).map_err(failed)?;
         if mode == Strategy::Lar1 || (sync && mode == Strategy::CostBasedRouting) {
-            let rows = pipeline::healthy::pool(&context, resolved)
-                .await
-                .map_err(failed)?;
+            // Sync cost routing can return a named deployment but has no selector for a pool.
+            let rows = healthy::pool(&context, resolved).await.map_err(failed)?;
             return self.classify(&rows, sync);
         }
         let mut random = (self.live.random)()?;
