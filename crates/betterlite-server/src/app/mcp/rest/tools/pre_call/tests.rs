@@ -3,9 +3,9 @@
 use super::{PreCall as _, PreCallInput, RestPreCall};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::rest::tools::{McpState, Ports};
-use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::route_type::RouteType;
 use crate::routes::tests::state_for;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
@@ -17,13 +17,31 @@ use rstest::rstest;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[rstest]
-#[case::ordinary_host("general_settings: {user_header_name: X-User}", "gateway.example")]
+#[case::unauthorized_opt_out(
+    "general_settings: {user_header_name: X-User}",
+    "gateway.example",
+    "{}",
+    None
+)]
 #[case::host_is_key(
     "general_settings: {user_header_name: X-User, litellm_key_header_name: Host}",
-    "localhost"
+    "localhost",
+    r#"{"metadata":{"allow_client_message_redaction_opt_out":true}}"#,
+    Some("true")
+)]
+#[case::team_opt_out(
+    "general_settings: {user_header_name: X-User}",
+    "gateway.example",
+    r#"{"team_metadata":{"allow_client_message_redaction_opt_out":true}}"#,
+    Some("true")
 )]
 #[tokio::test]
-async fn pre_call_filters_live_credentials(#[case] config_text: &str, #[case] logged_host: &str) {
+async fn pre_call_filters_live_credentials(
+    #[case] config_text: &str,
+    #[case] logged_host: &str,
+    #[case] auth: &str,
+    #[case] opt_out: Option<&str>,
+) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -44,15 +62,18 @@ async fn pre_call_filters_live_credentials(#[case] config_text: &str, #[case] lo
     };
     *mcp.core.registry.servers.write().await =
         ServerRegistry::new(settings, vec![server], Vec::new());
+    let redaction_header = "litellm-disable-message-redaction";
     let (parts, ()) = Request::post("/mcp-rest/tools/call")
         .header(AUTHORIZATION, "Bearer gateway-key")
         .header(HOST, "gateway.example")
         .header("X-Vendor-Token", "upstream-secret")
         .header("X-User", "owner")
+        .header(redaction_header, "true")
         .body(())
         .unwrap()
         .into_parts();
-    let key = default_management_auth(None).unwrap();
+    let key =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(auth).unwrap())).unwrap();
     let output = step
         .pre_call(PreCallInput {
             data: serde_json::from_str(r#"{"model":"MCP: echo","name":"echo"}"#).unwrap(),
@@ -78,6 +99,22 @@ async fn pre_call_filters_live_credentials(#[case] config_text: &str, #[case] lo
     assert_eq!(metadata["x-user"], "owner");
     assert!(proxy.get("x-vendor-token").is_none());
     assert!(metadata.get("x-vendor-token").is_none());
+    assert_eq!(
+        proxy.get(redaction_header).and_then(JsonValue::as_str),
+        opt_out
+    );
+    assert_eq!(
+        metadata.get(redaction_header).and_then(JsonValue::as_str),
+        opt_out
+    );
+    let logged = serde_json::to_value(&output.logging.litellm_params).unwrap();
+    let callback_headers = logged.pointer("/metadata/headers").unwrap();
+    assert_eq!(
+        callback_headers
+            .get(redaction_header)
+            .and_then(JsonValue::as_str),
+        opt_out
+    );
     assert!(data.get("secret_fields").is_none());
     let raw = serde_json::to_string(&data).unwrap();
     assert!(!raw.contains("upstream-secret"));

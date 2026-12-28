@@ -1,7 +1,10 @@
 mod tests;
 use super::logs::callback_data;
 use super::tokens::{database, rows};
-use super::{Ports, call, execution::byok};
+use super::{
+    Ports, call,
+    execution::{Local, byok},
+};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -106,7 +109,10 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
             stdio: &core.payload.stdio,
         },
         managed: ports,
-        local: ports,
+        local: Local {
+            ports,
+            failure: OnceLock::new(),
+        },
         warm_up: ports,
         post: ports,
         log: Details::from(request_data),
@@ -116,8 +122,10 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
         request_logger: None,
         header_context: &HeaderSanitizeContext::from(&scan),
     };
-    Ok(match input {
-        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await?,
-        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)).await?,
-    })
+    let result = match input {
+        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await,
+        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)).await,
+    };
+    let failure = ops.local.failure.into_inner();
+    result.map_err(|error| failure.unwrap_or_else(|| ToolCallFailure::from(error)))
 }

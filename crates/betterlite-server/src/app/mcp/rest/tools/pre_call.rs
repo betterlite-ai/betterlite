@@ -5,11 +5,11 @@ use crate::pre_call::failure::PreCallError;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_server_mcp::mcp::catalog_guard::headers::{
-    HeaderSanitizeContext, logging_safe_mcp_headers,
+use betterlite_mcp::request_headers::client_headers::{
+    MCP_ACCESS_GROUPS_HEADER, MCP_SERVERS_HEADER,
 };
-use http::{HeaderMap, header::HOST};
-use std::iter::once;
+use betterlite_server_base::credential_headers::CREDENTIAL_HEADER_NAMES;
+use http::HeaderMap;
 use std::sync::Arc;
 
 pub(super) const SECRET_FIELDS: &str = "secret_fields";
@@ -51,25 +51,21 @@ impl PreCall<UserAPIKeyAuth> for RestPreCall {
 impl Ports {
     pub(super) async fn filter_headers(&self, headers: &mut HeaderMap) {
         let scan = self.scan().await;
-        // Use empty values to classify names without copying live credentials out of the header map.
-        let names = headers
-            .keys()
-            .map(|name| (name.as_str().to_owned(), String::new()))
-            .collect();
-        let safe = logging_safe_mcp_headers(&names, &HeaderSanitizeContext::from(&scan));
-        // The real request's Host still identifies the URL unless a server uses it as a credential.
-        let protected_host = scan
-            .upstream_credential_names
-            .iter()
-            .map(String::as_str)
-            .chain(scan.custom_key_header_name.as_deref())
-            .chain(once(scan.client_side_auth_header_name.as_str()))
-            .any(|name| name.eq_ignore_ascii_case(HOST.as_str()));
+        // Request intake checks the caller's permissions for noncredential controls.
         let excluded: Vec<_> = headers
             .keys()
-            .filter(|name| {
-                (name.as_str() != HOST.as_str() || protected_host)
-                    && !safe.get(name.as_str()).is_some_and(String::is_empty)
+            .filter(|header| {
+                let name = header.as_str();
+                let matches = |key: &String| key.eq_ignore_ascii_case(name);
+                let scoped = name.starts_with("x-mcp-")
+                    && ![MCP_SERVERS_HEADER, MCP_ACCESS_GROUPS_HEADER].contains(&name);
+                let upstream = scan.upstream_credential_names.iter().any(matches)
+                    && !scan.identity_header_names.iter().any(matches);
+                CREDENTIAL_HEADER_NAMES.contains(&name)
+                    || scoped
+                    || upstream
+                    || scan.client_side_auth_header_name.eq_ignore_ascii_case(name)
+                    || scan.custom_key_header_name.as_ref().is_some_and(matches)
             })
             .cloned()
             .collect();

@@ -1,18 +1,21 @@
 use super::tokens::{database, reveal, rows};
 use super::{Ports, ScanSettings};
+use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_compaction::convert::prompt_json;
 use betterlite_mcp::client::tools::progress::ProgressHost;
 use betterlite_mcp::client::tools::result::ToolCallResult;
 use betterlite_mcp::openapi_tools::output::OpenApiToolOutput;
 use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
 use betterlite_mcp::openapi_tools::tool::OpenApiToolError;
+use betterlite_mcp::outbound_credentials::adapter::errors::raise_public;
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::ToolHandlerError;
-use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutcome, WireCompat};
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
@@ -25,10 +28,16 @@ use betterlite_server_mcp::mcp::tool_call::credentials::{
 use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
 use betterlite_server_mcp::mcp::tool_call::resolve::Lookup;
 use betterlite_server_mcp::mcp::tool_call::{ToolCall, ToolCalls};
-use betterlite_server_mcp::mcp::upstream_auth::openapi::{ServerAuth, resolve_openapi_tool_auth};
+use betterlite_server_mcp::mcp::upstream_auth::{
+    AuthError,
+    openapi::{ServerAuth, resolve_openapi_tool_auth},
+};
 use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::ExposeSecret as _;
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    convert::Infallible,
+    sync::{Arc, OnceLock},
+};
 async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallContext, CallError> {
     let source = &call.context;
     let token = source.mcp_auth_header.as_ref();
@@ -67,36 +76,56 @@ async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallCo
     Ok(context)
 }
 
-fn local_auth_error(server: Option<&MCPServer>, error: CallError) -> UpstreamAuthError {
-    let (status_code, www_authenticate) = if let CallError::Client(client) = error {
-        let mut response = client.response();
-        (
-            response.status_code,
-            response.headers.remove("www-authenticate"),
-        )
+fn local_auth_error(
+    server: Option<&MCPServer>,
+    error: CallError,
+    failure: &OnceLock<ToolCallFailure>,
+) -> UpstreamAuthError {
+    let response = if let CallError::Client(client) = error {
+        client.response()
+    } else if let CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)) = error {
+        raise_public(&source)
     } else {
-        (500, None)
+        HttpException {
+            status_code: 500,
+            detail: "MCP credential resolution failed".to_owned(),
+            headers: Default::default(),
+        }
     };
+    let www_authenticate = response.headers.get("www-authenticate").cloned();
+    if www_authenticate.is_none() {
+        // The local port can abort through UpstreamAuth. The REST boundary restores ordinary HTTP failures.
+        let _stored = failure.set(ToolCallFailure::Http {
+            status: response.status_code,
+            detail: JsonValue::String(response.detail),
+            headers: response.headers,
+        });
+    }
     UpstreamAuthError {
-        status_code,
+        status_code: response.status_code,
         www_authenticate,
         server_name: server.map_or_else(String::new, |record| record.fields.name.clone()),
     }
 }
 
+pub(super) struct Local<'a> {
+    pub(super) ports: &'a Ports,
+    pub(super) failure: OnceLock<ToolCallFailure>,
+}
+
 #[async_trait]
-impl LocalTools for &Ports {
+impl LocalTools for Local<'_> {
     fn exposes(&self, name: &str) -> bool {
-        self.mcp.core.registry.tools.get_tool(name).is_some()
+        self.ports.mcp.core.registry.tools.get_tool(name).is_some()
     }
     async fn call(&self, request: LocalCall<'_>) -> Result<ToolOutcome, LocalToolError> {
-        let tools = &self.mcp.core.registry.tools;
+        let tools = &self.ports.mcp.core.registry.tools;
         let tool = tools
             .get_tool(request.name)
             .ok_or_else(|| LocalToolError::NotFound(request.name.to_owned()))?;
-        let context = local_auth(self, &request)
+        let context = local_auth(self.ports, &request)
             .await
-            .map_err(|error| local_auth_error(request.server, error))?;
+            .map_err(|error| local_auth_error(request.server, error, &self.failure))?;
         let arguments = request
             .arguments
             .iter()

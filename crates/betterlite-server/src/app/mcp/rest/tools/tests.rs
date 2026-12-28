@@ -165,6 +165,7 @@ async fn virtual_catalog() {
     assert_eq!(outcome.status, "ok");
 }
 
+use super::execution::Local;
 use betterlite_mcp::{
     openapi_tools::{output::OpenApiToolOutput, request_headers::OpenApiCallContext},
     tool_registry::handler::{ToolHandler, ToolHandlerError},
@@ -177,7 +178,7 @@ use betterlite_server_mcp::mcp::ops_execution::{
     managed::{ManagedCall, ManagedError, ManagedTools},
 };
 use futures_util::future::BoxFuture;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 struct Echo(OpenApiCallContext);
 impl ToolHandler for Echo {
@@ -222,7 +223,10 @@ async fn registered_local_tool() {
         Object::new(),
         Arc::new(Echo(expected)),
     );
-    let executor = &ports;
+    let executor = Local {
+        ports: &ports,
+        failure: OnceLock::new(),
+    };
     assert!(executor.exposes("serialize"));
     assert!(!executor.exposes("absent"));
     use secrecy::SecretString;
@@ -487,6 +491,7 @@ async fn reports_progress() {
     assert!(logs.contains("MCP tool progress"));
 }
 
+use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
 use betterlite_server_mcp::mcp::catalog_guard::CatalogAlert;
 
 #[rstest]
@@ -580,22 +585,27 @@ async fn local_openapi_uses_server_credentials() {
         arguments: serde_json::from_str(r#"{"obj":"authorized"}"#).unwrap(),
         server: Some(&server),
     };
-    let executor = &ports;
+    let executor = Local {
+        ports: &ports,
+        failure: OnceLock::new(),
+    };
     let outcome = LocalTools::call(&executor, request).await.unwrap();
     assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "\"authorized\""));
 }
 
-#[tokio::test]
-async fn local_openapi_relays_oauth_challenge() {
+async fn call_local_oauth(
+    server: MCPServer,
+    hooks: Arc<RecordingProxyHooks>,
+) -> axum::response::Response {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load("general_settings: {master_key: sk-mcp-master}")
     .unwrap();
     let state = state_for(&config);
+    install_hooks_service(&state.shared.proxy_logging, hooks);
     let application = router(Arc::clone(&state), Router::new(), Router::new());
     let registry = &state.shared.mcp_registry;
-    let server = serde_json::from_str(r#"{"server_id":"inventory","name":"shop","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
     let settings = RegistrySettings {
         public_mcp_servers: Vec::new(),
         public_hub_strict: false,
@@ -621,7 +631,14 @@ async fn local_openapi_relays_oauth_challenge() {
             r#"{"server_id":"inventory","name":"shop-get_stock","arguments":{"obj":"stock"}}"#,
         ))
         .unwrap();
-    let response = application.oneshot(request).await.unwrap();
+    application.oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn local_openapi_relays_oauth_challenge() {
+    let server = serde_json::from_str(r#"{"server_id":"inventory","name":"shop","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    let response = call_local_oauth(server, Arc::clone(&hooks)).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         response.headers()[header::WWW_AUTHENTICATE],
@@ -631,5 +648,45 @@ async fn local_openapi_relays_oauth_challenge() {
     assert_eq!(
         serde_json::from_slice::<JsonValue>(&body).unwrap(),
         serde_json::json!({"detail":"Unauthorized"})
+    );
+    assert_eq!(hooks.calls().failures, 0);
+}
+
+#[tokio::test]
+async fn local_oauth_outage_runs_failure_hook() {
+    use crate::guardrails::callback_caps::errors::ProxyHookError;
+    use betterlite_http_fixture::{reply::reply, server::serve_each};
+
+    let upstream = serve_each(vec![reply("503 Service Unavailable", &[], "")]).unwrap();
+    let server = serde_json::from_value(serde_json::json!({
+        "server_id":"inventory", "name":"shop", "transport":"http",
+        "url":"https://example.invalid", "spec_path":"openapi.json",
+        "auth_type":"oauth2", "oauth2_flow":"client_credentials", "client_id":"machine",
+        "client_secret":"fixture-secret", "token_url":format!("http://{}/token", upstream.address),
+        "allow_all_keys":true, "available_on_public_internet":true
+    }))
+    .unwrap();
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    let response = call_local_oauth(server, Arc::clone(&hooks)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let data: JsonValue = serde_json::from_slice(&body).unwrap();
+    let detail =
+        "upstream unavailable: OAuth2 token endpoint failed: token endpoint returned HTTP 503";
+    assert_eq!(data["detail"], detail);
+    assert_eq!(hooks.calls().failures, 1);
+    let handed = hooks.handed_failures();
+    assert!(
+        matches!(&handed.first().unwrap().error, ProxyHookError::Other(message) if message == detail)
+    );
+    let calls = upstream.finish().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls
+            .first()
+            .unwrap()
+            .body
+            .contains("grant_type=client_credentials")
     );
 }
