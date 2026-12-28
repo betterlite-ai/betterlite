@@ -19,7 +19,7 @@ use betterlite_vertex::studio_files::RequestParams;
 use std::{sync::Arc, time::Duration};
 
 mod anthropic;
-pub mod azure;
+pub(crate) mod azure;
 mod cloud;
 mod resources;
 mod tests;

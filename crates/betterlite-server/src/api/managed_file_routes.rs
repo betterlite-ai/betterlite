@@ -22,7 +22,7 @@ use serde::Deserialize;
 use std::{mem, sync::Arc};
 use tokio::sync::OnceCell;
 
-pub mod dispatch;
+pub(crate) mod dispatch;
 pub(super) mod native;
 mod reply;
 mod routing;

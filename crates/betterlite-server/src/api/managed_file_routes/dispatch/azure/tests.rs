@@ -3,16 +3,13 @@
 use super::super::super::tests::{OK, gateway};
 use super::ServerState;
 use super::Sources;
-use super::password::Password;
 use super::{AzureHttp, Grants, ProductionClock};
 use super::{DeleteParams, Operation, ProviderCall, Reply, authentication, azure_files, open};
 use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use crate::routes::tests::state_in;
 use axum::http::StatusCode;
 use betterlite_azure::azure_client_secret::SecretResolver as _;
-use betterlite_azure::azure_client_secret::transport::HttpMethod;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
-use betterlite_azure::azure_username_password::transport::{HttpRequest, Transport};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
@@ -29,35 +26,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::runtime::Handle;
-use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 
 struct TestSources;
-
-#[tokio::test]
-async fn password_server_failure() {
-    let (url, seen, _tasks) =
-        upstream(StatusCode::INTERNAL_SERVER_ERROR, "server unavailable").await;
-    let (server, _) = gateway("");
-    let adapter = Password(Arc::new(AzureHttp {
-        runtime: Handle::current(),
-        client: server.shared.client.clone(),
-    }));
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || {
-        adapter.send(&HttpRequest {
-            method: HttpMethod::Post,
-            url,
-            query: Vec::new(),
-            headers: Vec::new(),
-            form: vec![("client_id".to_owned(), "client".to_owned())],
-        })
-    });
-    let reply = tasks.join_next().await.unwrap().unwrap().unwrap();
-    assert_eq!(seen_lines(&seen), ["POST /v1 "]);
-    assert_eq!(reply.status, 500);
-    assert_eq!(reply.body.expose_secret(), "server unavailable");
-}
 
 struct Token(&'static str);
 
@@ -223,6 +194,5 @@ fn test_sources<'a>(server: &'a ServerState, grants: &'a Grants) -> Sources<'a> 
         server,
         grants,
         key: (identity, None, None),
-        status: OnceCell::new(),
     }
 }

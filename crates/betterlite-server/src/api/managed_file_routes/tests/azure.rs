@@ -1,50 +1,29 @@
 #![cfg(test)]
 
-use crate::redis_cloud_auth::azure_http::AzureHttp;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::response::Response;
-use betterlite_azure::azure_client_secret::transport::{
-    Clock, HttpMethod, HttpReply, HttpRequest, Transport,
-};
-use betterlite_azure::azure_username_password::token::decode_password_token;
+use betterlite_azure::azure_client_secret::transport::{Clock, HttpReply, HttpRequest, Transport};
 use betterlite_azure::azure_username_password::transport as password;
 use betterlite_azure::oidc_exchange::transport as oidc;
-use betterlite_http_fixture::{reply::reply, server::serve};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
-use std::{fs, io, path::PathBuf};
-use tokio::runtime::Handle;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::OnceCell;
 use tower::ServiceExt as _;
 
-use super::super::dispatch::azure::{
-    Grants,
-    password::{Password, password_grant, rejected},
-};
+use super::super::dispatch::azure::Grants;
 use super::{
     DeleteState, OK, answer_of, caller_through_key_stage, delete, deployment, gateway,
     pre_call_step, routes, seen_lines, upstream,
 };
 
-const VALID: &str = include_str!("../../../../fuzz/corpus/azure_password_grant/valid");
-const WRONG_AUDIENCE: &str =
-    include_str!("../../../../fuzz/corpus/azure_password_grant/wrong-audience");
-const MISSING_EXP: &str = include_str!("../../../../fuzz/corpus/azure_password_grant/missing-exp");
-const JSON: &str = "application/json";
-const ERROR: &str = r#"{"error":"invalid_grant"}"#;
-const STRUCTURED: &str = r#"{"error":{"code":"unauthorized","message":"denied"}}"#;
-const DENIED: &str = r#"{"error":"invalid_grant","error_description":"denied"}"#;
-
+#[derive(Default)]
 struct Authority {
-    http: Arc<AzureHttp>,
-    grant: &'static str,
-    media: &'static str,
-    status: u16,
+    offline: AtomicBool,
     grants: AtomicU32,
     time: AtomicU32,
 }
@@ -62,7 +41,7 @@ impl Clock for Authority {
 }
 
 impl Authority {
-    fn respond(&self, url: &str, form: &[(String, String)], tenant: &str) -> HttpReply {
+    fn respond(&self, url: &str, form: &[(String, String)], tenant: &str) -> io::Result<HttpReply> {
         let body = if url.ends_with("/openid-configuration") {
             let root = format!("https://login.microsoftonline.com/{tenant}");
             format!(
@@ -74,60 +53,42 @@ impl Authority {
             assert!(url.ends_with("/oauth2/v2.0/token"), "{url}");
             let fields = form.iter().cloned().collect::<BTreeMap<_, _>>();
             assert_eq!(fields.get("client_id").unwrap(), "client");
-            if tenant == "organizations" {
+            let identity = if tenant == "organizations" {
                 assert_eq!(fields.get("grant_type").unwrap(), "password");
                 assert_eq!(fields.get("username").unwrap(), "user@example.com");
                 assert!(fields.get("password").unwrap().starts_with("password-"));
+                // The shared provider's transport contract supplies MSAL account claims.
+                r#","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"}"#
             } else {
                 assert_eq!(fields.get("grant_type").unwrap(), "client_credentials");
                 assert!(fields.get("client_secret").unwrap().starts_with("client-"));
-            }
+                ""
+            };
             let sequence = self.grants.fetch_add(1, Ordering::Relaxed);
-            if self.status != 200 {
-                return HttpReply {
-                    status: self.status,
-                    body: SecretString::from(self.grant),
-                };
+            if self.offline.load(Ordering::Relaxed) {
+                return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
             }
-            self.grant.replace("issued", &format!("issued-{sequence}"))
+            format!(r#"{{"access_token":"issued-{sequence}","expires_in":3600{identity}}}"#)
         };
-        HttpReply {
+        Ok(HttpReply {
             status: 200,
             body: SecretString::from(body),
-        }
+        })
     }
 }
 
 impl Transport for Authority {
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
-        Ok(self.respond(&request.url, &request.form, "tenant"))
+        self.respond(&request.url, &request.form, "tenant")
     }
 }
-impl password::Transport for Password<Authority> {
+
+impl password::Transport for Authority {
     fn send(&self, request: &password::HttpRequest) -> io::Result<HttpReply> {
-        let response = self.0.respond(&request.url, &request.form, "organizations");
-        if request.method == HttpMethod::Get {
-            return Ok(response);
-        }
-        let status = format!("{} Authority", response.status);
-        let header = [("content-type", self.0.media)];
-        let headers: &[(&str, &str)] = if self.0.media.is_empty() {
-            &[]
-        } else {
-            &header
-        };
-        let answer = reply(&status, headers, response.body.expose_secret());
-        let listener = serve(answer, Duration::ZERO).unwrap();
-        let mut local = request.clone();
-        local.url = format!("http://{}/token", listener.address);
-        let adapter = Password(Arc::clone(&self.0.http));
-        let result = password::Transport::send(&adapter, &local);
-        let posted = listener.finish().unwrap();
-        assert!(posted.line.starts_with("POST /token "));
-        assert!(posted.body.contains("grant_type=password"));
-        result
+        self.respond(&request.url, &request.form, "organizations")
     }
 }
+
 impl oidc::Transport for Authority {
     fn post_form(
         &self,
@@ -161,26 +122,9 @@ fn models_for(base: &str, credential: &str) -> String {
     models
 }
 
-fn app_for(
-    base: &str,
-    credential: &str,
-    status: u16,
-    grant: &'static str,
-    media: &'static str,
-) -> (Router, Arc<Authority>) {
+fn app_for(base: &str, credential: &str) -> (Router, Arc<Authority>) {
     let (server, _) = gateway(&models_for(base, credential));
-    let http = Arc::new(AzureHttp {
-        runtime: Handle::current(),
-        client: server.shared.client.clone(),
-    });
-    let authority = Arc::new(Authority {
-        http,
-        status,
-        grant,
-        media,
-        grants: AtomicU32::new(0),
-        time: AtomicU32::new(0),
-    });
+    let authority = Arc::new(Authority::default());
     let clock = Arc::<Authority>::clone(&authority);
     let grants = Grants::new(&server, Arc::clone(&authority), clock).unwrap();
     let app = routes(DeleteState {
@@ -200,62 +144,20 @@ async fn send(app: &Router, model: &str) -> Response {
 }
 
 #[rstest]
-#[case::bad_request(400, JSON, DENIED, 400, "invalid_request_error")]
-#[case::forbidden(403, JSON, DENIED, 403, "permission_error")]
-#[case::error_only(403, JSON, ERROR, 403, "permission_error")]
-#[case::plain_text(403, "text/plain", ERROR, 500, "internal_server_error")]
-#[case::structured(403, JSON, STRUCTURED, 403, "permission_error")]
-#[case::missing_type(403, "", STRUCTURED, 403, "permission_error")]
-#[case::text_json(403, "text/json", ERROR, 403, "permission_error")]
-#[case::xml_fallback(403, "application/xml", ERROR, 403, "permission_error")]
-#[case::mixed(
-    403,
-    JSON,
-    r#"{"access_token":"issued","error":"invalid_grant"}"#,
-    500,
-    "internal_server_error"
-)]
-#[case::json_suffix(
-    403,
-    "Application/Problem+Json; charset=utf-8",
-    ERROR,
-    403,
-    "permission_error"
-)]
-#[case::empty_forbidden(403, JSON, "{}", 500, "internal_server_error")]
-#[case::description_only(
-    403,
-    JSON,
-    r#"{"error_description":"denied"}"#,
-    500,
-    "internal_server_error"
-)]
-#[case::invalid_body(403, JSON, "invalid response", 500, "internal_server_error")]
-#[case::not_a_rejection(403, JSON, VALID, 500, "internal_server_error")]
-#[case::positional(
-    403,
-    JSON,
-    r#"[null,"invalid_grant",null]"#,
-    500,
-    "internal_server_error"
-)]
-#[case::unavailable(503, JSON, DENIED, 500, "internal_server_error")]
-#[case::wrong_audience(200, JSON, WRONG_AUDIENCE, 500, "internal_server_error")]
-#[case::missing_expiry(200, JSON, MISSING_EXP, 500, "internal_server_error")]
+#[case::password(USER)]
+#[case::client_secret(CLIENT)]
 #[tokio::test]
-async fn password_rejection(
-    #[case] upstream_status: u16,
-    #[case] media: &'static str,
-    #[case] grant: &'static str,
-    #[case] status: u16,
-    #[case] kind: &str,
-) {
+async fn unavailable_authority_stops_delete(#[case] credentials: &str) {
     let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
-    let (app, authority) = app_for(&base, USER, upstream_status, grant, media);
+    let (app, authority) = app_for(&base, credentials);
+    authority.offline.store(true, Ordering::Relaxed);
     let (code, body) = answer_of(send(&app, "initial").await).await;
-    assert_eq!(code.as_u16(), status, "{body}");
-    assert_eq!(body.pointer("/error/code").unwrap(), &status.to_string());
-    assert_eq!(body.pointer("/error/type").unwrap(), kind);
+    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body.pointer("/error/code").unwrap(), "500");
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "internal_server_error"
+    );
     assert!(body.pointer("/error/param").unwrap().is_null());
     assert!(seen_lines(&deletes).is_empty());
     assert_eq!(authority.grants.load(Ordering::Relaxed), 1);
@@ -267,10 +169,12 @@ async fn password_rejection(
 #[tokio::test]
 async fn azure_provider_reuse(#[case] credentials: &str) {
     let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
-    let (app, authority) = app_for(&base, credentials, 200, VALID, JSON);
+    let (app, authority) = app_for(&base, credentials);
     let (code, body) = answer_of(send(&app, "initial").await).await;
     assert_eq!(code, StatusCode::OK, "{body}");
+    authority.offline.store(true, Ordering::Relaxed);
     assert_eq!(send(&app, "initial").await.status(), StatusCode::OK);
+    authority.offline.store(false, Ordering::Relaxed);
     assert_eq!(authority.grants.load(Ordering::Relaxed), 1);
     assert_eq!(send(&app, "rotated").await.status(), StatusCode::OK);
     assert_eq!(send(&app, "initial").await.status(), StatusCode::OK);
@@ -293,7 +197,7 @@ async fn azure_provider_reuse(#[case] credentials: &str) {
 #[tokio::test]
 async fn password_client_versions() {
     let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
-    let (app, authority) = app_for(&base, USER, 200, VALID, JSON);
+    let (app, authority) = app_for(&base, USER);
     assert_eq!(send(&app, "initial").await.status(), StatusCode::OK);
     assert_eq!(send(&app, "version").await.status(), StatusCode::OK);
     assert_eq!(authority.grants.load(Ordering::Relaxed), 2);
@@ -304,64 +208,4 @@ async fn password_client_versions() {
             "DELETE /openai/files/f Bearer issued-1",
         ]
     );
-}
-
-#[rstest]
-fn replays_the_azure_password_grant_corpus(
-    #[files("fuzz/corpus/azure_password_grant/*")] path: PathBuf,
-) {
-    let bytes = fs::read(&path).unwrap();
-    let result = password_grant(&bytes, "client");
-    let rejection = rejected("", &bytes);
-    match path.file_name().unwrap().to_str() {
-        Some("valid" | "audiences") => {
-            assert!(!rejection.unwrap());
-            let body = result.unwrap();
-            let text = body.expose_secret();
-            assert!(!text.contains("unused-refresh"));
-            assert!(!text.contains(r#""id_token""#));
-            let decoded = decode_password_token(text.as_bytes()).unwrap();
-            assert_eq!(decoded.record.client_id, "client");
-            assert_eq!(decoded.refresh_in, Some(1800));
-            assert_eq!(decoded.expires_in, 3600);
-        }
-        Some("structured" | "oauth") => assert!(rejection.unwrap()),
-        Some("mixed" | "empty") => assert!(!rejection.unwrap()),
-        Some("invalid-json") => {
-            let failure = rejection.unwrap_err();
-            let cause = failure.get_ref().unwrap().source().unwrap();
-            assert!(cause.is::<serde_json::Error>());
-        }
-        Some("wrong-audience" | "missing-exp" | "malformed") => {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-        }
-        Some(_) | None => {}
-    }
-}
-
-#[rstest]
-#[case::response(r#""private-value""#, "invalid Azure password grant response")]
-#[case::lifetime(
-    r#"{"access_token":"private-value","id_token":"invalid","expires_in":"private-value"}"#,
-    "invalid Azure password grant response"
-)]
-#[case::claims(MISSING_EXP, "invalid Azure identity claims")]
-fn grant_decode_errors(#[case] body: &str, #[case] message: &str) {
-    let error = password_grant(body.as_bytes(), "client").unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(error.to_string(), message);
-    let diagnostic = format!("{error:?}");
-    assert!(diagnostic.contains(message));
-    assert!(!diagnostic.contains("private-value"));
-    let cause = error.get_ref().unwrap().source().unwrap();
-    assert!(cause.is::<serde_json::Error>());
-}
-
-#[test]
-fn password_requires_configured_client() {
-    let mismatch = password_grant(VALID.as_bytes(), "Client").unwrap_err();
-    assert_eq!(mismatch.kind(), io::ErrorKind::InvalidData);
-    let converted = password_grant(WRONG_AUDIENCE.as_bytes(), "other").unwrap();
-    let grant = decode_password_token(converted.expose_secret().as_bytes()).unwrap();
-    assert_eq!(grant.record.client_id, "other");
 }
