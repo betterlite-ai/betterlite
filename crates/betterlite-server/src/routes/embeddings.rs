@@ -6,18 +6,16 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::CallResult;
 use betterlite_core::operation::Operation;
 use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingRoute,
+    EmbeddingCall, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult, EmbeddingRoute,
     route_error,
 };
 use betterlite_http::error::HttpError;
-use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
@@ -33,10 +31,10 @@ use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
 use crate::routes::chat::call_hooks::{
-    CallFailure, RouteCall, StepSlot, dispatch_call, request_data,
+    CallFailure, Hooked, RouteCall, StepSlot, dispatch_call, request_data,
 };
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::server::chat_setup::provider_call::{CallError, Runtimes};
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::failure_headers;
@@ -44,6 +42,9 @@ use super::chat::headers::failure_headers;
 use self::cached::{Logged, Lookup, Served, finished, looked_up};
 use self::failed::{StepFailure, call_failed};
 use self::stepped::{StepRequest, answered, stepped_embedding};
+use self::vertex::embedding_mocks_resolve;
+#[cfg(test)]
+use self::vertex::embedding_port_failure;
 
 mod cached;
 mod failed;
@@ -100,14 +101,10 @@ struct StepParts {
     failure: Option<StepFailure>,
 }
 
-fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
-    match error {
-        CallError::Route(route) => EmbeddingFailure::Route(route),
-        CallError::Operation { source } => EmbeddingFailure::Internal {
-            message: source.to_string(),
-        },
-        CallError::Mismatched => EmbeddingFailure::Mismatched,
-    }
+pub(crate) fn parse_request(body: &[u8]) -> Result<EmbeddingRequest, EmbeddingError> {
+    let mut request = EmbeddingRequest::parse(body)?;
+    strip_untrusted_root_controls(&mut request.passthrough);
+    Ok(request)
 }
 
 async fn embeddings(
@@ -133,11 +130,10 @@ async fn embeddings(
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let redactor = &state.executor.redactor;
-    let mut request = match EmbeddingRequest::parse(&body) {
+    let request = match parse_request(&body) {
         Ok(request) => request,
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
-    strip_untrusted_root_controls(&mut request.passthrough);
     let model = path_model.or_else(|| request.model.clone());
     let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
@@ -176,21 +172,16 @@ async fn execute(
         }
         Lookup::Call(kept) => kept,
     };
-    let operation = Operation::Embedding(DispatchEmbeddingRequest {
+    let request = DispatchEmbeddingRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
-    });
-    match dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await {
-        Ok(CallResult::Embedding(result)) => {
+    };
+    match dispatch_embedding(&state.dispatch, request, call.stepped.as_mut()).await {
+        Ok(result) => {
             let served = finished(pending, result);
             Box::pin(answered(served, requested, deployment, call, redactor)).await
-        }
-        Ok(_) => {
-            let unbuilt = DispatchError::NotBuilt { entry: "embedding" };
-            let route = failed_route(unbuilt, redactor);
-            render(route, call.id, Some(deployment), None)
         }
         Err(CallFailure::Call(error)) => {
             let failed = call_failed(error, deployment, call, parts.failure, redactor);
@@ -203,8 +194,25 @@ async fn execute(
     }
 }
 
+pub(crate) async fn dispatch_embedding(
+    dispatch: &Dispatch,
+    request: DispatchEmbeddingRequest,
+    hooked: Option<&mut Hooked>,
+) -> Result<EmbeddingResult, CallFailure<DispatchError>> {
+    let call_id = request.call_id.clone();
+    let operation = Operation::Embedding(request);
+    let CallResult::Embedding(result) =
+        dispatch_call(dispatch, operation, &call_id, hooked).await?
+    else {
+        return Err(CallFailure::Call(DispatchError::NotBuilt {
+            entry: "embedding",
+        }));
+    };
+    Ok(result)
+}
+
 // the route failure a dispatch error answers as
-fn failed_route(error: DispatchError, redactor: &Redactor) -> EmbeddingRoute {
+pub(crate) fn failed_route(error: DispatchError, redactor: &Redactor) -> EmbeddingRoute {
     match error {
         DispatchError::Embedding { source } => source.route(redactor),
         DispatchError::MissingDeployment { model_id } => {
@@ -275,21 +283,4 @@ fn internal_message(
         deployment,
         None,
     )
-}
-
-fn embedding_mocks_resolve(
-    executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    request: &EmbeddingRequest,
-) -> Result<bool, EmbeddingError> {
-    let (client_response, client_tool_calls) =
-        client_mock(&request.passthrough, executor.mock.permission)
-            .map_err(|source| EmbeddingError::Body { source })?;
-    let resolved = resolve_mock(
-        executor.mock.responses.get(&deployment.model_id),
-        client_response.as_ref(),
-        client_tool_calls.as_deref(),
-        None,
-    );
-    Ok(resolved.and_then(|plan| plan.response).is_some())
 }

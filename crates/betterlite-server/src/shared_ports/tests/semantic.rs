@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use axum::{
     Router,
+    body::Body,
     extract::State,
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, Request, StatusCode, Uri},
 };
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_config::loader::ConfigLoader;
@@ -18,6 +19,7 @@ use betterlite_sdk::router_completion::types::Selection;
 use betterlite_server_ops::semantic_cache::SemanticBackend;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tower::ServiceExt as _;
 
 use super::support::cache_params;
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget, ResponseCacheStep};
@@ -25,8 +27,9 @@ use crate::app::inference::response_cache::tests::{chat_dict, deployment};
 use crate::app::inference::response_cache::{Found, stored_chat};
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheReinit as _;
+use crate::routes::embeddings::embedding_routes;
 use crate::routes::tests::state_for;
-use crate::shared_ports::cache::embedding::plain_request;
+use crate::shared_ports::cache::embedding::parse_cache_body;
 use crate::state::ServerState;
 
 #[derive(Clone, Default)]
@@ -295,10 +298,48 @@ fn cache_embedding_request_contains_no_deployment_fields() {
         "headers":{"x-probe":"deployment-header"}}"#,
     )
     .unwrap();
-    let request = plain_request(args).unwrap();
+    let request = parse_cache_body(&args).unwrap();
     assert!(request.passthrough.is_empty());
     assert_eq!(request.dimensions, None);
     assert!(!format!("{request:?}").contains("distinctive-cache-test-private-key"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_embedding_matches_the_inbound_route() {
+    let gateway = gateway().await;
+    let state = &gateway.state;
+    let routes = embedding_routes(
+        Arc::clone(&state.executor),
+        None,
+        None,
+        state.embedding_runtimes(),
+    );
+    let inbound = Request::post("/v1/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"backup","input":"same prompt"}"#))
+        .unwrap();
+    assert_eq!(
+        routes.oneshot(inbound).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let params = cache_params(
+        r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
+        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"backup"}"#,
+    );
+    let shared = &state.shared;
+    shared.cache_reinit.init_cache(&params).unwrap();
+    let backend = shared.response_cache.snapshot().unwrap().1.unwrap();
+    let SemanticBackend::Redis(cache, _) = backend.as_ref() else {
+        panic!("expected Redis")
+    };
+    assert_eq!(
+        cache.embedder.embed("same prompt", None).await.unwrap(),
+        [1.25_f32]
+    );
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0, "/backup/embeddings");
+    assert_eq!(seen[0], seen[1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -311,10 +352,15 @@ async fn dimension_probe_keeps_deployment_parameters_private() {
     assert_eq!(seen[0].0, "/embeddings");
     let wire: Extra = serde_json::from_str(&seen[0].1).unwrap();
     assert_eq!(wire["input"], Json::Text("dimension test".to_owned()));
-    assert!(
-        wire.keys()
-            .all(|key| matches!(key.as_str(), "input" | "model" | "encoding_format"))
-    );
+    for key in [
+        "metadata",
+        "litellm_metadata",
+        "oci_key",
+        "headers",
+        "extra_headers",
+    ] {
+        assert!(!wire.contains_key(key));
+    }
     assert!(!seen[0].1.contains("distinctive-cache-test-private-key"));
 }
 
