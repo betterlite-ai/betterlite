@@ -10,7 +10,8 @@ use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
@@ -121,22 +122,16 @@ impl DeploymentPick for ChatTarget {
 
     // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
-        let info = match request.get("model_info") {
-            Some(Json::Object(info)) => Some(info),
-            Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-            | None => None,
-        };
-        let wanted = info.and_then(|fields| fields.get("id"));
-        let startup = self.client.calls.executor.deployments.iter().find(
-            |deployment| matches!(wanted, Some(Json::Text(id)) if *id == deployment.model_id),
-        );
-        if let Some(found) = startup {
+        let wanted = model_info_id(request);
+        let startup = &self.client.calls.executor.deployments;
+        if let Some(id) = wanted
+            && let Some(found) = startup.iter().find(|deployment| deployment.model_id == id)
+        {
             return Ok(found.clone());
         }
-        let no_info = JsonObject::new();
-        let mut row = row_of(request, info.unwrap_or(&no_info));
-        // no model_info is litellm.acompletion called without the router, which B5656 keys by the SDK's resolved name
-        if info.is_none() {
+        let mut row = row_of(request, wanted);
+        // Without an id the SDK dispatch uses the resolved model name, even for an empty model_info.
+        if wanted.is_none() {
             row.model_info.id = Some(direct_key(&self.client, request, &row.litellm_params)?);
         }
         self.rows
@@ -190,7 +185,7 @@ pub(in crate::app::inference) fn record_attempt(
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
-fn row_of(request: &RequestMap, info: &JsonObject) -> ModelDeployment {
+fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
     let model = text(request, "model");
     let model_name = model_group(request)
         .or_else(|| model.clone())
@@ -216,7 +211,7 @@ fn row_of(request: &RequestMap, info: &JsonObject) -> ModelDeployment {
             weight: None,
         },
         model_info: ModelInfo {
-            id: text(info, "id"),
+            id: id.map(str::to_owned),
             access_groups: Vec::new(),
         },
     }
@@ -226,9 +221,11 @@ fn row_of(request: &RequestMap, info: &JsonObject) -> ModelDeployment {
 fn row_error(client: &Client, model: &str, error: RowError) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error
-        && let ChatSetupError::Deployment { source } = *setup
+        && let ChatSetupError::Deployment {
+            source: DeploymentError::Resolution { source },
+        } = *setup
     {
-        return client.deployment_error(model, CompletionError::Deployment(source));
+        return client.deployment_error(model, CompletionError::Resolve(source));
     }
     CallError::from(plain_error(&message))
 }

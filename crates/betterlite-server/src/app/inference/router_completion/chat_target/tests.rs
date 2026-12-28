@@ -396,12 +396,18 @@ async fn failure_without_a_handle_returns_the_error_without_logging() {
     assert_bearer(upstream, "startup-key");
 }
 
+#[rstest]
+#[case::absent("")]
+#[case::empty(r#","model_info":{}"#)]
+#[case::null_id(r#","model_info":{"id":null}"#)]
 #[tokio::test]
-async fn a_request_without_model_info_resolves_from_its_own_model_and_credentials() {
+async fn a_request_without_model_info_resolves_from_its_own_model_and_credentials(
+    #[case] extra: &str,
+) {
     let upstream = answering();
     let state = installed(upstream.address);
     let request: RequestMap = serde_json::from_str(&format!(
-        r#"{{"model":"openai/gpt-4o","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"direct-key"}}"#,
+        r#"{{"model":"openai/gpt-4o","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"direct-key"{extra}}}"#,
         upstream.address
     ))
     .unwrap();
@@ -412,6 +418,42 @@ async fn a_request_without_model_info_resolves_from_its_own_model_and_credential
     let outcome = target(&state).call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
     assert_bearer(upstream, "direct-key");
+}
+
+#[tokio::test]
+async fn an_unresolvable_provider_logs_the_rows_bad_request() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let seen = record_failures(&state);
+    let handle = logging(0.0);
+    let request = serde_json::from_str(
+        r#"{"model":"nope-xyz","model_info":{"id":"unknown"},"messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .unwrap();
+    let error = target(&state)
+        .call(request, Some(&handle))
+        .await
+        .unwrap_err();
+    assert_eq!(class_name(&error.class), "BadRequestError");
+    assert_eq!(error.class.metadata().status_code, 400);
+    assert!(error.response_headers.is_none());
+    assert_eq!(seen.call_ids(), vec![Some("state-call".to_owned())]);
+    let current = handle.state.lock().unwrap();
+    assert_eq!(
+        request_facts(&current.litellm_params).deployment_id,
+        Some("unknown")
+    );
+}
+
+#[tokio::test]
+async fn a_bad_live_base_returns_the_deployment_error_for_the_group() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let request = attempt(r#","model_info":{"id":"unknown"},"api_base":"invalid""#);
+    let error = target(&state).call(request, None).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "model_list entry chat has an api_base that is not a URL: relative URL without a base"
+    );
+    assert!(error.response_headers.is_none());
 }
 
 #[tokio::test]
