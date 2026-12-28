@@ -114,5 +114,5 @@ pitfalls:
   - A case with cost only on the last frame passes even when the relay forgets every earlier price.
 review_level: standard
 budget:
-  max_changed_lines: 680
+  max_changed_lines: 900
   max_new_expects: 0
