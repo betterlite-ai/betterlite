@@ -13,6 +13,7 @@ enum Challenge {
     Reject,
     Timeout,
     Connect,
+    Expired,
 }
 
 struct IdentityExchange {
@@ -45,7 +46,7 @@ impl IdentityExchange {
 
     fn moderation(&self, headers: &HeaderMap) -> UpstreamResponse {
         let count = headers.get("x-stainless-retry-count").unwrap();
-        let retried = *self.exchanges.lock().unwrap() == 3;
+        let retried = self.challenge == Challenge::Expired || *self.exchanges.lock().unwrap() == 3;
         assert_eq!(count, if retried { "1" } else { "0" });
         let auth = headers
             .get_all("authorization")
@@ -105,10 +106,12 @@ impl WorkloadIdentityTransport for IdentityExchange {
         ready(Ok(UpstreamResponse {
             status: 200,
             headers: HeaderMap::new(),
-            body: if *count == 1 {
-                br#"{"access_token":"exchanged","expires_in":3600}"#.to_vec()
-            } else {
-                br#"{"access_token":"refreshed","expires_in":3600}"#.to_vec()
+            body: match *count {
+                1 if self.challenge == Challenge::Expired => {
+                    br#"{"access_token":"expired","expires_in":0}"#.to_vec()
+                }
+                1 => br#"{"access_token":"exchanged","expires_in":3600}"#.to_vec(),
+                _ => br#"{"access_token":"refreshed","expires_in":3600}"#.to_vec(),
             },
         }))
     }
@@ -412,13 +415,16 @@ fn endpoint_exchange_tunnel() {
 }
 
 #[rstest]
-#[case::timeout(Challenge::Timeout, 0, "Timeout")]
-#[case::connection(Challenge::Connect, 0, "APIConnectionError")]
-#[case::retry(Challenge::Timeout, 1, "")]
+#[case::timeout(Challenge::Timeout, 0, "Timeout", &["Bearer exchanged"])]
+#[case::connection(Challenge::Connect, 0, "APIConnectionError", &["Bearer exchanged"])]
+#[case::retry(Challenge::Timeout, 1, "", &["Bearer exchanged", "Bearer refreshed"])]
+#[case::expired(Challenge::Expired, 0, "APIConnectionError", &[])]
+#[case::expired_retry(Challenge::Expired, 1, "", &["Bearer refreshed"])]
 fn endpoint_refresh_failure(
     #[case] challenge: Challenge,
     #[case] retries: usize,
     #[case] kind: &str,
+    #[case] expected: &[&str],
 ) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
@@ -431,25 +437,29 @@ fn endpoint_refresh_failure(
         .unwrap();
     let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
     let waits = RetryWaits(Mutex::default());
+    *client.state.executor.random.lock().unwrap() = StdRng::seed_from_u64(41_u64);
     let result = get_runtime().block_on(model_free(&client, &deployment, &request, &waits));
-    assert_eq!(waits.0.lock().unwrap().len(), retries);
-    let exchange = &client.transport;
-    let sends = exchange.sends.lock().unwrap();
-    assert_eq!(
-        *exchange.exchanges.lock().unwrap(),
-        2_usize.saturating_add(retries)
-    );
+    let exchanges = *client.exchange.exchanges.lock().unwrap();
+    let initial = if challenge == Challenge::Expired {
+        1_usize
+    } else {
+        2_usize
+    };
+    assert_eq!(exchanges, initial.saturating_add(retries));
+    assert_eq!(client.transport.sends.lock().unwrap().as_slice(), expected);
+    let delays = waits.0.lock().unwrap();
+    assert_eq!(delays.len(), retries);
     if retries == 0 {
         let Err(error) = result else {
-            panic!("expected a transport failure")
+            panic!("expected an exchange failure")
         };
         let payload = super::NativeErrorPayload::from_sdk_error(&error);
         assert_eq!(payload.kind, kind);
         assert_eq!(payload.message, "https://api.openai.com/v1/moderations");
         assert!(payload.response_headers.is_none());
-        assert_eq!(sends.as_slice(), ["Bearer exchanged"]);
     } else {
         result.unwrap();
-        assert_eq!(sends.as_slice(), ["Bearer exchanged", "Bearer refreshed"]);
+        let range = Duration::from_millis(375)..Duration::from_millis(500);
+        assert!(delays.iter().all(|delay| range.contains(delay)));
     }
 }

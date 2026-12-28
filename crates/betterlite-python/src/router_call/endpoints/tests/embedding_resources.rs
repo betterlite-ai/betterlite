@@ -11,6 +11,7 @@ use betterlite_http::proxy::{
 };
 use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::moderation_request::ModerationRequest;
+use betterlite_openai::workload_identity::error::WorkloadIdentityError as IdentityError;
 use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
 use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
@@ -468,9 +469,12 @@ fn endpoint_model_free_transport() {
         .get("://")
         .build()
         .unwrap_err();
-    let delay = moderation_delay(&Err(TransportError::Connect(request)), wait, now, &rng);
+    let failed = Err(IdentityError::Transport(TransportError::Connect(request)));
+    let delay = moderation_delay(&failed, wait, now, &rng);
     assert!((Duration::from_millis(375)..wait).contains(&delay.unwrap()));
-    let too_large = Err(TransportError::BodyTooLarge { limit: 1 });
+    let too_large = Err(IdentityError::Transport(TransportError::BodyTooLarge {
+        limit: 1,
+    }));
     assert_eq!(moderation_delay(&too_large, wait, now, &rng), None);
     let mut headers = HeaderMap::new();
     headers.insert("x-should-retry", "true".parse().unwrap());

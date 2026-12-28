@@ -15,7 +15,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::workload_identity::{
     auth::WorkloadIdentityAuth as Auth,
     config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
-    error::WorkloadIdentityError as IdentityError,
+    error::WorkloadIdentityError::{self as IdentityError, TokenUnusable, Transport as Network},
     exchange::TOKEN_EXCHANGE_URL,
 };
 use betterlite_sdk::call_wrapper::{error::plain_error, ports::WrapperClock};
@@ -27,7 +27,7 @@ use std::ops::Div as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use url::Url;
 type Checked<T> = Result<T, GenericError>;
-type Reply = Result<UpstreamResponse, TransportError>;
+type Reply<E = IdentityError> = Result<UpstreamResponse, E>;
 type Sent<T> = Checked<(Reply, Option<Arc<Auth<T>>>)>;
 pub(super) type Parsed = Checked<ModerationResponse>;
 const PLACEHOLDER: &str = "Bearer workload-identity-auth";
@@ -42,10 +42,10 @@ pub(in crate::router_call::endpoints) struct Client<T = ProxiedClient> {
     pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<Auth<T>>>>,
 }
 pub(in crate::router_call::endpoints) trait Transport {
-    fn post(&self, request: OutboundRequest) -> impl Future<Output = Reply> + Send;
+    fn post(&self, request: OutboundRequest) -> impl Future<Output = Reply<TransportError>> + Send;
 }
 impl Transport for ProxiedClient {
-    async fn post(&self, request: OutboundRequest) -> Reply {
+    async fn post(&self, request: OutboundRequest) -> Reply<TransportError> {
         let response = self.send_following(request).await?;
         response.buffered(0x0200_0000).await
     }
@@ -84,8 +84,7 @@ impl<T: Transport + WorkloadIdentityTransport> Client<T> {
             check_proxy(self.exchange_policy.route(&exchange))?;
             let token = match auth.get_token().await {
                 Ok(token) => token,
-                Err(IdentityError::Transport(error)) => return Ok((Err(error), None)),
-                Err(error) => return Err(GenericError::from(failure(error))),
+                Err(error) => return Ok((Err(error), None)),
             };
             let value = token.expose_secret();
             Some(SecretString::from(format!("Bearer {value}")))
@@ -107,7 +106,7 @@ impl<T: Transport + WorkloadIdentityTransport> Client<T> {
             body: RequestBody::Json(body),
             deadline: to.timeout,
         };
-        let result = self.transport.post(post).await;
+        let result = self.transport.post(post).await.map_err(Network);
         let rejected = workload.filter(|_| matches!(&result, Ok(reply) if reply.status == 401));
         Ok((result, rejected))
     }
@@ -117,15 +116,17 @@ pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: 
     url.set_fragment(None);
     let response = result.map_err(|error| {
         let context = error_context(String::from(url), None, None);
-        let class = if matches!(error, Deadline(_) | ConnectTimeout(_)) {
+        let class = if let Network(Deadline(_) | ConnectTimeout(_)) = error {
             Timeout(Box::new(TimeoutDetails {
                 context,
                 original_status: TimeoutStatus::default(),
             }))
-        } else if matches!(error, Connect(_) | Request(_) | Body(_)) {
+        } else if let TokenUnusable | Network(Connect(_) | Request(_) | Body(_)) = error {
             ApiConnection(Box::new(context))
+        } else if let Network(source) = error {
+            return transport(source);
         } else {
-            return transport(error);
+            plain_error(&state.redactor.redact_internal_details(&error.to_string()))
         };
         GenericError::from(class)
     })?;
@@ -226,11 +227,12 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             return (delay <= 120.0_f64).then_some(duration);
         }
     }
-    let transient = matches!(
+    if !matches!(
         result,
-        Err(Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_))
-    );
-    if result.is_err() && !transient {
+        Ok(_)
+            | Err(TokenUnusable
+                | Network(Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_)))
+    ) {
         return None;
     }
     let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);

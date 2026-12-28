@@ -39,10 +39,9 @@ use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use jiff::Timestamp;
 use serde_json::Number;
-use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-use std::time::SystemTime;
+use std::{sync::Arc, time::SystemTime};
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
