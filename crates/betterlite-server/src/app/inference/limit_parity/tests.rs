@@ -297,13 +297,15 @@ async fn child_keeps_parent_stash() {
     stop(&proxy).await;
 }
 
-const OVERFLOW: f64 = 9_223_372_036_854_775_808.0_f64;
+// The signed 64-bit range includes -2^63 and excludes +2^63.
+const OVERFLOW: f64 = f64::from_bits(0x43e0_0000_0000_0000);
+const MIN_I64_FLOAT: f64 = f64::from_bits(0xc3e0_0000_0000_0000);
 
 #[rstest]
 #[case::zero(0.0_f64, CacheCounterValue::Int(0))]
 #[case::whole(7.0_f64, CacheCounterValue::Int(7))]
 #[case::negative(-2.0_f64, CacheCounterValue::Int(-2))]
-#[case::negative_overflow(-OVERFLOW, CacheCounterValue::Int(i64::MIN))]
+#[case::negative_overflow(MIN_I64_FLOAT, CacheCounterValue::Int(i64::MIN))]
 #[case::fractional(1.5_f64, CacheCounterValue::Float(1.5_f64))]
 #[case::positive_overflow(OVERFLOW, CacheCounterValue::Float(OVERFLOW))]
 #[tokio::test]

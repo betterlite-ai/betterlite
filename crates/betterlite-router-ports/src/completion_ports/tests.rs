@@ -980,9 +980,10 @@ async fn synchronous_services_delegate_blocking_reads() {
     assert_eq!(svc.cooldown_list(), vec![String::from("dep-a")]);
     assert_eq!(svc.cooling_deployments(&[]).await.len(), 1_usize);
     assert!(svc.health_inputs().await.enabled && svc.rpm_counts("dep-a", "g") == RpmUsage::Skipped);
-    assert!(addr_eq(svc.model_generalizations().unwrap(), &supplied.0));
-    assert!(addr_eq(svc.routing_group("g").unwrap(), &supplied.1));
-    assert!(Arc::ptr_eq(&svc.least_busy().unwrap(), &supplied.2));
+    let WiredSync(general, group, busy) = supplied.as_ref();
+    assert!(addr_eq(svc.model_generalizations().unwrap(), general));
+    assert!(addr_eq(svc.routing_group("g").unwrap(), group));
+    assert!(Arc::ptr_eq(&svc.least_busy().unwrap(), busy));
 }
 #[rstest]
 #[case::missing_role(r#"[{"content":"hi"}]"#, 0_usize, "missing field `role`")]

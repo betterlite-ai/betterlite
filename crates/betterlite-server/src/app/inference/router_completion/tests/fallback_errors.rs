@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_error::error::details::ApiDetails;
@@ -16,6 +16,7 @@ use betterlite_router_ports::call_ports::fallbacks::GenericFallbacksAdapter;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
@@ -55,13 +56,16 @@ impl Script {
 
     fn answer(&self, request: &RequestMap) -> Result<Json, ErrorClass> {
         let model = model_of(request);
-        self.seen.lock().unwrap().push(model.clone());
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(model.clone());
         let status = match model.as_str() {
             "chat" => self.primary,
             "backup" => self.backup,
             "late" => 503_u16,
             "good" => return Ok(json(r#"{"model":"good"}"#)),
-            other => panic!("unexpected fallback model {other}"),
+            other => return Err(plain_error(&format!("unexpected fallback model {other}"))),
         };
         let context = ErrorContext {
             message: String::from("upstream failed"),
