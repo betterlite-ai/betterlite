@@ -98,13 +98,14 @@ def metadata_rows(key: str) -> list[dict[str, CallValue]]:
     ]
 
 
-def check_chat_mapping(*, asynchronous: bool) -> dict[str, str]:
-    metadata = UserDict({"started": STARTED})
+def check_chat_mapping(*, asynchronous: bool) -> dict[str, JsonValue]:
+    nested = UserDict({"at": STARTED})
+    metadata = UserDict({"events": [nested]})
     fields = {"metadata": metadata, "litellm_metadata": metadata}
     router, request, _body = capture_chat({**fields, "acompletion": asynchronous}, deployed=fields)
     deployed = router.model_list[0]["litellm_params"]
-    encoded = {"started": STARTED.isoformat()}
-    original = {"started": STARTED}
+    encoded: dict[str, JsonValue] = {"events": [{"at": STARTED.isoformat()}]}
+    original = {"events": [UserDict({"at": STARTED})]}
     extras: dict[str, dict[str, None]] = {
         "metadata": {"caching_groups": None},
         "litellm_metadata": {},
@@ -116,6 +117,7 @@ def check_chat_mapping(*, asynchronous: bool) -> dict[str, str]:
         assert copied.__class__ is UserDict
         assert copied == {**original, **extra}
     assert metadata == original
+    assert metadata["events"][0] is nested
     assert router.chat.params is router.default_litellm_params
     return encoded
 

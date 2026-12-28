@@ -116,15 +116,8 @@ def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
 
 def metadata_value(value: CallValue) -> dict[str, JsonValue]:
     fields = dict(METADATA.validate_python(value))
-    return JSON_OBJECT.validate_json(METADATA.dump_json(fields, serialize_as_any=True))
-
-
-def normalize_params(kwargs: dict[str, CallValue]) -> None:
-    if (bias := kwargs.get("logit_bias")) is not None:
-        kwargs["logit_bias"] = logit_bias_value(bias)
-    for key in ("metadata", "litellm_metadata"):
-        if (value := kwargs.get(key)) is not None:
-            kwargs[key] = metadata_value(value)
+    encoded = METADATA.dump_json(fields, serialize_as_any=True, fallback=dict[str, object])
+    return JSON_OBJECT.validate_json(encoded)
 
 
 def chat_arguments(
@@ -139,7 +132,11 @@ def chat_arguments(
         raise ValueError("stream must be a boolean")
     if "mock_response" in defaults:
         kwargs.setdefault("mock_response", defaults["mock_response"])
-    normalize_params(kwargs)
+    if (bias := kwargs.get("logit_bias")) is not None:
+        kwargs["logit_bias"] = logit_bias_value(bias)
+    for key in ("metadata", "litellm_metadata"):
+        if (value := kwargs.get(key)) is not None:
+            kwargs[key] = metadata_value(value)
     return model
 
 
