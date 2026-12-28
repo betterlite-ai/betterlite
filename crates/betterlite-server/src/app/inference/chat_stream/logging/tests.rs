@@ -448,7 +448,7 @@ async fn assembly_reads_the_passed_clock() {
 async fn partial_assembly_counts_with_the_served_model() {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (logging, _parking) = parked_logging(&server, None, false);
-    let frame = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"你好"}}]}"#;
+    let frame = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"\u4f60\u597d"}}]}"#;
     let chunk = serde_json::from_str(frame).unwrap();
     let partial = logging
         .assemble_partial(&JsonObject::new(), &[chunk], None)

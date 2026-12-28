@@ -7,6 +7,8 @@ use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_tokenizer::count::Counter;
 use tokio_util::task::TaskTracker;
 
 use super::ProxySlotRelease;
@@ -19,10 +21,15 @@ use crate::state::ServerState;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging};
 
+pub(crate) struct ChatParking {
+    pub(crate) counter: Arc<Counter>,
+    pub(crate) deferred: Option<Arc<RequestParking>>,
+}
+
 // The request's logging object and what logs it; B10346 hands the chat route's state in
 pub(crate) struct LoggedRequest {
     pub(crate) state: Arc<Mutex<LoggingState>>,
-    pub(crate) parking: Option<Arc<RequestParking>>,
+    pub(crate) parking: Option<ChatParking>,
     pub(crate) success: Arc<OwnedSuccessHandler>,
 }
 
@@ -56,7 +63,7 @@ impl RequestLogging for ChatRequestLogging {
         let Some(parking) = self
             .logged
             .as_ref()
-            .and_then(|logged| logged.parking.as_deref())
+            .and_then(|logged| logged.parking.as_ref()?.deferred.as_deref())
         else {
             return false;
         };
@@ -76,7 +83,7 @@ impl RequestLogging for ChatRequestLogging {
         let parking = self
             .logged
             .as_ref()
-            .and_then(|logged| logged.parking.as_deref());
+            .and_then(|logged| logged.parking.as_ref()?.deferred.as_deref());
         fire(parking.map(|parked| -> &dyn ParkedStreamLogging { parked }));
     }
 
@@ -111,10 +118,21 @@ impl RequestLogging for ChatRequestLogging {
         messages: Option<&'call [Json]>,
     ) -> CleanupFuture<'call, Result<Option<JsonObject>, CleanupError>> {
         Box::pin(async move {
-            if self.logged.is_none() {
+            let Some(logged) = &self.logged else {
                 return Ok(None);
+            };
+            let now = (self.now)();
+            if let Some(chat) = &logged.parking {
+                return assembled_chunks(chunks, messages, now, chat.counter.as_ref()).await;
             }
-            assembled_chunks(chunks, messages, (self.now)()).await
+            // Other routes share these logging ports without a ChatCalls counter.
+            let fallback = self
+                .tracker
+                .spawn_blocking(CollectedCounter::bundled)
+                .await
+                .map_err(|error| CleanupError::Port(error.to_string()))?
+                .ok_or_else(|| CleanupError::Port("cannot load bundled counter".to_owned()))?;
+            assembled_chunks(chunks, messages, now, &fallback).await
         })
     }
 
