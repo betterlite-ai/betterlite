@@ -1,0 +1,6 @@
+task: B10618
+deviations:
+  - what: When a live Responses stream lacks usage, each remote high-detail image adds the tokenizer's upper bound of 1,445 tokens to terminal input usage and deployment TPM. LiteLLM measures the image and would charge 255 tokens for a 64 by 64 image or skip the estimate if measurement fails.
+    why: Fetching request-supplied URLs during accounting could expose internal services to server-side request forgery. Only inline images are measured locally.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L219-L254
+kept_bugs: []

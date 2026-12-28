@@ -14,7 +14,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::BatchCall;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream as _};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest, GenericStream};
 use betterlite_sdk::router_call_types::RouterCallType;
 use betterlite_sdk::router_call_types::ports::Assistants as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
@@ -790,7 +790,7 @@ fn endpoint_text_streams(#[case] name: &str) {
         "api_base".to_owned(),
         Json::Text(format!("http://{}/v1", server.address)),
     );
-    let GenericOutcome::Json(Json::Object(fields)) = dispatch(name, args).unwrap() else {
+    let Json::Object(fields) = *collected_text(name, args).unwrap() else {
         panic!("expected a buffered text stream")
     };
     assert!(
@@ -988,3 +988,4 @@ include!("tests/fields_headers.rs");
 include!("tests/embedding_resources.rs");
 include!("tests/video_wiring.rs");
 include!("tests/text.rs");
+include!("tests/callbacks.rs");
