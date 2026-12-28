@@ -310,10 +310,16 @@ fn endpoint_model_free_retry() {
         ],
     );
     assert_eq!(requests.len(), 3);
-    for sent in requests {
-        assert!(sent.head.contains("openai-organization: org-router"));
-        assert!(sent.head.contains("openai-project: proj-local"));
-    }
+    assert!(
+        requests
+            .iter()
+            .all(|sent| sent.head.contains("openai-organization: org-router"))
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|sent| sent.head.contains("openai-project: proj-local"))
+    );
     assert!(matches!(
         answer.unwrap(),
         GenericOutcome::Json(Json::Object(_))
@@ -349,10 +355,16 @@ fn endpoint_model_free_limits(
     let (answer, requests) =
         model_free_call(vec![reply(status, &headers, body); attempts], &settings);
     assert_eq!(requests.len(), attempts);
-    for sent in requests {
-        assert!(!sent.head.contains("openai-organization:"));
-        assert!(!sent.head.contains("openai-project:"));
-    }
+    assert!(
+        requests
+            .iter()
+            .all(|sent| !sent.head.contains("openai-organization:"))
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|sent| !sent.head.contains("openai-project:"))
+    );
     let Err(error) = answer else {
         panic!("expected the last rejection")
     };

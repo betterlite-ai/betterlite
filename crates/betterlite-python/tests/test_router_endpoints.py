@@ -61,6 +61,7 @@ LITELLM: Reference = importlib.import_module("litellm")
 TEXT_REPLY: TypeAdapter[u.TextCompletionResponse] = TypeAdapter(
     InstanceOf[u.TextCompletionResponse],
 )
+EMBEDDING_REPLY: TypeAdapter[u.EmbeddingResponse] = TypeAdapter(InstanceOf[u.EmbeddingResponse])
 
 
 def router_for(
@@ -241,22 +242,15 @@ def test_calls_configured_fallback() -> None:
         (sent,) = backup.calls
         assert sent["path"] == "/v1/embeddings"
         assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
-        match result:
-            case u.EmbeddingResponse():
-                assert result.model == "text-embedding-3-small"
-            case object():
-                pytest.fail("expected the fallback embedding")
+        assert EMBEDDING_REPLY.validate_python(result).model == "text-embedding-3-small"
 
 
 def test_calls_mock_embedding() -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", "text-embedding-3-small")
-        match asyncio.run(router.aembedding("public", "hi", mock_response=[0.2])):
-            case u.EmbeddingResponse() as result:
-                item = JSON_OBJECT.validate_python(result.data[0])
-                assert item["embedding"] == [0.2]
-            case object():
-                pytest.fail("expected the mock embedding")
+        reply = asyncio.run(router.aembedding("public", "hi", mock_response=[0.2]))
+        result = EMBEDDING_REPLY.validate_python(reply)
+        assert JSON_OBJECT.validate_python(result.data[0])["embedding"] == [0.2]
         assert server.calls == []
 
 
