@@ -11,7 +11,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::records::{CreatePurpose, FileObject, FilesPurpose};
 use secrecy::SecretString;
 
-use super::error::{Refusal, RouteError, UploadPolicyError};
+use super::error::{Refusal, RouteError, UploadPolicyError, UploadPolicyError::Proxy};
 use super::executed::{ExecutedProbe, ExecutedSelection, executed_batch_input_model};
 use crate::api::executed_batch_input::row::batch_error;
 use crate::api::file_credentials::catalog::CredentialCatalog;
@@ -187,11 +187,10 @@ where
     let config = get_files_provider_config(settings, provider);
     // Malformed settings fail first, but a bad path needs no settings to be rejected.
     if config.is_ok() || (settings.is_none() && matches!(selected, Provider::Path(_))) {
-        let validation = selected.validate();
-        validation.map_err(|error| UploadPolicyError::Proxy(error.exception()))?;
+        selected.validate().map_err(|err| Proxy(err.exception()))?;
     }
-    if let Some(Json::Object(config)) = config? {
-        apply_kwargs(&mut upload.params, &config);
+    if let Some(Json::Object(overrides)) = config? {
+        apply_kwargs(&mut upload.params, &overrides);
     }
     upload.custom_llm_provider = Some(Some(provider.to_owned()));
     let write = deps.write.create_file(ClientKind::Asynchronous, &upload);
