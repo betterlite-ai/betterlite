@@ -265,12 +265,12 @@ async fn local_call_needs_authorized_server() {
     };
     *registry.servers.write().await =
         ServerRegistry::new(settings, vec![server.clone()], Vec::new());
-    let owners = &registry.owners;
-    owners
-        .write()
-        .unwrap()
-        .mapping
-        .insert("serialize".to_owned(), "toolsrv".to_owned());
+    {
+        let mut owners = registry.owners.write().unwrap();
+        owners
+            .mapping
+            .insert("serialize".to_owned(), "toolsrv".to_owned());
+    }
     let args = serde_json::from_str(r#"{"obj":{"answer":42}}"#).unwrap();
     let result = run_direct(&ports, slice::from_ref(&server), &args)
         .await
@@ -286,8 +286,11 @@ async fn local_call_needs_authorized_server() {
         .await
         .unwrap();
     assert!(matches!(bad,ToolCallResult::Complete(response) if response.is_error));
-    let denied = run_direct(&ports, &[], &args).await.unwrap_err();
-    assert!(matches!(denied, ToolCallFailure::Http { status: 403, .. }));
+    let denied = run_direct(&ports, &[], &args).await;
+    assert!(matches!(
+        denied,
+        Err(ToolCallFailure::Http { status: 403, .. })
+    ));
 }
 
 use betterlite_server_mcp::mcp::{hook_payloads::ToolArguments, ops_execution::types::Call};

@@ -86,9 +86,9 @@ impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
 }
 
 // B4728 logs the final result. Execution adds server and cost metadata for the post-call guardrails.
-struct Details {
-    data: Mutex<RequestData>,
-    snapshot: OnceLock<RequestData>,
+pub(super) struct Details {
+    pub data: Mutex<RequestData>,
+    pub snapshot: OnceLock<RequestData>,
 }
 impl ToolCallLog for Details {
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {

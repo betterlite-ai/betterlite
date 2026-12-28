@@ -9,6 +9,7 @@ pub mod search;
 mod startup;
 mod tests;
 mod tokens;
+mod virtual_tools;
 use super::McpState;
 use crate::app::mcp::{identity::access::LiveAccessibleSources, upstream::McpUpstream};
 use crate::state::ServerState;
