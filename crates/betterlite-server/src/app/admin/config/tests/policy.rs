@@ -260,6 +260,13 @@ async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
         .insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "False".to_owned());
     assert!(!ptu.enabled().await);
     assert!(ptu.configured());
+    let removed = environment
+        .lock()
+        .await
+        .remove(PTU_COST_ATTRIBUTION_ENV_VAR);
+    assert!(removed.is_some());
+    assert!(!ptu.enabled().await);
+    assert!(!ptu.configured());
 }
 
 #[tokio::test]
