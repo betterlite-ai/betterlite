@@ -204,7 +204,12 @@ class Router(RouterCalls, RouterEndpoints):
         self.default_litellm_params: dict[str, CallValue] = (
             {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
         )
-        catalog.defaults.pop("timeout", None)
+        match catalog.defaults.get("timeout"):
+            case dict():
+                # RouterCalls needs the original timeout object to encode its phases.
+                del catalog.defaults["timeout"]
+            case str() | int() | float() | list() | None:
+                pass
         calls = settings.ChatCalls(self, self.default_litellm_params.get("timeout"))
         self.chat = Chat(catalog.defaults, calls)
         self.apply_default_settings()

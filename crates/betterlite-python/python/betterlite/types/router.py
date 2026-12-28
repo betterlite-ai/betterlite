@@ -3,6 +3,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from copy import deepcopy
 from typing import Final
 
 from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
@@ -95,7 +96,7 @@ class PatternIndex:
 
     def add(self, name: str, row: CatalogRow) -> None:
         pattern = re.escape(name).replace(r"\*", "(.*)")
-        self.patterns.setdefault(pattern, []).append(row)
+        self.patterns.setdefault(pattern, []).append(deepcopy(row))
 
 
 class DeploymentCatalog:
@@ -131,12 +132,6 @@ class DeploymentCatalog:
             info["id"] = _deployment_id(group, params)
         if not _active(info):
             return
-        match params.get("dataSources"):
-            case list() as sources:
-                for source in sources:
-                    _resolve_source(source)
-            case object():
-                pass
         for expanded in _organizations(params):
             for key in ("rpm", "tpm"):
                 if key in entry and expanded.get(key) is None:
@@ -166,3 +161,9 @@ class DeploymentCatalog:
             if "*" in info.team_public_model_name:
                 patterns = self.team_patterns.setdefault(info.team_id, PatternIndex())
                 patterns.add(info.team_public_model_name, row)
+        match row["litellm_params"].get("dataSources"):
+            case list() as sources:
+                for source in sources:
+                    _resolve_source(source)
+            case str() | int() | float() | dict() | None:
+                pass

@@ -47,8 +47,14 @@ from betterlite.types.router import (
 from betterlite.types.utils import EmbeddingResponse, ModelResponse
 
 
+class ReferencePatterns(Protocol):
+    patterns: dict[str, list[CatalogRow]]
+
+
 class ReferenceRouter(Protocol):
     model_list: list[CatalogRow]
+    pattern_router: ReferencePatterns
+    team_pattern_routers: dict[str, ReferencePatterns]
     deployment_names: list[str]
     deployment_latency_map: dict[str, int]
     model_id_to_deployment_index_map: dict[str, int]  # ast-grep-ignore: no-long-names
@@ -212,6 +218,38 @@ def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPat
     masked = router.print_deployment(solo)
     assert masked["litellm_params"]["api_key"] == "sk**********"
     assert solo["litellm_params"]["api_key"] == GOOD_KEY
+
+
+def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
+    endpoint = "https://search.example.org"
+    monkeypatch.setenv("SEARCH_URL", endpoint)
+    monkeypatch.setenv("SEARCH_KEY", GOOD_KEY)
+    sources: list[JsonValue] = [
+        {"parameters": {"endpoint": "os.environ/SEARCH_URL", "key": "os.environ/SEARCH_KEY"}},
+    ]
+    entry: dict[str, JsonValue] = {
+        "model_name": "openai/*",
+        "litellm_params": {"model": "openai/gpt-4o", "dataSources": sources},
+        "model_info": {"team_id": "trial", "team_public_model_name": "client/*"},
+    }
+    router = Router([entry])
+    patterns = router.pattern_router.patterns
+    team = router.team_pattern_routers["trial"].patterns
+    reference = REFERENCE.Router([entry])
+    try:
+        assert patterns == reference.pattern_router.patterns
+        assert team == reference.team_pattern_routers["trial"].patterns
+        assert router.model_list == reference.model_list
+    finally:
+        reference.discard()
+    wildcard = patterns["openai/(.*)"][0]["litellm_params"]
+    public = team["client/(.*)"][0]["litellm_params"]
+    assert wildcard["dataSources"] == sources
+    assert public["dataSources"] == sources
+    assert wildcard["dataSources"] is not public["dataSources"]
+    assert router.model_list[0]["litellm_params"]["dataSources"] == [
+        {"parameters": {"endpoint": endpoint, "key": GOOD_KEY}},
+    ]
 
 
 def test_build_catalog_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -471,7 +509,7 @@ def test_build_timeouts(
 
 
 def test_build_explicit_settings() -> None:
-    params: dict[str, JsonValue] = {"temperature": 0}
+    params: dict[str, JsonValue] = {"temperature": 0, "timeout": 8.0}
     router = Router(
         cache_responses=True,
         default_priority=1,
@@ -484,7 +522,8 @@ def test_build_explicit_settings() -> None:
     params.clear()
     assert router.cache_responses is True
     assert router.default_priority == 1
-    assert router.default_litellm_params == {"temperature": 0}
+    assert router.default_litellm_params == {"temperature": 0, "timeout": 8.0}
+    assert router.chat.params["timeout"] == router.default_litellm_params["timeout"]
     assert router.context_window_fallbacks == [{"small": ["large"]}]
     assert router.content_policy_fallbacks == [{"first": ["second"]}]
     assert router.allowed_fails_policy == AllowedFailsPolicy(TimeoutErrorAllowedFails=1)
