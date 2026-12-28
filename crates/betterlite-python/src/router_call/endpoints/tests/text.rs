@@ -591,7 +591,7 @@ fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name:
         r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true}}"#,
         server.address
     ));
-    let GenericOutcome::Json(Json::Object(body)) = dispatch(name, args).unwrap() else {
+    let Json::Object(body) = *collected_text(name, args).unwrap() else {
         panic!("expected assembled completion")
     };
     let Some(Json::List(choices)) = body.get("choices") else {
@@ -667,7 +667,7 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
         r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true}}"#,
         server.address
     ));
-    let error = failure("atext_completion", args);
+    let error = collected_text("atext_completion", args).unwrap_err();
     let payload = super::NativeErrorPayload::from_generic_error(&error);
     assert_eq!(payload.status_code, Some(500));
     assert!(payload.message.contains("4096 chunks or 16 MiB"));

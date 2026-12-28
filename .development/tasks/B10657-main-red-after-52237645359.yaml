@@ -1,8 +1,9 @@
 id: B10657
-title: "Fix the fourteen server and Python failures left by main run 52237645359"
+title: "Fix seventeen server and Python failures from main runs 52237645359 and 52283662649"
 description: >-
   Main's scheduled run 52237645359 found 68 failing tests. B10650 covers 53 auth route collisions and the
-  blocked deployment case. Fix the remaining eleven betterlite-server and three betterlite-python tests here.
+  blocked deployment case. Fix the remaining eleven betterlite-server and three betterlite-python tests here,
+  plus the three MCP server admin failures from run 52283662649 (11c13f582af).
   Change an expectation only when production matches pinned LiteLLM 1.105.1. Name the supporting source in
   the report. Keep the existing assertions for production defects.
 
@@ -68,12 +69,37 @@ description: >-
   text while keeping the byte volume and count. Varying only the event id triggers repetition protection at 100
   identical long chunks (text_completion_transport.rs:33, stream_chunk_shaping/tokens.rs:78-95,
   litellm_core_utils/streaming_handler.py:462-472) before the 16 MiB limit.
+
+
+  B8627 (e8a9452fa16, #4755) added all three MCP tests. In server_admin/config/tests.rs:483-495 the fixture
+  measures a one-character YAML scalar and assumes the same overhead for a long one. serde_saphyr emits
+  10485765 bytes, five over the limit, before check_file_size runs. Size the padding from a long scalar's
+  serialized form. Keep the exact 10485760-byte assertion and the inclusive production limit.
+
+
+  The store failure also points to the fixture. The management read at store/tests.rs:441 already returns
+  all three expected values. In server_admin/tests.rs:51-55, database_state attaches the database to a
+  registry built from an empty config (server/inputs/memory/mcp.rs:12-24). The writer and management reader
+  use the test config's cipher. Build the fixture registry with that same config before constructing the
+  server state, as lifespan/startup/non_llm.rs:33 does. Keep McpRows::Registry encrypted until the builder
+  decrypts globals once. Preserve the checks for encryption at rest and the unchanged user placeholder.
+
+
+  The failure at update/tests.rs:687 points to a production coercion bug. In update/scalar.rs:84-99
+  integer_text reduces "-00.00" to "-0", which can fail when prepare decodes max_concurrent_requests
+  as an integer at update.rs:222. Normalize signed zero to integer 0 in integer_text after validating
+  the digits. Keep case_31 unchanged, reject nonzero fractions and preserve the existing size checks.
 scope:
   paths:
     - crates/betterlite-server/src/app/inference/google/tests.rs
     - crates/betterlite-server/src/auth/auth_model_lists/tests.rs
     - crates/betterlite-server/src/app/inference/utility/tests.rs
     - crates/betterlite-server/src/app/inference/containers/tests.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/config/tests.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/tests.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/store/tests.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/update/scalar.rs
+    - crates/betterlite-server/src/app/mcp/server_admin/update/tests.rs
     - crates/betterlite-server/src/app/pass_through/llm_pipeline/tests/hop_router_calls.rs
     - crates/betterlite-server/src/routes/chat/answer.rs
     - crates/betterlite-server/src/routes/chat/call_hooks.rs
@@ -86,7 +112,9 @@ scope:
   lint_tables: false
 references:
   - url: https://github.com/betterlite-ai/betterlite/actions/runs/52237645359
-    why: The scheduled run reporting these fourteen failures.
+    why: The scheduled run reporting the first fourteen failures.
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52283662649
+    why: The run reporting the three MCP server admin failures at 11c13f582af.
 dod:
   - text: >-
       app::inference::google::tests::the_model_info_route_still_answers_beside_the_unversioned_prefix and
@@ -103,6 +131,13 @@ dod:
       app::inference::containers::tests::mounted_provider_calls::case_1_list checks the forwarded query and
       app::inference::containers::tests::finished_json_response::case_2_too_large checks both header hook calls.
     proof: [containers]
+  - text: >-
+      app::mcp::server_admin::config::tests::serialized_root_at_the_limit_is_writable accepts exactly 10485760 bytes,
+      app::mcp::server_admin::store::tests::fresh_registry_decrypts_stored_globals_once recovers both global values
+      and preserves the user placeholder, and
+      app::mcp::server_admin::update::tests::coercion_preserves_partial_updates::case_31_integer_zero_fraction
+      coerces "-00.00" to integer 0 with only server_id and max_concurrent_requests set.
+    proof: [mcp-admin]
   - text: >-
       app::pass_through::llm_pipeline::tests::hop_router_calls::hop_a_full_reply_is_buffered_with_the_relay_arguments
       verifies the buffered reply and the stripped header, query and resolved model upstream.
@@ -140,6 +175,13 @@ checks:
         'test(/^app::inference::containers::tests::client_cannot_redirect_create$/) |
         test(/^app::inference::containers::tests::mounted_provider_calls::case_1_list$/) |
         test(/^app::inference::containers::tests::finished_json_response::case_2_too_large$/)'
+    - id: mcp-admin
+      why: MCP admin still rejects a config at the byte limit, loses globals on reload or rejects signed zero
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::mcp::server_admin::config::tests::serialized_root_at_the_limit_is_writable$/) |
+        test(/^app::mcp::server_admin::store::tests::fresh_registry_decrypts_stored_globals_once$/) |
+        test(/^app::mcp::server_admin::update::tests::coercion_preserves_partial_updates::case_31_integer_zero_fraction$/)'
     - id: vllm-relay
       why: the buffered vLLM call still loses a permitted relay header
       run: >-
@@ -166,5 +208,5 @@ pitfalls:
   - Keep the existing limiter polling bounds and both stream protections. Fix each cause separately.
 review_level: standard
 budget:
-  max_changed_lines: 240
+  max_changed_lines: 280
   max_new_expects: 0
