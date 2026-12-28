@@ -12,14 +12,6 @@ use betterlite_server_mcp::mcp::tool_search::settings::{
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-#[derive(Debug, thiserror::Error)]
-pub enum SearchError {
-    #[error("could not initialize the MCP search embedder")]
-    Router(#[from] RouterCallsError),
-    #[error("invalid litellm_settings.mcp_tool_search: {0}")]
-    Settings(#[from] serde_json::Error),
-}
-
 struct CallerEmbedders {
     router: RouterEmbedder,
     caller: UserAPIKeyAuth,
@@ -32,7 +24,6 @@ impl RouterEmbedders for CallerEmbedders {
 
 pub struct RequestSearch<'call> {
     config: &'call Config,
-    tool_settings: MCPToolSearchSettings,
     index: &'call Mutex<SemanticTextIndex>,
     embeddings: Option<CallerEmbedders>,
 }
@@ -42,9 +33,8 @@ impl<'call> RequestSearch<'call> {
         state: &'call Arc<ServerState>,
         caller: &UserAPIKeyAuth,
         index: &'call Mutex<SemanticTextIndex>,
-    ) -> Result<Self, SearchError> {
+    ) -> Result<Self, RouterCallsError> {
         let config = &state.config;
-        let settings = &config.sections.search_settings.mcp_tool_search;
         let embeddings = if state.shared.router.get().is_some() {
             Some(CallerEmbedders {
                 router: router_embedder(state)?,
@@ -55,7 +45,6 @@ impl<'call> RequestSearch<'call> {
         };
         Ok(Self {
             config,
-            tool_settings: serde_json::from_value(serde_json::to_value(settings)?)?,
             index,
             embeddings,
         })
@@ -72,7 +61,17 @@ impl SearchSettings for RequestSearch<'_> {
     fn mcp_tool_search_settings(
         &self,
     ) -> Result<MCPToolSearchSettings, MCPToolSearchSettingsError> {
-        Ok(self.tool_settings.clone())
+        let settings = &self.config.sections.search_settings.mcp_tool_search;
+        serde_json::to_value(settings)
+            .and_then(serde_json::from_value)
+            .map_err(|error| {
+                use MCPToolSearchSettingsError::{SimilarityThresholdOutOfRange, TopKOutOfRange};
+                if error.to_string() == SimilarityThresholdOutOfRange.to_string() {
+                    SimilarityThresholdOutOfRange
+                } else {
+                    TopKOutOfRange
+                }
+            })
     }
     fn llm_router(&self) -> Option<&dyn RouterEmbedders> {
         self.embeddings

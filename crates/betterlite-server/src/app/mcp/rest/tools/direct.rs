@@ -1,5 +1,6 @@
 mod tests;
-use super::{Ports, execution::byok, tokens::rows};
+use super::tokens::{database, rows};
+use super::{Ports, execution::byok};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -9,7 +10,6 @@ use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
-use betterlite_server_mcp::mcp::ops_auth::byok::DatabaseRead;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
 use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
 use betterlite_server_mcp::mcp::ops_execution::execute::Operations;
@@ -107,10 +107,8 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
     let registry = &core.registry;
     let (servers, owners) = ports.routing().await;
     let store = rows(ports).map_err(ToolCallFailure::from_access)?;
-    let db = store.as_ref().map(|rows| DatabaseRead {
-        rows,
-        cipher: &registry.parts.cipher,
-    });
+    let db = database(ports, store.as_ref());
+    let scan = ports.scan().await;
     let ops = Operations {
         routing: RegistryRouting {
             registry: &servers,
@@ -127,7 +125,7 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
         access: ports,
         hooks: Some(ports.hooks.as_ref()),
         request_logger: None,
-        header_context: &HeaderSanitizeContext::from(ports),
+        header_context: &HeaderSanitizeContext::from(&scan),
     };
     Ok(match input {
         Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await?,

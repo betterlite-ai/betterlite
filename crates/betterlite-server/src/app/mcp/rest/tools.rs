@@ -53,6 +53,16 @@ pub(super) struct Ports {
     limits: CallLimits,
 }
 impl Ports {
+    async fn scan(&self) -> ScanSettings {
+        let mut scan = self.scan.clone();
+        let live = self.mcp.core.registry.servers.read().await;
+        scan.upstream_credential_names = live
+            .get_registry()
+            .into_iter()
+            .flat_map(|server| server.fields.extra_headers.iter().flatten().cloned())
+            .collect();
+        scan
+    }
     pub(super) fn build(
         mcp: &Arc<McpState>,
         state: &Arc<ServerState>,
@@ -71,6 +81,7 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
+        let headers = &sections.request_headers;
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
@@ -87,7 +98,12 @@ impl Ports {
             scan: ScanSettings {
                 custom_key_header_name: sections.auth_headers.custom_key_header_name.clone(),
                 client_side_auth_header_name: sections.mcp_client_side_auth.header_name.clone(),
-                identity_header_names: Vec::new(),
+                identity_header_names: headers
+                    .user_header_name
+                    .iter()
+                    .chain(headers.user_header_mappings.iter().map(|m| &m.header_name))
+                    .cloned()
+                    .collect(),
                 upstream_credential_names: Vec::new(),
             },
             alerts: CatalogAlerts::default(),
@@ -117,7 +133,7 @@ pub(super) fn router(services: Ports) -> Router {
     };
     mcp_rest_tools::mount(ToolListState {
         ports: Arc::clone(&ports),
-        hook: Arc::clone(&ports),
+        hook: Arc::new(guard::Guard(Arc::clone(&ports.hooks), None)),
         registry: Arc::clone(&registry.servers),
         network,
         server_prefix: registry.prefixes.clone(),

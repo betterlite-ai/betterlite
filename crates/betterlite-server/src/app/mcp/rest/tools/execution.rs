@@ -1,4 +1,5 @@
-use super::{Ports, tokens::rows};
+use super::tokens::{database, rows};
+use super::{Ports, ScanSettings};
 use async_trait::async_trait;
 use betterlite_mcp::client::tools::progress::ProgressHost;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -13,7 +14,7 @@ use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutcome, WireCompat};
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
-use betterlite_server_mcp::mcp::ops_auth::byok::{ByokChecks, DatabaseRead};
+use betterlite_server_mcp::mcp::ops_auth::byok::ByokChecks;
 use betterlite_server_mcp::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
 use betterlite_server_mcp::mcp::ops_execution::managed::{ManagedCall, ManagedError, ManagedTools};
 use betterlite_server_mcp::mcp::tool_call::ToolCall;
@@ -121,10 +122,7 @@ impl ManagedTools for &Ports {
         let registry = &core.registry;
         let (servers, owners) = ports.routing().await;
         let store = rows(ports).map_err(|error| ManagedError::Failed(error.to_string()))?;
-        let db = store.as_ref().map(|rows| DatabaseRead {
-            rows,
-            cipher: &registry.parts.cipher,
-        });
+        let db = database(ports, store.as_ref());
         let oauth = oauth_reader(ports);
         let manager = ToolCalls {
             lookup: Lookup {
@@ -142,7 +140,8 @@ impl ManagedTools for &Ports {
             instructions: &ports.upstream.listing.instructions,
             tasks: registry.parts.tasks.clone(),
         };
-        let headers = HeaderSanitizeContext::from(ports);
+        let scan = ports.scan().await;
+        let headers = HeaderSanitizeContext::from(&scan);
         let call = tool_request(ports, request, &headers);
         Box::pin(manager.call_tool(call, ports, &mut McpContext::default()))
             .await
@@ -150,9 +149,8 @@ impl ManagedTools for &Ports {
     }
 }
 
-impl<'call> From<&'call Ports> for HeaderSanitizeContext<'call> {
-    fn from(ports: &'call Ports) -> Self {
-        let scan = &ports.scan;
+impl<'call> From<&'call ScanSettings> for HeaderSanitizeContext<'call> {
+    fn from(scan: &'call ScanSettings) -> Self {
         Self {
             upstream_credential_names: &scan.upstream_credential_names,
             identity_header_names: &scan.identity_header_names,

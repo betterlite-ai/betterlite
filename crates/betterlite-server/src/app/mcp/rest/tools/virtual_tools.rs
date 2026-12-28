@@ -21,17 +21,16 @@ use betterlite_server_mcp::mcp::ops_gateway::backend::{
 use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
 use betterlite_server_mcp::mcp::ops_gateway::error::{GatewayError, http_detail_message};
 use betterlite_server_mcp::mcp::search_handlers::error::SearchHandlerError;
-use betterlite_server_mcp::mcp::search_handlers::handle_agent_search;
-use betterlite_server_mcp::mcp::search_handlers::handle_mcp_proxy_tool;
-use betterlite_server_mcp::mcp::search_handlers::handle_mcp_tool_call;
-use betterlite_server_mcp::mcp::search_handlers::handle_mcp_tool_search;
-use betterlite_server_mcp::mcp::search_handlers::handle_skill_search;
 use betterlite_server_mcp::mcp::search_handlers::ports::{
     McpDenial, McpOperations, SearchPortError as Error, ToolExecution,
 };
 use betterlite_server_mcp::mcp::search_handlers::types::{
     AgentSearchRequest, CallerScope, HandlerContext, McpRequestScope, McpToolSearchRequest,
     ProxyToolRequest, SkillSearchRequest, ToolCallRequest,
+};
+use betterlite_server_mcp::mcp::search_handlers::{
+    handle_agent_search, handle_mcp_proxy_tool, handle_mcp_tool_call, handle_mcp_tool_search,
+    handle_skill_search,
 };
 use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use chrono::Utc;

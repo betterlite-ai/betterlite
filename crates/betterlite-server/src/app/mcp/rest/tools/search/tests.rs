@@ -17,10 +17,7 @@ use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettings;
 use futures_util::future::BoxFuture;
 use tokio::sync::Mutex;
 
-use super::super::{
-    McpState, Ports,
-    subjects::{Subjects, identity},
-};
+use super::super::{McpState, Ports, subjects::Subjects};
 use super::RequestSearch;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -151,13 +148,14 @@ litellm_settings:
     let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
     let key = caller();
     let subjects = Subjects {
+        auth: project(&key, None, false),
         ports: &ports,
         key: &key,
         settings: search,
         agents: OnceCell::new(),
         skills: OnceCell::new(),
     };
-    assert!(subjects.embedder_for("embed", &identity(&key)).is_some());
+    assert!(subjects.embedder_for("embed", &subjects.auth).is_some());
     assert!(
         error
             .to_string()
@@ -204,11 +202,49 @@ litellm_settings:
         Some("x-gateway-key")
     );
     assert_eq!(ports.scan.client_side_auth_header_name, "x-client-token");
-    let headers = HeaderSanitizeContext::from(&ports);
+    let scan = ports.scan().await;
+    let headers = HeaderSanitizeContext::from(&scan);
     assert_eq!(headers.custom_key_header_name, Some("x-gateway-key"));
     assert_eq!(headers.client_side_auth_header_name, "x-client-token");
     let search = RequestSearch::for_caller(&state, &caller(), &ports.index).unwrap();
     assert_eq!(search.agent_embedding_model(), Some("agent-embed"));
     assert_eq!(search.skill_embedding_model(), Some("skill-embed"));
     assert!(std::ptr::eq(search.mcp_search_index(), &ports.index));
+}
+
+#[tokio::test]
+async fn invalid_tool_settings_do_not_break_agent_search() {
+    use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings: {mcp_tool_search: {top_k: 101}, agent_search_embedding_model: agents}")
+    .unwrap();
+    let state = state_for(&config);
+    let index = Mutex::new(SemanticTextIndex::default());
+    let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
+    assert_eq!(settings.agent_embedding_model(), Some("agents"));
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::TopKOutOfRange)
+    ));
+}
+
+use crate::auth::master_database_auth::project;
+
+#[tokio::test]
+async fn invalid_threshold_is_a_search_error() {
+    use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings: {mcp_tool_search: {similarity_threshold: 1.1}}")
+    .unwrap();
+    let state = state_for(&config);
+    let index = Mutex::new(SemanticTextIndex::default());
+    let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
+    assert!(matches!(
+        settings.mcp_tool_search_settings(),
+        Err(MCPToolSearchSettingsError::SimilarityThresholdOutOfRange)
+    ));
 }

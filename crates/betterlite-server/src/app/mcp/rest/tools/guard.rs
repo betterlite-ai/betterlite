@@ -1,9 +1,10 @@
 mod tests;
-use super::Ports;
+use super::{Ports, ProxyLoggingHooks, ScanSettings};
+use crate::api::mcp_rest_tools::facts::CallerFacts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::PostCallServices;
 use crate::guardrails::post_call_hooks::mcp_result::post_mcp_call_hook;
-use crate::proxy_logging::state::route_hooks::pre_call_hook;
+use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::proxy_logging::{
     hook_ports::{a2a_text::A2aResponseText, deferral::PolicyDeferral, live::LiveGuardrails},
     state::callbacks::callbacks,
@@ -11,20 +12,22 @@ use crate::proxy_logging::{
     translations::stream::stream_translations,
 };
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
-use betterlite_db::{budget_permission_rows::JsonData, mcp_stored_contracts::JsonValue};
+use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
-    catalog_guard::guard::{CallerContext, GuardrailCallContext, GuardrailFailure, GuardrailHook},
+    catalog_guard::guard::{GuardrailCallContext, GuardrailFailure, GuardrailHook},
     hook_payloads::{GuardrailContext, McpHookKwargs, ToolArguments, to_llm::AuthGuardrails},
     ops_execution::{guardrails::PostCallGuardrails, types::RequestData},
     tool_listing::alerts::{AlertRequest, AlertSender},
+    tool_listing::catalog::Logging,
     tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
 };
-use std::{collections::BTreeMap, convert::Infallible, fmt::Display, sync::Arc};
+use std::sync::{Arc, PoisonError};
+use std::{collections::BTreeMap, convert::Infallible, fmt::Display};
 impl AlertSender for Ports {
     type Error = Infallible;
     async fn send(&self, request: AlertRequest<'_>) -> Result<(), Infallible> {
@@ -42,25 +45,36 @@ fn failure<E: Display>(error: E) -> GuardrailFailure {
     }
 }
 
-fn principal(caller: &CallerContext) -> Result<UserAPIKeyAuth, GuardrailFailure> {
-    let mut fields = BTreeMap::new();
-    for (name, value) in [
-        ("api_key", &caller.api_key_hash),
-        ("user_id", &caller.user_id),
-        ("team_id", &caller.team_id),
-        ("end_user_id", &caller.end_user_id),
-    ] {
-        if let Some(text) = value {
-            fields.insert(name.to_owned(), JsonData::String(text.clone()));
+pub(super) struct Guard<'a>(pub Arc<ProxyLoggingHooks>, pub Option<&'a UserAPIKeyAuth>);
+impl Ports {
+    pub(super) fn catalog_log<'a>(
+        &'a self,
+        hook: &'a Guard<'a>,
+        headers: &'a BTreeMap<String, String>,
+        scan: &'a ScanSettings,
+    ) -> Logging<'a, Guard<'a>, Ports> {
+        Logging {
+            alerts: &self.alerts,
+            hook,
+            sender: self,
+            caller: None,
+            headers,
+            identity_headers: &scan.identity_header_names,
+            credential_headers: &scan.upstream_credential_names,
+            custom_key_header: scan.custom_key_header_name.as_deref(),
+            client_auth_header: &scan.client_side_auth_header_name,
         }
     }
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(failure)
 }
 
 fn kwargs(
     context: &GuardrailCallContext<'_>,
-    caller: CallerContext,
+    auth: Option<&UserAPIKeyAuth>,
 ) -> Result<McpHookKwargs, GuardrailFailure> {
+    let caller = match auth {
+        Some(key) => CallerFacts::read(key).map_err(failure)?,
+        None => CallerFacts::default(),
+    };
     let schema = convert(context.input_schema).map_err(failure)?;
     Ok(McpHookKwargs {
         name: context.tool_name.to_owned(),
@@ -75,35 +89,43 @@ fn kwargs(
         mcp_input_schema: Some(schema),
         guardrail_context: GuardrailContext::default(),
         arguments: ToolArguments::new(),
-        user_api_key_auth: None,
+        user_api_key_auth: auth.map(convert).transpose().map_err(failure)?,
         user_api_key_request_route: None,
         incoming_bearer_token: None,
         model: None,
         extra_headers: None,
     })
 }
-impl GuardrailHook for Ports {
+impl GuardrailHook for Guard<'_> {
     async fn pre_call_hook(
         &self,
         context: GuardrailCallContext<'_>,
     ) -> Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure> {
-        let caller = context.caller.cloned().unwrap_or_default();
-        let key = principal(&caller)?;
-        let input = self.hooks.auth_guardrails();
+        let input = self.0.auth_guardrails();
         let policies = AuthGuardrails {
             policies: &input.policies,
             settings: input.settings,
         };
-        let data = synthetic_data(&kwargs(&context, caller)?, &policies, None).map_err(failure)?;
-        let output = Box::pin(pre_call_hook(
-            &self.hooks.logging,
-            &key,
-            Some(data),
-            HookCallType::Known(CallType::ListMcpTools),
-            EndpointType::Generic,
-        ))
-        .await
-        .map_err(failure)?;
+        let data = synthetic_data(&kwargs(&context, self.1)?, &policies, None).map_err(failure)?;
+        let logging = &self.0.logging;
+        let runner = logging
+            .pre_call
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(hook) = runner else {
+            return convert(&data).map(Some).map_err(failure);
+        };
+        let request = PreCallRequest {
+            call_type: HookCallType::Known(CallType::ListMcpTools),
+            mode: PreCallMode::GuardrailsOnly,
+            endpoint_type: EndpointType::Generic,
+            logging: None,
+        };
+        let listed = callbacks(logging).await;
+        let output = Box::pin(hook.run(self.1, Some(data), &listed, request))
+            .await
+            .map_err(failure)?;
         convert(&output).map_err(failure)
     }
 }

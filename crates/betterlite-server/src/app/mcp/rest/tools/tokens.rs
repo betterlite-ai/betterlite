@@ -13,6 +13,7 @@ use betterlite_mcp::{
     server_record::MCPServer,
 };
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_server_mcp::mcp::ops_auth::byok::DatabaseRead;
 use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
 use betterlite_server_mcp::mcp::outbound_credentials::authz_code_refresher::ports::TokenEndpointPost as _;
 use betterlite_server_mcp::mcp::rest_reads::{LiveRestReads, TokenResolver};
@@ -108,4 +109,15 @@ impl UserTokenReads for Ports {
         let store = rows(self)?;
         Box::pin(reads(self, store.as_ref()).valid_token(user, server, credential)).await
     }
+}
+
+pub(super) type Database<'a> = DatabaseRead<'a, McpTableStore<'a>>;
+pub(super) fn database<'a>(
+    ports: &'a Ports,
+    store: Option<&'a McpTableStore<'a>>,
+) -> Option<Database<'a>> {
+    store.map(|rows| DatabaseRead {
+        rows,
+        cipher: &ports.mcp.core.registry.parts.cipher,
+    })
 }

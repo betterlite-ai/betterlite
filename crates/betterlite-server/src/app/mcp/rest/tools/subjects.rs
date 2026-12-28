@@ -6,8 +6,6 @@ use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::shared::routed_stores;
 use async_trait::async_trait;
 use betterlite_auth::agent_access::listing::accessible_agents;
-use betterlite_auth::auth_identity::roles::AuthMethod;
-use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::agents::AgentResponse;
 use betterlite_core::skills::search::{
@@ -35,22 +33,9 @@ use betterlite_server_mcp::mcp::search_handlers::types::{
 use std::{convert::Infallible, fmt::Display, sync::Arc};
 use tokio::sync::OnceCell;
 
-pub(super) fn identity(key: &UserAPIKeyAuth) -> AuthContext {
-    let projection = Projection {
-        auth_method: AuthMethod::ApiKey,
-        issuer: None,
-        subject_fallback: None,
-        scopes: &[],
-        credential_ref: None,
-        network: None,
-    };
-    AuthContext {
-        principal: principal_from_key(key, projection),
-    }
-}
-
 pub(super) struct Subjects<'a> {
     pub ports: &'a Ports,
+    pub auth: AuthContext,
     pub key: &'a UserAPIKeyAuth,
     pub settings: RequestSearch<'a>,
     pub agents: OnceCell<Vec<AgentResponse>>,
@@ -124,7 +109,7 @@ impl SearchPorts for Subjects<'_> {
     ) -> Result<AgentSearchOutcome, Error> {
         let (agents, limit) = grants(&self.agents, top_k)?;
         let runtime = AgentSearchRuntime {
-            caller: &identity(self.key),
+            caller: &self.auth,
             embedders: self,
             index: &self.ports.agent_index,
         };
@@ -147,10 +132,9 @@ impl SearchPorts for Subjects<'_> {
         let store =
             HostedSkillStore::new(rows, Arc::new(move || next().to_string()), media_clock())
                 .map_err(failure)?;
-        let auth = identity(self.key);
         let skills = self
             .skills
-            .get_or_try_init(|| store.list_skills_for_search(Some(&auth.principal)))
+            .get_or_try_init(|| store.list_skills_for_search(Some(&self.auth.principal)))
             .await
             .map_err(failure)?;
         Ok(skills
@@ -169,8 +153,7 @@ impl SearchPorts for Subjects<'_> {
         embedding_model: Option<&str>,
         _caller: &CallerScope,
     ) -> Result<SkillSearchOutcome, Error> {
-        let embedder =
-            embedding_model.and_then(|model| self.embedder_for(model, &identity(self.key)));
+        let embedder = embedding_model.and_then(|model| self.embedder_for(model, &self.auth));
         let runtime = SkillSearchRuntime {
             embedder: embedder.as_deref(),
             embedding_model,

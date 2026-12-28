@@ -1,14 +1,14 @@
-use super::Ports;
 use super::direct::{Invocation, execute};
-use super::search::RequestSearch;
-use super::subjects::Subjects;
 use super::virtual_tools::{Gateway, Virtual, gateway_context};
+use super::{Ports, search::RequestSearch, subjects::Subjects};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure as Failure;
 use crate::api::mcp_rest_tool_execution::ports::{
     ExecuteToolCall, ToolCallPorts, VirtualSearchCall, VirtualToolCallRequest,
 };
 use crate::api::mcp_rest_tools::ports::ToolListPorts;
+use crate::auth::master_database_auth::project;
 use async_trait::async_trait;
+use betterlite_auth::master_database_auth::is_master_record;
 use betterlite_auth::{auth_key_lookup::key_identity, resolved_key::auth::UserAPIKeyAuth as Auth};
 use betterlite_core::api::responses_mcp_discovery::records::{
     DiscoveryRequest, DiscoverySettings, McpRequestContext,
@@ -128,6 +128,7 @@ pub(super) async fn dispatch(
     };
     let settings = RequestSearch::for_caller(&ports.state, key, &ports.index).map_err(failure)?;
     let subjects = Subjects {
+        auth: project(key, None, is_master_record(key)),
         ports,
         key,
         settings,

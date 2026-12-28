@@ -1,51 +1,35 @@
-use super::{Ports, access, listing::ServerListing};
+use super::{Ports, access, guard::Guard, listing::ServerListing};
 use crate::api::mcp_rest_tools::{
     error::{ToolFetchError, ToolFilterError},
-    facts::CallerFacts,
     ports::{FaultTag, ListFault, OutcomeWire, ServerOutcome, ServerToolsRequest, ToolListPorts},
     types::VirtualToolDefinition,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth as Auth;
-use betterlite_mcp::faults::list_outcomes::{self, ListFaultCategory as Category, ServerListFault};
+use betterlite_mcp::faults::list_outcomes::{
+    self, ListFaultCategory as Category, OutcomeWireValue as Wire, ServerListFault, ServerListOk,
+    ServerOutcome as Outcome,
+};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::{RestAccessError as Error, RestDetail};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_access::checks::tool_is_granted;
 use betterlite_server_mcp::mcp::{
-    catalog_guard::{guard::CallerContext, types::MCPTool},
+    catalog_guard::types::MCPTool,
     ops_listing::merge,
     ops_scoping::tools::filter_tools,
-    tool_listing::catalog::Logging,
     tool_search::virtual_tools::VIRTUAL_TOOL_DEFINITIONS,
     transport_checks::gates::{allowlist_from_settings, reject_disallowed_client},
 };
+use std::sync::Arc;
 impl ToolListPorts for Ports {
     async fn list_server_tools(
         &self,
         request: ServerToolsRequest<'_>,
     ) -> Result<Vec<MCPTool>, ToolFetchError> {
-        // B4727 has already decoded these facts from the same acting key.
-        let caller = request
-            .user_auth
-            .and_then(|key| CallerFacts::read(key).ok())
-            .map(|facts| CallerContext {
-                user_id: facts.user_id,
-                team_id: facts.team_id,
-                end_user_id: facts.end_user_id,
-                api_key_hash: facts.api_key_hash,
-            });
-        let logging = Logging {
-            alerts: &self.alerts,
-            hook: self,
-            sender: self,
-            caller: caller.as_ref(),
-            headers: request.raw_headers,
-            identity_headers: &self.scan.identity_header_names,
-            credential_headers: &self.scan.upstream_credential_names,
-            custom_key_header: self.scan.custom_key_header_name.as_deref(),
-            client_auth_header: &self.scan.client_side_auth_header_name,
-        };
+        let guard = Guard(Arc::clone(&self.hooks), request.user_auth);
+        let scan = self.scan().await;
+        let logging = self.catalog_log(&guard, request.raw_headers, &scan);
         Box::pin(ServerListing::from(request).list_server_tools(&self.upstream.listing, &logging))
             .await
     }
@@ -84,20 +68,14 @@ impl ToolListPorts for Ports {
     }
     fn outcome_wire_value(&self, outcome: &ServerOutcome) -> OutcomeWire {
         let value = match outcome {
-            ServerOutcome::Ok { tool_count } => {
-                list_outcomes::ServerOutcome::Ok(list_outcomes::ServerListOk {
-                    tool_count: *tool_count,
-                })
-            }
-            ServerOutcome::Fault(fault) => {
-                list_outcomes::ServerOutcome::Fault(ServerListFault::from(fault))
-            }
+            ServerOutcome::Ok { tool_count } => Outcome::Ok(ServerListOk {
+                tool_count: *tool_count,
+            }),
+            ServerOutcome::Fault(fault) => Outcome::Fault(ServerListFault::from(fault)),
         };
         let (status, tool_count, http_status) = match list_outcomes::outcome_wire_value(&value) {
-            list_outcomes::OutcomeWireValue::Ok { status, tool_count } => {
-                (status, Some(tool_count), None)
-            }
-            list_outcomes::OutcomeWireValue::Fault {
+            Wire::Ok { status, tool_count } => (status, Some(tool_count), None),
+            Wire::Fault {
                 status,
                 http_status,
             } => (FaultTag::from(status).as_str(), None, http_status),

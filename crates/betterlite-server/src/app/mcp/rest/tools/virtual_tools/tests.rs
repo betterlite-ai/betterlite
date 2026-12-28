@@ -688,10 +688,7 @@ async fn gateway_errors() {
 
 #[tokio::test]
 async fn subject_grants() {
-    use super::super::{
-        McpState, Ports,
-        subjects::{Subjects, identity},
-    };
+    use super::super::{McpState, Ports, subjects::Subjects};
     use crate::routes::tests::state_for;
     use betterlite_config::loader::ConfigLoader;
     use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
@@ -706,6 +703,7 @@ async fn subject_grants() {
     let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
     let key = auth();
     let service = Subjects {
+        auth: project(&key, None, false),
         ports: &ports,
         key: &key,
         settings: RequestSearch::for_caller(&state, &key, &ports.index).unwrap(),
@@ -719,9 +717,9 @@ async fn subject_grants() {
             .await
             .is_err()
     );
-    let owner = identity(&key);
+    let owner = &service.auth;
     assert!(owner.principal.source_key.0.is_some());
-    assert!(service.embedder_for("embedding", &owner).is_none());
+    assert!(service.embedder_for("embedding", owner).is_none());
     let request = AgentSearchRequest {
         query: "find",
         top_k: 2,
@@ -755,3 +753,5 @@ async fn subject_grants() {
         .unwrap();
     assert!(matches!(result, SearchOutcome::NotConfigured { .. }));
 }
+
+use crate::auth::master_database_auth::project;

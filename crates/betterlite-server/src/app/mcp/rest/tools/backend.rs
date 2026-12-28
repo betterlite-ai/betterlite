@@ -1,13 +1,13 @@
 mod tests;
-use super::Ports;
-use super::call;
 use super::catalog::{catalog, denial, request, scope};
 use super::direct::{Invocation, execute};
-use super::subjects::identity;
-use super::tokens::rows;
+use super::tokens::{database, rows};
+use super::{Ports, call, guard::Guard};
 use crate::api::{request_intake::IntakeCaller, request_setup::prepare};
+use crate::auth::master_database_auth::project;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
+use betterlite_auth::master_database_auth::is_master_record;
 use betterlite_core::api::mcp_client_resources::types::{
     GetPromptRequestParams, GetPromptResult, ReadResourceResult,
 };
@@ -19,7 +19,6 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::ops_auth::ServerAuth;
-use betterlite_server_mcp::mcp::ops_auth::byok::DatabaseRead;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
 use betterlite_server_mcp::mcp::ops_execution::types::{Call, RequestData};
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::VirtualCall;
@@ -107,15 +106,21 @@ impl GatewayBackend for Ports {
         _log: bool,
     ) -> Result<AggregateToolListing<MCPTool>, Error> {
         let store = rows(self).map_err(failure)?;
-        let db = store.as_ref().map(|rows| DatabaseRead {
-            rows,
-            cipher: &self.mcp.core.registry.parts.cipher,
-        });
-        let ops = catalog(self, db.as_ref());
+        let db = database(self, store.as_ref());
+        let guard = Guard(Arc::clone(&self.hooks), call.headers.auth);
+        let scan = self.scan().await;
+        let headers = call
+            .headers
+            .raw
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .collect();
+        let logging = self.catalog_log(&guard, &headers, &scan);
+        let ops = catalog(self, db.as_ref(), Some(&logging));
         Box::pin(ops.tools(&request(call))).await.map_err(failure)
     }
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems {
-        let ops = catalog(self, None);
+        let ops = catalog(self, None, None);
         Box::pin(ops.discover(kind, &request(call))).await
     }
     async fn call_scope(&self, mut call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
@@ -194,7 +199,7 @@ impl GatewayBackend for Ports {
     async fn enrich_logging(&self, call: EnrichCall<'_>) -> Result<RequestData, Error> {
         let mut caller = IntakeCaller {
             server: Some(Arc::clone(&self.state)),
-            auth: Some(identity(call.auth)),
+            auth: Some(project(call.auth, None, is_master_record(call.auth))),
             uri: Uri::from_static("/mcp-rest/tools/call"),
             headers: HeaderMap::new(),
             host: None,

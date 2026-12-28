@@ -1,15 +1,14 @@
-use super::{Ports, access, execution::byok, tokens::rows};
+use super::tokens::{Database, database, rows};
+use super::{Ports, access, execution::byok};
 use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
 use betterlite_auth::{admitted_key::key_identity, resolved_key::auth::UserAPIKeyAuth as Auth};
-use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::oauth_token_resolution::ports::PrefetchedCredentials;
 use betterlite_mcp::access_group_servers::servers_from_access_groups;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::rest_access::user_tokens::UserTokenReads as _;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
-use betterlite_server_mcp::mcp::ops_auth::byok::DatabaseRead;
 use betterlite_server_mcp::mcp::ops_execution::warm_up::ToolWarmUp;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{ListingCall, ScopedCall};
 use betterlite_server_mcp::mcp::ops_listing::Operations;
@@ -22,6 +21,7 @@ use betterlite_server_mcp::mcp::ops_scoping::denial::{Denial, denied_access};
 use betterlite_server_mcp::mcp::ops_scoping::resolution::{
     ScopeError, ScopeRequest, allowed_servers,
 };
+use betterlite_server_mcp::mcp::tool_listing::catalog::CatalogLogging;
 pub(super) async fn scope(
     ports: &Ports,
     call: ScopedCall<'_>,
@@ -89,7 +89,8 @@ pub(super) fn request(call: ListingCall<'_>) -> Request<'_> {
 }
 pub(super) fn catalog<'a>(
     ports: &'a Ports,
-    db: Option<&'a DatabaseRead<'a, McpTableStore<'a>>>,
+    db: Option<&'a Database<'a>>,
+    logging: Option<&'a dyn CatalogLogging>,
 ) -> Operations<impl Backend + 'a, impl Credentials + 'a, &'a Ports, Disabled> {
     let registry = &ports.mcp.core.registry;
     let resolve = move |server: MCPServer,
@@ -112,7 +113,7 @@ pub(super) fn catalog<'a>(
     let source = Native {
         tools: &ports.upstream.listing,
         discovery: &ports.discovery,
-        logging: None,
+        logging,
     };
     Operations {
         source,
@@ -150,10 +151,8 @@ impl ToolWarmUp for &Ports {
             .inspect_err(|error| tracing::warn!(%error))
             .ok()
             .flatten();
-        let db = store.as_ref().map(|rows| DatabaseRead {
-            rows,
-            cipher: &self.mcp.core.registry.parts.cipher,
-        });
-        Box::pin(catalog(self, db.as_ref()).warm_up(Some(server), name, allowed, &request)).await;
+        let db = database(self, store.as_ref());
+        Box::pin(catalog(self, db.as_ref(), None).warm_up(Some(server), name, allowed, &request))
+            .await;
     }
 }
