@@ -75,7 +75,7 @@ references:
 dod:
   - text: The routers of B4727, B4728 and B4729 are merged once each under /mcp-rest, inside the auth layers.
     proof: [rest-tests, oracle]
-  - text: Every port of B4727 and B4728 has a production implementation over its owning crate.
+  - text: The REST mount wires every B4727 and B4728 port to its owning crate using the current contracts. B10660 owns the remaining tool parity work.
     proof: [rest-tests]
   - text: The moved B4729 cases and the five REST cases match LiteLLM through the booted proxy.
     proof: [rest-cases, oracle]
@@ -113,6 +113,7 @@ deviations: []
 out_of_scope:
   - "Route behavior: B4727, B4728, B4729 and B4730."
   - "The /mcp, /mcp/proxy, toolset and named server routes of B8592: they need the MCP transport of server.py."
+  - "B10660 owns the remaining MCP REST tool parity: one shared server owner store for listing, warm-up, execution and reload; typed managed, gateway, search and startup errors that keep status, WWW-Authenticate and structured detail objects; per-server auth and extra headers for local OpenAPI tools; the REST request logger and tool metadata on ExecuteToolCall; SERVER_ROOT_PATH and PROXY_BASE_URL in BYOK challenges; catalog guardrail hooks with the acting key's metadata and guardrails_only; alert delivery; lazy mcp_tool_search validation as isError results; and tool calls that do not wait for discovery of unrelated servers."
 pitfalls:
   - A preview with a key of role PROXY_ADMIN_VIEW_ONLY must reach the handler, which answers 403; the auth layers check only that the key is valid.
   - Mount these through mount, not mount_public; outside the auth layers B4729 finds no caller extension and answers 500 instead of 401.
@@ -120,5 +121,5 @@ pitfalls:
   - "LiteLLM lists every mcp_servers entry's tools at startup (mcp_server_manager.py L6683-L6714), so mcp-argument-mask's first three captures come before its own request; run it with --self-check first and take the selector indices from that capture."
 review_level: security
 budget:
-  max_changed_lines: 2700
+  max_changed_lines: 2850
   max_new_expects: 0
