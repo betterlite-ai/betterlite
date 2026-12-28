@@ -1,8 +1,12 @@
 mod tests;
 
 use std::collections::BTreeMap;
+use std::mem;
 
+use betterlite_models::model_registration::JsonObject;
+use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
 
 use crate::env_integer::timeout::RequestTimeout;
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -10,15 +14,36 @@ use crate::raw::RawNumber;
 use crate::resolve::{parse_integer, resolve_number, resolve_secret, resolve_string};
 use crate::sections::Section;
 
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
     #[serde(rename = "litellm_settings")]
     settings: RawSettings,
+    #[serde(default, rename = "model_list")]
+    deployments: Vec<RawDeployment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDeployment {
+    #[serde(default)]
+    litellm_params: DeploymentOptions,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeploymentOptions {
+    pub voice: Option<DeploymentVoice>,
+    pub extra_headers: Option<IndexMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum DeploymentVoice {
+    Name(String),
+    Options(JsonObject),
 }
 
 // every litellm_settings key speech reads as a module global, plus the two numbers it resolves
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct RawSettings {
     api_base: Option<String>,
     api_key: Option<SecretString>,
@@ -35,6 +60,8 @@ struct RawSettings {
 // the litellm globals speech reads, with the environment tiers get_secret would resolve
 #[derive(Debug, Clone)]
 pub struct Settings {
+    // Keep the original model_list order so defaults follow the selected deployment.
+    pub deployments: Box<[DeploymentOptions]>,
     pub request_timeout_seconds: f64,
     pub num_retries: Option<u32>,
     pub api_base: Option<String>,
@@ -69,6 +96,7 @@ impl Settings {
         L: EnvironmentLookup,
     {
         Self {
+            deployments: Box::default(),
             request_timeout_seconds: RequestTimeout::DEFAULT_SECONDS,
             num_retries: None,
             api_base: None,
@@ -114,6 +142,7 @@ impl Section for Raw {
     {
         let settings = self.settings;
         let mut resolved = Settings::from_environment(lookup);
+        resolved.deployments = configured_deployments(self.deployments, lookup)?;
         resolved.request_timeout_seconds =
             RequestTimeout::resolve_configured(settings.request_timeout, lookup)?.seconds;
         resolved.num_retries = resolve_number(
@@ -139,6 +168,25 @@ impl Section for Raw {
         resolved.headers = settings.headers;
         Ok(resolved)
     }
+}
+
+fn configured_deployments<L>(
+    entries: Vec<RawDeployment>,
+    lookup: &L,
+) -> Result<Box<[DeploymentOptions]>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let mut defaults = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        let mut options = entry.litellm_params;
+        if let Some(DeploymentVoice::Name(name)) = options.voice.as_mut() {
+            let path = format!("model_list.{index}.litellm_params.voice");
+            *name = resolve_string(mem::take(name), &path, lookup)?;
+        }
+        defaults.push(options);
+    }
+    Ok(defaults.into_boxed_slice())
 }
 
 fn resolved_text<L>(

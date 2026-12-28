@@ -107,7 +107,7 @@ async fn executor_only_rejects_unavailable_providers() {
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
             headers_supplied: false,
-            options: &SpeechOptions::default(),
+            options: SpeechOptions::default(),
         })
         .await;
     let Err(AudioFailure::Other(speech_error)) = speech else {
@@ -146,7 +146,7 @@ async fn an_unknown_model_names_the_model_param() {
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
             headers_supplied: false,
-            options: &SpeechOptions::default(),
+            options: SpeechOptions::default(),
         })
         .await;
     let Err(AudioFailure::Other(error)) = speech else {
@@ -181,7 +181,7 @@ async fn vertex_speech_propagates_missing_credentials() {
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
             headers_supplied: !options.extra_headers.is_empty(),
-            options: &options,
+            options,
         })
         .await;
     assert!(matches!(result, Err(AudioFailure::Other(_))));
@@ -252,7 +252,7 @@ async fn speech_providers_live_speech(
             voice: Some(SpeechVoice::Name(String::from("Joanna"))),
             api_key: None,
             headers_supplied: !options.extra_headers.is_empty(),
-            options: &options,
+            options,
         })
         .await
         .unwrap();

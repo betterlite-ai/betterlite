@@ -1,6 +1,7 @@
 use super::AudioState;
 use super::calls::{
     AudioCallType, AudioFailure, ServedSpeech, SpeechCallInput, generic_failure, text_field,
+    validate_speech_headers,
 };
 use super::headers::{ServedTarget, ensure_content_type, key_view, success_headers};
 use super::steps::{AudioCall, Failed};
@@ -15,7 +16,6 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::{SpeechRequestError, decode_speech_request};
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::api::request_form::file_size::UploadErrorFacts;
-use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -119,7 +119,7 @@ async fn provider_call(
             voice,
             api_key,
             headers_supplied,
-            options: &options,
+            options,
         })
         .await
 }
@@ -166,15 +166,7 @@ fn speech_options(data: &JsonObject) -> Result<(SpeechOptions, bool), AudioFailu
     let supplied = optional_field(data, "extra_headers")?;
     let headers_supplied = supplied.is_some();
     let extra_headers = supplied.unwrap_or_default();
-    check_extra_headers(&extra_headers).map_err(|error| {
-        AudioFailure::Other(generic_failure(
-            error.to_string(),
-            Some(String::from("invalid_request_error")),
-            Some(String::from("extra_headers")),
-            Some(400),
-            None,
-        ))
-    })?;
+    validate_speech_headers(&extra_headers)?;
     let options = SpeechOptions {
         response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {

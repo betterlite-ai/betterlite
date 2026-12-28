@@ -255,7 +255,7 @@ fn request(
             .response_format
             .map(|format| format.wire_name().to_owned()),
         speed: options.speed,
-        instructions: options.instructions.clone(),
+        instructions: options.instructions,
         headers: None,
         client: None,
         shared_session: None,

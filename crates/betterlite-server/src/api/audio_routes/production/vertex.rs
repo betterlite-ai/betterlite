@@ -33,7 +33,7 @@ pub(super) async fn speech(
         model,
         input: call.input,
         voice: call.voice.as_ref(),
-        options: call.options,
+        options: &call.options,
         api_key: deployment.api_key.as_ref(),
         client: None,
         aspeech: true,

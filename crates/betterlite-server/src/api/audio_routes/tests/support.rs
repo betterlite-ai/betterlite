@@ -315,7 +315,7 @@ impl AudioCalls for FakeCalls {
             input: call.input.to_owned(),
             voice: call.named_voice()?.to_owned(),
             headers_supplied: call.headers_supplied,
-            options: call.options.clone(),
+            options: call.options,
         });
         let mut plan = self.speech_plan.lock().unwrap();
         if let Some(failure) = plan.failure.clone() {

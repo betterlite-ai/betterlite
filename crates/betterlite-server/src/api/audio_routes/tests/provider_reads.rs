@@ -8,6 +8,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{Config, GeneralSettings, LiteLlmParams, ProxyTrust};
@@ -739,24 +740,48 @@ async fn speech_tls_task_errors(#[case] stage: TaskFailure, #[case] status: u16)
 }
 
 #[rstest]
-#[case::minimax(MINIMAX, "", "female-yujie", Some("inherited"))]
-#[case::runway(RUNWAY, "", "Serene", Some("inherited"))]
+#[case::minimax(MINIMAX, "nova", "", "female-yujie", Some("inherited"))]
+#[case::runway(RUNWAY, "nova", "", "Serene", Some("inherited"))]
+#[case::minimax_object(
+    MINIMAX,
+    "{voice_id: '', id: echo, name: nova}",
+    "",
+    "male-qn-jingying",
+    Some("inherited")
+)]
+#[case::runway_object(
+    RUNWAY,
+    "{type: runway-preset, presetId: custom}",
+    r#","voice":null,"extra_headers":null"#,
+    "custom",
+    Some("inherited")
+)]
+#[case::voice_from_env(
+    MINIMAX,
+    "os.environ/DEPLOYED_VOICE",
+    "",
+    "female-yujie",
+    Some("inherited")
+)]
 #[case::replace_minimax(
     MINIMAX,
+    "nova",
     r#","voice":"echo","extra_headers":{"X-Provider":"caller"}"#,
     "male-qn-jingying",
     Some("caller")
 )]
 #[case::replace_runway(
     RUNWAY,
+    "nova",
     r#","voice":"echo","extra_headers":{"X-Provider":"caller"}"#,
     "James",
     Some("caller")
 )]
-#[case::clear(RUNWAY, r#","extra_headers":{}"#, "Serene", None)]
+#[case::clear(RUNWAY, "nova", r#","extra_headers":{}"#, "Serene", None)]
 #[tokio::test]
 async fn speech_deployment_defaults(
     #[case] model: &str,
+    #[case] voice: &str,
     #[case] fields: &str,
     #[case] expected: &str,
     #[case] header: Option<&str>,
@@ -764,9 +789,10 @@ async fn speech_deployment_defaults(
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: unrelated\n    litellm_params: {{model: '{MINIMAX}', voice: alloy}}\n  - model_name: tts\n    litellm_params:\n      model: '{model}'\n      api_base: 'http://{base}'\n      api_key: deployed\n      voice: nova\n      extra_headers: {{X-Provider: inherited, X-Deployment: present}}"
+        "model_list:\n  - model_name: unrelated\n    litellm_params: {{model: '{MINIMAX}', voice: alloy}}\n  - model_name: tts\n    litellm_params:\n      model: '{model}'\n      api_base: 'http://{base}'\n      api_key: deployed\n      voice: {voice}\n      extra_headers: {{X-Provider: inherited, X-Deployment: present}}"
     );
-    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let config = config_with(&source, &[("DEPLOYED_VOICE", "nova")]);
+    let state = configured_routes(config, None, &Arc::default(), None);
     let request = format!(r#"{{"model":"tts","input":"hello"{fields}}}"#);
     let response = post_json(state, SPEECH, &request).await;
     let calls = server.finish().unwrap();
@@ -790,7 +816,7 @@ async fn speech_deployment_defaults(
     assert_eq!(provider, header);
     assert_eq!(
         sent.head.contains("x-deployment: present"),
-        fields.is_empty()
+        header == Some("inherited")
     );
 }
 
@@ -808,4 +834,17 @@ async fn speech_deployment_limits() {
         body.pointer("/error/param").and_then(JsonValue::as_str),
         Some("extra_headers")
     );
+}
+
+#[test]
+fn speech_deployment_voice_env_error() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let source = "model_list:\n  - model_name: tts\n    litellm_params: {model: minimax/speech-02-hd, voice: os.environ/DEPLOYED_VOICE}";
+    let Err(ConfigError::MissingEnvironment { variable, path }) = loader.load(source) else {
+        panic!("a missing deployment voice environment variable must fail the config load");
+    };
+    assert_eq!(variable, "DEPLOYED_VOICE");
+    assert_eq!(path, "model_list.0.litellm_params.voice");
 }

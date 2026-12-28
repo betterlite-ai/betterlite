@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::speech_call::DeploymentOptions;
+use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -12,6 +14,7 @@ use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
+use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
@@ -26,9 +29,27 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) voice: Option<SpeechVoice>,
     pub(crate) headers_supplied: bool,
     pub(crate) api_key: Option<SecretString>,
-    pub(crate) options: &'call SpeechOptions,
+    pub(crate) options: SpeechOptions,
 }
 impl SpeechCallInput<'_> {
+    pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {
+        if self.voice.is_none() {
+            self.voice = serde_json::to_value(&defaults.voice)
+                .and_then(serde_json::from_value)
+                .map_err(|source| {
+                    AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
+                })?;
+        }
+        if !self.headers_supplied
+            && let Some(headers) = &defaults.extra_headers
+        {
+            validate_speech_headers(headers)?;
+            self.options.extra_headers.clone_from(headers);
+            self.headers_supplied = true;
+        }
+        Ok(())
+    }
+
     pub(super) fn named_voice(&self) -> Result<&str, AudioFailure> {
         match &self.voice {
             Some(SpeechVoice::Name(name)) => Ok(name),
@@ -41,6 +62,20 @@ impl SpeechCallInput<'_> {
             ))),
         }
     }
+}
+
+pub(super) fn validate_speech_headers(
+    headers: &IndexMap<String, String>,
+) -> Result<(), AudioFailure> {
+    check_extra_headers(headers).map_err(|error| {
+        AudioFailure::Other(generic_failure(
+            error.to_string(),
+            Some(String::from("invalid_request_error")),
+            Some(String::from("extra_headers")),
+            Some(400),
+            None,
+        ))
+    })
 }
 
 pub(crate) struct ServedSpeech {
