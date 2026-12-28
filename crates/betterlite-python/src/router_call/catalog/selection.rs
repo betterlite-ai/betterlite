@@ -215,21 +215,20 @@ impl View {
         self.aliases.get(&self.model).unwrap_or(&self.model)
     }
     fn prepare(&self, mut route: StrategyRoute<'_>, sync: bool) -> PyResult<(Resolved, Strategy)> {
-        let mut mapped = BTreeMap::new();
         let early = if sync {
             None
         } else {
-            let group = self.group(false);
-            // Async dispatch keeps the requested selector even when the catalog substitutes a fallback pool.
-            if let Some(target) = first_default_fallback(&self.fallbacks) {
-                mapped.insert(target_model_group(target).to_owned(), group.to_owned());
+            let strategy = choose(&mut route, self.strategy, self.group(false))?;
+            // A fallback changes the pool named in eligibility errors, but async dispatch keeps the requested strategy.
+            if first_default_fallback(&self.fallbacks).is_some() {
+                route.override_strategy = StrategyOverride::Text(strategy.wire_name());
             }
-            Some(choose(&mut route, self.strategy, group)?)
+            Some(strategy)
         };
         let lookup = CatalogResolver {
             catalog: &self.snapshot,
             model_group_alias: &self.aliases,
-            model_alias_map: &mapped,
+            model_alias_map: &BTreeMap::new(),
             view: self,
         };
         let request = self.request(sync);

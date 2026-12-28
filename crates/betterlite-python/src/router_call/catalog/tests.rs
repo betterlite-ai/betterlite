@@ -18,7 +18,7 @@ use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as 
 use futures_util::FutureExt as _;
 use pyo3::exceptions::PyNotImplementedError;
 use pyo3::types::{PyAnyMethods as _, PyModule};
-use pyo3::{Bound, PyResult, Python};
+use pyo3::{Bound, PyErr, PyResult, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 
@@ -57,6 +57,20 @@ fn values(body: &str) -> JsonObject {
 fn select_async(catalog: &NativeRouterCatalog, input: &str) -> PyResult<String> {
     let picker = Picker::new(catalog, decode(input)?)?;
     get_runtime().block_on(picker.select(false)?)
+}
+
+type LimitDetails = (String, f64, bool, Vec<String>, Vec<String>);
+
+fn rate_limit_message(py: Python<'_>, error: &PyErr) -> String {
+    let mut payload = values(&error.value(py).str().unwrap().to_string());
+    assert_eq!(
+        payload.get("type"),
+        Some(&parse(r#""RouterRateLimitError""#))
+    );
+    let Some(Json::Text(message)) = payload.shift_remove("message") else {
+        panic!("missing cooldown details");
+    };
+    message
 }
 
 #[test]
@@ -638,6 +652,15 @@ fn catalog_fallback_weights() {
         assert_eq!(direct, catalog.deployment(r#""a""#).unwrap());
         let fallback = select_async(&catalog, body).unwrap();
         assert_eq!(fallback, catalog.deployment(r#""b""#).unwrap());
+        let groups = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"usage-based-routing"}]]]"#;
+        catalog.update_settings(groups).unwrap();
+        assert_eq!(select_async(&catalog, body).unwrap(), fallback);
+        let excluded =
+            r#"{"model":"nick","request_kwargs":{"_excluded_deployment_ids":["a","b"]}}"#;
+        let error = select_async(&catalog, excluded).unwrap_err();
+        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
+        assert_eq!(details.0, "red");
+        assert_eq!(details.4, ["a", "b"]);
     });
 }
 
@@ -804,11 +827,8 @@ fn catalog_async_cooldown() {
         let mut catalog = build(&handle.borrow(), "{}").unwrap();
         Arc::get_mut(&mut catalog.target.live).unwrap().services = Arc::new(Cooling);
         let error = select_async(&catalog, r#"{"model":"red"}"#).unwrap_err();
-        let payload = values(&error.value(py).str().unwrap().to_string());
-        let Some(Json::Text(message)) = payload.get("message") else {
-            panic!("missing cooldown details");
-        };
-        assert_eq!(parse(message), parse(r#"["red",19.0,false,["a"],["a"]]"#));
+        let message = rate_limit_message(py, &error);
+        assert_eq!(parse(&message), parse(r#"["red",19.0,false,["a"],["a"]]"#));
     });
 }
 
@@ -857,15 +877,7 @@ fn catalog_sync_restrictions() {
             catalog.deployment(r#""a""#).unwrap()
         );
         let limit = catalog.available_deployment(py, input).unwrap_err();
-        let payload = values(&limit.value(py).str().unwrap().to_string());
-        assert_eq!(
-            payload.get("type"),
-            Some(&parse(r#""RouterRateLimitError""#))
-        );
-        let Some(Json::Text(message)) = payload.get("message") else {
-            panic!("missing cooldown details");
-        };
-        let details: (String, f64, bool, Vec<String>, Vec<String>) = decode(message).unwrap();
+        let details: LimitDetails = decode(&rate_limit_message(py, &limit)).unwrap();
         assert_eq!(details.0, "red");
         assert!(!details.2);
         assert!(details.3.is_empty());

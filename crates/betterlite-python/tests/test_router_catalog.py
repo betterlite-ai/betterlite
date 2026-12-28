@@ -590,6 +590,15 @@ def test_select_fallback_weights(red_pair: Router, model: str) -> None:
     assert (direct["model_info"]["id"], awaited["model_info"]["id"]) == ("red-1", "two")
 
 
+def test_select_empty_fallback(routers: tuple[Router, Peer]) -> None:
+    router, _ = routers
+    router.update_settings(fallbacks=[{"*": ["red"]}])
+    options: dict[str, JsonValue] = {"_excluded_deployment_ids": ["red-1"]}
+    with pytest.raises(RouterRateLimitError) as exhausted:
+        asyncio.run(router.async_get_available_deployment("missing", options))
+    assert exhausted.value.model == "red"
+
+
 @pytest.fixture(autouse=False)
 def router_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
     logger = logging.getLogger("LiteLLM Router")
