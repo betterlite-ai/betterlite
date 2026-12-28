@@ -2,14 +2,15 @@
 
 mod cluster;
 
-use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
 
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
-use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
+use betterlite_redis::redis_connection_settings::secret_reads::{
+    ENVIRONMENT_KWARGS, read_through_manager,
+};
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
@@ -34,7 +35,7 @@ use super::support::{
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
     build_from_live_environment, build_selected, build_usage_redis, client_environment,
-    fallback_request, usage_reads, usage_request,
+    fallback_request, inferred_request, usage_reads, usage_request,
 };
 use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
@@ -377,7 +378,7 @@ async fn live_cluster_keeps_selected_nodes_when_the_manager_loses_them() {
     let config = params(&format!(r#"{{"host":"127.0.0.1","port":{port}}}"#));
     let request = usage_request(&config, &secrets).await.unwrap();
     reader.answers.lock().unwrap().clear();
-    let client = client_environment(&request, &secrets, BTreeMap::new())
+    let client = client_environment(&request, &secrets, Vec::new())
         .await
         .unwrap();
     assert!(!client.copy.contains_key("REDIS_CLUSTER_NODES"));
@@ -403,14 +404,14 @@ async fn live_cluster_refreshes_only_the_sync_nodes() {
     let first = RefusedPort::bind().unwrap();
     let port = first.address.port();
     let mut tasks = JoinSet::new();
-    let replacement = cluster::start_node(&mut tasks).await;
+    let replacement = cluster::start_node(&mut tasks, false).await;
     let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
     let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes)]);
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let request = usage_request(&params(r#"{"host":"cache"}"#), &secrets)
         .await
         .unwrap();
-    let client = client_environment(&request, &secrets, BTreeMap::new())
+    let client = client_environment(&request, &secrets, Vec::new())
         .await
         .unwrap();
     reader.answers.lock().unwrap().insert(
@@ -589,13 +590,14 @@ async fn live_fallback_missing_username_uses_password_only_auth() {
             "REDIS_PORT",
             &listener.local_addr().unwrap().port().to_string(),
         ),
-        ("REDIS_USERNAME", "os.environ/COORD_USER"),
+        ("REDIS_USERNAME", "os.environ/MISSING"),
+        ("REDIS_AWS_IAM_USER_NAME", "os.environ/REDIS_USERNAME"),
         ("REDIS_PASSWORD", "test-only"),
     ]);
     let reader = manager(&[]);
     let secrets = live_with_reader(
         Arc::clone(&reader),
-        Some(vec!["COORD_USER".to_owned()]),
+        Some(vec!["MISSING".to_owned()]),
         Arc::new(Mutex::new(env)),
     );
     let mut bridge = JoinSet::new();
@@ -615,7 +617,7 @@ async fn live_fallback_missing_username_uses_password_only_auth() {
         ));
     }
     bridge.shutdown().await;
-    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["COORD_USER"]);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["MISSING"]);
 }
 
 #[tokio::test]
@@ -765,4 +767,46 @@ async fn live_probe_does_not_echo_an_invalid_pool_limit() {
         "the coordination Redis client could not be initialized"
     );
     assert!(!failure.message.contains("93463"));
+}
+
+#[tokio::test]
+async fn live_fallback_reads_a_rotated_eager_name_for_each_override() {
+    let key = "REDIS_SSL_PASSWORD";
+    let reader = manager(&[(key, "previous")]);
+    let env = environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PASSWORD", "os.environ/REDIS_SSL_PASSWORD"),
+    ]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![key.to_owned()]),
+        Arc::new(Mutex::new(env)),
+    );
+    let (_copy, inferred) = read_through_manager(&secrets, inferred_request)
+        .await
+        .unwrap();
+    let (request, references) = inferred.unwrap();
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [key]);
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), "current".to_owned());
+    let client = client_environment(&request, &secrets, references)
+        .await
+        .unwrap();
+    assert_eq!(
+        client.settings.password.as_ref().unwrap().expose_secret(),
+        "current"
+    );
+    assert_eq!(
+        client
+            .settings
+            .ssl_password
+            .as_ref()
+            .unwrap()
+            .expose_secret(),
+        "previous"
+    );
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [key; 3]);
 }
