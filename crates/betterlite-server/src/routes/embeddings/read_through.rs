@@ -21,7 +21,7 @@ use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
 use secrecy::SecretString;
 use std::sync::Arc;
-use std::{collections::BTreeMap, future::ready, ptr, sync::PoisonError};
+use std::{collections::BTreeMap, ptr, sync::PoisonError};
 
 use axum::response::Response;
 use betterlite_core::operation::embedding::EmbeddingRoute;
@@ -33,7 +33,8 @@ use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
 use super::vertex::{Selected, Settings};
-use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
+use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
+use super::{EmbeddingState, render};
 
 pub(super) struct NotFound {
     pub(super) message: String,
@@ -43,7 +44,8 @@ pub(super) async fn route(
     state: &EmbeddingState,
     model: Option<&str>,
     caller: &IntakeCaller,
-) -> Result<ChatDeployment, NotFound> {
+    target: Option<Selection>,
+) -> Result<Pick, NotFound> {
     let model_text = model.map(str::to_owned);
     let scope = router_weights::scope(caller, model).await;
     let executor = Arc::clone(&state.executor);
@@ -52,13 +54,18 @@ pub(super) async fn route(
         let shared_executor = Arc::clone(&executor);
         let shared_model = model_text.clone();
         let scoped = Arc::clone(&scope);
+        let current = target.clone();
         async move {
             let text = shared_model.as_deref().unwrap_or("None");
             let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+            if let Some(input) = current {
+                return admitted(input, shared_model.as_deref().unwrap_or_default(), &scoped)
+                    .ok_or_else(|| ProxyModelNotFoundError::new(endpoint, text, true));
+            }
             let deployment = scoped
                 .pick(&shared_executor)
                 .map_err(|_error| ProxyModelNotFoundError::new(endpoint, text, true))?;
-            Ok::<ChatDeployment, ProxyModelNotFoundError>(deployment.clone())
+            Ok(Ok((deployment.clone(), None)))
         }
     };
     let read_through = state.read_through.as_deref();
@@ -95,16 +102,7 @@ pub(super) async fn selected(
 ) -> Result<ChatDeployment, Response> {
     let saved = hook.data.get("_router_weights").cloned();
     let target = (Arc::clone(server), GrantToken::of(&hook.hooks.key), saved);
-    let scope = router_weights::scope(caller, model).await;
-    let name = model.map(str::to_owned);
-    let attempt = move || {
-        let picked = admitted(target.clone(), name.as_deref().unwrap_or_default(), &scope);
-        let text = name.as_deref().unwrap_or("None");
-        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-        ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, text, true)))
-    };
-    let port = state.read_through.as_deref();
-    match route_with_read_through(model, port, attempt).await {
+    match route(state, model, caller, Some(target)).await {
         Ok(Ok((row, options))) => {
             if let Some(settings) = options {
                 let log = Arc::new(TracingCallLog);
@@ -115,11 +113,7 @@ pub(super) async fn selected(
             Ok(row)
         }
         Ok(Err(raised)) => Err(refusal(state, step, raised, id).await),
-        Err(error) => {
-            let redactor = &state.executor.redactor;
-            let message = redactor.redact_internal_details(&error.detail.error);
-            Err(not_found_response(NotFound { message }, id))
-        }
+        Err(missing) => Err(not_found_response(missing, id)),
     }
 }
 type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);

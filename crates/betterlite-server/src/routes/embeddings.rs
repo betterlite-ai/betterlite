@@ -143,8 +143,9 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
-        Ok(deployment) => deployment,
+    let deployment = match read_through::route(&state, model.as_deref(), &caller, None).await {
+        Ok(Ok((deployment, _))) => deployment,
+        Ok(Err(error)) => return internal_message(&error.message, &call_id, None, redactor),
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
     let call = RouteCall {
