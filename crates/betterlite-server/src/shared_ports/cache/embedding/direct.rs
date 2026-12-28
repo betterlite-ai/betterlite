@@ -77,9 +77,7 @@ impl DirectEmbedding {
         );
         let entry = direct_model(model);
         let mut deployment = ChatDeployment::resolve_with(&entry, &rows.defaults, None, &context)?;
-        if let Provider::Unsupported { model: wire } = &mut deployment.provider
-            && !wire.contains('/')
-        {
+        if let Provider::Unsupported { model: wire } = &mut deployment.provider {
             let resolved = resolve(
                 &ResolutionRequest {
                     model,
