@@ -38,7 +38,8 @@ steps:
   - request:
       method: GET
       path: /global/activity?start_date=2026-7-20x&end_date=2026-07-21
-      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      # Uvicorn closes the socket after LiteLLM's uncaught date errors. Keep it out of the pool.
+      headers: {authorization: Bearer oracle-b8662-activity-nodb, connection: close}
       body: null
     compare:
       headers: [content-type]
@@ -88,7 +89,7 @@ steps:
   - request:
       method: GET
       path: /global/activity/model?start_date=2026-7-20x&end_date=2026-07-21
-      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      headers: {authorization: Bearer oracle-b8662-activity-nodb, connection: close}
       body: null
     compare:
       headers: [content-type]
@@ -138,7 +139,7 @@ steps:
   - request:
       method: GET
       path: /global/spend/provider?start_date=2026-7-20x&end_date=2026-07-21
-      headers: {authorization: Bearer oracle-b8662-activity-nodb}
+      headers: {authorization: Bearer oracle-b8662-activity-nodb, connection: close}
       body: null
     compare:
       headers: [content-type]
