@@ -594,8 +594,8 @@ fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
         ("LITELLM_SALT_KEY".to_owned(), "test-salt".to_owned()),
     ]);
     let loader = ConfigLoader { lookup };
-    let loaded = loader.load(FILE_CONFIG).unwrap();
-    let (executor, mut shared) = executor_and_shared(&loaded, loader.lookup, None);
+    let proxy_config = loader.load(FILE_CONFIG).unwrap();
+    let (executor, mut shared) = executor_and_shared(&proxy_config, loader.lookup, None);
     let mut proxy = ProxyConfigState::new(path, false);
     proxy.snapshot = serde_json::from_str(
         r#"{"general_settings":{"master_key":"sk-mcp-master"},"litellm_settings":{"public_mcp_servers":["docs"]}}"#,
@@ -603,7 +603,7 @@ fn publication_file_state(path: PathBuf) -> Arc<ServerState> {
     .unwrap();
     shared.proxy_config = Arc::new(proxy);
     Arc::new(ServerState::new(
-        &loaded,
+        &proxy_config,
         Arc::new(executor),
         Arc::new(shared),
     ))

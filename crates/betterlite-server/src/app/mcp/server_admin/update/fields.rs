@@ -168,10 +168,10 @@ impl Validation {
 
     fn member(&mut self, at: Location, rule: &Rule, value: Option<&mut Json>) {
         self.loc.push(at);
-        if let Some(item) = value {
-            rule.check(item, self);
-        } else if matches!(rule, Rule::RequiredText) {
-            self.report(IssueKind::Missing);
+        match value {
+            Some(item) => rule.check(item, self),
+            None if matches!(rule, Rule::RequiredText) => self.report(IssueKind::Missing),
+            None => {}
         }
         self.loc.pop();
     }

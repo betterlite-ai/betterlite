@@ -318,7 +318,7 @@ async fn oversized_client_secret_respects_identifier_checks(
     assert_eq!(after.alias, before.alias);
     let credentials = after.credentials.unwrap();
     assert!(credentials.client_secret.is_none());
-    assert!(credentials.client_id.unwrap().unwrap() == original);
+    assert_eq!(credentials.client_id.unwrap().unwrap(), original);
     let retry = r#"{"server_id":"docs","credentials":{"client_secret":"small"}}"#;
     send(&app, "PUT", SERVER, retry, StatusCode::ACCEPTED).await;
     db.close().await;
@@ -448,8 +448,8 @@ async fn fresh_registry_decrypts_stored_globals_once() {
         let entries = server.fields.env_vars.as_ref().unwrap();
         let runtime_values: Vec<_> = entries.iter().map(|entry| entry.get("value")).collect();
         let expected_values = expected.map(|value| JsonValue::String(value.to_owned()));
-        assert_eq!(runtime_values, expected_values.each_ref().map(Some));
-    }
+        assert_eq!(runtime_values, expected_values.each_ref().map(Some))
+    };
     db.close().await;
 }
 
@@ -517,18 +517,9 @@ async fn supplied_columns_survive_reload_without_nested_defaults() {
         "credentials":{"scopes":["read"]}}"#;
     send(&app, "PUT", SERVER, body, StatusCode::ACCEPTED).await;
     let row = store.get_server("docs").await.unwrap().unwrap();
+    assert_eq!(&row.tool_name_to_display_name.unwrap()["lookup"], "display");
     assert_eq!(
-        row.tool_name_to_display_name
-            .unwrap()
-            .get("lookup")
-            .unwrap(),
-        "display"
-    );
-    assert_eq!(
-        row.tool_name_to_description
-            .unwrap()
-            .get("$serde_json::private::Number")
-            .unwrap(),
+        &row.tool_name_to_description.unwrap()["$serde_json::private::Number"],
         "1"
     );
     assert_eq!(row.credentials.unwrap().scopes.unwrap().unwrap(), ["read"]);

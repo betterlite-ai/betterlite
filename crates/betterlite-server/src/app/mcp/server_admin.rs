@@ -38,15 +38,16 @@ pub(crate) fn is_admin_write(pattern: &str, method: &str) -> bool {
 
 // The deadline starts here because key auth buffers the upload before dispatch.
 pub(crate) async fn with_auth_deadline(request: Request, next: Next) -> Response {
-    match timeout(Duration::from_secs(30), next.run(request)).await {
-        Ok(response) => response,
-        Err(_) => json_error(
-            StatusCode::REQUEST_TIMEOUT,
-            "request timed out",
-            "invalid_request_error",
-            "408",
-        ),
-    }
+    timeout(Duration::from_secs(30), next.run(request))
+        .await
+        .unwrap_or_else(|_| {
+            json_error(
+                StatusCode::REQUEST_TIMEOUT,
+                "request timed out",
+                "invalid_request_error",
+                "408",
+            )
+        })
 }
 
 pub(super) fn routes(shared: &Shared, mcp: &McpState) -> Router {

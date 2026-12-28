@@ -107,9 +107,19 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     let mcp_write =
         matched.is_some_and(|path| server_admin::is_admin_write(path.as_str(), &method));
+    dispatch_admitted(request, next, &route, &method, mcp_write).await
+}
+
+async fn dispatch_admitted(
+    request: Request,
+    next: Next,
+    route: &str,
+    method: &str,
+    mcp_write: bool,
+) -> Response {
     let mut admitted = mark_admitted(request);
-    retain_headers(&mut admitted, &route);
-    match (route.as_str(), method.as_str()) {
+    retain_headers(&mut admitted, route);
+    match (route, method) {
         _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
