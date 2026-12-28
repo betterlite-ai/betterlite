@@ -111,8 +111,9 @@ pub async fn init_env_fallback(
         Ok(Some(cache)) => Arc::new(cache),
         Ok(None) => return None,
         Err(error) => {
+            let reason = error.client_diagnostic();
             tracing::warn!(
-                "coordination_redis: could not build a Redis client from REDIS_* environment variables ({error}); cross-pod coordination stays in-memory. Set general_settings.coordination_redis explicitly to require it."
+                "coordination_redis: could not build a Redis client from REDIS_* environment variables ({reason}); cross-pod coordination stays in-memory. Set general_settings.coordination_redis explicitly to require it."
             );
             return None;
         }

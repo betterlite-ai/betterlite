@@ -1,4 +1,5 @@
 use betterlite_env::EnvError;
+use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use thiserror::Error;
@@ -31,12 +32,56 @@ pub enum CoordRedisError {
         #[source]
         source: serde_json::Error,
     },
-    #[error(transparent)]
+    #[error("{}", build_diagnostic(.0))]
     Build(#[from] RedisCacheWiringError),
     #[error(transparent)]
     Secrets(#[from] SecretLookupError),
     #[error(transparent)]
     Environment(#[from] EnvError),
-    #[error(transparent)]
+    #[error("{}", settings_diagnostic(.0))]
     RedisSettings(#[from] RedisSettingsError),
+}
+
+// A serde type error may quote the entire manager answer, even for a non-credential field.
+fn settings_diagnostic(error: &RedisSettingsError) -> String {
+    match error {
+        RedisSettingsError::InvalidClusterNodesJson { .. } => {
+            "REDIS_CLUSTER_NODES must be a JSON array of cluster nodes".to_owned()
+        }
+        RedisSettingsError::InvalidSentinelNodesJson { .. } => {
+            "REDIS_SENTINEL_NODES must be a JSON array of Sentinel nodes".to_owned()
+        }
+        RedisSettingsError::Environment { .. }
+        | RedisSettingsError::MissingTarget
+        | RedisSettingsError::InvalidUrl { .. }
+        | RedisSettingsError::UrlCannotStripUserinfo
+        | RedisSettingsError::AwsIamRequiresTls
+        | RedisSettingsError::AwsIamMissingSettings { .. }
+        | RedisSettingsError::UnknownOption { .. }
+        | RedisSettingsError::SecretRead { .. } => error.to_string(),
+    }
+}
+
+fn build_diagnostic(error: &RedisCacheWiringError) -> String {
+    if let RedisCacheWiringError::Connect(RedisCacheError::Settings(settings)) = error {
+        settings_diagnostic(settings)
+    } else {
+        "the coordination Redis client could not be initialized".to_owned()
+    }
+}
+
+impl CoordRedisError {
+    pub(crate) fn client_diagnostic(&self) -> String {
+        match self {
+            Self::ClusterNodes { .. } => "REDIS_CLUSTER_NODES is not valid JSON".to_owned(),
+            Self::Build(_)
+            | Self::RedisSettings(_)
+            | Self::NotMapping
+            | Self::MissingTarget
+            | Self::Environment(_) => self.to_string(),
+            Self::Overrides { .. } | Self::Params(_) | Self::Settings { .. } | Self::Secrets(_) => {
+                "the coordination Redis client settings are invalid".to_owned()
+            }
+        }
+    }
 }
