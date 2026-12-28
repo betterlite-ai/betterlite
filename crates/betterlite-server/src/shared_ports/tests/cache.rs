@@ -7,10 +7,8 @@ use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_ops::semantic_cache::EmbeddingRouter as _;
-use secrecy::SecretString;
 use tracing::Level;
 
 use super::support::{
@@ -156,12 +154,9 @@ async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
 async fn semantic_cloud_target_drops_coordination_credentials() {
     let refused = refused_port();
     let address = refused.address;
-    let url = SecretString::from(format!("redis://user:private@{address}/2"));
+    let source = format!(r#"{{"url":"redis://user:private@{address}/2"}}"#);
     let request = RedisCacheRequest {
-        overrides: RedisOverrides {
-            url: Some(Some(url)),
-            ..RedisOverrides::default()
-        },
+        overrides: serde_json::from_str(&source).unwrap(),
         family: RedisCacheFamily::Standalone,
         namespace: None,
         redis_flush_size: None,
