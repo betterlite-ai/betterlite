@@ -228,13 +228,15 @@ fn paired(params: [&str; 2]) -> ServerState {
     }
     .load(&source)
     .unwrap();
-    let (executor, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
+    let executor = &state.embeddings.executor;
     assert_ne!(
         executor.deployments[0].model_id,
         executor.deployments[1].model_id
     );
     assert_eq!(executor.client.deployments.len(), 2);
-    ServerState::new(&config, Arc::new(executor), Arc::new(shared))
+    state
 }
 
 async fn call_row(
@@ -244,7 +246,7 @@ async fn call_row(
     body: &str,
     tokens: (u64, u64, u64),
 ) {
-    let executor = &state.executor;
+    let executor = &state.embeddings.executor;
     let row = &executor.deployments[index];
     // Replay the seeded draw that selects this row without changing its credentials or weight.
     let draw = (0_u32..100)
@@ -352,15 +354,12 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
 fn sagemaker_rows_keep_distinct_clients(#[case] first: &str, #[case] second: &str) {
     let params = [first, second].map(|field| format!("model: sagemaker/endpoint, {field}"));
     let state = paired(params.each_ref().map(String::as_str));
-    let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
-    let aws = runtime.bedrock.as_ref().unwrap();
-    let expected: Vec<_> = state
-        .executor
-        .deployments
-        .iter()
-        .map(|row| row.model_id.as_str())
-        .collect();
-    assert_eq!(aws.ids, expected);
+    let view = &state.embeddings;
+    let rows = &view.executor.deployments;
+    assert_eq!(
+        view.ids,
+        [rows[0].model_id.clone(), rows[1].model_id.clone()]
+    );
 }
 
 #[tokio::test]
@@ -708,7 +707,9 @@ async fn hub_preserves_input_defaults_and_private_query(
     let params = format!(
         "model: huggingface/org/embed, api_base: '{base}?version=1', top_p: 0.2, api_key: own"
     );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let env = BTreeMap::from([("EMBED_KEY".to_owned(), "own".to_owned())]);
+    let source = params.replace("api_key: own", "api_key: os.environ/EMBED_KEY");
+    let router = gateway(&source, "", env, None);
     let (headers, answer) = exchange(router, input, StatusCode::OK).await;
     assert_eq!(headers["x-litellm-model-api-base"], base);
     let row: ModelEntry =
@@ -979,7 +980,9 @@ fn explicit_embedding_deployment_ids_survive_credential_binding(
     }
     .load(&source)
     .unwrap();
-    let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
+    let executor = &state.embeddings.executor;
     assert_eq!(executor.deployments[0].model_id, "pinned");
     assert!(executor.client.deployments.contains_key("pinned"));
 }
