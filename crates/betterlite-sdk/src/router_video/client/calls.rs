@@ -34,22 +34,16 @@ macro_rules! request {
     };
 }
 
-macro_rules! read_call {
-    ($session:ident, $ty:ident, $caller:ident, $handler:expr, $method:ident $(, $key:ident: $value:expr)? $(,)?) => {{
-        let request = request!($ty, $session.fields,
-            video_id: $session.fields.required("video_id")?,
-            $($key: $value,)?
-            timeout: $session.fields.duration()?,
-        );
-        let caller = $caller {
+macro_rules! caller {
+    ($session:ident, $ty:ident, $handler:expr $(, $key:ident: $value:expr)? $(,)?) => {
+        $ty {
             providers: $session.provider,
             handler: $handler,
             redactor: $session.sdk.redactor.as_ref().clone(),
             request_timeout: $session.timeout,
-        };
-        let state = $session.logging.get_mut().unwrap_or_else(PoisonError::into_inner);
-        caller.$method(request, None, state).await
-    }};
+            $($key: $value,)?
+        }
+    };
 }
 
 macro_rules! page_call {
@@ -94,13 +88,9 @@ impl Session<'_> {
             timeout: self.fields.take("timeout")?,
             input_reference: self.fields.media("input_reference", &self.provider)?,
         );
-        let caller = VideoGenerationCaller {
-            providers: self.provider,
-            handler: TransportGenerationHandler,
-            redactor: self.sdk.redactor.as_ref().clone(),
-            request_timeout: self.timeout,
+        let caller = caller!(self, VideoGenerationCaller, TransportGenerationHandler,
             drop_params: self.sdk.drop_params,
-        };
+        );
         let log = LogContext {
             state: self
                 .logging
@@ -117,35 +107,39 @@ impl Session<'_> {
         json(&object)
     }
 
-    pub(super) async fn content(mut self) -> Answer {
-        read_call!(
-            self, VideoContentRequest, VideoContentCaller, ContentTransportHandler, avideo_content,
-            variant: self.fields.take("variant")?,
-        )
-        .map(VideoReply::Bytes)
-        .map_err(|error| {
-            if let VideoContentCallError::Mapped { class, .. }
-            | VideoContentCallError::MappedWithHeaders { class, .. } = error
-            {
-                return class;
-            }
-            plain_error(&error.to_string())
-        })
-    }
-
-    pub(super) async fn status(mut self) -> Answer {
+    pub(super) async fn retrieve(mut self, download: bool) -> Answer {
+        let id = self.fields.required("video_id")?;
+        let state = self
+            .logging
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if download {
+            let request = request!(VideoContentRequest, self.fields,
+                video_id: id,
+                variant: self.fields.take("variant")?,
+                timeout: self.fields.duration()?,
+            );
+            let caller = caller!(self, VideoContentCaller, ContentTransportHandler);
+            return match caller.avideo_content(request, None, state).await {
+                Ok(bytes) => Ok(VideoReply::Bytes(bytes)),
+                Err(
+                    VideoContentCallError::Mapped { class, .. }
+                    | VideoContentCallError::MappedWithHeaders { class, .. },
+                ) => Err(class),
+                Err(error) => Err(plain_error(&error.to_string())),
+            };
+        }
+        let request = request!(VideoStatusRequest, self.fields,
+            video_id: id,
+            timeout: self.fields.duration()?,
+        );
         let handler = VideoStatusHandler {
             factories: self.sdk,
             logging: &self.env,
             converter: &StatusConverter,
         };
-        match read_call!(
-            self,
-            VideoStatusRequest,
-            VideoStatusCaller,
-            handler,
-            avideo_status
-        ) {
+        let caller = caller!(self, VideoStatusCaller, handler);
+        match caller.avideo_status(request, None, state).await {
             Ok(object) => json(&object),
             Err(VideoStatusCallError::Mapped { class, .. }) => Err(class),
             Err(error) => Err(plain_error(&error.to_string())),

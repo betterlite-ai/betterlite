@@ -615,10 +615,14 @@ async fn executor_calls_provider(
         "expected {parts:?} in {}",
         received.body
     );
-    check_reply(reply_of(outcome), body);
+    check_reply(name, reply_of(outcome), body);
 }
 
-fn check_reply(answer: VideoReply, body: &str) {
+fn check_reply(name: &str, answer: VideoReply, body: &str) {
+    assert_eq!(
+        matches!(&answer, VideoReply::Bytes(_)),
+        name == "avideo_content"
+    );
     match answer {
         VideoReply::Bytes(bytes) => assert_eq!(bytes, body.as_bytes()),
         VideoReply::Json(value) => {
@@ -722,10 +726,10 @@ fn executor_calls_share_the_router_pool(#[case] ssl_verify: Option<bool>, #[case
 }
 
 #[rstest]
-#[case::status("avideo_status")]
-#[case::content("avideo_content")]
+#[case::status("avideo_status", "/v1/videos/missing")]
+#[case::content("avideo_content", "/v1/videos/missing/content")]
 #[tokio::test]
-async fn executor_calls_keep_http_failures(#[case] name: &str) {
+async fn executor_calls_keep_http_failures(#[case] name: &str, #[case] path: &str) {
     let registered = GenericExecutors::new(video_executors(provider_client().entries())).unwrap();
     let executor = registered.executor(name).unwrap();
     let server = serve(
@@ -754,7 +758,8 @@ async fn executor_calls_keep_http_failures(#[case] name: &str) {
     else {
         panic!("expected a mapped provider failure")
     };
-    server.finish().unwrap();
+    let received = server.finish().unwrap();
+    assert_eq!(received.line, format!("GET {path} HTTP/1.1"));
     assert!(
         matches!(error.cause, FailureCause::Class(ErrorClass::NotFound(_))),
         "{error}"

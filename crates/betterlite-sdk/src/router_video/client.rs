@@ -101,8 +101,9 @@ impl VideoEntry for Entry {
         let session = self.prepare(args)?;
         match self.kind {
             VideoCallKind::Generation => session.generation().await,
-            VideoCallKind::Status => session.status().await,
-            VideoCallKind::Content => session.content().await,
+            VideoCallKind::Status | VideoCallKind::Content => {
+                session.retrieve(self.kind == VideoCallKind::Content).await
+            }
             VideoCallKind::List => session.list().await,
             VideoCallKind::Remix => session.remix().await,
             VideoCallKind::CreateCharacter => session.create_character().await,
