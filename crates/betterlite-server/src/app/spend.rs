@@ -30,9 +30,10 @@ use uuid::Uuid;
 
 use self::accounts::{ServedModels, SpendAccounts, accounts, auth_cache};
 use self::activity::{activity_routes, guarded_analytics};
+use self::billing::capture_handle;
 use self::estimates::estimates;
 use self::policy::event_policy;
-use self::reports::{handles, report_users};
+use self::reports::{handles, logs, report_users};
 use self::writer::SpendWriter;
 use crate::app::callbacks::alerting::spend::SpendSender;
 use crate::routes::with_request_timeout;
@@ -44,11 +45,17 @@ use crate::state::ServerState;
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let lookup = report_users(state);
-    let spend = estimates(state).map_or_else(Router::new, |prices| {
-        spend_routes::routes(handles(state, lookup.clone(), prices))
-    });
-    let (daily, analytics) = activity_routes(state, lookup);
-    router.merge(daily).merge(spend).merge(analytics)
+    let (daily, analytics) = activity_routes(state, lookup.clone());
+    let spend = if let Some(prices) = estimates(state) {
+        spend_routes::routes(handles(state, lookup, prices))
+    } else {
+        let (sessions, list, results, payload) = logs(state, lookup);
+        spend_routes::log_routes(payload, results, sessions, list, capture_handle(state))
+    };
+    router
+        .merge(daily)
+        .merge(with_request_timeout(spend))
+        .merge(analytics)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

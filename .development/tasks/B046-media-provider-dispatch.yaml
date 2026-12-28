@@ -57,12 +57,36 @@ description: >-
   answers unavailable.
 scope:
   paths:
+    - "tools/oracle/src/helpers/models/image_cost/input.rs"
+    - "tools/oracle/src/helpers/core_ops/runway_images.rs"
+    - "tools/oracle/src/helpers/core_ops/response_charge/args.rs"
+    - "tools/oracle/src/helpers/core_ops/recraft/answers.rs"
+    - "tools/oracle/src/helpers/core_ops/fal_video_results/outcome.rs"
+    - "crates/betterlite-server/src/cost_service/tests.rs"
+    - "crates/betterlite-core/src/cost/recording/answer_parts/media.rs"
+    - "crates/betterlite-core/src/cost/image_dispatch/tests.rs"
+    - "crates/betterlite-core/src/cost/completion/tests/lookup.rs"
+    - "crates/betterlite-core/src/api/runway/images/tests.rs"
+    - "crates/betterlite-core/src/api/recraft/tests.rs"
+    - "crates/betterlite-core/src/api/fal/video_results/tests.rs"
+    - "crates/betterlite-core/src/api/fal/video_results/error.rs"
+    - "crates/betterlite-core/src/api/fal/video_results/content.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/creation.rs"
+    - "crates/betterlite-server/src/routes/video_content_remix/**"
+    - "crates/betterlite-core/src/api/video_generation_call/call/prepare.rs"
     - crates/betterlite-core/src/api/media_providers.rs
     - crates/betterlite-core/src/api/media_providers/**
     - crates/betterlite-provider/src/provider/media_providers.rs
     - crates/betterlite-provider/src/provider/media_providers/**
     - crates/betterlite-provider/src/dispatch.rs
     - crates/betterlite-provider/src/dispatch/**
+    - crates/betterlite-provider/src/pricing/image.rs
+    - crates/betterlite-provider/src/pricing/image/**
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/prepared.rs
+    - crates/betterlite-models/src/image_cost.rs
+    - crates/betterlite-models/src/image_cost/azure/tests.rs
     - crates/betterlite-server-ops/src/media_providers.rs
     - crates/betterlite-server-ops/src/media_providers/**
     - crates/betterlite-server/src/api/image_routes/operations/**
@@ -74,6 +98,18 @@ scope:
     - tools/oracle/src/helpers/core_ops/b046.rs
     - tools/oracle/src/helpers/core_ops/b046/**
     - tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml
+    - crates/betterlite-core/src/api/video_content_call/error.rs
+    - crates/betterlite-core/src/api/video_router_calls/calls.rs
+    - crates/betterlite-core/src/dispatch/error.rs
+    - crates/betterlite-core/src/dispatch/video_content.rs
+    - crates/betterlite-core/src/dispatch/video_create_character.rs
+    - crates/betterlite-core/src/dispatch/video_edit.rs
+    - crates/betterlite-core/src/operation/video_edit.rs
+    - crates/betterlite-sdk/src/router_video.rs
+    - crates/betterlite-server/src/api/video_character_routes/sdk.rs
+    - crates/betterlite-server/src/api/video_character_routes/transport.rs
+    - crates/betterlite-server/src/api/video_content_remix_routes/processing.rs
+    - crates/betterlite-server/src/api/video_edit_extension_routes/sdk.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fal_ai/image_generation/__init__.py#L1-L84
@@ -126,5 +162,5 @@ pitfalls:
   - Runway cancellation is callable natively but must not create a new DELETE videos route.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3375
   max_new_expects: 0

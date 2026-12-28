@@ -414,10 +414,10 @@ fn hosted(server: &ServerState) -> Creator {
 #[tokio::test]
 async fn hosted_vllm_is_picked_by_its_tag() {
     let server = configured("cinema");
-    let creators = Creators {
-        openai: Creator::OpenAi(caller(&server).unwrap().providers.clone()),
-        hosted: hosted(&server),
+    let Creator::Hosted(host) = hosted(&server) else {
+        panic!("expected hosted")
     };
+    let creators = Creators::for_call(host, 0, &Params::new());
     let tag = VideoConfigTag::HostedVllm(Some("omni".to_owned()));
     assert!(matches!(
         creators.video_config(&tag),
@@ -504,3 +504,5 @@ async fn hosted_vllm_refuses_a_private_reference() {
     let refused = creator.transform_video_create_request("omni", "a cat", &options, context);
     assert!(matches!(refused, Err(Failure::Hosted(_))));
 }
+
+mod media_providers;

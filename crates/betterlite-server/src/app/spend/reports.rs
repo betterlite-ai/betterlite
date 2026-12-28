@@ -53,6 +53,7 @@ fn log_payload(
     });
     let storage = &state.config.sections.spend_storage;
     LogPayloadState {
+        notices: Arc::clone(&state.proxy_diagnostics.notices),
         visibility,
         cold_storage: Arc::new(ColdStorageHandler {
             injected: None,
@@ -72,23 +73,26 @@ pub(super) fn logs(
     LogResultsState,
     LogPayloadState,
 ) {
-    let shared = &state.shared;
-    let scope = shared_stores(shared).zip(users).map(|(stores, lookup)| {
+    let db = shared_stores(&state.shared);
+    let scope = db.clone().zip(users).map(|(stores, lookup)| {
         Arc::new(SpendLogVisibility {
             store: Arc::new(PostgresVisibility { stores }),
             users: lookup,
         })
     });
-    let db = || shared.db.as_deref().cloned();
     let sessions = SessionsState {
-        store: db().map(|store| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { store }) }),
+        store: db
+            .clone()
+            .map(|stores| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { stores }) }),
         scope: scope
             .clone()
             .map(|view| -> Arc<dyn SessionTeamScope> { view }),
     };
-    let results = db().map(|store| Arc::new(PostgresLogResults { store }));
+    let results = db
+        .clone()
+        .map(|stores| Arc::new(PostgresLogResults { stores }));
     let log_list = LogListState {
-        store: db().map(|store| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { store }) }),
+        store: db.map(|stores| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { stores }) }),
         sessions: sessions.store.clone(),
         scope: scope.clone().map(|view| -> Arc<dyn LogListScope> { view }),
         enricher: results

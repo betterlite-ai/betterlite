@@ -240,7 +240,17 @@ async fn mcp_servers_with_an_alias_land_in_the_registry() {
     load_non_llm_configs(&config_from_yaml(TWO_SERVERS), None, &ports)
         .await
         .unwrap();
-    assert_eq!(mcp.servers.read().await.get_registry().len(), 2);
+    let held = mcp.servers.read().await;
+    let servers = held.get_registry();
+    assert_eq!(servers.len(), 2);
+    let names = mcp.config_servers.read().unwrap();
+    assert_eq!(names.len(), 2);
+    let github = &names[&servers[0].fields.server_id];
+    assert_eq!(github.fields.server_name.as_deref(), Some("github"));
+    assert_eq!(github.fields.alias.as_deref(), Some("gh"));
+    let linear = &names[&servers[1].fields.server_id];
+    assert_eq!(linear.fields.server_name.as_deref(), Some("linear"));
+    assert_eq!(linear.fields.alias, None);
 }
 
 #[tokio::test]
@@ -291,8 +301,7 @@ async fn mcp_tools_import_their_handler_next_to_the_config_file() {
 async fn mcp_tools_import_failure_is_the_mcp_tools_step() {
     let directory = tempfile::tempdir().unwrap();
     let config_path = directory.path().join("config.yaml");
-    let yaml =
-        "mcp_tools:\n  - name: first\n    description: runs\n    handler: b9997_missing.run\n";
+    let yaml = "mcp_tools:\n  - {name: first, description: runs, handler: json.dumps}\n  - {name: missing, description: fails, handler: b9997_missing.run}\n  - {name: later, description: skipped, handler: json.loads}\n";
     fs::write(&config_path, yaml).unwrap();
     let loaded = loaded_config(yaml);
     let ports = BootRegistries::new(
@@ -305,6 +314,38 @@ async fn mcp_tools_import_failure_is_the_mcp_tools_step() {
     let error = load_non_llm_configs(&config_from_yaml(yaml), Some(&config_path), &ports)
         .await
         .unwrap_err();
-    let (step, _source) = step_of(error);
+    let (step, source) = step_of(error);
     assert_eq!(step, "mcp_tools");
+    assert!(source.contains("b9997_missing.run"), "{source}");
+    let tools = ports.mcp.tools.list_tools(None);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "first");
+}
+
+#[tokio::test]
+async fn mcp_null_aliases_leave_the_server_unaliased() {
+    let (_agents, ports) = registries();
+    let config = config_from_yaml(
+        "mcp_servers:\n  docs: {url: https://docs.example.org/mcp, transport: http}\nlitellm_settings:\n  mcp_aliases: null\n",
+    );
+    load_non_llm_configs(&config, None, &ports).await.unwrap();
+    let held = ports.mcp.servers.read().await;
+    let servers = held.get_registry();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].fields.alias, None);
+}
+
+#[tokio::test]
+async fn mcp_bad_aliases_fail_the_servers_step() {
+    let (_agents, ports) = registries();
+    let config = config_from_yaml(
+        "mcp_servers:\n  docs: {url: https://docs.example.org/mcp, transport: http}\nlitellm_settings:\n  mcp_aliases: [help]\n",
+    );
+    let error = load_non_llm_configs(&config, None, &ports)
+        .await
+        .unwrap_err();
+    let (step, source) = step_of(error);
+    assert_eq!(step, "mcp_servers");
+    assert!(source.contains("litellm_settings.mcp_aliases"), "{source}");
+    assert!(ports.mcp.servers.read().await.get_registry().is_empty());
 }

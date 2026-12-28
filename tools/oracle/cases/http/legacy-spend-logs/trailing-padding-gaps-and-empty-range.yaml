@@ -1,0 +1,43 @@
+name: b8663-trailing-padding-gaps-and-empty-range
+config: |
+  general_settings:
+    master_key: oracle-b8663-padding
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-padding-alice, user_id: alice, role: internal_user}
+      - {token: sk-padding-bob, user_id: bob, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: day-two, call_type: acompletion, start_time: "2026-07-02 12:00:00", end_time: "2026-07-02 12:00:01", key_index: 0, user: alice, spend: 0.25, model: small}
+        - {request_id: day-four, call_type: acompletion, start_time: "2026-07-04 08:00:00", end_time: "2026-07-04 08:00:01", key_index: 1, user: bob, spend: 0.5, model: large}
+        - {request_id: same-day, call_type: acompletion, start_time: "2026-07-04 09:00:00", end_time: "2026-07-04 09:00:01", key_index: 0, user: alice, spend: 0.125, model: small}
+steps:
+  # Days one and three stay absent, while days five and six get zero rows.
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-01&end_date=2026-07-06&summarize=true
+      headers: &admin {authorization: Bearer oracle-b8663-padding}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-05&end_date=2026-07-06
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-01&end_date=2026-07-06&request_id=missing
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs?start_date=2026-07-06&end_date=2026-07-01
+      headers: *admin
+      body: null
+    compare: *exact

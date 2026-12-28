@@ -4,6 +4,7 @@ use betterlite_server_spend::daily_activity_router::is_registered_path;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
+use crate::spend::capture_route::CAPTURE_RATE_PATH;
 
 // LiteLLM registers these separately from its global spend permission list.
 const ADDITIONAL_REPORTS: [&str; 6] = [
@@ -17,6 +18,7 @@ const ADDITIONAL_REPORTS: [&str; 6] = [
 
 pub(super) fn admits(route: &str) -> bool {
     SPEND_FACET_PATHS.contains(&route)
+        || route == CAPTURE_RATE_PATH
         || ADDITIONAL_REPORTS.contains(&route)
         || (route != "/global/predict/spend/logs" && GLOBAL_SPEND_TRACKING_ROUTES.contains(&route))
         || is_registered_path(route)

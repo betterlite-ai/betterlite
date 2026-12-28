@@ -51,7 +51,7 @@ use tower::ServiceExt as _;
 
 use self::reports_workers::{WORKER_WAIT, dispatch_prompt, exhaust, waiting_vault};
 use self::secret_fixtures::{ColdVault, PromptSource, install_vault};
-use super::billing::capture_handle;
+use super::billing::{LiveBilling, capture_handle};
 use super::estimates::estimates;
 use super::policy::event_policy;
 use super::reports::{handles, logs, report_users};
@@ -71,7 +71,7 @@ use crate::routing::prompt_affinity::tests::{event as success_event, payload};
 use crate::routing::routing_budgets::tests::{install_local, shutdown};
 use crate::spend::callbacks::logger::CALLBACK_NAME;
 use crate::spend::callbacks::ports::{CallbackAlerts as _, CallbackSpend};
-use crate::spend::capture_rate::credentials::BillingCredentialError;
+use crate::spend::capture_rate::credentials::{BillingCredentialError, BillingCredentials as _};
 use crate::spend::runtime::tests::support::{parts_with, pricing};
 use crate::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use crate::spend::startup::tests::{registered_spend, with_runtime};
@@ -235,8 +235,10 @@ fn reports_leave_unmounted_paths_unrecognized(#[case] path: &str) {
 async fn reports_capture_uses_the_shared_billing_secret() {
     let state = with_runtime(&empty_config(), BTreeMap::new(), true);
     let credentials = capture_handle(&state).credentials;
-    credentials.admin_key().unwrap_err();
-    assert!(credentials.resolve().await.unwrap().is_none());
+    LiveBilling::from(state.shared.as_ref())
+        .admin_key()
+        .unwrap_err();
+    assert!(credentials.admin_key().await.unwrap().is_none());
     install_vault(
         &state.shared,
         Arc::new(ColdVault {
@@ -244,7 +246,7 @@ async fn reports_capture_uses_the_shared_billing_secret() {
             value: Some("from-vault"),
         }),
     );
-    let key = credentials.resolve().await.unwrap().unwrap();
+    let key = credentials.admin_key().await.unwrap().unwrap();
     assert_eq!(key.expose_secret(), "from-vault");
 }
 
@@ -256,12 +258,12 @@ async fn reports_capture_follows_key_rotation() {
         .await
         .insert("OPENAI_ADMIN_KEY".to_owned(), "initial".to_owned());
     let credentials = capture_handle(&state).credentials;
-    let initial = credentials.resolve().await.unwrap().unwrap();
+    let initial = credentials.admin_key().await.unwrap().unwrap();
     assert_eq!(initial.expose_secret(), "initial");
     live.lock()
         .await
         .insert("OPENAI_ADMIN_KEY".to_owned(), "rotated".to_owned());
-    let current = credentials.resolve().await.unwrap().unwrap();
+    let current = credentials.admin_key().await.unwrap().unwrap();
     assert_eq!(current.expose_secret(), "rotated");
 }
 
@@ -431,7 +433,7 @@ async fn reports_start_without_installed_runtime_keeps_registry_empty() {
     let state = state_over(&empty_config(), Some(stores));
     start(&state).await;
     assert!(state.shared.spend_producer.get().is_none());
-    let credentials = capture_handle(&state).credentials;
+    let credentials = LiveBilling::from(state.shared.as_ref());
     credentials.resolve().await.unwrap_err();
     let registry = state.shared.callbacks.read().unwrap();
     assert!(
@@ -898,7 +900,7 @@ async fn reports_cancelled_billing_lookup_drains_with_spend() {
     let (reader, release) = waiting_vault(&state.shared, "OPENAI_ADMIN_KEY");
     let accounting = runtime.tasks.len();
     let mut requests = JoinSet::new();
-    let request = requests.spawn(async move { credentials.resolve().await });
+    let request = requests.spawn(async move { credentials.admin_key().await });
     timeout(WORKER_WAIT, reader.started.notified())
         .await
         .unwrap();
@@ -955,7 +957,7 @@ async fn reports_stalled_billing_reads_and_exhausted_slots_time_out() {
     tasks.wait().await;
     tasks.reopen();
     let errors = exhaust(&state.shared, "OPENAI_ADMIN_KEY", tasks, || {
-        credentials.resolve()
+        credentials.admin_key()
     })
     .await;
     assert!(errors.iter().all(|result| {
@@ -963,7 +965,7 @@ async fn reports_stalled_billing_reads_and_exhausted_slots_time_out() {
         matches!(error, BillingCredentialError::TimedOut(_))
             && error.source().unwrap().is::<Elapsed>()
     }));
-    let restored = timeout(WORKER_WAIT, credentials.resolve())
+    let restored = timeout(WORKER_WAIT, credentials.admin_key())
         .await
         .unwrap()
         .unwrap();

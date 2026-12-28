@@ -5,6 +5,7 @@ use crate::api::responses_read_routes::error::pre_call_failure;
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_store_routes::projection::{self, FailureReply, error_response};
+use crate::messages_call::plan::route_input;
 use crate::messages_call::steps::mock_params_disallowed;
 use crate::messages_call::{MessagesCallError, merge_overrides};
 use crate::pre_call::route_type::RouteType;
@@ -14,6 +15,7 @@ use crate::state::ServerState;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::vector_search_execution::error::SearchError;
 use betterlite_core::api::vector_store_http_create_read::error::CreateReadError;
@@ -62,7 +64,8 @@ pub(super) async fn run(
         Err(response) => return *response,
     };
     if let Some(router) = state.router.as_deref()
-        && let Some(answer) = Box::pin(routed(router, route_type, merged)).await
+        && let Some(answer) =
+            Box::pin(routed(router, route_type, &processed.data, merged, key)).await
     {
         return match answer {
             Ok(body) => projection::success(state, key, route_type, &processed, body),
@@ -124,12 +127,21 @@ fn arguments(
 async fn routed(
     router: &dyn VectorStoreRouter,
     route: RouteType,
+    prepared: &Object,
     data: Object,
+    key: &UserAPIKeyAuth,
 ) -> Option<Result<Field, GenericError>> {
+    // Route on the original overrides and caller credentials, before filling named credentials.
+    let input = route_input(
+        <&str>::from(route),
+        prepared,
+        auth_is_proxy_admin(key),
+        None,
+    );
     if route == RouteType::VectorStoreCreate {
-        return router.create(data).await;
+        return router.create(data, &input).await;
     }
-    router.search(data).await
+    router.search(data, &input).await
 }
 
 // a router failure answers as the SDK's own failure does: the status and fields its class carries, and the provider headers it kept
