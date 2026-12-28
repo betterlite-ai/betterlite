@@ -5,6 +5,7 @@ use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -23,32 +24,36 @@ use crate::server::chat_setup::provider_call::embedding::provider_embedding_with
 use crate::state::ServerState;
 
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
-pub(super) struct WithCredentials {
-    pub(super) server: Arc<ServerState>,
-    pub(super) calls: Arc<dyn EmbeddingCall>,
-}
+pub(super) struct WithCredentials(
+    pub(super) Arc<ServerState>,
+    pub(super) Arc<dyn EmbeddingCall>,
+);
 
 #[async_trait]
 impl EmbeddingCall for WithCredentials {
     async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
-        let config = &self.server.config.sections;
-        let row = &mut call.deployment;
-        let empty = |key: &SecretString| key.expose_secret().is_empty();
-        if row.api_key.as_ref().is_none_or(empty) {
-            let global = config.azure_provider_globals.globals.api_key.as_ref();
-            let env = config.foundry_credentials.api_key.as_ref();
-            let hub = &config.model_hub_credentials.inner.huggingface_key;
-            let rows = self.server.executor.deployments.iter();
-            row.api_key = match Provider::slug(row) {
-                "huggingface" => hub.clone().filter(|key| !empty(key)),
-                "azure_ai" if global.is_none_or(empty) && env.is_none_or(empty) => rows
-                    .zip(&config.azure_credentials.deployments)
-                    .find(|(deployment, _)| deployment.model_id == row.model_id)
-                    .and_then(|(_, auth)| auth.azure_ad_token.clone()),
-                _ => row.api_key.take(),
-            };
+        let Self(server, calls) = self;
+        bind_key(server, &mut call.deployment);
+        calls.embed(call).await
+    }
+}
+
+fn bind_key(server: &ServerState, row: &mut ChatDeployment) {
+    let config = &server.config.sections;
+    let empty = |key: &SecretString| key.expose_secret().is_empty();
+    let global = config.azure_provider_globals.globals.api_key.as_ref();
+    let env = config.foundry_credentials.api_key.as_ref();
+    let hub = &config.model_hub_credentials.inner.huggingface_key;
+    match (Provider::slug(row), row.api_key.as_ref().is_none_or(empty)) {
+        ("huggingface", true) => row.api_key = hub.as_ref().filter(|key| !empty(key)).cloned(),
+        ("azure_ai", true) if global.is_none_or(empty) && env.is_none_or(empty) => {
+            let rows = server.executor.deployments.iter();
+            row.api_key = rows
+                .zip(&config.azure_credentials.deployments)
+                .find(|(deployment, _)| deployment.model_id == row.model_id)
+                .and_then(|(_, auth)| auth.azure_ad_token.clone());
         }
-        self.calls.embed(call).await
+        _ => {}
     }
 }
 
@@ -86,9 +91,7 @@ impl EmbeddingCall for EmbeddingCalls {
                 azure: &self.azure,
                 workers: &self.workers,
             };
-            return Box::pin(adapter.embed(model, &call, context))
-                .await
-                .map_err(EmbeddingFailure::Route);
+            return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
         }
         self.fallback(call, mocked).await
     }

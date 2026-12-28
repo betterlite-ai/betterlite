@@ -69,10 +69,7 @@ pub(super) async fn stepped_embedding(
     };
     let outcome = step.pre_call(input).await;
     let mut bound = state.clone();
-    bound.calls = Arc::new(WithCredentials {
-        server: Arc::clone(server),
-        calls: bound.calls,
-    });
+    bound.calls = Arc::new(WithCredentials(Arc::clone(server), bound.calls));
     match outcome {
         Ok(output) => Box::pin(routed_embedding(&bound, request, hooks, output, caller)).await,
         Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
