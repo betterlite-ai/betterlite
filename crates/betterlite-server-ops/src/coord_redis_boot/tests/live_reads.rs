@@ -3,6 +3,7 @@
 use std::pin::pin;
 use std::sync::Arc;
 
+use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
@@ -27,7 +28,8 @@ use super::support::{
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
-    build_from_live_environment, build_usage_redis, client_environment, usage_reads, usage_request,
+    build_from_live_environment, build_selected, build_usage_redis, client_environment,
+    fallback_request, usage_reads, usage_request,
 };
 use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
@@ -175,6 +177,44 @@ async fn live_cluster_recheck_rejects_malformed_manager_nodes() {
         reader.reads.lock().unwrap().as_slice(),
         ["REDIS_CLUSTER_NODES"]
     );
+}
+
+#[tokio::test]
+async fn live_recheck_rejects_empty_or_wrongly_typed_cluster_answers() {
+    let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
+    for (answer, diagnostic) in [
+        ("[]", "needs a connection target"),
+        (r#""private-cluster-value""#, "must be a JSON array"),
+        ("true", "must be a JSON array"),
+    ] {
+        let reader = manager(&[("REDIS_CLUSTER_NODES", answer)]);
+        let secrets = live_with_reader(
+            reader,
+            Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
+            Arc::default(),
+        );
+        let error = usage_reads(&config, &secrets).await.unwrap_err();
+        assert!(error.client_diagnostic().contains(diagnostic));
+        assert!(!error.to_string().contains("private-cluster-value"));
+    }
+}
+
+#[tokio::test]
+async fn live_fallback_does_not_restore_missing_numeric_references_during_replay() {
+    let reader = manager(&[]);
+    let env = environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", "os.environ/UNSET_PORT"),
+    ]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["UNSET_PORT".to_owned()]),
+        Arc::new(Mutex::new(env)),
+    );
+    let (request, copy) = fallback_request(&secrets).await.unwrap().unwrap();
+    assert!(!copy.contains_key("REDIS_PORT"));
+    assert_eq!(request.family, RedisCacheFamily::Standalone);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["UNSET_PORT"]);
 }
 
 #[tokio::test]
@@ -328,7 +368,9 @@ async fn live_cluster_keeps_selected_nodes_when_the_manager_loses_them() {
     reader.answers.lock().unwrap().clear();
     let copy = client_environment(&request, &secrets).await.unwrap();
     assert!(!copy.contains_key("REDIS_CLUSTER_NODES"));
-    let cache = wiring().build(request, &copy).await.unwrap();
+    let cache = build_selected(request, copy, &wiring(), &secrets)
+        .await
+        .unwrap();
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
     assert_eq!(
         cache.transport.settings.startup_nodes,
@@ -341,6 +383,70 @@ async fn live_cluster_keeps_selected_nodes_when_the_manager_loses_them() {
         reader.reads.lock().unwrap().as_slice(),
         ["REDIS_CLUSTER_NODES", "REDIS_CLUSTER_NODES"]
     );
+}
+
+#[tokio::test]
+async fn live_cluster_refreshes_only_the_sync_nodes() {
+    let first = RefusedPort::bind().unwrap();
+    let port = first.address.port();
+    let next = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let replacement = next.local_addr().unwrap().port();
+    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
+    let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes)]);
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let request = usage_request(&params(r#"{"host":"cache"}"#), &secrets)
+        .await
+        .unwrap();
+    let copy = client_environment(&request, &secrets).await.unwrap();
+    reader.answers.lock().unwrap().insert(
+        "REDIS_CLUSTER_NODES".to_owned(),
+        format!(r#"[{{"host":"127.0.0.1","port":{replacement}}}]"#),
+    );
+    let mut contacted = false;
+    let cache = {
+        let accepting = async {
+            while let Ok((socket, _peer)) = next.accept().await {
+                contacted = true;
+                drop(socket);
+            }
+        };
+        let cache_wiring = wiring();
+        let startup = build_selected(request, copy, &cache_wiring, &secrets);
+        let Either::Left((result, _pending)) = select(pin!(startup), pin!(accepting)).await else {
+            panic!("cluster listener stopped");
+        };
+        result.unwrap()
+    };
+    assert!(contacted);
+    let RedisClient::Cluster(record) = &cache.transport.async_record else {
+        panic!("async Redis lost the selected cluster");
+    };
+    assert_eq!(record.startup_nodes.len(), 1);
+    assert_eq!(record.startup_nodes[0].port, i64::from(port));
+    assert_eq!(cache.redis_major_version, wiring().default_major_version);
+}
+
+#[tokio::test]
+async fn live_fallback_rechecks_cluster_after_selecting_valid_nodes() {
+    let name = "REDIS_CLUSTER_NODES";
+    let reader = manager(&[(name, r#"[{"host":"127.0.0.1","port":6379}]"#)]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![name.to_owned()]),
+        Arc::new(Mutex::new(environment(&[("REDIS_HOST", "127.0.0.1")]))),
+    );
+    let (request, copy) = fallback_request(&secrets).await.unwrap().unwrap();
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), "bad-json".to_owned());
+    let error = build_selected(request, copy, &wiring(), &secrets)
+        .await
+        .err()
+        .expect("invalid replacement nodes must stop construction");
+    assert!(matches!(error, CoordRedisError::ClusterNodes { .. }));
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name, name]);
 }
 
 #[tokio::test]
@@ -415,17 +521,22 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let reader = manager(&[
-        ("COORD_PASSWORD", "remote-only"),
+        ("COORD_HOST", "127.0.0.1"),
         ("COORD_PORT", &port.to_string()),
+        ("COORD_PASSWORD", "remote-only"),
     ]);
     let env = environment(&[
-        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_HOST", "os.environ/COORD_HOST"),
         ("REDIS_PASSWORD", "os.environ/COORD_PASSWORD"),
         ("REDIS_PORT", "os.environ/COORD_PORT"),
     ]);
     let secrets = live_with_reader(
         Arc::clone(&reader),
-        Some(vec!["COORD_PASSWORD".to_owned(), "COORD_PORT".to_owned()]),
+        Some(
+            ["COORD_HOST", "COORD_PORT", "COORD_PASSWORD"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
         Arc::new(Mutex::new(env)),
     );
     let cache = build_from_live_environment(&wiring(), &secrets)
@@ -433,6 +544,7 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
         .unwrap()
         .unwrap();
     let connection = &cache.transport.settings;
+    assert_eq!(connection.host.as_deref(), Some("127.0.0.1"));
     assert_eq!(connection.port, Some(i64::from(port)));
     assert_eq!(
         connection.password.as_ref().unwrap().expose_secret(),
@@ -440,8 +552,61 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
     );
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        ["COORD_PASSWORD", "COORD_PORT"]
+        ["COORD_HOST", "COORD_PORT", "COORD_PASSWORD"]
     );
+}
+
+async fn password_only_redis() -> RedisFixture {
+    let fixture = RedisFixture::start().await.unwrap();
+    let client = redis::Client::open(fixture.as_ref()).unwrap();
+    let mut connection = client.get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("CONFIG")
+        .arg("SET")
+        .arg("requirepass")
+        .arg("test-only")
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    fixture
+}
+
+#[tokio::test]
+async fn live_fallback_missing_username_uses_password_only_auth() {
+    let fixture = password_only_redis().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let env = environment(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        (
+            "REDIS_PORT",
+            &listener.local_addr().unwrap().port().to_string(),
+        ),
+        ("REDIS_USERNAME", "os.environ/COORD_USER"),
+        ("REDIS_PASSWORD", "test-only"),
+    ]);
+    let reader = manager(&[]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["COORD_USER".to_owned()]),
+        Arc::new(Mutex::new(env)),
+    );
+    let mut bridge = JoinSet::new();
+    {
+        let forwarding = forward_connections(&listener, &fixture, &mut bridge);
+        let check = async {
+            let cache = build_from_live_environment(&wiring(), &secrets)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(cache.transport.settings.username.is_none());
+            assert!(cache.admin.ping(None).await.unwrap());
+        };
+        assert!(matches!(
+            select(pin!(check), pin!(forwarding)).await,
+            Either::Left(_)
+        ));
+    }
+    bridge.shutdown().await;
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["COORD_USER"]);
 }
 
 #[tokio::test]
