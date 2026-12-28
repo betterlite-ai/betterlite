@@ -241,14 +241,17 @@ fn replays_the_azure_password_grant_corpus(
             assert_eq!(decoded.refresh_in, Some(1800));
             assert_eq!(decoded.expires_in, 3600);
         }
-        Some("wrong-audience" | "missing-exp" | "malformed") => assert!(result.is_err()),
+        Some("wrong-audience" | "missing-exp" | "malformed") => {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
         Some(_) | None => {}
     }
 }
 
 #[test]
 fn password_requires_configured_client() {
-    assert!(password_grant(VALID.as_bytes(), "Client").is_err());
+    let mismatch = password_grant(VALID.as_bytes(), "Client").unwrap_err();
+    assert_eq!(mismatch.kind(), io::ErrorKind::InvalidData);
     let converted = password_grant(WRONG_AUDIENCE.as_bytes(), "other").unwrap();
     let grant = decode_password_token(converted.expose_secret().as_bytes()).unwrap();
     assert_eq!(grant.record.client_id, "other");

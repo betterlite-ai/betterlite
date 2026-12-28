@@ -3,13 +3,16 @@
 use super::super::super::tests::{OK, gateway};
 use super::ServerState;
 use super::Sources;
+use super::password::Password;
 use super::{AzureHttp, Grants, ProductionClock};
 use super::{DeleteParams, Operation, ProviderCall, Reply, authentication, azure_files, open};
 use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use crate::routes::tests::state_in;
 use axum::http::StatusCode;
 use betterlite_azure::azure_client_secret::SecretResolver as _;
+use betterlite_azure::azure_client_secret::transport::{HttpMethod, HttpReply};
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
+use betterlite_azure::azure_username_password::transport::{HttpRequest, Transport};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
@@ -24,12 +27,40 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 
 struct TestSources;
+
+struct ServerFailure;
+
+impl Transport for ServerFailure {
+    fn send(&self, _request: &HttpRequest) -> io::Result<HttpReply> {
+        Ok(HttpReply {
+            status: 500,
+            body: SecretString::from("server unavailable"),
+        })
+    }
+}
+
+#[test]
+fn password_server_failure() {
+    let adapter = Password(Arc::new(ServerFailure));
+    let reply = adapter
+        .send(&HttpRequest {
+            method: HttpMethod::Post,
+            url: "https://authority.example/token".to_owned(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            form: vec![("client_id".to_owned(), "client".to_owned())],
+        })
+        .unwrap();
+    assert_eq!(reply.status, 500);
+    assert_eq!(reply.body.expose_secret(), "server unavailable");
+}
 
 struct Token(&'static str);
 
