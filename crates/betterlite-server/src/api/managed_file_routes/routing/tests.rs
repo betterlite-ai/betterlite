@@ -34,8 +34,8 @@ async fn catalog_grants_and_secrets() {
         view: ConfigCatalog {
             router: server.shared.router.get().unwrap(),
         },
-        server: &server,
-        provider: Some("azure"),
+        server,
+        provider: Some("azure".to_owned()),
         trusted: OnceCell::new(),
     };
     let groups = catalog.model_access_groups().unwrap();
@@ -96,7 +96,7 @@ async fn selected_secrets_only() {
     let router = server.shared.router.get().unwrap();
     let catalog = DeleteCatalog {
         view: ConfigCatalog { router },
-        server: &server,
+        server,
         provider: None,
         trusted: OnceCell::new(),
     };

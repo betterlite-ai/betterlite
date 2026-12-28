@@ -38,10 +38,10 @@ pub(super) fn resolve(
     data: &mut Fields,
     provider: &str,
 ) -> impl Future<Output = Result<(Target, RoutingOutcome), Failure>> + Send {
-    let server = call.state.server.as_ref();
+    let server = &call.state.server;
     let installed = server.shared.router.get().map(|router| DeleteCatalog {
         view: ConfigCatalog { router },
-        server,
+        server: Arc::clone(server),
         provider: None,
         trusted: OnceCell::new(),
     });
@@ -63,7 +63,7 @@ pub(super) fn resolve(
         let mut selected = target(data, route.file_id, provider, &outcome).map_err(envelope)?;
         if let Some(mut catalog) = installed {
             if outcome.credentials.is_none() {
-                catalog.provider = Some(provider);
+                catalog.provider = Some(provider.to_owned());
                 let context = ExpansionContext {
                     providers: &NoProviders,
                     credentials: &CredentialSnapshot::default(),
@@ -78,15 +78,15 @@ pub(super) fn resolve(
     }
 }
 
-struct DeleteCatalog<'call> {
+struct DeleteCatalog {
     view: ConfigCatalog,
-    server: &'call ServerState,
-    provider: Option<&'call str>,
+    server: Arc<ServerState>,
+    provider: Option<String>,
     // The catalog returns only hook-safe fields. The first matching deployment supplies the private snapshot.
     trusted: OnceCell<TrustedCredentials>,
 }
 
-impl CredentialCatalog for DeleteCatalog<'_> {
+impl CredentialCatalog for DeleteCatalog {
     fn model_names(&self, team: Option<&str>) -> Result<Vec<String>, ProxyException> {
         self.view.model_names(team)
     }
@@ -101,7 +101,7 @@ impl CredentialCatalog for DeleteCatalog<'_> {
     }
 }
 
-impl CredentialSource for DeleteCatalog<'_> {
+impl CredentialSource for DeleteCatalog {
     type Error = ProxyException;
 
     fn credentials_with_provider(
@@ -124,7 +124,7 @@ impl CredentialSource for DeleteCatalog<'_> {
             self.overlay(&key, &mut trusted)
                 .map_err(|error| failed(&error))?;
         }
-        if let Some(expected) = self.provider {
+        if let Some(expected) = self.provider.as_deref() {
             if expected != provider {
                 return Ok(None);
             }
@@ -169,7 +169,7 @@ fn legacy_enabled(value: JsonData) -> bool {
     policy::allow_legacy(Some(&policy::TrustedCloudCredentials::from(setting)))
 }
 
-impl DeleteCatalog<'_> {
+impl DeleteCatalog {
     fn overlay(
         &self,
         key: &str,
@@ -206,7 +206,7 @@ struct ModelRoute<'request> {
 
 fn model_route<'request>(
     call: &Call<'request>,
-    catalog: Option<&DeleteCatalog<'_>>,
+    catalog: Option<&DeleteCatalog>,
     data: &Fields,
 ) -> Result<ModelRoute<'request>, Failure> {
     let server = &call.state.server;
