@@ -10,7 +10,9 @@ use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_remix_list_transport::VideoRemixListTransport;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
-use betterlite_core::api::videos_http_transport::video_config::{Headers, Params};
+use betterlite_core::api::videos_http_transport::video_config::{
+    Headers, Params, VideoEnvironment,
+};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue as Metadata;
 use betterlite_models::decisions::Json;
@@ -20,8 +22,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::creation::{Creators, HostedVllm};
-use super::openai::{Failure, form_parts};
+use super::creation::Creators;
 use super::queue::Eden;
 use super::sdk::{Calls, rejected};
 use betterlite_core::api::fal::video_results::content::joined_headers;
@@ -35,13 +36,8 @@ use betterlite_core::api::video_remix_list_transport::{
     records as remix,
 };
 use betterlite_core::api::video_selection::VideoConfigTag;
-use betterlite_core::api::videos_http_transport::video_config::{
-    RequestFiles, VideoRequestContext,
-};
 use betterlite_openai::edenai_videos;
 use betterlite_openai::error::ProviderError;
-use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 
 // video_generation's declared arguments; every other key is one of its loose keywords
 #[derive(Deserialize)]
@@ -183,34 +179,6 @@ pub(super) async fn list(
     serde_json::to_value(page).map_err(|error| rejected(error.to_string()))
 }
 
-impl HostedVllm {
-    pub(super) fn create_request(
-        &self,
-        model: &str,
-        prompt: &str,
-        optional_params: &Params,
-        context: VideoRequestContext<'_>,
-    ) -> Result<(Params, RequestFiles, String), Failure> {
-        let media = self
-            .openai
-            .upload
-            .as_ref()
-            .map(|upload| MediaBody::Bytes(upload.bytes.as_slice()));
-        let request = VideoFormRequest {
-            params: optional_params,
-            allowed_hosts: &self.allowed_hosts,
-        };
-        let form = videos::transform_video_create_request(
-            model,
-            prompt,
-            context.api_base,
-            request,
-            media,
-        )?;
-        form_parts(&form.fields, form.files, form.api_base)
-    }
-}
-
 impl VideoConfigLookup for Eden {
     fn video_config(&self, tag: &VideoConfigTag) -> Option<&dyn VideoRemixListConfig> {
         if matches!(tag, VideoConfigTag::EdenAi) {
@@ -222,12 +190,12 @@ impl VideoConfigLookup for Eden {
 
 impl VideoRemixListConfig for Eden {
     fn validate_environment(&self, request: remix::VideoEnvironment<'_>) -> Headers {
-        self.headers(
-            request.model,
-            request.headers,
-            request.api_key,
-            request.litellm_params,
-        )
+        self.headers(VideoEnvironment {
+            model: request.model,
+            headers: request.headers,
+            api_key: request.api_key,
+            litellm_params: request.litellm_params,
+        })
         .unwrap_or_default()
     }
 

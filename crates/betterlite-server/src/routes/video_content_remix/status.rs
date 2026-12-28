@@ -41,6 +41,7 @@ use super::sdk::{Calls, NoBlockingClient, rejected};
 use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
+use betterlite_core::api::videos_http_transport::video_config;
 use betterlite_openai::edenai_common::endpoint_url;
 use betterlite_openai::edenai_videos;
 
@@ -242,12 +243,12 @@ impl VideoStatusConfig for Eden {
         &self,
         request: VideoEnvironment<'_>,
     ) -> Result<Headers, ProviderFailure> {
-        self.headers(
-            request.model,
-            request.headers,
-            request.api_key,
-            request.litellm_params,
-        )
+        self.headers(video_config::VideoEnvironment {
+            model: request.model,
+            headers: request.headers,
+            api_key: request.api_key,
+            litellm_params: request.litellm_params,
+        })
         .map_err(eden_error)
     }
 

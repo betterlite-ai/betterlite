@@ -1,7 +1,6 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
-use super::openai::form_parts;
-use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
+use super::openai::{AuthorizationError, Failure, OpenAi, form_parts, params_api_key};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
 use betterlite_core::api::fal::video_results::{
@@ -18,7 +17,7 @@ use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
 };
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFiles, VideoReply,
+    Headers, Params, RequestFiles, VideoEnvironment, VideoReply,
 };
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
@@ -224,18 +223,24 @@ impl From<&HostedVllm> for Eden {
 }
 
 impl Eden {
+    pub(super) fn created(model: &str, reply: &VideoReply<'_>) -> Result<VideoObject, Failure> {
+        let video = edenai_videos::create_response(
+            model,
+            &reply.raw_response.body,
+            reply.custom_llm_provider,
+        )?;
+        Ok(transcode(&video)?)
+    }
+
     pub(super) fn headers(
         &self,
-        model: &str,
-        headers: &Headers,
-        key: Option<&SecretString>,
-        params: Option<&Params>,
+        request: VideoEnvironment<'_>,
     ) -> Result<Headers, EdenAiVideoError> {
         let plan = edenai_videos::plan(&PlanInput {
-            model,
-            headers: &headers.clone().into_iter().collect(),
-            api_key: key,
-            litellm_params_api_key: params_api_key(params).as_ref(),
+            model: request.model,
+            headers: &request.headers.clone().into_iter().collect(),
+            api_key: request.api_key,
+            litellm_params_api_key: params_api_key(request.litellm_params).as_ref(),
             api_base: None,
             env: &self.env,
         })?;

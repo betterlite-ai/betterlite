@@ -4,7 +4,6 @@ use super::queue::{Eden, Queue};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::fal::video_results::error::VideoResultsError;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
@@ -22,9 +21,10 @@ use betterlite_core::api::videos_http_transport::video_config::{
     VideoReply, VideoRequestContext,
 };
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_openai::hosted_vllm_media::videos;
+use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 
-use super::openai::{Failure, OpenAi, params_api_key};
+use super::openai::{Failure, OpenAi, form_parts, params_api_key};
 
 // HostedVLLMVideoConfig extends OpenAIVideoConfig, so the hosted config keeps the OpenAI one for what it inherits
 #[derive(Clone)]
@@ -97,6 +97,34 @@ impl Creator {
     }
 }
 
+impl HostedVllm {
+    fn create_request(
+        &self,
+        model: &str,
+        prompt: &str,
+        optional_params: &Params,
+        context: VideoRequestContext<'_>,
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        let media = self
+            .openai
+            .upload
+            .as_ref()
+            .map(|upload| MediaBody::Bytes(upload.bytes.as_slice()));
+        let request = VideoFormRequest {
+            params: optional_params,
+            allowed_hosts: &self.allowed_hosts,
+        };
+        let form = videos::transform_video_create_request(
+            model,
+            prompt,
+            context.api_base,
+            request,
+            media,
+        )?;
+        form_parts(&form.fields, form.files, form.api_base)
+    }
+}
+
 impl ClientSource for Creator {
     type Client = ProxiedClient;
 
@@ -130,14 +158,7 @@ impl VideoHttpConfig for Creator {
     fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
         match self {
             Self::OpenAi(openai) => openai.validate_environment(request),
-            Self::Eden(eden) => eden
-                .headers(
-                    request.model,
-                    request.headers,
-                    request.api_key,
-                    request.litellm_params,
-                )
-                .unwrap_or_default(),
+            Self::Eden(eden) => eden.headers(request).unwrap_or_default(),
             Self::Queued(queue) => queue.headers(request.headers).unwrap_or_default(),
             // the hosted config sets Authorization over the headers it was handed
             Self::Hosted(hosted) => videos::validate_environment(
@@ -199,12 +220,7 @@ impl VideoHttpConfig for Creator {
             return queue.created(model, &reply, request_data);
         }
         if let Self::Eden(_) = self {
-            let video = edenai_videos::create_response(
-                model,
-                &reply.raw_response.body,
-                reply.custom_llm_provider,
-            )?;
-            return Ok(transcode(&video)?);
+            return Eden::created(model, &reply);
         }
         self.openai()
             .transform_video_create_response(model, reply, request_data)
