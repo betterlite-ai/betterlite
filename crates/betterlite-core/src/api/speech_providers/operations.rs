@@ -5,6 +5,7 @@ pub mod runway;
 mod transport;
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::mem;
 
 use betterlite_config::sections::speech_call::Settings;
@@ -18,6 +19,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -58,16 +60,37 @@ where
             body: RequestBody::Json(data.clone()),
             deadline: request.deadline,
         };
-        match SpeechTransport::send(client, first).await {
-            Err(error @ (TransportError::Connect(_) | TransportError::Request(_))) => {
+        match post(client, first).await {
+            Err(
+                error @ (TransportError::Connect(_)
+                | TransportError::Request(_)
+                | TransportError::Body(_)),
+            ) => {
                 let Some(fresh) = (self.fresh)(&error) else {
                     return Err(error);
                 };
-                SpeechTransport::send(&fresh, request).await
+                post(&fresh, request).await
             }
             result => result,
         }
     }
+}
+
+// The non-streaming POST can fail with a remote protocol error even after the status arrived.
+async fn post(
+    client: &ProxiedClient,
+    request: OutboundRequest,
+) -> Result<StreamReply, TransportError> {
+    let reply = client
+        .send_following(request)
+        .await?
+        .buffered(SPEECH_BODY_LIMIT)
+        .await?;
+    Ok(StreamReply {
+        status: reply.status,
+        headers: reply.headers,
+        body: stream::once(ready(Ok(reply.body))).boxed(),
+    })
 }
 
 impl<Fresh> TaskTransport for SpeechClients<'_, Fresh>

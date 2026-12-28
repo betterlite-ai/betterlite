@@ -1,5 +1,6 @@
 use std::error::Error as _;
 use std::future::{Future, ready};
+use std::io::{self, ErrorKind};
 
 use betterlite_core::api::speech_call::call::SpeechCall;
 use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
@@ -73,12 +74,17 @@ fn fresh_client(
     deployment: &ChatDeployment,
     error: &TransportError,
 ) -> Option<ProxiedClient> {
-    if let TransportError::Request(source) = error {
+    if let TransportError::Request(source) | TransportError::Body(source) = error {
         let mut cause = source.source();
         loop {
             let current = cause?;
             if let Some(protocol) = current.downcast_ref::<HyperError>()
                 && (protocol.is_incomplete_message() || protocol.is_parse())
+            {
+                break;
+            }
+            if let Some(io_error) = current.downcast_ref::<io::Error>()
+                && io_error.kind() == ErrorKind::UnexpectedEof
             {
                 break;
             }

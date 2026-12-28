@@ -12,11 +12,15 @@ use betterlite_core::api::deepgram::transcription::request::API_KEY_VARIABLE;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use futures_util::future::join;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::{sleep, timeout};
 
 use super::support::{
     BodyPreparation, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post, post_json,
@@ -34,10 +38,10 @@ fn audio_routes(base: &str, model: &str, key: &str, reader: &Arc<RecordingReader
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', timeout: 5}}\n"
     );
-    configured_routes(&source, key, reader)
+    configured_routes(&source, Some(key), reader)
 }
 
-fn configured_routes(source: &str, key: &str, reader: &Arc<RecordingReader>) -> AudioState {
+fn configured_routes(source: &str, key: Option<&str>, reader: &Arc<RecordingReader>) -> AudioState {
     let config = config_with(source, &[]);
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut dependencies = shared(
@@ -46,10 +50,13 @@ fn configured_routes(source: &str, key: &str, reader: &Arc<RecordingReader>) -> 
         BTreeMap::new(),
     )
     .unwrap();
-    let local = BTreeMap::from([(key.to_owned(), String::from("shadowed"))]);
+    let local = key
+        .into_iter()
+        .map(|name| (name.to_owned(), String::from("shadowed")))
+        .collect();
     dependencies.live_secrets = live_with_reader(
         Arc::clone(reader),
-        Some(vec![key.to_owned()]),
+        key.map(|name| vec![name.to_owned()]),
         Arc::new(AsyncMutex::new(local)),
     );
     dependencies.secrets = Arc::clone(&dependencies.live_secrets.lookup);
@@ -183,7 +190,7 @@ fn speech_state(base: &str, model: &str, reader: &Arc<RecordingReader>) -> Audio
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, timeout: 1}}\n"
     );
-    configured_routes(&source, "MINIMAX_API_KEY", reader)
+    configured_routes(&source, None, reader)
 }
 
 #[rstest]
@@ -250,6 +257,7 @@ async fn assert_envelope(response: Response, status: u16, kind: &JsonValue) {
 
 #[rstest]
 #[case::disconnected(Vec::new())]
+#[case::truncated(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{".to_vec())]
 #[case::protocol(b"not HTTP\r\n\r\n".to_vec())]
 #[tokio::test]
 async fn speech_reconnects(#[case] first: Vec<u8>) {
@@ -274,14 +282,31 @@ async fn speech_connection_exhausted() {
 }
 
 #[rstest]
-#[case::minimax(MINIMAX)]
-#[case::runway(RUNWAY)]
+#[case::minimax(MINIMAX, false)]
+#[case::runway(RUNWAY, false)]
+#[case::minimax_body(MINIMAX, true)]
+#[case::runway_body(RUNWAY, true)]
 #[tokio::test]
-async fn speech_route_timeout(#[case] model: &str) {
+async fn speech_route_timeout(#[case] model: &str, #[case] partial: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let state = speech_state(&base, model, &Arc::default());
-    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    let slow = async {
+        let (mut socket, _address) = listener.accept().await.unwrap();
+        let mut buffer = [0_u8; 2048];
+        assert_ne!(socket.read(&mut buffer).await.unwrap(), 0);
+        if partial {
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")
+                .await
+                .unwrap();
+        }
+        sleep(Duration::from_secs(2)).await;
+    };
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, slow))
+        .await
+        .unwrap();
     assert_envelope(response, 408, &JsonValue::Null).await;
 }
 
