@@ -7,6 +7,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::deepgram::transcription::request::{API_BASE_VARIABLE, API_KEY_VARIABLE};
 use crate::api::polly::speech::region::{AWS_REGION, AWS_REGION_NAME};
+use crate::api::speech_call::error::SpeechCallError;
 
 #[derive(Clone, Copy)]
 pub enum AudioProvider {
@@ -72,6 +73,21 @@ impl AudioProvider {
                 .join(" or ")
         )
     }
+}
+
+pub(super) async fn lookup(
+    secrets: &LiveSecrets,
+    names: &[&str],
+) -> Result<Option<SecretString>, SpeechCallError> {
+    let adapted = manager::http_reader(secrets);
+    adapted
+        .as_ref()
+        .unwrap_or(secrets)
+        .first_str(names)
+        .await
+        .map_err(|source| SpeechCallError::Internal {
+            message: format!("reading {} failed: {source}", names.join(" or ")),
+        })
 }
 
 pub async fn provider_answers(

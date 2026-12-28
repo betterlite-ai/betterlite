@@ -1,0 +1,30 @@
+task: B8356
+deviations:
+  - what: An unsupported router setting supplied with a non-default value raises ValueError naming the key.
+    why: The native router accepts a subset of the constructor options. Ignoring an option could change routing without warning. Python callbacks and plugins cross as presence flags so the native check can name them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772-L837
+  - what: An exception supplied as a deployment's mock_response raises ValueError during construction, with that exception as its cause.
+    why: Rust cannot store a Python exception in the deployment JSON. Silently serializing it as null could send a mock request to the provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1042-L1044
+  - what: A deployment with an httpx.Timeout raises a ValueError that names timeout. A timeout in default_litellm_params retains its individual phases.
+    why: The deployment model accepts scalar timeouts. Discarding the other phases or writing null would silently change the request deadline.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L575
+  - what: Conflicting betterlite.request_timeout and REQUEST_TIMEOUT values raise ValueError. An environment default alone leaves the native constructor timeout unset.
+    why: Native routing reads REQUEST_TIMEOUT itself and treats it as a per-attempt timeout only when the constructor sets timeout. A conflicting package value could silently change the deadline.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1089-L1095
+  - what: Both Router.chat wrappers use the model from default_litellm_params unless the call supplies a model, and pass the selected model once.
+    why: LiteLLM passes model explicitly and again through the defaults, raising TypeError before either wrapper can dispatch the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L396-L414
+  - what: The Python catalog, counters and local cache describe initial state. They do not track later updates in the native router.
+    why: Native routing owns live deployments, statistics, scheduling, health and cooldowns. Its Python interface exposes calls without accessors for those services or the service logger.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1121-L1135
+  - what: print_deployment masks only litellm_params.api_key even when redact_user_api_key_info is enabled.
+    why: The wheel does not include LiteLLM's general logging masker.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2450-L2454
+  - what: discard does nothing.
+    why: The wheel has no global router callback lists or live router registry to clean up.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1258-L1279
+  - what: flush_cache does nothing. reset clears the Python retry_policy and calls flush_cache.
+    why: Rust owns the router caches and exposes no flush operation. The wheel has no global callback lists to clear.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14745-L14759
+kept_bugs: []

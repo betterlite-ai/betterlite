@@ -1,0 +1,122 @@
+id: B10665
+title: "Python router PTU cost attribution identity follows LiteLLM"
+description: >-
+  B8356 hands PTU identity checks to B10665 in b12f4c47a4b. In
+  _router/settings.py:203-206, _prepare_deployment writes a generated hash
+  into model_info.id before converting metadata or response_format to JSON.
+  The native catalog counts that hash as a caller declaration. This can hide
+  a missing PTU ID or make a valid production ID look like a duplicate.
+
+
+  Keep the hash of the resolved Python parameters separate from the ID the
+  caller supplied. Pass generated IDs in row order through RouterParts.generated_ids,
+  which router_call/settings.rs currently leaves empty. catalog_updates/entries.rs
+  already counts declarations before filling IDs and expanding organizations.
+  Keep the Python DeploymentCatalog in types/router.py and native routing in
+  agreement. With LITELLM_ENABLE_PTU_COST_ATTRIBUTION=True, surface identity
+  errors for config deployments when they are created. The flag defaults to off.
+scope:
+  paths:
+    - crates/betterlite-python/python/betterlite/_router/settings.py
+    - crates/betterlite-python/python/betterlite/types/router.py
+    - crates/betterlite-python/tests/test_router_class.py
+    - crates/betterlite-python/tests/test_router_defaults.py
+    - crates/betterlite-python/tests/test_router_ptu.py
+    - crates/betterlite-python/src/router_call/settings.rs
+    - crates/betterlite-python/src/router_call/settings/entries.rs
+    - crates/betterlite-python/src/router_call/settings/parse.rs
+    - crates/betterlite-python/src/router_call/convert/tests/settings.rs
+    - crates/betterlite-router/src/catalog_updates/entries.rs
+    - crates/betterlite-router/src/catalog_updates/tests.rs
+    - crates/betterlite-router/src/deployment_identity/construct.rs
+    - crates/betterlite-router/src/deployment_identity/ptu.rs
+    - crates/betterlite-router/src/deployment_identity/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/construction.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9538-L9543
+    why: Only non-null IDs supplied in the original model list count toward duplicates.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9571-L9576
+    why: The router remembers the declared ID before generating a missing one from the model name and parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9578-L9599
+    why: Each organization creates one deployment and an empty list creates none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8962-L8977
+    why: Enabled PTU attribution requires a unique declared ID on a config deployment with PTU terms.
+dod:
+  - text: >-
+      In test_ptu_production_id set LITELLM_ENVIRONMENT=production and enable PTU
+      attribution. Give two rows the same model_name and identical litellm_params
+      including a JSON response_format and a local mock provider. Use model_info.supported_environments
+      to restrict the first to development and the second to production. Omit the
+      first ID and explicitly give the production row valid PTU terms and the hash
+      LiteLLM generates for those parameters. Only production appears in both
+      routers. Verify acompletion reaches the provider once. In settings_ptu_ids
+      check that the native inputs have the same effective ID, only the second
+      declares it and neither reports a duplicate. See LiteLLM
+      [router.py:9538-9543](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9538-L9543) and
+      [router.py:9571-9576](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9571-L9576).
+    proof: [router-ptu, native-settings, catalog-tests, construction-tests]
+  - text: >-
+      In test_ptu_empty_organizations enable attribution and pass one config row
+      with valid PTU terms, litellm_params.metadata, organization=[] and no
+      model_info.id. Both Router constructors succeed with an empty model_list
+      and an empty deployment ID index. See LiteLLM
+      [router.py:9578-9599](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9578-L9599).
+    proof: [router-ptu, catalog-tests]
+  - text: >-
+      Preserve B8356's independent expectation in test_build_response_format.
+      With no metadata, compare the ID passed to native routing and the public
+      deployment ID with LiteLLM's Router built from a copy of the original
+      Answer class input. Keep the metadata-free case of test_build_format_ids
+      proving that the class and its JSON schema produce distinct IDs even
+      though their serialized parameters match. See LiteLLM
+      [router.py:9571-9576](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9571-L9576).
+    proof: [router-ptu, native-settings]
+  - text: >-
+      In test_ptu_missing_id set LITELLM_ENABLE_PTU_COST_ATTRIBUTION=True.
+      Give a config row valid PTU terms and metadata, omit organization and
+      model_info.id, and assert that both constructors raise ValueError naming
+      model_info.id. Repeat with one organization. Verify that an explicit
+      unique ID succeeds and that db_model=True or disabled attribution
+      permits a generated ID. See LiteLLM
+      [router.py:9571-9576](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9571-L9576) and
+      [router.py:8962-8977](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8962-L8977).
+    proof: [router-ptu, native-settings, catalog-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^router_call::convert::tests::settings_/) | test(/^catalog_updates::tests::/) | test(/^deployment_identity::tests::/) | test(/^proxy_router::tests::construction::/)'
+  commands:
+    - id: router-ptu
+      why: The Python router accepts a generated PTU ID, loses a valid deployment or hashes a converted schema.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_router_ptu.py
+        crates/betterlite-python/tests/test_router_class.py
+        crates/betterlite-python/tests/test_router_defaults.py
+    - id: native-settings
+      why: The binding loses the row position or treats a generated hash as a declaration.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::convert::tests::settings_/)'
+    - id: catalog-tests
+      why: Organization expansion or duplicate detection changes which PTU identities pass validation.
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^catalog_updates::tests::/) | test(/^deployment_identity::tests::/)'
+    - id: construction-tests
+      why: A catalog update skips a valid deployment or changes how the gateway handles invalid rows.
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::construction::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B8356 owns the rest of the Python Router constructor. Keep gateway handling of invalid deployments and PTU pricing formulas unchanged.
+pitfalls:
+  - DeploymentCatalog reconstructs rows from settings, so its public model_list alone cannot prove that the native router kept the production row.
+  - Reuse PTU_TERMS from test_router_defaults.py and put the new Python cases in test_router_ptu.py because test_router_class.py is near 1000 lines.
+  - A caller can explicitly pin an ID equal to the generated hash, so comparing ID values cannot establish who supplied it.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0
