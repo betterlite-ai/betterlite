@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
@@ -606,6 +606,21 @@ fn replays_the_repeated_stream() {
     "",
     "0.00005"
 )]
+#[case::info_output(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {output_cost_per_token: 0.00002}",
+    "",
+    "0.00004"
+)]
+#[case::info_tier(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {tiered_pricing: [{range: [1, 100], input_cost_per_token: 0.00002}]}",
+    "",
+    "0.00012"
+)]
+#[case::params_win(
+    "litellm_params: {model: openai/gpt-4o, output_cost_per_token: 0.00002, tiered_pricing: [{range: [1, 100], input_cost_per_token: 0.00003}]}\n    model_info: {output_cost_per_token: 0.00004, tiered_pricing: [{range: [1, 100], input_cost_per_token: 0.00005}]}",
+    "",
+    "0.00019"
+)]
 #[case::mixed(
     "litellm_params: {model: openai/gpt-4o, output_cost_per_token: 0.00002}\n    model_info: {input_cost_per_token: 0.00001}",
     "",
@@ -655,6 +670,23 @@ async fn bills_deployment_usage(#[case] row: &str, #[case] details: &str, #[case
     let source = usage_stream("gpt-4o", details);
     let summary = stream_usage(context, UPLOAD, source.as_bytes()).await;
     assert_cost(&summary, expected);
+}
+
+#[test]
+fn names_invalid_info_output_rate() {
+    let settings = "model_list:
+  - model_name: invalid
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {output_cost_per_token: [0.00002]}";
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(settings)
+    .unwrap_err();
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("expected a field-specific price error, got {error}");
+    };
+    assert_eq!(path, "model_list.0.model_info.output_cost_per_token");
 }
 
 fn usage_stream(model: &str, details: &str) -> String {

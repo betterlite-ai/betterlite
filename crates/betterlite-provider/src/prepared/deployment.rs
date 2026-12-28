@@ -68,13 +68,12 @@ impl StreamPrices {
     pub fn from_config(config: &Config) -> Self {
         let sections = &config.sections;
         let info = &sections.model_info_v1.deployments;
-        let prices = &sections.deployment_pricing_params.deployments;
+        let prices = &sections.deployment_pricing_params;
         let pins = &sections.vertex_embedding_dispatch.deployments;
         let metadata = &sections.quality_router.deployments;
-        let entries = info.iter().zip(prices).zip(metadata);
-        let rows = entries.zip(pins).map(|(((model, params), detail), pin)| {
-            let mut rates = params.clone();
-            rates.input_token = rates.input_token.or(detail.input_cost_per_token);
+        let entries = info.iter().zip(metadata).zip(pins).enumerate();
+        let rows = entries.map(|(index, ((model, detail), pin))| {
+            let rates = prices.deployment_rates(index, detail.input_cost_per_token)?;
             if rates != DeploymentPricing::default() {
                 Some(StreamPrice::Custom(Arc::new(rates)))
             } else if let Some(Json::Text(name)) = pin.0.get("base_model") {

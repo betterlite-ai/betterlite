@@ -34,6 +34,11 @@ config: |
         api_key: oracle-cached
         input_cost_per_token: 0.00001
         output_cost_per_token: 0.00002
+    - model_name: info-tier
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-info-tier}
+      model_info:
+        output_cost_per_token: 0.00002
+        tiered_pricing: [{range: [1, 100], input_cost_per_token: 0.00002}]
   guardrails:
     - guardrail_name: word-filter
       litellm_params:
@@ -334,6 +339,11 @@ upstream:
         {"id":"chatcmpl-cached-price","object":"chat.completion.chunk","created":1700000032,"model":"gpt-4o",
         "choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],
         "usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":3}}}
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-info-tier","object":"chat.completion.chunk","created":1700000033,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
       - '[DONE]'
 steps:
   - request:
@@ -782,6 +792,17 @@ steps:
       body:
         model: cached-price
         litellm_trace_id: playground-trace-cached-price
+        messages: [{role: user, content: Say hello.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *priced
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *auth
+      body:
+        model: info-tier
+        litellm_trace_id: playground-trace-info-tier
         messages: [{role: user, content: Say hello.}]
         stream: true
         stream_options: {include_usage: true}

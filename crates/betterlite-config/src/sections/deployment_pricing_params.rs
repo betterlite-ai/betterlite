@@ -27,14 +27,26 @@ struct RawDeployment<V> {
     // the input struct itself, not an Option: a "?" path would hide unknown keys from the unsupported report
     #[serde(default = "DeploymentPricingInput::default")]
     litellm_params: DeploymentPricingInput<V>,
-    #[serde(default)]
-    model_info: RawInfo,
+    #[serde(default = "RawInfo::default")]
+    model_info: RawInfo<V>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct RawInfo {
+#[derive(Debug, Deserialize)]
+struct RawInfo<V> {
     // Rates stay as text until environment references are resolved.
     off_peak_pricing: Option<Schedule<String>>,
+    output_cost_per_token: Option<V>,
+    tiered_pricing: Option<Json>,
+}
+
+impl<V> Default for RawInfo<V> {
+    fn default() -> Self {
+        Self {
+            off_peak_pricing: None,
+            output_cost_per_token: None,
+            tiered_pricing: None,
+        }
+    }
 }
 
 #[serde_as]
@@ -130,6 +142,13 @@ pub struct Settings {
     pub deployments: Vec<DeploymentPricing>,
     // Keep model_info rates separate so routing strategies still see only the declared parameter prices.
     pub off_peak: Vec<Option<Schedule<Decimal>>>,
+    pub info_rates: Vec<InfoRates>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InfoRates {
+    output_token: Option<Decimal>,
+    tiered_pricing: Option<Json>,
 }
 
 #[derive(Serialize)]
@@ -154,15 +173,29 @@ impl ConfiguredPrices<'_> {
 
 impl Settings {
     #[must_use]
+    pub fn deployment_rates(
+        &self,
+        index: usize,
+        info_input: Option<Decimal>,
+    ) -> Option<DeploymentPricing> {
+        let mut params = self.deployments.get(index)?.clone();
+        let info = self.info_rates.get(index)?;
+        params.input_token = params.input_token.or(info_input);
+        params.output_token = params.output_token.or(info.output_token);
+        params.tiered_pricing = params
+            .tiered_pricing
+            .or_else(|| info.tiered_pricing.clone());
+        Some(params)
+    }
+
+    #[must_use]
     pub fn configured_prices(
         &self,
         index: usize,
         info_input: Option<Decimal>,
     ) -> Option<ConfiguredPrices<'_>> {
-        let mut params = self.deployments.get(index)?.clone();
-        params.input_token = params.input_token.or(info_input);
         Some(ConfiguredPrices {
-            params,
+            params: self.deployment_rates(index, info_input)?,
             off_peak_pricing: self.off_peak.get(index)?.as_ref(),
         })
     }
@@ -193,15 +226,22 @@ impl Section for ModelList<String> {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         let mut off_peak = Vec::with_capacity(self.model_list.len());
+        let mut info_rates = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let pricing = deployment.litellm_params.into_pricing(|wire, value| {
                 let path = format!("model_list.{index}.litellm_params.{wire}");
                 resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
             })?;
             deployments.push(pricing);
-            let block = deployment.model_info.off_peak_pricing;
+            let info = deployment.model_info;
+            let path = format!("model_list.{index}.model_info.output_cost_per_token");
+            let output = info.output_cost_per_token.map(RawNumber::Text);
+            info_rates.push(InfoRates {
+                output_token: resolve_number(output, &path, lookup, parse_money)?,
+                tiered_pricing: info.tiered_pricing,
+            });
             off_peak.push(
-                block
+                info.off_peak_pricing
                     .map(|value| value.resolve(index, lookup))
                     .transpose()?,
             );
@@ -209,6 +249,7 @@ impl Section for ModelList<String> {
         Ok(Settings {
             deployments,
             off_peak,
+            info_rates,
         })
     }
 }
@@ -219,6 +260,14 @@ fn first_container_path(loose: &ModelList<Json>) -> Option<String> {
             if matches!(value, Some(Json::List(_) | Json::Object(_))) {
                 return Some(format!("model_list.{index}.litellm_params.{wire}"));
             }
+        }
+        if matches!(
+            deployment.model_info.output_cost_per_token,
+            Some(Json::List(_) | Json::Object(_))
+        ) {
+            return Some(format!(
+                "model_list.{index}.model_info.output_cost_per_token"
+            ));
         }
     }
     None
