@@ -69,7 +69,8 @@ steps:
           rust: "api-*****0003"
           why: The modal must see the masked override even after the password input is omitted.
           link: &mask https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L802
-        - pointer: /values/client_key
+        - &masked-key
+          pointer: /values/client_key
           reference: "/tls*******.key"
           rust: "/tls*******.key"
           why: The private key path remains masked while the certificate path repopulates the form.
@@ -96,7 +97,24 @@ steps:
       body: {cyberark_api_key: ""}
     compare: *exact
   - request: *read
+    compare: &without-api-key
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference: [*masked-key]
+  # A second clear would leave no credentials. The failed edit must preserve the key pair.
+  - request:
+      method: POST
+      path: /config_overrides/cyberark
+      headers: *admin
+      body: {client_key: ""}
+    captures:
+      - name: missing-auth
+        source: {body: {pointer: /detail}}
     compare: *exact
+  - request: *read
+    compare: *without-api-key
   - request:
       method: DELETE
       path: /config_overrides/cyberark
