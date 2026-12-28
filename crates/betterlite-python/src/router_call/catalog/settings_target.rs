@@ -5,6 +5,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::lar1_routing::strategy::Lar1Strategy;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
@@ -24,41 +25,31 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use pyo3::PyErr;
 use serde_json::to_value;
 
-use super::super::endpoints::Services;
+use super::super::native::NativeRouter;
 use super::arguments::{self, selector_args};
+use super::edits::{self, Edit};
 use super::{encode, invalid};
 
-pub(super) fn initial(
-    services: &Services,
-    router: &ProxyRouter,
-) -> Result<RouterRuntimeSettings, PyErr> {
+pub(super) fn initial(router: &NativeRouter, allowed: u32) -> Result<RouterRuntimeSettings, PyErr> {
+    let services = &router.endpoints;
     let calls = &services.parts.completion.settings;
     let retries = &services.fallbacks;
     let empty = JsonValue::Object(iter::empty().collect());
     let mut settings = RouterRuntimeSettings::default();
+    let cooldown = router.caches.cooldowns.applied.cooldown_time();
+    let policy = to_value(&retries.policies.global).map_err(invalid)?;
+    let context = to_value(&calls.context_window_fallbacks).map_err(invalid)?;
     let entries = [
         ("routing_strategy", JsonValue::from("simple-shuffle")),
         ("routing_strategy_args", empty.clone()),
-        (
-            "allowed_fails",
-            JsonValue::from(router.settings.allowed_fails.unwrap_or(3)),
-        ),
-        (
-            "cooldown_time",
-            JsonValue::from(router.settings.cooldown_time.unwrap_or(5.0)),
-        ),
+        ("allowed_fails", JsonValue::from(allowed)),
+        ("cooldown_time", JsonValue::from(cooldown.0)),
         ("num_retries", JsonValue::from(retries.num_retries)),
         ("timeout", JsonValue::from(retries.timeouts.timeout.0)),
         ("retry_after", JsonValue::from(0_i64)),
         ("fallbacks", to_value(&calls.fallbacks).map_err(invalid)?),
-        (
-            "context_window_fallbacks",
-            to_value(&calls.context_window_fallbacks).map_err(invalid)?,
-        ),
-        (
-            "retry_policy",
-            to_value(&retries.policies.global).map_err(invalid)?,
-        ),
+        ("context_window_fallbacks", context),
+        ("retry_policy", policy),
         ("model_group_retry_policy", empty.clone()),
         ("model_group_alias", empty),
         ("enable_weighted_failover", JsonValue::Bool(false)),
@@ -109,6 +100,15 @@ impl Target {
             group_args: BTreeMap::new(),
             rows: Vec::new(),
         })
+    }
+
+    pub(super) fn edit(&mut self, edit: Edit) -> Result<Option<DeploymentSpec>, PyErr> {
+        let result = edits::apply(&self.router, edit)?;
+        if !self.rows.is_empty() {
+            let groups = JsonValue::Array(self.rows.clone());
+            self.init_routing_groups(Some(&groups)).map_err(invalid)?;
+        }
+        Ok(result)
     }
 
     pub(super) fn prepare(&mut self, changes: &[(String, JsonValue)]) {
@@ -211,11 +211,8 @@ impl RouterSettingsTarget for Target {
         let names = &snapshot.model_names;
         let parsed = parse_routing_groups(raw.as_deref(), names)
             .map_err(|error| failure("routing_groups", error))?;
-        let aliases = self
-            .pending_aliases
-            .as_ref()
-            .map(arguments::aliases)
-            .transpose()?;
+        let pending = self.pending_aliases.as_ref();
+        let aliases = pending.map(arguments::aliases).transpose()?;
         let resolved = arguments::resolved(aliases.as_ref().unwrap_or(&self.aliases));
         let mut rows = Vec::new();
         let mut args = BTreeMap::new();
@@ -227,6 +224,12 @@ impl RouterSettingsTarget for Target {
         for warning in parsed.warnings.iter().chain(&built.warnings) {
             tracing::warn!("{warning}");
         }
+        let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None)
+            .map_err(|error| failure("routing_groups", error))?;
+        built
+            .index
+            .dispatch_groups(&mut dispatch, &|group| args.get(&group.group_name).copied())
+            .map_err(|error| failure("routing_groups", error))?;
         self.rows = rows;
         self.groups = built.index;
         self.group_args = args;
@@ -236,20 +239,18 @@ impl RouterSettingsTarget for Target {
     }
 
     fn publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Result<(), RouterSettingsError> {
-        if let Some(raw) = values.get("model_group_alias") {
+        if self.pending_aliases.take().is_some()
+            && let Some(raw) = values.get("model_group_alias")
+        {
             self.aliases = arguments::aliases(raw)?;
-            self.router.access_groups.clear();
-            self.router.group_info.clear();
+            self.init_routing_groups(Some(&JsonValue::Array(self.rows.clone())))?;
         }
         let mut applied = AppliedSettings::from_values(values)?;
         if let Some(list) = &mut applied.optional_pre_call_checks {
             *list = self.checks.checks.iter().copied().collect();
         }
-        *self
-            .router
-            .applied
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
+        let current = self.router.applied.write();
+        *current.unwrap_or_else(PoisonError::into_inner) = Arc::new(applied);
         Ok(())
     }
 }

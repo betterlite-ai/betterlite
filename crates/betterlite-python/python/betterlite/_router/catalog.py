@@ -6,6 +6,7 @@ from functools import cached_property
 from typing import Final, TypeAlias
 
 from pydantic import JsonValue, TypeAdapter
+from pydantic_core import to_json
 from typing_extensions import TypedDict
 
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, messages_value
@@ -18,6 +19,8 @@ from betterlite.types.router import (
     Deployment,
     ModelGroupInfo,
     RetryPolicy,
+    RouterModelGroupAliasItem,
+    RoutingGroup,
     RoutingStrategy,
 )
 
@@ -32,12 +35,21 @@ class _Attributes(TypedDict):
     allowed_fails: int
     cooldown_time: float
     retry_after: int
+    model_group_alias: dict[str, str | RouterModelGroupAliasItem]
+    model_group_retry_policy: dict[str, RetryPolicy]
+    routing_strategy_args: dict[str, JsonValue]
+    enable_tag_filtering: bool
+    enable_weighted_failover: bool
+    tag_routing_prefix: str
 
 
-_Setting: TypeAlias = JsonValue | RoutingStrategy | RetryPolicy
+_Setting: TypeAlias = (
+    JsonValue | RoutingStrategy | RetryPolicy | Sequence[RoutingGroup] | Mapping[str, RetryPolicy]
+)
+_Request: TypeAlias = Mapping[str, JsonValue | RoutingStrategy | set[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Access: TypeAlias = dict[str, list[str]]
-_Catalog: TypeAlias = tuple[list[CatalogRow], set[str]]
+_Catalog: TypeAlias = tuple[list[CatalogRow], set[str], _Attributes]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _ACCESS: Final[TypeAdapter[_Access]] = TypeAdapter(_Access)
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
@@ -47,29 +59,18 @@ _NAMES: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 _FOUND: Final[TypeAdapter[bool]] = TypeAdapter(bool)
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
 _GROUP: Final[TypeAdapter[ModelGroupInfo | None]] = TypeAdapter(ModelGroupInfo | None)
-_ATTRIBUTES: Final[TypeAdapter[_Attributes]] = TypeAdapter(_Attributes)
-
-
-def _dump(value: _Setting) -> JsonValue:
-    match value:
-        case RoutingStrategy():
-            return value.value
-        case RetryPolicy():
-            return value.model_dump(exclude_none=True)
-        case object():
-            return value
 
 
 def _selection(
     model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
-    request: dict[str, JsonValue], *, specific: bool | None,
+    request: _Request, *, specific: bool | None,
 ) -> str:
-    payload: dict[str, JsonValue] = {
+    payload: dict[str, JsonValue | _Request] = {
         "model": model, "input": inputs, "specific_deployment": specific, "request_kwargs": request,
     }
     if messages is not None:
         payload["messages"] = messages_value(list(messages))
-    return json.dumps(payload)
+    return to_json(payload).decode()
 
 
 class RouterCatalog:
@@ -85,11 +86,17 @@ class RouterCatalog:
     allowed_fails: int
     cooldown_time: float
     retry_after: int
+    model_group_alias: dict[str, str | RouterModelGroupAliasItem]
+    model_group_retry_policy: dict[str, RetryPolicy]
+    routing_strategy_args: dict[str, JsonValue]
+    enable_tag_filtering: bool
+    enable_weighted_failover: bool
+    tag_routing_prefix: str
 
     @cached_property
     def _catalog(self) -> NativeRouterCatalog:
         with native_errors():
-            return NativeRouterCatalog(self._native_router)
+            return NativeRouterCatalog(self._native_router, json.dumps(self.allowed_fails))
 
     @contextmanager
     def _change(self) -> Iterator[NativeRouterCatalog]:
@@ -98,13 +105,19 @@ class RouterCatalog:
             try:
                 yield catalog
             finally:
-                self.model_list, self.model_names = _CATALOG.validate_json(catalog.attributes())
-                state = _ATTRIBUTES.validate_json(catalog.get_settings())
+                rows, self.model_names, state = _CATALOG.validate_json(catalog.attributes())
+                self.model_list = rows
                 self.num_retries = state["num_retries"]
                 self.timeout = state["timeout"]
                 self.allowed_fails = state["allowed_fails"]
                 self.cooldown_time = state["cooldown_time"]
                 self.retry_after = state["retry_after"]
+                self.model_group_alias = state["model_group_alias"]
+                self.model_group_retry_policy = state["model_group_retry_policy"]
+                self.routing_strategy_args = state["routing_strategy_args"]
+                self.enable_tag_filtering = state["enable_tag_filtering"]
+                self.enable_weighted_failover = state["enable_weighted_failover"]
+                self.tag_routing_prefix = state["tag_routing_prefix"]
                 self.retry_policy = state["retry_policy"]
                 self.routing_strategy = state["routing_strategy"]
                 regular, context = state["fallbacks"], state["context_window_fallbacks"]
@@ -118,13 +131,13 @@ class RouterCatalog:
 
     def add_deployment(self, deployment: Deployment) -> Deployment | None:
         with self._change() as catalog:
-            body = json.dumps(deployment.model_dump(exclude_none=True))
+            body = deployment.model_dump_json(exclude_none=True)
             answer = catalog.add_deployment(body)
             return _DEPLOYMENT.validate_json(answer)
 
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         with self._change() as catalog:
-            body = json.dumps(deployment.model_dump(exclude_none=True))
+            body = deployment.model_dump_json(exclude_none=True)
             answer = catalog.upsert_deployment(body)
             return _DEPLOYMENT.validate_json(answer)
 
@@ -190,15 +203,15 @@ class RouterCatalog:
         return answer
 
     def update_settings(self, **kwargs: _Setting) -> None:
-        pairs = [(key, _dump(value)) for key, value in kwargs.items()]
+        pairs = to_json(list(kwargs.items())).decode()
         with self._change() as catalog:
-            catalog.update_settings(json.dumps(pairs))
+            catalog.update_settings(pairs)
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14157
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14158
-        request_kwargs: dict[str, JsonValue] | None = None,
+        request_kwargs: _Request | None = None,
     ) -> CatalogRow:
         if request_kwargs is None:
             request_kwargs = {}
@@ -207,7 +220,7 @@ class RouterCatalog:
             return _ROW.validate_json(self._catalog.available_deployment(text))
 
     async def async_get_available_deployment(
-        self, model: str, request_kwargs: dict[str, JsonValue], messages: Messages | None = None,
+        self, model: str, request_kwargs: _Request, messages: Messages | None = None,
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
     ) -> CatalogRow:

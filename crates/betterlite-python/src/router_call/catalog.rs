@@ -1,5 +1,6 @@
 mod arguments;
 mod edits;
+mod request;
 mod selection;
 mod settings_target;
 mod tests;
@@ -13,6 +14,7 @@ use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::deployment_info::get_model_info;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
+use betterlite_router::lar1_routing::strategy::sync_deployment;
 use betterlite_router::model_group_info::aggregate::get_model_group_info;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
@@ -21,7 +23,9 @@ use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_router_ports::router_source::RouterSource;
 use futures_util::FutureExt as _;
-use pyo3::prelude::*;
+use pyo3::exceptions::PyNotImplementedError;
+use pyo3::types::{PyModule, PyModuleMethods as _};
+use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -69,10 +73,13 @@ struct NativeRouterCatalog {
 #[pymethods]
 impl NativeRouterCatalog {
     #[new]
-    fn new(router: &NativeRouter) -> PyResult<Self> {
+    #[pyo3(signature = (router, allowed_fails="3"))]
+    fn new(router: &NativeRouter, allowed_fails: &str) -> PyResult<Self> {
         let services = &router.endpoints;
         let shared = services.source.current().map_err(invalid)?;
-        let settings = settings_target::initial(services, &shared)?;
+        let default_fails = decode(allowed_fails)?;
+        let allowed = shared.settings.allowed_fails.unwrap_or(default_fails);
+        let settings = settings_target::initial(router, allowed)?;
         Ok(Self {
             target: Target::new(shared)?,
             settings,
@@ -183,30 +190,30 @@ impl NativeRouterCatalog {
         // The public listings expand aliases and hide team names, unlike Router.model_list and model_names.
         let catalog = self.target.router.catalog_snapshot();
         let rows: Vec<_> = catalog.models.iter().map(DeploymentSpec::to_json).collect();
-        encode(&(rows, &catalog.model_names))
+        encode(&(rows, &catalog.model_names, &self.settings.values))
     }
 
-    fn set_model_list(&self, list: &str) -> PyResult<String> {
+    fn set_model_list(&mut self, list: &str) -> PyResult<String> {
         let rows = decode(list)?;
-        let result = edits::apply(&self.target.router, Edit::Set(rows))?;
+        let result = self.target.edit(Edit::Set(rows))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
 
-    fn add_deployment(&self, deployment: &str) -> PyResult<String> {
+    fn add_deployment(&mut self, deployment: &str) -> PyResult<String> {
         let spec = edits::deployment(deployment)?;
-        let result = edits::apply(&self.target.router, Edit::Add(spec))?;
+        let result = self.target.edit(Edit::Add(spec))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
 
-    fn upsert_deployment(&self, deployment: &str) -> PyResult<String> {
+    fn upsert_deployment(&mut self, deployment: &str) -> PyResult<String> {
         let spec = edits::deployment(deployment)?;
-        let result = edits::apply(&self.target.router, Edit::Upsert(spec))?;
+        let result = self.target.edit(Edit::Upsert(spec))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
 
-    fn delete_deployment(&self, id: &str) -> PyResult<String> {
+    fn delete_deployment(&mut self, id: &str) -> PyResult<String> {
         let key = decode(id)?;
-        let result = edits::apply(&self.target.router, Edit::Delete(key))?;
+        let result = self.target.edit(Edit::Delete(key))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
 
@@ -228,6 +235,10 @@ impl NativeRouterCatalog {
     fn available_deployment(&self, py: Python<'_>, request: &str) -> PyResult<String> {
         let input = decode(request)?;
         let picker = Picker::new(self, input)?;
+        if picker.lar1.is_some() {
+            let Err(error) = sync_deployment();
+            return Err(PyNotImplementedError::new_err(error.to_string()));
+        }
         py.detach(move || get_runtime().block_on(picker.select()))
     }
 
