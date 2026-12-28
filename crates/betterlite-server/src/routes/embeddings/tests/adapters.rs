@@ -18,7 +18,7 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::future::join;
-use pyo3::types::{PyAnyMethods as _, PyModule, PyModuleMethods as _};
+use pyo3::types::{PyAnyMethods as _, PyModule};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
@@ -977,21 +977,21 @@ async fn installed_router_keeps_the_custom_embedding_handler() {
         .unwrap();
     let host = legacy.handler("my-llm").unwrap().host.clone();
     let name = "betterlite.types.utils";
-    let modules = host.attach(|py| {
-        let utils = PyModule::new(py, name).unwrap();
-        utils.add_class::<super::EmbeddingResponse>().unwrap();
+    let installed = host.attach(|py| {
         let modules = py.import("sys").unwrap().getattr("modules").unwrap();
         if modules.contains(name).unwrap() {
             return None;
         }
-        modules.set_item(name, utils).unwrap();
+        let source = super::HANDLER_RESPONSE;
+        let _utils =
+            PyModule::from_code(py, source, c"utils.py", c"betterlite.types.utils").unwrap();
         Some(modules.unbind())
     });
     shared.legacy_providers = Arc::new(legacy);
     shared.python_hooks = Arc::new(hooks);
     let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
     let body = post(routes(Arc::clone(&state)), TEXT, StatusCode::OK).await;
-    if let Some(loaded) = modules {
+    if let Some(loaded) = installed {
         host.attach(|py| loaded.bind(py).del_item(name).unwrap());
     }
     state.shared.python_hooks.shutdown().await;

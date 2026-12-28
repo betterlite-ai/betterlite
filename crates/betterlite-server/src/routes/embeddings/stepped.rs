@@ -79,7 +79,7 @@ pub(super) async fn stepped_embedding(
     }
 }
 
-fn adapter_group(server: &ServerState, model: Option<&str>) -> bool {
+pub(super) fn adapter_group(server: &ServerState, model: Option<&str>) -> bool {
     let groups = &server.embeddings.groups;
     let name = model.unwrap_or("None");
     let settings = &server.config.sections;

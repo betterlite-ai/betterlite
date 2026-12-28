@@ -17,17 +17,18 @@ use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_base::auth_context::{AuthContext, testing::master_caller};
-use pyo3::types::{PyDict, PyDictMethods as _};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
+use super::stepped::adapter_group;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::api::request_intake::IntakeCaller;
 use crate::proxy_router::tests::router_over;
@@ -55,7 +56,11 @@ async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
     let upstream = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let list = format!(
         "- model_name: emb
+  litellm_params: {{model: openai/embed, weight: 1, api_key: skipped, mock_response: [9], tag_regex: ['(']}}
+- model_name: emb
   litellm_params: {{model: openai/embed, weight: 1, api_base: http://{}, api_key: os.environ/EMBED_KEY, mock_response: [9]}}
+- model_name: emb
+  litellm_params: {{model: openai/embed, mock_response: [7]}}
 - model_name: emb
   litellm_params: {{model: huggingface/org/embed, mock_response: [1]}}", upstream.address);
     let installed = list.replace("os.environ/EMBED_KEY", &adapters::managed_key().await);
@@ -65,8 +70,9 @@ async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
     let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
     let entries = serde_saphyr::from_str(&installed).unwrap();
     assert!(shared.router.install(router_over(&config, entries)));
-    let id = chat.deployments[0].model_id.clone();
+    let id = chat.deployments[1].model_id.clone();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
+    assert_eq!(state.embeddings.executor.deployments.len(), 3);
     let router = adapters::routes(Arc::new(state));
     let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
     assert_eq!(headers["x-litellm-model-id"], id.as_str());
@@ -109,7 +115,10 @@ fn installed_hub(extra: &str) -> Arc<ServerState> {
     let loader = ConfigLoader { lookup };
     let row = "model: huggingface/a/b, mock_response: [1]";
     let list = |suffix: &str| format!("- {{model_name: emb, litellm_params: {{{row}{suffix}}}}}");
-    let config = loader.load(&format!("model_list:\n{}", list(""))).unwrap();
+    let aliases = "router_settings: {model_group_alias: {public: emb}}";
+    let config = loader
+        .load(&format!("{aliases}\nmodel_list:\n{}", list("")))
+        .unwrap();
     let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
     let entries = serde_saphyr::from_str(&list(extra)).unwrap();
     assert!(shared.router.install(router_over(&config, entries)));
@@ -124,6 +133,31 @@ async fn installed_embedding_keeps_the_normalized_drop_policy() {
     assert!(state.embeddings.executor.deployments[0].global_drop_params);
     let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(reply.data[0].embedding, [1.0_f64]);
+}
+
+#[tokio::test]
+async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
+    let state = installed_hub(", weight: 3");
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(state.executor.deployments[0].weight, 0);
+    assert_eq!(state.embeddings.executor.deployments[0].weight, 3);
+    let body = r#"{"model":"public","input":"hello"}"#;
+    let (headers, answer) = exchange(adapters::routes(state), body, StatusCode::OK).await;
+    let id = catalog.models[0].id().unwrap();
+    assert_eq!(headers["x-litellm-model-id"], id);
+    let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(result.data[0].embedding, [1.0_f64]);
+}
+
+#[test]
+fn adapter_groups_include_team_names_and_exclude_unrelated_models() {
+    let source = "model_list:
+- model_name: emb
+  litellm_params: {model: huggingface/org/embed}
+  model_info: {team_id: red, team_public_model_name: served}";
+    let state = state_for(&config_for(source));
+    assert!(adapter_group(&state, Some("served")));
+    assert!(!adapter_group(&state, Some("unrelated")));
 }
 
 #[tokio::test]
@@ -818,11 +852,8 @@ fn embedding_executor() -> Arc<ChatExecutor> {
 }
 
 fn config_for(source: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .expect("config")
+    let lookup = BTreeMap::new();
+    ConfigLoader { lookup }.load(source).unwrap()
 }
 
 fn executor_for(source: &str) -> ChatExecutor {
@@ -967,28 +998,8 @@ mod subscription;
 mod success_log;
 
 // The handler fills this response in place, without importing the SDK's native extension.
-#[pyo3::pyclass(module = "betterlite.types.utils")]
-#[derive(Default)]
-struct EmbeddingResponse {
-    #[pyo3(set)]
-    data: Option<pyo3::Py<pyo3::PyAny>>,
-}
-
-#[pyo3::pymethods]
-impl EmbeddingResponse {
-    #[new]
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn model_dump<'py>(&self, py: pyo3::Python<'py>) -> pyo3::PyResult<pyo3::Bound<'py, PyDict>> {
-        let reply = PyDict::new(py);
-        reply.set_item("object", "list")?;
-        reply.set_item("data", &self.data)?;
-        reply.set_item(
-            "usage",
-            BTreeMap::from([("prompt_tokens", 1_u32), ("total_tokens", 1)]),
-        )?;
-        Ok(reply)
-    }
-}
+const HANDLER_RESPONSE: &CStr = c"class EmbeddingResponse:
+    def model_dump(self):
+        usage = {'prompt_tokens': 1, 'total_tokens': 1}
+        return {'object': 'list', 'data': self.data, 'usage': usage}
+";
