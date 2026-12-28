@@ -129,7 +129,7 @@ async fn send(
         errors: &chat.errors,
     };
     let model = data.get("model").and_then(JsonValue::as_str);
-    let mut deployment = match routed_deployment(chat, model, caller).await {
+    let (mut deployment, slot) = match routed_deployment(chat, model, caller).await {
         Ok(deployment) => deployment,
         Err(error) => {
             let body = BTreeMap::from([("detail", error.detail)]);
@@ -137,7 +137,7 @@ async fn send(
         }
     };
     apply_transport(&mut deployment, &mut data)?;
-    let prepared = prepare(caller, original, &data)?;
+    let prepared = prepare(caller, original, &data)?.routed(slot, call.started);
     Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
 }
 
