@@ -12,7 +12,7 @@ use super::state::McpState;
 use crate::api::mcp_preview_routes::{self, PreviewState, runner::TemporaryRunner};
 use crate::state::ServerState;
 
-pub(super) fn router(mcp: &McpState, state: &ServerState) -> Router {
+pub(super) fn router(mcp: &Arc<McpState>, state: &Arc<ServerState>) -> Router {
     // Bootstrap reports a failed upstream build before the server can accept requests.
     let Ok(upstream) = &mcp.upstream else {
         return Router::new();
@@ -37,4 +37,5 @@ pub(super) fn router(mcp: &McpState, state: &ServerState) -> Router {
             client: state.shared.http.clone(),
         }),
     })
+    .merge(tools::router(mcp, state, upstream))
 }

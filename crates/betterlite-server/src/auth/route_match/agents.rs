@@ -3,6 +3,7 @@ use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_server_mcp::mcp_toolsets_and_sessions::{TOOLSET_DETAIL_PATH, TOOLSET_PATH};
 
 use crate::api::a2a_discover::DISCOVER_PATH;
+use crate::api::{mcp_rest_tool_execution::TOOLS_CALL_PATH, mcp_rest_tools::TOOLS_LIST_PATH};
 
 // The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
@@ -16,7 +17,8 @@ pub(super) fn admits(route: &str, method: &str) -> bool {
             (
                 "POST",
                 "/mcp-rest/test/connection" | "/mcp-rest/test/tools/list"
-            )
+            ) | ("POST", TOOLS_CALL_PATH)
+                | ("GET", TOOLS_LIST_PATH)
         )
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &TOOLSET_ROUTES)
