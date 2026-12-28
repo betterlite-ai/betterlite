@@ -2,14 +2,15 @@ use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::selection_executor;
 use crate::state::{azure_runtime, shared::Shared};
 use betterlite_config::sections::{
-    Section as _, azure_credentials, bedrock_settings, mock_response::MockResponse,
+    Section as _, azure_credentials, bedrock_settings, mock_response,
 };
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::provider::embedding::{Adapter, Workers};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Deserializer;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -157,7 +158,7 @@ pub(crate) struct Embeddings {
 
 pub(crate) struct Settings {
     pub(crate) verify: Option<bool>,
-    pub(crate) mock: Option<MockResponse>,
+    pub(crate) mock: Option<mock_response::MockResponse>,
     pub(crate) aws: bedrock_settings::AwsSettings,
     pub(crate) token: Option<SecretString>,
 }
@@ -236,11 +237,14 @@ struct Params {
     weight: Option<u32>,
 }
 
-#[derive(Deserialize)]
-struct Entry {
-    #[serde(flatten, deserialize_with = "Params::deserialize")]
-    litellm_params: LiteLlmParams,
-    mock_response: Option<MockResponse>,
+#[derive(Serialize)]
+struct Document<'row> {
+    model_list: [Entry<'row>; 1],
+}
+
+#[derive(Serialize)]
+struct Entry<'row> {
+    litellm_params: &'row JsonObject,
 }
 
 // The catalog has already removed invalid entries and expanded organizations. Keep each surviving row intact.
@@ -248,29 +252,30 @@ fn installed(
     spec: &DeploymentSpec,
     inputs: &RowInputs,
 ) -> Result<(ChatDeployment, Settings), RowError> {
-    let encoded = serde_json::to_vec(&spec.litellm_params)?;
-    let params: Entry = serde_json::from_slice(&encoded)?;
+    let litellm_params = &spec.litellm_params;
+    let row = Entry { litellm_params };
+    let document = serde_json::to_vec(&Document { model_list: [row] })?;
+    // Serde's flatten buffers fractional timeouts as maps under arbitrary_precision.
+    let encoded = serde_json::to_vec(litellm_params)?;
+    let params = Params::deserialize(&mut Deserializer::from_slice(&encoded))?;
     let model_info = ModelInfo {
         id: spec.id().map(str::to_owned),
         access_groups: Vec::new(),
     };
-    let verify = params.litellm_params.ssl_verify;
     let entry = ModelDeployment {
         model_name: spec.model_name.clone(),
         model_info,
-        litellm_params: params.litellm_params,
+        litellm_params: params,
     };
-    let deployment = inputs.resolve(&entry, &spec.litellm_params)?;
-    let row = BTreeMap::from([("litellm_params", &spec.litellm_params)]);
-    let document = serde_json::to_vec(&BTreeMap::from([("model_list", [row])]))?;
-    let aws =
-        serde_json::from_slice::<bedrock_settings::Raw>(&document)?.convert(&inputs.environment)?;
-    let mut azure = serde_json::from_slice::<azure_credentials::Raw>(&document)?
-        .convert(&inputs.environment)?;
+    let deployment = inputs.resolve(&entry, litellm_params)?;
+    let env = &inputs.environment;
+    let mut mocks = serde_json::from_slice::<mock_response::Raw>(&document)?.convert(env)?;
+    let mut aws = serde_json::from_slice::<bedrock_settings::Raw>(&document)?.convert(env)?;
+    let mut azure = serde_json::from_slice::<azure_credentials::Raw>(&document)?.convert(env)?;
     let settings = Settings {
-        verify,
-        mock: params.mock_response,
-        aws: aws.deployments.into_iter().next().unwrap_or_default(),
+        verify: entry.litellm_params.ssl_verify,
+        mock: mocks.deployments.pop().flatten(),
+        aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
     };
     Ok((deployment, settings))
