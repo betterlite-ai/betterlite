@@ -88,6 +88,10 @@ description: >-
   hosted_vllm/decider}`; compare status, the body and the upstream path and body.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/user_router/error.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls.rs"
+    - "crates/betterlite-server/src/app/inference/router_calls/ports.rs"
+    - "crates/betterlite-router/src/routing_timeouts/error.rs"
     - crates/betterlite-server/src/api/rerank_routes.rs
     - crates/betterlite-server/src/api/rerank_routes/handler.rs
     - crates/betterlite-server/src/api/rerank_routes/failure.rs
