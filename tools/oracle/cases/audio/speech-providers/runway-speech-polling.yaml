@@ -1,0 +1,233 @@
+kind: http_scenario
+name: runway-speech-polling
+config: |-
+  model_list:
+    - model_name: runway-voice
+      litellm_params:
+        model: runwayml/eleven_multilingual_v2
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+    - model_name: runway-voice-configured
+      litellm_params:
+        model: runwayml/eleven_multilingual_v2
+        api_base: "{{upstream}}"
+        api_key: sk-runway
+        voice: nova
+        response_format: wav
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+    disable_cooldowns: true
+env:
+  DISABLE_AIOHTTP_TRUST_ENV: "true"
+  NO_PROXY: ".api.dev.runwayml.com"
+  HTTPS_PROXY: "{{runway_proxy}}"
+  SSL_CERT_FILE: "{{upstream_ca}}"
+  RUNWAYML_POLLING_TIMEOUT: "15"
+steps:
+  - name: create-poll-and-download-audio
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: runway-voice
+        input: Read the forecast.
+        voice: echo
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: speech-1}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: RUNNING}
+      - status: 307
+        headers: {location: /v1/tasks/speech-1/result}
+        body: {}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, output: ["{{upstream}}/artifacts/clip.mp3"]}
+      - status: 200
+        headers: {content-type: audio/mpeg}
+        body: {body_kind: bytes, fixture: guardrail-media/clip.mp3, content_type: audio/mpeg}
+    # Requiring a scalar audio body rejects a shared failure envelope on both peers.
+    capture:
+      - {name: downloaded_audio, pointer: /body}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      body: whole
+  - name: require-task-id-before-polling
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: preserve-voice-object-and-call-credentials
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: runway-voice
+        input: Read the forecast.
+        voice: {type: runway-preset, presetId: James}
+        api_key: sk-call
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: omitted-voice-selects-bernard
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: malformed-submission-keeps-status-and-null-error-fields
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {body_kind: bytes, fixture: binary-response.bin, content_type: application/json}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: the two JSON decoders describe invalid input differently}
+  - name: failed-task-rate-limit
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: rate-limited}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: FAILED, failure: rate limit exceeded}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: poll-not-found
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: missing}
+      - status: 404
+        headers: {content-type: application/json}
+        body: {detail: missing}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: artifact-forbidden
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: denied}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: SUCCEEDED, output: ["{{upstream}}/artifacts/denied.mp3"]}
+      - status: 403
+        headers: {content-type: application/json}
+        body: {detail: forbidden}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: failed-task-no-deployments
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: unavailable}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: FAILED, failure: No deployments available}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: inherit-deployment-voice-and-format
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice-configured, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: replace-deployment-voice
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice-configured, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}

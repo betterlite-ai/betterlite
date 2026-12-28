@@ -1,10 +1,10 @@
 import json
 from base64 import b64encode
-from collections.abc import Coroutine
+from collections.abc import Coroutine, MutableMapping
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import override
 
 import betterlite
@@ -38,6 +38,8 @@ Answer: TypeAlias = (
     BaseModel | JsonValue | bytes | calls.RouterStream | calls.MessagesStream
     | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper)
 BIAS: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(dict[int | str, JsonValue])
+Metadata: TypeAlias = MutableMapping[str, object]
+METADATA: Final[TypeAdapter[Metadata]] = TypeAdapter(InstanceOf[Metadata])
 TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
@@ -109,14 +111,45 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
             raise TypeError("expected a file or a list of files")
 
 
+def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
+    fields = BIAS.validate_python(value, strict=True)
+    return {str(key): bias for key, bias in fields.items()}
+
+
+def metadata_value(value: CallValue) -> dict[str, JsonValue]:
+    fields = dict(METADATA.validate_python(value))
+    encoded = METADATA.dump_json(fields, serialize_as_any=True, fallback=dict[str, object])
+    return JSON_OBJECT.validate_json(encoded)
+
+
+def chat_arguments(
+    model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
+    defaults: dict[str, CallValue],
+) -> str:
+    if model is None:
+        model = MODEL.validate_python(defaults.get("model"))
+    if model is None:
+        raise ValueError("A model is required for router chat")
+    if stream is not None and stream is not True and stream is not False:
+        raise ValueError("stream must be a boolean")
+    if "mock_response" in defaults:
+        kwargs.setdefault("mock_response", defaults["mock_response"])
+    if (bias := kwargs.get("logit_bias")) is not None:
+        kwargs["logit_bias"] = logit_bias_value(bias)
+    for key in ("metadata", "litellm_metadata"):
+        if (value := kwargs.get(key)) is not None:
+            kwargs[key] = metadata_value(value)
+    return model
+
+
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():
         match value:
+            case dict() if key == "logit_bias":
+                arguments[key] = logit_bias_value(value)
             case dict():
-                adapter = BIAS if key == "logit_bias" else JSON_OBJECT
-                fields = adapter.validate_python(value, strict=True)
-                arguments[key] = {str(name): item for name, item in fields.items()}
+                arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
             case object():
                 arguments[key] = value
     arguments["_litellm_drop_params"] = betterlite.drop_params
