@@ -15,4 +15,7 @@ deviations:
   - what: Each MiniMax and Runway speech POST has a 6000-second safety deadline per HTTP hop in addition to deployment-specific connection and read timeouts.
     why: A peer sending occasional data cannot keep the request open indefinitely. The shared HTTP client also starts its first read timer during connection setup.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/aiohttp_transport.py#L389-L393
+  - what: Speech returns a provider error after one POST when an HTTP/1.1 response exceeds Hyper's chunk extension or trailer metadata limits.
+    why: The decoder bounds metadata buffering. A fresh POST could duplicate an accepted synthesis.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L831-L851
 kept_bugs: []
