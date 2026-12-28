@@ -1,20 +1,31 @@
 use std::collections::BTreeMap;
 use std::future::ready;
+use std::sync::Arc;
 
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_logging::prometheus_query::clock::Clock;
 use betterlite_logging::prometheus_query::daily_spend::PrometheusDailySpend;
 use betterlite_logging::prometheus_query::error::QueryError;
 use betterlite_logging::prometheus_query::transport::{QueryRequest, Transport};
 use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
+use betterlite_models::catalog::CatalogError;
 use chrono::{DateTime, Utc};
 use rstest::rstest;
-use url::Url;
+
+use crate::app::spend::mount;
+use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::empty_config;
+use crate::spend::startup::tests::with_runtime;
+use crate::state::cost_service::SlotError;
 
 use super::super::prometheus::{
     DailySpendFailure, DailySpendSource as _, PrometheusDailySpendSource, daily_spend_source,
 };
 use super::support::{
-    PROMETHEUS_DAYS, decimal, outbound_client, production_source, prometheus_server,
+    GLOBAL_QUERY, PROMETHEUS_DAYS, admin, decimal, decode, outbound_client, prometheus_server,
+    respond,
 };
 
 const END_OF_WINDOW: i64 = 1_724_112_000;
@@ -107,13 +118,18 @@ async fn reports_a_prometheus_failure_as_a_query_failure() {
 
 #[rstest]
 #[case::unset(BTreeMap::new())]
+#[case::instance_only(BTreeMap::from([("PROMETHEUS_SELECTED_INSTANCE".to_owned(), "one".to_owned())]))]
 #[case::empty(BTreeMap::from([("PROMETHEUS_URL".to_owned(), String::new())]))]
 fn daily_spend_source_needs_prometheus_url(#[case] environment: BTreeMap<String, String>) {
     assert!(daily_spend_source(&environment, &outbound_client()).is_none());
 }
 
 #[rstest]
-#[case::every_key(None, "sum(delta(litellm_spend_metric_total[1d]))")]
+#[case::every_key(None, GLOBAL_QUERY)]
+#[case::empty_key(
+    Some(""),
+    r#"sum(delta(litellm_spend_metric_total{hashed_api_key=""}[1d]))"#
+)]
 #[case::one_key(
     Some("hashed-key"),
     r#"sum(delta(litellm_spend_metric_total{hashed_api_key="hashed-key"}[1d]))"#
@@ -123,20 +139,45 @@ async fn daily_spend_source_queries_the_configured_server(
     #[case] api_key: Option<&str>,
     #[case] promql: &str,
 ) {
-    let serving = prometheus_server();
-    let source = production_source(serving.address);
+    let serving = prometheus_server().await;
+    let mut environment = serving.environment();
+    let source = daily_spend_source(&environment, &outbound_client()).unwrap();
+    environment.clear();
+    assert_eq!(
+        source.query.settings.selected_instance.as_deref(),
+        Some("one")
+    );
     let spend = source.daily_spend(api_key).await.unwrap();
     assert_eq!(spend, days());
-    let sent = serving.finish().unwrap();
-    let mut words = sent.line.split(' ');
-    assert_eq!(words.next(), Some("GET"), "{}", sent.line);
-    let target = words.next().unwrap();
-    let url = Url::parse(&format!("http://prometheus{target}")).unwrap();
-    assert_eq!(url.path(), "/api/v1/query_range");
-    let query: Vec<String> = url
-        .query_pairs()
-        .filter(|(name, _value)| name == "query")
-        .map(|(_name, value)| value.into_owned())
-        .collect();
-    assert_eq!(query, [promql]);
+    serving.assert_query(promql).await;
+}
+
+#[rstest]
+#[case::full_reports(true)]
+#[case::without_estimates(false)]
+#[tokio::test]
+async fn daily_spend_source_reaches_the_spend_mount(#[case] prices_available: bool) {
+    let serving = prometheus_server().await;
+    let mut state = with_runtime(&empty_config(), serving.environment(), true);
+    if !prices_available {
+        let owned = Arc::get_mut(&mut state).unwrap();
+        owned.cost_service.service = Err(SlotError::Bundled(CatalogError::TooLarge {
+            size: 2,
+            limit: 1,
+        }));
+    }
+    let application = mount(Router::new(), &state);
+    let request = Request::get("/global/spend/logs?api_key=hashed%22key%5C")
+        .extension(AuthContext { principal: admin() })
+        .body(Body::empty())
+        .unwrap();
+    let reply = respond(application, request).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let rows: Vec<PrometheusDailySpend> = decode(&reply);
+    assert_eq!(rows, days());
+    serving
+        .assert_query(
+            r#"sum(delta(litellm_spend_metric_total{hashed_api_key="hashed\"key\\"}[1d]))"#,
+        )
+        .await;
 }
