@@ -91,6 +91,7 @@ out_of_scope:
   - "Router._remove_optional_callbacks_of_type and the callback registration in __init__ manage LiteLLM's global callback lists, which the wheel does not have."
   - "B10661 applies the selected deployment's default_litellm_params on each router completion (the merger at router_completion.rs:157-175 is never called from support.rs:41-67); mock_response, mock_timeout and exception mocks stay on main's path (B255, B5078, B158)."
   - "B10663 owns ModelResponseStream mock parity on main's mock path (finish and usage chunks, the deployment model name, error sentinels inside a chunk); B8356 passes mock defaults through unchanged."
+  - "PTU cost attribution identity checks (declared versus generated model_info.id, empty organization lists) belong to B10665."
 pitfalls:
   - "`model_group_alias` defaults to `{}` but `default_fallbacks` to None; compare each argument with its own default, not with a falsy check."
   - "`router_general_settings` defaults to an instance, `RouterGeneralSettings()`, so compare by value, not identity."

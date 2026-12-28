@@ -102,25 +102,14 @@ def metadata_rows(key: str) -> list[dict[str, CallValue]]:
     ]
 
 
-def format_rows(key: str) -> list[dict[str, CallValue]]:
-    metadata = UserDict({"events": [UserDict({"at": STARTED})]})
-    params = {"model": "os.environ/ROUTER_MODEL", key: metadata}
+def format_rows(key: str | None) -> list[dict[str, CallValue]]:
+    params: dict[str, CallValue] = {"model": "os.environ/ROUTER_MODEL"}
+    if key is not None:
+        params[key] = UserDict({"events": [UserDict({"at": STARTED})]})
     return [
         {"model_name": "chat", "litellm_params": {**params, "response_format": value}}
         for value in (Answer, response_format_value(Answer))
     ]
-
-
-def check_format_defaults() -> Router:
-    options: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
-    params: dict[str, CallValue] = {"model": "openai/gpt-4o", **options}
-    model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
-    router = Router([model], default_litellm_params=options)
-    assert params["response_format"] is Answer
-    assert params["logit_bias"] == {12: -3}
-    assert router.default_litellm_params["response_format"] is Answer
-    assert router.default_litellm_params["logit_bias"] is not options["logit_bias"]
-    return router
 
 
 def pricing_rows(per_second: int, *, database: bool) -> list[dict[str, JsonValue]]:

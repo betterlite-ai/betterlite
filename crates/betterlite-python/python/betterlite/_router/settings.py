@@ -203,8 +203,6 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> Non
     keys = ("metadata", "litellm_metadata", "response_format")
     if (info is None or "id" not in info) and any(params.get(key) is not None for key in keys):
         fields: dict[str, JsonValue] = {} if info is None else info
-        if fields.get("db_model") is not True and ptu_pricing(fields):
-            raise ValueError(f"PTU deployment {row['model_name']} requires model_info.id")
         row["model_info"] = {**fields, "id": deployment_id(row["model_name"], params)}
     for key, value in params.items():
         params[key] = _deployment_param(key, value)

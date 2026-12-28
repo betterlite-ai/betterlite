@@ -241,24 +241,11 @@ def test_build_metadata_ids(key: str) -> None:
     assert first["litellm_params"][key] == second["litellm_params"][key]
 
 
-@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
-def test_build_format_ids(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("key", [None, "metadata", "litellm_metadata"])
+def test_build_format_ids(key: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ROUTER_MODEL", "openai/gpt-4o")
     first, second = check_deployment_ids(checks.format_rows(key)).model_list
     assert first["litellm_params"] == second["litellm_params"]
-
-
-@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
-def test_build_ptu_ids(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "True")
-    params = {"model": "openai/gpt-4o", key: {"source": "router"}}
-    row: dict[str, CallValue] = {"model_name": "chat", "litellm_params": params}
-    with pytest.raises(ValueError, match=r"model_info\.id"):
-        Router([{**row, "model_info": checks.PTU_TERMS}])
-    check_deployment_ids([
-        {**row, "model_info": {**checks.PTU_TERMS, "id": "reserved"}},
-        {**row, "model_info": {**checks.PTU_TERMS, "db_model": True}},
-    ])
 
 
 def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -720,7 +707,12 @@ def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
 
 
 def test_build_response_format(recorded: list[dict[str, JsonValue]]) -> None:
-    router = checks.check_format_defaults()
+    options: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
+    params: dict[str, CallValue] = {"model": "openai/gpt-4o", **options}
+    model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
+    with discarding(REFERENCE.Router([deepcopy(model)])) as reference:
+        expected_id = reference.model_list[0]["model_info"]["id"]
+    router = Router([model], default_litellm_params=options)
     (settings,) = recorded
     expected: dict[str, JsonValue] = {
         "response_format": response_format_value(Answer), "logit_bias": {"12": -3},
@@ -728,8 +720,13 @@ def test_build_response_format(recorded: list[dict[str, JsonValue]]) -> None:
     assert settings["default_litellm_params"] == expected
     assert settings["model_list"] == [{
         "model_name": "structured", "litellm_params": {"model": "openai/gpt-4o", **expected},
-        "model_info": {"id": router.model_list[0]["model_info"]["id"]},
+        "model_info": {"id": expected_id},
     }]
+    assert router.model_list[0]["model_info"]["id"] == expected_id
+    assert params["response_format"] is Answer
+    assert params["logit_bias"] == {12: -3}
+    assert router.default_litellm_params["response_format"] is Answer
+    assert router.default_litellm_params["logit_bias"] is not options["logit_bias"]
 
 
 def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
