@@ -1,7 +1,8 @@
 import inspect
 import json
 from collections.abc import Sequence
-from typing import Final, TypeAlias
+from copy import deepcopy
+from typing import Final, Protocol, TypeAlias
 
 from pydantic import JsonValue
 
@@ -27,7 +28,7 @@ from betterlite._settings.env import env_number, env_str
 from betterlite.types.utils import ModelResponse
 from betterlite.types.utils.base import InitValue
 
-__all__ = ["DEFAULT_GENERAL", "normalize_strategy", "settings_text", "timeouts"]
+__all__ = ["DEFAULT_GENERAL", "fallback_list", "normalize_strategy", "settings_text", "timeouts"]
 
 DEFAULT_GENERAL: Final = RouterGeneralSettings()
 _DEFAULT_ALLOWED_FAILS: Final = 3
@@ -47,6 +48,20 @@ _Setting: TypeAlias = (
     | FallbackBudgetCheck
     | AutoRouterCapabilityLimit
 )
+
+
+class _Parameter(Protocol):
+    @property
+    def default(self) -> JsonValue | RouterGeneralSettings: ...
+
+
+def fallback_list(
+    parameter: _Parameter, supplied: list[JsonValue], configured: list[JsonValue] | None
+) -> list[JsonValue]:
+    # Only the omitted argument inherits the global list. A caller can explicitly pass [].
+    if configured is not None and supplied is parameter.default:
+        return deepcopy(configured)
+    return deepcopy(supplied)
 
 
 def timeouts(timeout: float | None) -> tuple[float, float | None]:
@@ -85,7 +100,8 @@ def _model_value(
 def settings_text(signature: inspect.Signature, **values: _Setting) -> str:
     fields: dict[str, _Setting] = {}
     for name, value in values.items():
-        if value is None or value == signature.parameters[name].default:
+        parameter: _Parameter = signature.parameters[name]
+        if value is None or value == parameter.default:
             continue
         if name in _CALLBACKS:
             # Rust rejects these keys by name. Python callbacks cannot cross the JSON boundary.

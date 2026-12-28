@@ -1,8 +1,9 @@
 import asyncio
 import importlib
 import inspect
-from collections.abc import Awaitable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
+from functools import partial
 from typing import Final, Protocol
 
 import pytest
@@ -29,6 +30,7 @@ from betterlite.types.router import (
     AlertingConfig,
     AllowedFailsPolicy,
     DeploymentTypedDict,
+    LiteLLMParamsTypedDict,
     RetryPolicy,
     RouterGeneralSettings,
     RoutingStrategy,
@@ -52,12 +54,38 @@ GLOBAL_FAILS: Final = 7
 
 
 @pytest.fixture(autouse=True)
-def _restore_debug_flag() -> Iterator[None]:
-    original = betterlite.suppress_debug_info
+def _restore_router_globals() -> Iterator[None]:
+    original = (
+        betterlite.suppress_debug_info,
+        betterlite.redact_user_api_key_info,
+        betterlite.allowed_fails,
+        betterlite.num_retries,
+        betterlite.fallbacks,
+        betterlite.default_fallbacks,
+        betterlite.context_window_fallbacks,
+        betterlite.content_policy_fallbacks,
+    )
     try:
         yield
     finally:
-        betterlite.suppress_debug_info = original
+        (
+            betterlite.suppress_debug_info,
+            betterlite.redact_user_api_key_info,
+            betterlite.allowed_fails,
+            betterlite.num_retries,
+            betterlite.fallbacks,
+            betterlite.default_fallbacks,
+            betterlite.context_window_fallbacks,
+            betterlite.content_policy_fallbacks,
+        ) = original
+
+
+@pytest.fixture(autouse=False)
+def chat_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    with RouterServer() as server:
+        monkeypatch.setenv("OPENAI_API_BASE", server.url)
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        yield server.url
 
 
 def test_signature_parameters() -> None:
@@ -75,19 +103,14 @@ def test_exports() -> None:
     assert router_types.RetryPolicy is router_models.RetryPolicy
 
 
-def test_build_completion(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as server:
-        monkeypatch.setenv("OPENAI_API_BASE", server.url)
-        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
-        models = [
-            deployment("primary", "openai/gpt-4o", server.url, GOOD_KEY),
-            deployment("backup", "openai/gpt-4o-mini", server.url, GOOD_KEY),
-        ]
-        fallbacks: list[JsonValue] = [{"primary": ["backup"]}]
-        router = Router(models, fallbacks=fallbacks, num_retries=0)
-        answer = asyncio.run(
-            router.acompletion("primary", [{"role": "user", "content": "echo"}])
-        )
+def test_build_completion(chat_url: str) -> None:
+    models = [
+        deployment("primary", "openai/gpt-4o", chat_url, GOOD_KEY),
+        deployment("backup", "openai/gpt-4o-mini", chat_url, GOOD_KEY),
+    ]
+    fallbacks: list[JsonValue] = [{"primary": ["backup"]}]
+    router = Router(models, fallbacks=fallbacks, num_retries=0)
+    answer = asyncio.run(router.acompletion("primary", [{"role": "user", "content": "echo"}]))
     assert reply(answer).choices[0].message.content == "echo"
     assert router.model_list == models
     assert router.model_names == {"primary", "backup"}
@@ -113,36 +136,19 @@ def test_build_endpoint() -> None:
     assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
 
 
-def test_build_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as server:
-        monkeypatch.setenv("OPENAI_API_BASE", server.url)
-        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
-        model = deployment("chat", "openai/gpt-4o", server.url, GOOD_KEY)
-        router = Router([model])
-        result = router.chat.completions.create(
-            model="chat", messages=[{"role": "user", "content": "sync"}]
-        )
-        match result:
-            case ModelResponse():
-                assert result.choices[0].message.content == "sync"
-            case CustomStreamWrapper() | Awaitable():
-                pytest.fail("expected a synchronous completion")
-
-
-def test_build_async_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    with RouterServer() as server:
-        monkeypatch.setenv("OPENAI_API_BASE", server.url)
-        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
-        model = deployment("chat", "openai/gpt-4o", server.url, GOOD_KEY)
-        router = Router([model], default_litellm_params={"acompletion": True})
-        result = router.chat.completions.create(
-            model="chat", messages=[{"role": "user", "content": "async"}]
-        )
-        match asyncio.run(settle_outcome(result)):
-            case ModelResponse() as answer:
-                assert answer.choices[0].message.content == "async"
-            case CustomStreamWrapper():
-                pytest.fail("expected an asynchronous completion")
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_build_chat(chat_url: str, *, asynchronous: bool) -> None:
+    model = deployment("chat", "openai/gpt-4o", chat_url, GOOD_KEY)
+    router = Router([model], default_litellm_params={"acompletion": True} if asynchronous else None)
+    result = router.chat.completions.create(
+        model="chat", messages=[{"role": "user", "content": "routed chat"}]
+    )
+    assert inspect.isawaitable(result) is asynchronous
+    match asyncio.run(settle_outcome(result)):
+        case ModelResponse() as answer:
+            assert answer.choices[0].message.content == "routed chat"
+        case CustomStreamWrapper():
+            pytest.fail("expected a non-streaming completion")
 
 
 def test_build_chat_errors() -> None:
@@ -253,26 +259,28 @@ def test_settings_nondefaults() -> None:
         "client_ttl": 0, "tag_filtering_match_any": False, "num_retries": 0,
         "disable_cooldowns": False,
     }
-    with pytest.raises(ValueError, match="enable_weighted_failover"):
-        Router(enable_weighted_failover=True)
-    with pytest.raises(ValueError, match="tag_filtering_match_any"):
-        Router(tag_filtering_match_any=False)
-    with pytest.raises(ValueError, match="default_fallbacks"):
-        Router(default_fallbacks=[])
 
 
-def test_settings_unsupported() -> None:
-    with pytest.raises(ValueError, match="redis_host") as refused:
-        Router(redis_host="cache")
+@pytest.mark.parametrize(
+    ("name", "construct"),
+    [
+        ("enable_weighted_failover", partial(Router, enable_weighted_failover=True)),
+        ("tag_filtering_match_any", partial(Router, tag_filtering_match_any=False)),
+        ("default_fallbacks", partial(Router, default_fallbacks=[])),
+        ("redis_host", partial(Router, redis_host="cache")),
+        ("model_group_alias", partial(Router, model_group_alias={"x": "y"})),
+        (
+            "router_general_settings",
+            partial(Router, router_general_settings=RouterGeneralSettings(async_only_mode=True)),
+        ),
+        ("plugins", partial(Router, plugins=[])),
+        ("auto_router_capability_limit", partial(Router, auto_router_capability_limit=int)),
+    ],
+)
+def test_settings_unsupported(name: str, construct: Callable[[], Router]) -> None:
+    with pytest.raises(ValueError, match=name) as refused:
+        construct()
     assert type(refused.value.__cause__).__name__ == NativeError.__name__
-    with pytest.raises(ValueError, match="model_group_alias"):
-        Router(model_group_alias={"x": "y"})
-    with pytest.raises(ValueError, match="router_general_settings"):
-        Router(router_general_settings=RouterGeneralSettings(async_only_mode=True))
-    with pytest.raises(ValueError, match="plugins"):
-        Router(plugins=[])
-    with pytest.raises(ValueError, match="auto_router_capability_limit"):
-        Router(auto_router_capability_limit=int)
 
 
 def test_settings_validation() -> None:
@@ -328,99 +336,93 @@ def test_settings_models() -> None:
 
 
 def test_settings_globals() -> None:
-    original = betterlite.allowed_fails
-    original_retries = betterlite.num_retries
-    try:
-        betterlite.allowed_fails = GLOBAL_FAILS
-        betterlite.num_retries = 0
-        betterlite.suppress_debug_info = False
-        assert JSON_OBJECT.validate_json(settings_text(SIGNATURE, allowed_fails=1)) == {
-            "litellm_allowed_fails": GLOBAL_FAILS, "allowed_fails": 1,
-        }
-        router = Router()
-        assert betterlite.suppress_debug_info
-        assert router.allowed_fails == GLOBAL_FAILS
-        assert router.num_retries == 0
-        explicit = Router(allowed_fails=1, num_retries=RETRIES)
-        assert explicit.allowed_fails == 1
-        assert explicit.num_retries == RETRIES
-    finally:
-        betterlite.allowed_fails = original
-        betterlite.num_retries = original_retries
+    betterlite.allowed_fails = GLOBAL_FAILS
+    betterlite.num_retries = 0
+    betterlite.suppress_debug_info = False
+    assert JSON_OBJECT.validate_json(settings_text(SIGNATURE, allowed_fails=1)) == {
+        "litellm_allowed_fails": GLOBAL_FAILS, "allowed_fails": 1,
+    }
+    router = Router()
+    assert betterlite.suppress_debug_info
+    assert router.allowed_fails == GLOBAL_FAILS
+    assert router.num_retries == 0
+    explicit = Router(allowed_fails=1, num_retries=RETRIES)
+    assert explicit.allowed_fails == 1
+    assert explicit.num_retries == RETRIES
 
 
 def test_build_global_fallbacks() -> None:
-    original = betterlite.fallbacks
-    context = betterlite.context_window_fallbacks
-    content = betterlite.content_policy_fallbacks
-    default = betterlite.default_fallbacks
-    try:
-        betterlite.fallbacks = [{"primary": ["backup"]}]
-        betterlite.context_window_fallbacks = [{"small": ["large"]}]
-        betterlite.content_policy_fallbacks = [{"first": ["second"]}]
-        betterlite.default_fallbacks = ["last"]
-        router = Router()
-        assert router.fallbacks == [{"primary": ["backup"]}, {"*": ["last"]}]
-        assert router.context_window_fallbacks == [{"small": ["large"]}]
-        assert router.content_policy_fallbacks == [{"first": ["second"]}]
-        assert betterlite.fallbacks == [{"primary": ["backup"]}]
-        betterlite.default_fallbacks = None
-        explicit = Router(fallbacks=[], context_window_fallbacks=[], content_policy_fallbacks=[])
-        assert explicit.fallbacks == []
-        assert explicit.context_window_fallbacks == []
-        assert explicit.content_policy_fallbacks == []
-    finally:
-        betterlite.fallbacks = original
-        betterlite.context_window_fallbacks = context
-        betterlite.content_policy_fallbacks = content
-        betterlite.default_fallbacks = default
+    betterlite.fallbacks = [{"primary": ["backup"]}]
+    betterlite.context_window_fallbacks = [{"small": ["large"]}]
+    betterlite.content_policy_fallbacks = [{"first": ["second"]}]
+    betterlite.default_fallbacks = ["last"]
+    router = Router()
+    assert router.fallbacks == [{"primary": ["backup"]}, {"*": ["last"]}]
+    assert router.context_window_fallbacks == [{"small": ["large"]}]
+    assert router.content_policy_fallbacks == [{"first": ["second"]}]
+    assert betterlite.fallbacks == [{"primary": ["backup"]}]
+    betterlite.default_fallbacks = None
+    explicit = Router(fallbacks=[], context_window_fallbacks=[], content_policy_fallbacks=[])
+    assert explicit.fallbacks == []
+    assert explicit.context_window_fallbacks == []
+    assert explicit.content_policy_fallbacks == []
 
 
 class RecordingRouter(Router):
-    initialized = False
-    flushed = False
+    events: list[str]
 
     @override
     def apply_default_settings(self) -> None:
         assert self.retry_policy == RetryPolicy(DefaultRetries=1)
         assert self.native_endpoints.__class__ is NativeRouterEndpoints
         assert self.model_names == set()
-        self.initialized = True
+        self.events = ["initialized"]
         super().apply_default_settings()
 
     @override
     def flush_cache(self) -> None:
         assert self.retry_policy is None
-        self.flushed = True
+        self.events.append("flushed")
         super().flush_cache()
 
 
 def test_methods_lifecycle() -> None:
     router = RecordingRouter(retry_policy={"DefaultRetries": 1})
-    assert router.initialized
-    assert not router.flushed
     router.discard()
-    assert router.retry_policy == RetryPolicy(DefaultRetries=1)
+    before_reset = router.retry_policy
+    assert before_reset == RetryPolicy(DefaultRetries=1)
+    assert router.events == ["initialized"]
     router.reset()
     assert router.retry_policy is None
-    assert router.flushed
+    assert router.events == ["initialized", "flushed"]
     other = Router(retry_policy=RetryPolicy(DefaultRetries=0))
     other.flush_cache()
     assert other.retry_policy == RetryPolicy(DefaultRetries=0)
 
 
 @pytest.mark.parametrize(
-    ("key", "masked"),
-    [("abcd", "ab**********"), ("a", "a**********"), ("", "**********")],
+    ("key", "masked", "redact"),
+    [
+        ("abcd", "ab**********", False),
+        ("a", "a**********", False),
+        ("", "**********", False),
+        (GOOD_KEY, "sk**********", True),
+    ],
 )
-def test_methods_mask(key: str, masked: str) -> None:
+def test_methods_mask(key: str, masked: str, *, redact: bool) -> None:
+    betterlite.redact_user_api_key_info = redact
     item: DeploymentTypedDict = {
         "model_name": "primary",
-        "litellm_params": {"api_key": key, "model": "openai/gpt-4o"},
+        "litellm_params": {
+            "api_key": key, "model": "openai/gpt-4o", "aws_secret_access_key": GOOD_KEY,
+        },
         "model_info": {"id": "test"},
     }
+    expected: LiteLLMParamsTypedDict = {
+        "api_key": masked, "model": "openai/gpt-4o", "aws_secret_access_key": GOOD_KEY,
+    }
     printed = Router().print_deployment(item)
-    assert printed["litellm_params"] == {"api_key": masked, "model": "openai/gpt-4o"}
+    assert printed["litellm_params"] == expected
     assert item["litellm_params"].get("api_key") == key
     assert printed.get("model_info") is not item.get("model_info")
 
@@ -430,19 +432,3 @@ def test_methods_no_key() -> None:
     printed = Router().print_deployment(item)
     assert printed == item
     assert printed["litellm_params"] is not item["litellm_params"]
-
-
-def test_methods_redaction_flag() -> None:
-    original = betterlite.redact_user_api_key_info
-    item: DeploymentTypedDict = {
-        "model_name": "primary",
-        "litellm_params": {"api_key": GOOD_KEY, "aws_secret_access_key": GOOD_KEY},
-    }
-    try:
-        betterlite.redact_user_api_key_info = True
-        printed = Router().print_deployment(item)
-        assert printed["litellm_params"] == {
-            "api_key": "sk**********", "aws_secret_access_key": GOOD_KEY,
-        }
-    finally:
-        betterlite.redact_user_api_key_info = original

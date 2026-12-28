@@ -1,7 +1,7 @@
 import inspect
 from collections.abc import Sequence
 from copy import deepcopy
-from typing import Final, Literal
+from typing import Final, Literal, Protocol
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -9,9 +9,9 @@ import betterlite
 from betterlite._completion.classes import Chat
 from betterlite._completion.stream import CompletionOutcome
 from betterlite._native import NativeRouter, NativeRouterEndpoints
+from betterlite._router import settings
 from betterlite._router.calls import RouterCalls, native_errors
 from betterlite._router.endpoints import RouterEndpoints
-from betterlite._router.settings import DEFAULT_GENERAL, normalize_strategy, settings_text, timeouts
 from betterlite._router_types import (
     AlertingConfig,
     AllowedFailsPolicy,
@@ -62,17 +62,16 @@ class _ChatCalls:
         return await self.router.acompletion(model, messages, stream=stream, **params)
 
 
-def _fallbacks(
-    name: str, supplied: list[JsonValue], configured: list[JsonValue] | None
-) -> list[JsonValue]:
-    # Only the omitted argument inherits the global list. A caller can explicitly pass [].
-    if configured is not None and supplied is _SIGNATURE.parameters[name].default:
-        return deepcopy(configured)
-    return deepcopy(supplied)
+class _ArgumentNames(Protocol):
+    @property
+    def args(self) -> list[str]: ...
+
+    @property
+    def kwonlyargs(self) -> list[str]: ...
 
 
 class Router(RouterCalls, RouterEndpoints):
-    _normalize_strategy = staticmethod(normalize_strategy)
+    _normalize_strategy = staticmethod(settings.normalize_strategy)
 
     def __init__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772
         self,
@@ -122,7 +121,7 @@ class Router(RouterCalls, RouterEndpoints):
         routing_groups: list[RoutingGroup | dict[str, JsonValue]] | None = None,
         provider_budget_config: dict[str, JsonValue] | None = None,
         alerting_config: AlertingConfig | None = None,
-        router_general_settings: RouterGeneralSettings | None = DEFAULT_GENERAL,
+        router_general_settings: RouterGeneralSettings | None = settings.DEFAULT_GENERAL,
         deployment_affinity_ttl_seconds: int = 3600,  # ast-grep-ignore: no-long-names
         model_group_affinity_config: dict[str, list[str]] | None = None,
         ignore_invalid_deployments: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L829
@@ -140,20 +139,22 @@ class Router(RouterCalls, RouterEndpoints):
         betterlite.suppress_debug_info = True
         retries = betterlite.num_retries if num_retries is None else num_retries
         self.routing_strategy = self._normalize_strategy(routing_strategy)
-        self.fallbacks = _fallbacks("fallbacks", fallbacks, betterlite.fallbacks)
+        self.fallbacks = settings.fallback_list(
+            _SIGNATURE.parameters["fallbacks"], fallbacks, betterlite.fallbacks
+        )
         if betterlite.default_fallbacks is not None and default_fallbacks is None:
             self.fallbacks.append({"*": deepcopy(betterlite.default_fallbacks)})
-        self.context_window_fallbacks = _fallbacks(
-            "context_window_fallbacks",
+        self.context_window_fallbacks = settings.fallback_list(
+            _SIGNATURE.parameters["context_window_fallbacks"],
             context_window_fallbacks,
             betterlite.context_window_fallbacks,
         )
-        self.content_policy_fallbacks = _fallbacks(
-            "content_policy_fallbacks",
+        self.content_policy_fallbacks = settings.fallback_list(
+            _SIGNATURE.parameters["content_policy_fallbacks"],
             content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
         )
-        text = settings_text(
+        text = settings.settings_text(
             _SIGNATURE,
             model_list=model_list,
             assistants_config=assistants_config,
@@ -240,7 +241,7 @@ class Router(RouterCalls, RouterEndpoints):
         self.retry_after = retry_after
         self.enable_weighted_failover = enable_weighted_failover
         self.max_fallbacks = env_number("ROUTER_MAX_FALLBACKS", 5, int)
-        self.timeout, self.request_timeout = timeouts(timeout)
+        self.timeout, self.request_timeout = settings.timeouts(timeout)
         self.stream_timeout = stream_timeout
         self.cooldown_time = (
             env_number("DEFAULT_COOLDOWN_TIME_SECONDS", 5.0, float)
@@ -266,7 +267,7 @@ class Router(RouterCalls, RouterEndpoints):
 
     @staticmethod
     def get_valid_args() -> list[str]:
-        spec = inspect.getfullargspec(Router.__init__)
+        spec: _ArgumentNames = inspect.getfullargspec(Router.__init__)
         return [name for name in spec.args + spec.kwonlyargs if name != "self"]
 
     def apply_default_settings(self) -> None:
