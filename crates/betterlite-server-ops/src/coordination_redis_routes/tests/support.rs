@@ -329,6 +329,13 @@ pub(crate) enum ProbePlan {
     Slow,
 }
 
+fn environment_secrets(environment: BTreeMap<String, String>) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment)),
+    }
+}
+
 pub(crate) struct FakeProbe {
     pub(crate) secrets: LiveSecrets,
     pub(crate) plan: ProbePlan,
@@ -477,10 +484,7 @@ impl Harness {
             timeline: Arc::clone(&timeline),
         });
         let probe = Arc::new(FakeProbe {
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::new(AsyncMutex::new(parts.environment)),
-            },
+            secrets: environment_secrets(parts.environment),
             plan: parts.probe,
             builds: Arc::new(Mutex::new(0)),
             built: Mutex::new(Vec::new()),

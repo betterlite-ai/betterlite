@@ -397,8 +397,8 @@ async fn live_fallback_drops_a_host_the_consulted_manager_lacks() {
         let active = Arc::make_mut(state.as_mut().unwrap());
         active.client =
             SecretManagerClient::AwsSecretManager(Arc::<RecordingReader>::clone(&reader));
-        active.system = Some(KeyManagementSystem::AwsSecretManager);
-    }
+        active.system = Some(KeyManagementSystem::AwsSecretManager)
+    };
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),

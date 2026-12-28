@@ -44,27 +44,11 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
     let (ports, signup) = (Arc::new(Ports::default()), state(fake, false));
     let (ui, theme, banner) = management(&ports);
     let (allowed_ips, sso) = access(&ports);
-    let probe = redis::OfflineProbe(LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::default(),
-    });
     SettingsState {
         prompt_cache: prompt_cache_routes(Mode::Ready),
         parent: parent_routes(),
         cost: Arc::<Ports>::clone(&ports),
-        coordination: CoordinationRedisRoutesState {
-            settings: Arc::<Ports>::clone(&ports),
-            database: None,
-            invalidation: Arc::<Ports>::clone(&ports),
-            audit: Arc::<Ports>::clone(&ports),
-            config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
-            cache_is_redis: false,
-            #[cfg(not(feature = "testing"))]
-            secrets: probe.0.clone(),
-            #[cfg(feature = "testing")]
-            environment: Arc::default(),
-            probe: Arc::new(probe),
-        },
+        coordination: coordination(&ports),
         search: SearchState {
             config: Arc::clone(&signup.config),
             database: signup.database.clone(),
@@ -82,6 +66,26 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
         banner,
         vault: VaultFixture::new().state,
         cyberark: CyberArkFixture::new().state,
+    }
+}
+
+fn coordination(ports: &Arc<Ports>) -> CoordinationRedisRoutesState {
+    let probe = redis::OfflineProbe(LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    });
+    CoordinationRedisRoutesState {
+        settings: Arc::<Ports>::clone(ports),
+        database: None,
+        invalidation: Arc::<Ports>::clone(ports),
+        audit: Arc::<Ports>::clone(ports),
+        config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
+        cache_is_redis: false,
+        #[cfg(not(feature = "testing"))]
+        secrets: probe.0.clone(),
+        #[cfg(feature = "testing")]
+        environment: Arc::default(),
+        probe: Arc::new(probe),
     }
 }
 
