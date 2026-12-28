@@ -54,16 +54,16 @@ pub struct GrantReply {
     pub body: SecretSlice<u8>,
 }
 
-// Azure Identity ignores differences outside the error field when attaching a response.
 #[derive(Deserialize)]
 struct StoredError<'body> {
     #[serde(borrow)]
     error: Option<&'body RawValue>,
 }
 
-fn error_span(text: &str) -> Result<Option<&str>, PasswordTokenError> {
-    let stored: StoredError<'_> = serde_json::from_str(text)?;
-    Ok(stored.error.map(RawValue::get))
+fn same_oauth_error(core: &str, msal: &str) -> Result<bool, PasswordTokenError> {
+    let stored: StoredError<'_> = serde_json::from_str(core)?;
+    let received: StoredError<'_> = serde_json::from_str(msal)?;
+    Ok(stored.error.map(RawValue::get) == received.error.map(RawValue::get))
 }
 
 fn charset(header: &str, json: bool) -> Result<Option<&'static str>, PasswordTokenError> {
@@ -133,7 +133,7 @@ impl GrantReply {
         }
         Ok(json
             && (400..500).contains(&self.status)
-            && (core == msal || error_span(core)? == error_span(msal)?))
+            && (core == msal || same_oauth_error(core, msal)?))
     }
 
     pub fn decode(&self, client_id: &str, now: i64) -> Result<PasswordToken, GrantError> {
