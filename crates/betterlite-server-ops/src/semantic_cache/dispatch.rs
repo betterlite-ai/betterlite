@@ -165,7 +165,15 @@ impl Providers {
         let input = Json::Text(options.input.clone());
         let (url, mut headers, data) = match provider {
             "azure" => self.azure(&options)?,
-            "ollama" => self.ollama(&options, &args)?,
+            "ollama" => {
+                let base = self
+                    .global_base
+                    .as_deref()
+                    .or(options.api_base.as_deref())
+                    .unwrap_or(&self.ollama_base);
+                let data = ollama_body(&options, &args)?;
+                (embed_url(base), Headers::new(), data)
+            }
             "openai" => self.openai(&options, &input)?,
             "cohere" | "cohere_chat" => self.cohere(&options, &args)?,
             "bedrock" => return Box::pin(self.bedrock(&options, &args)).await,
@@ -186,24 +194,6 @@ impl Providers {
             .await
             .map_err(Box::new)?;
         normalize_reply(provider, &options, reply)
-    }
-
-    fn ollama(&self, params: &Params, args: &Extra) -> Result<(String, Headers, Extra), CallError> {
-        let fields = embedding_options(args, &["dimensions", "truncate", "keep_alive", "options"]);
-        let native = serde_json::from_value(serde_json::to_value(fields)?)?;
-        let prompts = slice::from_ref(&params.input);
-        let body =
-            transform_embedding_request(&params.model, prompts, &native).map_err(Box::new)?;
-        let base = self
-            .global_base
-            .as_deref()
-            .or(params.api_base.as_deref())
-            .unwrap_or(&self.ollama_base);
-        Ok((
-            embed_url(base),
-            Headers::new(),
-            serde_json::from_value(serde_json::to_value(body)?)?,
-        ))
     }
 
     fn dimensions(&self, params: &Params) -> Result<Option<u32>, CallError> {
@@ -279,6 +269,14 @@ impl Providers {
             serde_json::from_slice(&http.body)?,
         ))
     }
+}
+
+fn ollama_body(params: &Params, args: &Extra) -> Result<Extra, CallError> {
+    let fields = embedding_options(args, &["dimensions", "truncate", "keep_alive", "options"]);
+    let native = serde_json::from_value(serde_json::to_value(fields)?)?;
+    let prompts = slice::from_ref(&params.input);
+    let body = transform_embedding_request(&params.model, prompts, &native).map_err(Box::new)?;
+    Ok(serde_json::from_value(serde_json::to_value(body)?)?)
 }
 
 fn normalize_reply(provider: &str, options: &Params, reply: Json) -> Result<Reply, CallError> {
