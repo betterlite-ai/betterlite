@@ -62,9 +62,7 @@ async fn selected_defaults(
     let (tools, temperature) = overrides;
     call.insert(String::from("tools"), json(tools));
     call.insert(String::from("tool_choice"), text("none"));
-    if let Some(value) = temperature {
-        call.insert(String::from("temperature"), json(value));
-    }
+    call.extend(temperature.map(|value| (String::from("temperature"), json(value))));
     let args = run(&harness, call, sync).await.unwrap();
     let Json::Object(lookup) = &args["client"] else {
         panic!("missing lookup snapshot")

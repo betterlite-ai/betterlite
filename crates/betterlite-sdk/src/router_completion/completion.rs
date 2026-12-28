@@ -100,7 +100,6 @@ async fn run_sync_attempt(
     let target = parts.sync_target.as_ref();
     let logging = context.scope.logging.as_ref();
     let answered = timed_call(parts, target, SYNC_CALL, arguments, logging).await?;
-    let model_name = context.model_name.clone().unwrap_or_default();
     let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
         CallOutcome::Response(response) => {
@@ -113,6 +112,7 @@ async fn run_sync_attempt(
             Ok(SyncAnswer::Response(Box::new(response)))
         }
         CallOutcome::ChatStream(stream) => {
+            let model_name = context.model_name.take().unwrap_or_default();
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let source = buffered_source(stream, model_name, provider, hidden);
             let fallback = completion_stream_fallback(
