@@ -55,7 +55,7 @@ pub(super) fn routes(
 pub(in crate::router_call::endpoints) enum Relay {
     Http(Box<PassthroughRelay>),
     Events(Box<dyn PayloadSource>),
-    Synthetic(IntoIter<Vec<u8>>, Cell<Option<Json>>),
+    Synthetic(IntoIter<Vec<u8>>, Cell<Option<Box<Json>>>),
     Live(Box<BilledStream>),
 }
 impl Relay {
@@ -113,11 +113,11 @@ impl GenericStream for Relay {
     }
     fn chunks(&self) -> Option<Vec<Json>> {
         let terminal = match self {
-            Self::Live(stream) => &stream.terminal,
-            Self::Synthetic(items, event) if items.as_slice().is_empty() => event,
+            Self::Live(stream) => stream.terminal.take()?,
+            Self::Synthetic(items, event) if items.as_slice().is_empty() => *event.take()?,
             Self::Synthetic(_, _) | Self::Events(_) | Self::Http(_) => return None,
         };
-        terminal.take().map(|event| vec![event])
+        Some(vec![terminal])
     }
     fn messages(&self) -> Option<Vec<Json>> {
         None
