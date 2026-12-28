@@ -4,6 +4,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::model::settings::ClientKind;
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{
@@ -141,12 +142,14 @@ async fn live_usage_reads_eager_and_reached_lazy_names_in_order() {
 #[tokio::test]
 async fn live_usage_reads_explicit_nodes_and_skips_overridden_names() {
     let reader = manager(&[]);
-    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let env = environment(&[("REDIS_CLUSTER_NODES", "stale")]);
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::new(Mutex::new(env)));
     let config = params(
         r#"{"startup_nodes":[{"host":"cache","port":6380}],"service_name":"main","sentinel_password":"explicit"}"#,
     );
-    let (_copy, family) = usage_reads(&config, &secrets).await.unwrap();
+    let (copy, family) = usage_reads(&config, &secrets).await.unwrap();
     assert_eq!(family, RedisCacheFamily::Cluster);
+    assert!(!copy.contains_key("REDIS_CLUSTER_NODES"));
     let mut expected = ENVIRONMENT_KWARGS
         .map(|kwarg| format!("REDIS_{}", kwarg.to_uppercase()))
         .to_vec();
@@ -278,6 +281,50 @@ async fn live_usage_reports_the_final_resolution_failure() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("REDIS_PORT"));
+}
+
+#[tokio::test]
+async fn live_usage_copy_keeps_the_manager_selected_cluster_nodes() {
+    let name = "REDIS_CLUSTER_NODES";
+    let nodes = r#"[{"host":"selected","port":6380}]"#;
+    let reader = manager(&[(name, nodes)]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![name.to_owned()]),
+        Arc::new(Mutex::new(environment(&[(name, "stale")]))),
+    );
+    let config = params(r#"{"host":"cache"}"#);
+    let (copy, family) = usage_reads(&config, &secrets).await.unwrap();
+    assert_eq!(family, RedisCacheFamily::Cluster);
+    assert_eq!(copy[name], nodes);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
+}
+
+#[tokio::test]
+async fn live_cluster_only_fallback_builds_from_the_manager_nodes() {
+    let refused = RefusedPort::bind().unwrap();
+    let port = refused.address.port();
+    let name = "REDIS_CLUSTER_NODES";
+    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
+    let reader = manager(&[(name, &nodes)]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec![name.to_owned()]),
+        Arc::default(),
+    );
+    let cache = build_from_live_environment(&wiring(), &secrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
+    assert_eq!(
+        cache.transport.settings.startup_nodes,
+        Some(vec![ClusterNodeConfig {
+            host: "127.0.0.1".to_owned(),
+            port: i64::from(port),
+        }])
+    );
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
 }
 
 #[tokio::test]
