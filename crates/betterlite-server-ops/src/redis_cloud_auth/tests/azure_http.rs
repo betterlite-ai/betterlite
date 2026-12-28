@@ -203,8 +203,8 @@ mod azure_http {
         let request = PasswordRequest {
             method: HttpMethod::Post,
             url: format!("{}/token", server.base),
-            query: Vec::new(),
-            headers: Vec::new(),
+            query: vec![("client_info".to_owned(), "1".to_owned())],
+            headers: vec![("Accept".to_owned(), "application/json".to_owned())],
             form: vec![("grant_type".to_owned(), "password".to_owned())],
         };
         let reply = run_blocking(move || transport.send_grant(&request))
@@ -217,6 +217,12 @@ mod azure_http {
         let seen = server.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].method, "POST");
+        assert_eq!(seen[0].uri, "/token?client_info=1");
+        assert!(
+            seen[0]
+                .headers
+                .contains(&("accept".to_owned(), "application/json".to_owned()))
+        );
         assert_eq!(seen[0].body, "grant_type=password");
     }
 }

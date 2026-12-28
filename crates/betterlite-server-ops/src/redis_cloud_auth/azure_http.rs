@@ -63,6 +63,28 @@ pub struct Exchange<'url> {
     pub deadline: Duration,
 }
 
+impl<'url> TryFrom<&'url PasswordRequest> for Exchange<'url> {
+    type Error = io::Error;
+
+    fn try_from(request: &'url PasswordRequest) -> Result<Self, Self::Error> {
+        let PasswordRequest {
+            method,
+            url,
+            query,
+            headers,
+            form,
+        } = request;
+        Ok(Self {
+            method: request_method(*method),
+            url,
+            query: query.clone(),
+            headers: header_map(headers.clone())?,
+            body: form_body(form),
+            deadline: TOKEN_TIMEOUT,
+        })
+    }
+}
+
 pub struct AzureHttp {
     pub runtime: Handle,
     pub client: ProxiedClient,
@@ -102,15 +124,10 @@ impl AzureHttp {
         })
     }
 
-    fn password_exchange(&self, request: &PasswordRequest) -> io::Result<UpstreamResponse> {
-        self.exchange(Exchange {
-            method: request_method(request.method),
-            url: &request.url,
-            query: request.query.clone(),
-            headers: header_map(request.headers.clone())?,
-            body: form_body(&request.form),
-            deadline: TOKEN_TIMEOUT,
-        })
+    fn form_exchange(&self, request: Exchange<'_>) -> io::Result<HttpReply> {
+        let response = self.exchange(request)?;
+        let (status, body) = text_reply(response.status, response.body)?;
+        Ok(HttpReply { status, body })
     }
 }
 
@@ -203,13 +220,11 @@ impl ClientSecretTransport for AzureHttp {
 
 impl PasswordTransport for AzureHttp {
     fn send(&self, request: &PasswordRequest) -> io::Result<HttpReply> {
-        let response = self.password_exchange(request)?;
-        let (status, body) = text_reply(response.status, response.body)?;
-        Ok(HttpReply { status, body })
+        self.form_exchange(Exchange::try_from(request)?)
     }
 
     fn send_grant(&self, request: &PasswordRequest) -> io::Result<GrantReply> {
-        let response = self.password_exchange(request)?;
+        let response = self.exchange(Exchange::try_from(request)?)?;
         Ok(GrantReply {
             status: response.status,
             content_type: content_type(&response.headers),
@@ -224,7 +239,7 @@ impl OidcTransport for AzureHttp {
             .iter()
             .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
             .collect();
-        let reply = self.exchange(Exchange {
+        let reply = self.form_exchange(Exchange {
             method: Method::POST,
             url,
             query: Vec::new(),
@@ -232,8 +247,10 @@ impl OidcTransport for AzureHttp {
             body: form_body(&fields),
             deadline: TOKEN_TIMEOUT,
         })?;
-        let (status, body) = text_reply(reply.status, reply.body)?;
-        Ok(OidcReply { status, body })
+        Ok(OidcReply {
+            status: reply.status,
+            body: reply.body,
+        })
     }
 }
 
