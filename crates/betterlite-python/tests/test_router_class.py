@@ -359,7 +359,8 @@ def test_build_chat(*, asynchronous: bool) -> None:
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_build_chat_bias(*, asynchronous: bool) -> None:
-    assert check_chat_bias(asynchronous=asynchronous) == {"12": -3}
+    model, bias = check_chat_bias(asynchronous=asynchronous)
+    assert (model, bias) == (GOOD_MODEL, {"12": -3})
 
 
 @pytest.mark.parametrize(("timeout", "params"), [

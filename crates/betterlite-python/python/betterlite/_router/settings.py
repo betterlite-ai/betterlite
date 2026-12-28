@@ -214,25 +214,25 @@ def _deployments(
 
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
+    converters: dict[str, Callable[[CallValue], JsonValue]] = {
+        "logit_bias": logit_bias_value,
+        "response_format": response_format_value,
+        "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
+    }
     fields: dict[str, JsonValue] = {}
     key = "default_litellm_params"
     try:
         for key, value in params.items():
-            match value:
-                case ModelResponseStream() | Exception() if key == "mock_response":
+            match key, value:
+                case "mock_response", ModelResponseStream() | Exception():
                     continue
-                case ModelResponse() if key == "mock_response":
-                    fields[key] = value.model_dump(exclude_none=True)
-                case object() if value is not None and key in {"request_timeout", "timeout"}:
-                    fields[key] = arguments.timeout_value(value)
-                case object() if value is not None and key == "response_format":
-                    fields[key] = response_format_value(value)
-                case object() if value is not None and key == "logit_bias":
-                    fields[key] = logit_bias_value(value)
-                case object() if key in {"metadata", "litellm_metadata"}:
+                case "mock_response", ModelResponse() as mock:
+                    fields[key] = _model_value(mock)
+                case "metadata" | "litellm_metadata", object():
                     fields[key] = JSON.validate_json(json.dumps(value))
-                case object():
-                    fields[key] = JSON.validate_python(value)
+                case str(), object():
+                    convert = None if value is None else converters.get(key)
+                    fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields

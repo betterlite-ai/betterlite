@@ -24,14 +24,15 @@ def check_chat_timeout(entry: dict[str, JsonValue], *, asynchronous: bool) -> No
     router = Router([entry], num_retries=0, default_litellm_params={
         "model": "chat", "timeout": timeout, "acompletion": asynchronous,
     })
+    copied = router.default_litellm_params["timeout"]
+    assert copied is not timeout
     assert router.chat.params["timeout"] == timeout
-    assert router.chat.params["timeout"] is router.default_litellm_params["timeout"]
-    assert router.chat.params["timeout"] is not timeout
+    assert router.chat.params["timeout"] is copied
     outcome = router.chat.completions.create(messages=PROMPT)
     assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
 
 
-def check_chat_bias(*, asynchronous: bool) -> JsonValue:
+def check_chat_bias(*, asynchronous: bool) -> tuple[JsonValue, JsonValue]:
     with closing(TextServer()) as server:
         entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
         defaults: dict[str, CallValue] = {
@@ -44,7 +45,7 @@ def check_chat_bias(*, asynchronous: bool) -> JsonValue:
         (sent,) = server.calls
     assert router.chat.params["logit_bias"] == defaults["logit_bias"] == {12: -3}
     assert router.chat.params["metadata"] == {"labels": {1: "first"}, "caching_groups": None}
-    return sent["body"]["logit_bias"]
+    return sent["body"]["model"], sent["body"]["logit_bias"]
 
 
 class ProbeRouter(Router):
