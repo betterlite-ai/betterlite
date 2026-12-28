@@ -1,4 +1,4 @@
-use super::tokens::{database, rows};
+use super::tokens::{database, reveal, rows};
 use super::{Ports, ScanSettings};
 use async_trait::async_trait;
 use betterlite_mcp::client::tools::progress::ProgressHost;
@@ -17,13 +17,54 @@ use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
 use betterlite_server_mcp::mcp::ops_auth::byok::ByokChecks;
 use betterlite_server_mcp::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
 use betterlite_server_mcp::mcp::ops_execution::managed::{ManagedCall, ManagedError, ManagedTools};
-use betterlite_server_mcp::mcp::tool_call::ToolCall;
-use betterlite_server_mcp::mcp::tool_call::ToolCalls;
-use betterlite_server_mcp::mcp::tool_call::credentials::OAuthRead;
+use betterlite_server_mcp::mcp::tool_call::credentials::{
+    OAuthRead, OpenApiAuthInput, resolve_openapi_upstream_auth,
+};
 use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
 use betterlite_server_mcp::mcp::tool_call::resolve::Lookup;
+use betterlite_server_mcp::mcp::tool_call::{ToolCall, ToolCalls};
+use betterlite_server_mcp::mcp::upstream_auth::openapi::{ServerAuth, resolve_openapi_tool_auth};
+use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::ExposeSecret as _;
-use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
+use std::{convert::Infallible, sync::Arc};
+async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallContext, CallError> {
+    let source = &call.context;
+    let token = source.mcp_auth_header.as_ref();
+    let mut context = OpenApiCallContext::default();
+    let authorization = if let Some(server) = call.server {
+        let caller = Caller {
+            auth: source.auth,
+            client_ip: source.client_ip,
+            root_path: source.root_path,
+            raw_headers: source.raw_headers,
+        };
+        let headers = source
+            .server_auth_headers
+            .map_or(ServerAuth::Selected(None), ServerAuth::ByAlias);
+        let auth =
+            resolve_openapi_tool_auth(server, token, headers, caller.raw_headers, caller.auth)?;
+        let input = OpenApiAuthInput {
+            server,
+            caller,
+            oauth: source.oauth2_headers,
+            credential: auth.credential.as_ref(),
+            forwarded: auth.forwarded,
+        };
+        let clients = &ports.upstream.clients;
+        let reader = oauth_reader(ports);
+        let mut mcp = McpContext::default();
+        let (resolved, extra) =
+            resolve_openapi_upstream_auth(clients, reader.as_ref(), input, &mut mcp).await?;
+        context.extra_headers = reveal(&extra.unwrap_or_default());
+        context.resolved_auth_headers = reveal(&resolved.unwrap_or_default());
+        auth.authorization
+    } else {
+        source.mcp_auth_header.clone()
+    };
+    context.auth_header = authorization.map(|value| value.expose_secret().to_owned());
+    Ok(context)
+}
+
 #[async_trait]
 impl LocalTools for &Ports {
     fn exposes(&self, name: &str) -> bool {
@@ -34,17 +75,12 @@ impl LocalTools for &Ports {
         let tool = tools
             .get_tool(request.name)
             .ok_or_else(|| LocalToolError::NotFound(request.name.to_owned()))?;
+        let context = local_auth(self, &request)
+            .await
+            .map_err(|error| LocalToolError::Failed(error.to_string()))?;
         let arguments = serde_json::to_value(request.arguments)
             .and_then(serde_json::from_value)
             .map_err(|error| LocalToolError::Failed(error.to_string()))?;
-        let context = OpenApiCallContext {
-            auth_header: request
-                .context
-                .mcp_auth_header
-                .map(|value| value.expose_secret().to_owned()),
-            extra_headers: BTreeMap::new(),
-            resolved_auth_headers: BTreeMap::new(),
-        };
         match tool.handler.call(&arguments, &context).await {
             Ok(OpenApiToolOutput::Text(text)) => Ok(ToolOutcome::Text(TextResult { text })),
             Ok(OpenApiToolOutput::Json {

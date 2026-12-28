@@ -499,3 +499,76 @@ async fn catalog_delivery_errors_allow_retry(#[case] alert_type: AlertType) {
     assert_eq!(pending.len(), 1);
     assert!(pending[0].payload.text.contains("tool change"));
 }
+
+struct CheckOpenApi;
+impl ToolHandler for CheckOpenApi {
+    fn call<'call>(
+        &'call self,
+        _arguments: &'call Object,
+        input: &'call OpenApiCallContext,
+    ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
+        Box::pin(async move {
+            assert_eq!(input.auth_header.as_deref(), Some("Bearer selected"));
+            assert_eq!(
+                input.resolved_auth_headers["Authorization"],
+                "Bearer selected"
+            );
+            assert_eq!(input.extra_headers["X-Trace"], "trace");
+            assert_eq!(input.extra_headers["X-Account"], "owner");
+            assert!(!input.extra_headers.contains_key("Authorization"));
+            Ok(OpenApiToolOutput::Text("authorized".to_owned()))
+        })
+    }
+}
+
+#[tokio::test]
+async fn local_openapi_uses_server_credentials() {
+    use secrecy::SecretString;
+    let ports = ports();
+    let server = serde_json::from_str(
+        r#"{
+        "server_id":"inventory","name":"inventory","alias":"shop","transport":"http",
+        "url":"https://example.invalid","spec_path":"openapi.json",
+        "auth_type":"true_passthrough","extra_headers":["X-Trace","Authorization"]
+    }"#,
+    )
+    .unwrap();
+    let name = "shop-get_stock";
+    ports.mcp.core.registry.tools.register_tool(
+        name,
+        "Check stock",
+        Object::new(),
+        Arc::new(CheckOpenApi),
+    );
+    let credentials = BTreeMap::from([(
+        "shop".to_owned(),
+        BTreeMap::from([
+            (
+                "Authorization".to_owned(),
+                SecretString::from("Bearer selected"),
+            ),
+            ("X-Account".to_owned(), SecretString::from("owner")),
+        ]),
+    )]);
+    let raw = [
+        (
+            "authorization".to_owned(),
+            SecretString::from("Bearer caller"),
+        ),
+        ("x-trace".to_owned(), SecretString::from("trace")),
+    ];
+    let request = LocalCall {
+        context: CallContext {
+            mcp_auth_header: Some(SecretString::from("fallback")),
+            server_auth_headers: Some(&credentials),
+            raw_headers: &raw,
+            ..context()
+        },
+        name,
+        arguments: ToolArguments::new(),
+        server: Some(&server),
+    };
+    let executor = &ports;
+    let outcome = LocalTools::call(&executor, request).await.unwrap();
+    assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "authorized"));
+}

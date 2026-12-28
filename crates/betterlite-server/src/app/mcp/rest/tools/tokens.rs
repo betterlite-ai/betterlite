@@ -1,5 +1,5 @@
 use super::Ports;
-use betterlite_db::mcp::table_access::store::McpTableStore;
+use betterlite_db::mcp::table_access::store::McpTableStore as Store;
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod as Method;
 use betterlite_db::mcp_user_credentials::types::OAuthCredentialPayload as Payload;
 use betterlite_db::oauth_token_resolution::TOKEN_EXPIRY_BUFFER_SECONDS;
@@ -42,6 +42,12 @@ impl TokenRequestBuilder<MCPServer> for Ports {
     }
 }
 type Secrets = BTreeMap<String, SecretString>;
+pub(super) fn reveal(values: &Secrets) -> BTreeMap<String, String> {
+    values
+        .iter()
+        .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
+        .collect()
+}
 impl TokenEndpointPost for Ports {
     type Error = Error;
     async fn post_token(
@@ -50,12 +56,6 @@ impl TokenEndpointPost for Ports {
         headers: &Secrets,
         form: &Secrets,
     ) -> Result<TokenResponse, Error> {
-        let reveal = |values: &Secrets| {
-            values
-                .iter()
-                .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
-                .collect()
-        };
         let post = &self.mcp.tokens.credentials.post;
         post.post_form(url, &reveal(form), &reveal(headers))
             .await
@@ -63,18 +63,18 @@ impl TokenEndpointPost for Ports {
     }
 }
 
-pub(super) fn rows(ports: &Ports) -> Result<Option<McpTableStore<'_>>, Error> {
+pub(super) fn rows(ports: &Ports) -> Result<Option<Store<'_>>, Error> {
     let Some(stores) = &ports.mcp.tokens.credentials.stores else {
         return Ok(None);
     };
     let publish = redis_config_change_publisher(None);
-    McpTableStore::new(Some(stores.client()), publish)
+    Store::new(Some(stores.client()), publish)
         .map(Some)
         .map_err(|error| Error::Port(error.to_string()))
 }
 fn reads<'call>(
     ports: &'call Ports,
-    credentials: Option<&'call McpTableStore<'_>>,
+    credentials: Option<&'call Store<'_>>,
 ) -> impl UserTokenReads + 'call {
     let tokens = &ports.mcp.tokens;
     LiveRestReads {
@@ -92,9 +92,8 @@ fn reads<'call>(
 impl UserTokenReads for Ports {
     async fn stored_credential(&self, user: &str, id: &str) -> Result<Option<Payload>, Error> {
         let store = rows(self)?;
-        reads(self, store.as_ref())
-            .stored_credential(user, id)
-            .await
+        let reader = reads(self, store.as_ref());
+        reader.stored_credential(user, id).await
     }
     async fn user_credentials(&self, user: &str) -> Result<Vec<(String, Payload)>, Error> {
         let store = rows(self)?;
@@ -111,11 +110,8 @@ impl UserTokenReads for Ports {
     }
 }
 
-pub(super) type Database<'a> = DatabaseRead<'a, McpTableStore<'a>>;
-pub(super) fn database<'a>(
-    ports: &'a Ports,
-    store: Option<&'a McpTableStore<'a>>,
-) -> Option<Database<'a>> {
+pub(super) type Database<'a> = DatabaseRead<'a, Store<'a>>;
+pub(super) fn database<'a>(ports: &'a Ports, store: Option<&'a Store<'a>>) -> Option<Database<'a>> {
     store.map(|rows| DatabaseRead {
         rows,
         cipher: &ports.mcp.core.registry.parts.cipher,
