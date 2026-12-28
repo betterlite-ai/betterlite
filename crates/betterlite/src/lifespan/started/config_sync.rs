@@ -17,6 +17,6 @@ pub struct ConfigSync {
     // the group the server reads, built once so StartupOutputs hands over these same Arcs
     pub shared: SharedConfigSync,
     // the timer's LiteLLM_Config rows for the reload routes; None without a database, as prisma_client None
-    pub(crate) reload_rows: Option<Arc<dyn ReloadRowsPort>>,
+    pub reload_rows: Option<Arc<dyn ReloadRowsPort>>,
     pub reload_config: Option<Arc<dyn ReloadConfigStore>>,
 }

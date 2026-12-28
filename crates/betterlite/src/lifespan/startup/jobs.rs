@@ -100,7 +100,7 @@ impl Jobs<'_> {
     async fn bind(&self, database: &DatabaseHandle, parts: JobParts) -> BackgroundJobInputs {
         let shared = &self.assembled.shared;
         let sync = &self.assembled.config_sync;
-        let ports = JobShared {
+        let context = JobShared {
             values: &self.assembled.loaded.values,
             database,
             deployment_sync: &self.model.deployment_sync,
@@ -114,7 +114,7 @@ impl Jobs<'_> {
             auth_cache: &shared.auth_cache.cache,
             jobs: &self.model.job_settings,
         };
-        let mut inputs = job_inputs(&ports, parts).await;
+        let mut inputs = job_inputs(&context, parts).await;
         // LiteLLM loads the report hour before applying the YAML environment.
         let hour = "PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS";
         inputs.environment.remove(hour);

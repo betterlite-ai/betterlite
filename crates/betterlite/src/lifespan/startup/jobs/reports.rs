@@ -36,6 +36,12 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, Clock};
 use crate::lifespan::ports::Env;
 
+// LiteLLM loads these CloudZero constants before applying YAML or stored environment variables.
+const CLOUDZERO_LIMITS: [&str; 2] = [
+    "CLOUDZERO_EXPORT_INTERVAL_MINUTES",
+    "CLOUDZERO_MAX_FETCHED_DATA_RECORDS",
+];
+
 // The first setup call follows add_deployment. All four exports share the loggers it builds.
 struct LiveExports(Shared<BoxFuture<'static, Arc<dyn SpendExports>>>);
 
@@ -178,20 +184,20 @@ impl Jobs<'_> {
         let shared = Arc::clone(&self.assembled.shared.environment);
         let aws = Arc::clone(&self.assembled.aws);
         let store = Arc::clone(&database.store);
-        // LiteLLM loads these CloudZero constants before applying YAML or stored environment variables.
-        let limits = [
-            "CLOUDZERO_EXPORT_INTERVAL_MINUTES",
-            "CLOUDZERO_MAX_FETCHED_DATA_RECORDS",
-        ]
-        .map(|name| (name, process.get(name).cloned()));
+        let limits = CLOUDZERO_LIMITS
+            .into_iter()
+            .filter_map(|name| {
+                process
+                    .get(name)
+                    .map(|text| (name.to_owned(), text.clone()))
+            })
+            .collect::<Env>();
         Box::pin(async move {
             let mut environment = shared.lock().await.clone();
-            for (name, value) in limits {
+            for name in CLOUDZERO_LIMITS {
                 environment.remove(name);
-                if let Some(text) = value {
-                    environment.insert(name.to_owned(), text);
-                }
             }
+            environment.extend(limits);
             let parts = EngineParts {
                 environment: Arc::new(environment.clone()),
                 client,

@@ -69,14 +69,13 @@ enum Statement<'args> {
     Count(f64),
 }
 
-struct HeartbeatStore<'database>(&'database PostgresStore);
-
-impl HeartbeatStore<'_> {
-    async fn execute(&self, statement: Statement<'_>) -> Result<Vec<Option<i32>>, DbError> {
-        let mut pending = Pending(None);
-        let database = pending.begin(self.0).await?;
-        let rows = match statement {
-            Statement::Upsert(worker, host) => {
+impl Statement<'_> {
+    async fn commit(
+        self,
+        database: PostgresDatabase<Transaction<'_>>,
+    ) -> Result<Vec<Option<i32>>, DbError> {
+        let rows = match self {
+            Self::Upsert(worker, host) => {
                 database.upsert(worker, host).await.map_err(backend)?;
                 // Only an upsert that has responded can advance to the guarded commit.
                 database
@@ -91,20 +90,28 @@ impl HeartbeatStore<'_> {
                     .await
                     .map(|()| Vec::new())
             }
-            Statement::Prune(seconds) => database.prune(seconds).await.map(|()| Vec::new()),
-            Statement::Count(seconds) => database.count_live_workers(seconds).await,
+            Self::Prune(seconds) => database.prune(seconds).await.map(|()| Vec::new()),
+            Self::Count(seconds) => database.count_live_workers(seconds).await,
         }
         .map_err(backend)?;
         // A write that times out before its response cannot reach this commit.
         database.client.commit().await.map_err(backend)?;
-        pending.0 = None;
         Ok(rows)
     }
+}
 
+struct HeartbeatStore<'database>(&'database PostgresStore);
+
+impl HeartbeatStore<'_> {
     async fn run(&self, statement: Statement<'_>) -> Result<Vec<Option<i32>>, HeartbeatError> {
-        timeout(IO_LIMIT, self.execute(statement))
-            .await?
-            .map_err(HeartbeatError::from)
+        let mut pending = Pending(None);
+        let rows = timeout(IO_LIMIT, async {
+            let database = pending.begin(self.0).await?;
+            statement.commit(database).await
+        })
+        .await??;
+        pending.0 = None;
+        Ok(rows)
     }
 
     async fn remove(&self, worker: &str) -> Result<(), HeartbeatError> {
@@ -118,7 +125,7 @@ impl HeartbeatStore<'_> {
         .await?
         .map_err(backend)?;
         // DELETE takes a new Read Committed snapshot after the previous writer releases its lock.
-        timeout(IO_LIMIT, async {
+        timeout(IO_LIMIT, async move {
             database.deregister(worker).await?;
             database.client.commit().await
         })

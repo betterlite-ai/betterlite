@@ -932,19 +932,17 @@ async fn capture_and_cleanup_use_settings_changed_during_the_first_fallback_requ
         "http://prometheus.example".to_owned(),
     );
     let settings = Arc::clone(&setup.live_settings);
-    inputs.handles.fallback_stats = Arc::new(move |_lock| {
-        let current = Arc::clone(&settings);
-        Arc::new(move || -> BoxFuture<'static, ()> {
-            let live = Arc::clone(&current);
-            Box::pin(async move {
-                yield_now().await;
-                *live.lock().unwrap() = store(&[(
-                    "maximum_spend_logs_retention_period",
-                    JsonValue::String("7d".to_owned()),
-                )]);
-            })
+    let report: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
+        let live = Arc::clone(&settings);
+        Box::pin(async move {
+            yield_now().await;
+            *live.lock().unwrap() = store(&[(
+                "maximum_spend_logs_retention_period",
+                JsonValue::String("7d".to_owned()),
+            )]);
         })
     });
+    inputs.handles.fallback_stats = Arc::new(move |_lock| Arc::clone(&report));
     let mut scheduler = recording(&setup);
     register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
         .await
