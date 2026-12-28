@@ -1,0 +1,248 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_core::operation::chat::{ChatCallInput, ChatResult, TextCallMode};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::completion_chat_bridge::ChatEndpoint;
+use betterlite_provider::bedrock_dispatch::runtime::identity;
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use futures_util::TryStreamExt as _;
+use rstest::rstest;
+
+use super::{
+    ANSWER, FAILURE, answering, assert_bearer, attempt, delivery, failed_payload, installed,
+    provider_error, target,
+};
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::chat_target::dispatch::calls_for;
+use crate::app::inference::router_completion::identity::catalog_ids;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::{install_router, state_from};
+
+#[test]
+fn bedrock_tls_policies_have_distinct_runtime_indices_and_clients() {
+    let yaml = "model_list:
+  - model_name: aws
+    litellm_params: {model: bedrock/m, aws_region_name: us-east-1, ssl_verify: true}
+  - model_name: aws
+    litellm_params: {model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false}";
+    let state = state_from(yaml, &BTreeMap::new());
+    let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
+    let ids = &runtime.bedrock.as_ref().unwrap().ids;
+    let first = &state.executor.deployments[0].model_id;
+    let second = &state.executor.deployments[1].model_id;
+    assert_ne!(first, second);
+    assert_eq!(identity(ids, Some(first)), Some(0));
+    assert_eq!(identity(ids, Some(second)), Some(1));
+    let clients = &state.executor.client.deployments;
+    let verified = clients.get(first).unwrap();
+    let unverified = clients.get(second).unwrap();
+    assert!(!Arc::ptr_eq(&verified.deployments, &unverified.deployments));
+}
+
+#[rstest]
+#[case::different_group("other", "openai/gpt-4o", false)]
+#[case::different_model("chat", "openai/gpt-4o-mini", false)]
+#[case::database_row("chat", "openai/gpt-4o", true)]
+fn unrelated_catalog_rows_cannot_claim_a_startup_client(
+    #[case] group: &str,
+    #[case] model: &str,
+    #[case] database: bool,
+) {
+    let yaml = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = state.shared.router.get().unwrap();
+    let mut catalog = (*router.catalog_snapshot()).clone();
+    let row = &mut catalog.models[0];
+    row.model_name = group.to_owned();
+    row.litellm_params
+        .insert("model".to_owned(), Json::Text(model.to_owned()));
+    row.model_info
+        .insert("db_model".to_owned(), Json::Bool(database));
+    assert!(catalog_ids(&state.config, &catalog).is_empty());
+}
+
+#[tokio::test]
+async fn file_mapping_uses_the_router_id_before_dispatching_by_executor_key() {
+    let upstream = answering();
+    let yaml = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_key: k, ssl_verify: false, api_base: 'http://{}/v1'}}\n",
+        upstream.address
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let id = catalog.models[0].id().unwrap();
+    assert_ne!(id, state.executor.deployments[0].model_id);
+    let request = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-4o","model_info":{{"id":"{id}"}},
+        "model_file_id_mapping":{{"file-1":{{"{id}":"provider-file"}}}},
+        "messages":[{{"role":"user","content":[{{"type":"file","file":{{"file_id":"file-1"}}}}]}}]}}"#
+    )).unwrap();
+    let router = router_completion(&state).unwrap().completion;
+    router.parts.async_target.call(request, None).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    assert!(sent.body.contains(r#""file_id":"provider-file""#));
+    assert!(!sent.body.contains("file-1"));
+}
+
+#[rstest]
+#[case::stream_timeout(true, r#","stream":true,"timeout":5,"stream_timeout":0.1"#)]
+#[case::blocking_timeout(false, r#","timeout":0.1"#)]
+#[case::request_timeout(false, r#","request_timeout":0.1,"stream_timeout":5"#)]
+#[tokio::test]
+async fn merged_timeout_before_headers_keeps_the_attempt_provider(
+    #[case] streaming: bool,
+    #[case] options: &str,
+) {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+    let state = installed(upstream.address);
+    let router = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0);
+    let leg = if streaming {
+        &router.parts.async_target
+    } else {
+        &router.parts.sync_target
+    };
+    let request = attempt(&format!(r#","model_info":{{"id":"dep-one"}}{options}"#));
+    let error = leg.call(request, Some(&handle)).await.unwrap_err();
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert!(error.response_headers.is_none());
+    assert_bearer(upstream, "startup-key");
+    let failed = failed_payload(&handle.state.lock().unwrap());
+    let info = failed.error_information.unwrap();
+    assert_eq!(info.llm_provider.flatten().as_deref(), Some("openai"));
+}
+
+#[rstest]
+#[case::before_resolution(true)]
+#[case::after_preparation(false)]
+#[tokio::test]
+async fn stream_retry_clears_the_previous_opt_out_and_provider(#[case] early: bool) {
+    let upstream = provider_error("500 Internal Server Error", FAILURE);
+    let state = installed(upstream.address);
+    let seen = delivery(&state);
+    let chat = target(&state);
+    let handle = logging(0.0);
+    handle.state.lock().unwrap().stream = Some(true);
+    let prepared = r#","model_info":{"id":"dep-one"},"stream":true"#;
+    let unresolved = r#","model_info":{"id":"unknown"},"api_base":"invalid","stream":true"#;
+    let (first, second) = if early {
+        (prepared, unresolved)
+    } else {
+        (unresolved, prepared)
+    };
+    let private = attempt(&format!(
+        r#"{first},"no-log":true,"proxy_server_request":{{"body":{{"user":"earlier"}}}}"#
+    ));
+    chat.call(private, Some(&handle)).await.unwrap_err();
+    assert!(seen.asynchronous.lock().unwrap().is_empty());
+    chat.retry(attempt(second), Some(&handle))
+        .await
+        .unwrap_err();
+    assert_bearer(upstream, "startup-key");
+    let events = seen.asynchronous.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].end_user, None);
+    let info = events[0].error_information.as_ref().unwrap();
+    let provider = info.llm_provider.as_ref().and_then(Option::as_deref);
+    assert_eq!(provider == Some("openai"), !early);
+}
+
+#[tokio::test]
+async fn proxy_user_and_agent_reach_failure_callbacks_without_request_secrets() {
+    let upstream = provider_error("500 Internal Server Error", FAILURE);
+    let state = installed(upstream.address);
+    let seen = delivery(&state);
+    let handle = logging(0.0);
+    let request = attempt(
+        r#","model_info":{"id":"dep-one"},"proxy_server_request":{
+        "body":{"user":"fallback","api_key":"sensitive"},
+        "headers":{"user-agent":"widget/3","authorization":"Bearer sensitive"}}"#,
+    );
+    target(&state)
+        .call(request, Some(&handle))
+        .await
+        .unwrap_err();
+    assert_bearer(upstream, "startup-key");
+    let events = seen.asynchronous.lock().unwrap();
+    assert_eq!(events[0].end_user.as_deref(), Some("fallback"));
+    let tags = &events[0].request_tags;
+    assert!(tags.contains(&Json::Text("User-Agent: widget".to_owned())));
+    assert!(tags.contains(&Json::Text("User-Agent: widget/3".to_owned())));
+    let logged = handle.state.lock().unwrap();
+    let encoded = serde_json::to_string(&logged.litellm_params).unwrap();
+    assert!(!encoded.contains("sensitive"));
+}
+
+#[tokio::test]
+async fn aliased_stream_prepares_controls_and_uses_the_startup_mock() {
+    let yaml = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, mock_response: hi}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    let calls = state.chat_calls().unwrap();
+    let mut deployment = state.executor.deployments[0].clone();
+    let mut request = attempt(r#","model_info":{"id":"router-alias"}"#);
+    let gateway = calls_for(&calls, &mut deployment, &mut request);
+    assert_eq!(deployment.model_id, "router-alias");
+    let chat = ChatRequest::parse(
+        br#"{"model":"chat","messages":[],"stream":true,"stream_chunk_size":7}"#,
+    )
+    .unwrap();
+    let control = gateway.prepare(&chat).unwrap();
+    assert_eq!(control.stream_chunk_size, Some(7));
+    let input = ChatCallInput {
+        deployment,
+        request: &chat,
+        logging: None,
+    };
+    let answer = gateway.stream(input, control).await.unwrap();
+    let chunks: Vec<_> = answer.body.try_collect().await.unwrap();
+    let frames = String::from_utf8(chunks.concat()).unwrap();
+    assert!(frames.contains("hi"));
+    assert!(frames.contains("[DONE]"));
+}
+
+#[tokio::test]
+async fn aliased_text_deployment_keeps_its_gateway_endpoint() {
+    let body = r#"{"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hello","finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+    let response = reply("200 OK", &[("content-type", "application/json")], body);
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let yaml = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: text-completion-openai/gpt-3.5-turbo-instruct, api_key: k, api_base: 'http://{}/v1'}}\n",
+        upstream.address
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    let calls = state.chat_calls().unwrap();
+    let mut deployment = state.executor.deployments[0].clone();
+    let mut request = attempt(r#","model_info":{"id":"router-alias"}"#);
+    let gateway = calls_for(&calls, &mut deployment, &mut request);
+    let ChatEndpoint::Text { convert } = gateway.endpoint(&deployment) else {
+        panic!("the alias must still address the text endpoint");
+    };
+    let chat =
+        ChatRequest::parse(br#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#)
+            .unwrap();
+    let input = ChatCallInput {
+        deployment,
+        request: &chat,
+        logging: None,
+    };
+    let result = gateway
+        .text(input, TextCallMode::Buffered { convert })
+        .await
+        .unwrap();
+    let ChatResult::Completion(answer) = result else {
+        panic!("a buffered text call should return the converted completion");
+    };
+    assert!(String::from_utf8(answer.body).unwrap().contains("hello"));
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/completions HTTP/1.1"
+    );
+}

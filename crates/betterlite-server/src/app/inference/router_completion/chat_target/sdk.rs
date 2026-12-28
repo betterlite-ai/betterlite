@@ -1,15 +1,18 @@
-use std::sync::{Arc, PoisonError};
-use std::time::Instant;
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
 
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
-use betterlite_router::router_observations::logged::model_info_id;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::CallError;
+use betterlite_sdk::call_setup::function_setup::environment::{
+    SetupEnvironment, setup_environment,
+};
+use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
@@ -19,9 +22,59 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Leg};
+use super::dispatch::calls_for;
+use super::{ChatTarget, Leg, seconds};
 use crate::app::inference::completion_target::targets::Attempt;
-use crate::routes::chat::streaming::ChatCalls;
+
+// Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
+fn logged_proxy_request(request: &RequestMap) -> Json {
+    let Some(Json::Object(proxy)) = request.get("proxy_server_request") else {
+        return Json::Null;
+    };
+    let mut logged = RequestMap::new();
+    for (section, field) in [("body", "user"), ("headers", "user-agent")] {
+        if let Some(Json::Object(fields)) = proxy.get(section)
+            && let Some(Json::Text(value)) = fields.get(field)
+        {
+            let selected = RequestMap::from([(field.to_owned(), Json::Text(value.clone()))]);
+            logged.insert(section.to_owned(), Json::Object(selected));
+        }
+    }
+    Json::Object(logged)
+}
+
+pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
+    let mut environment = setup_environment(model, request);
+    let params = &mut environment.litellm_params;
+    let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
+    params.insert("no-log".to_owned(), Json::Bool(private));
+    // Provider resolution can fail before the SDK has an environment to log.
+    params.insert("custom_llm_provider".to_owned(), Json::Null);
+    environment
+        .update
+        .additional_params
+        .insert("custom_llm_provider".to_owned(), Json::Null);
+    params.insert(
+        "proxy_server_request".to_owned(),
+        logged_proxy_request(request),
+    );
+    for key in ["model_info", "acompletion"] {
+        if let Some(value) = request.get(key) {
+            params.insert(key.to_owned(), value.clone());
+        }
+    }
+    if let Some(Json::Text(base)) = request.get("api_base") {
+        params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
+    }
+    for key in ["metadata", "litellm_metadata"] {
+        if let Some(Json::Object(fields)) = params.get_mut(key)
+            && let Some(Json::Text(base)) = fields.get_mut("api_base")
+        {
+            *base = mask_api_base(base);
+        }
+    }
+    environment
+}
 
 struct Prepared<'call>(Option<&'call LoggingHandle>);
 
@@ -42,9 +95,10 @@ impl CompletionLogging for Prepared<'_> {
         ] {
             params.insert(key.to_owned(), value.clone().map_or(Json::Null, Json::Text));
         }
-        if let Some(flag) = call.no_log {
-            params.insert("no-log".to_owned(), Json::Bool(flag));
-        }
+        params.insert(
+            "no-log".to_owned(),
+            Json::Bool(call.no_log.unwrap_or_default()),
+        );
         let mut additional_params = RequestMap::new();
         if let Some(provider) = prepared.custom_llm_provider {
             let value = Json::Text(provider.to_owned());
@@ -101,18 +155,23 @@ impl ModelMetadata for ChatTarget {
     }
 }
 
-// A direct call or a router alias can have a different dispatch key from the identity already logged on the request.
-fn set_dispatch_key(request: &mut RequestMap, id: &str) {
-    if model_info_id(request) == Some(id) {
-        return;
-    }
-    let mut info = match request.shift_remove("model_info") {
-        Some(Json::Object(fields)) => fields,
-        Some(Json::Null | Json::Text(_) | Json::Bool(_) | Json::List(_) | Json::Number(_))
-        | None => RequestMap::new(),
+// The SDK deadline and the HTTP client must agree on the merged timeout, including on a retry.
+fn apply_timeout(request: &RequestMap, deployment: &mut ChatDeployment) -> Result<(), CallError> {
+    let stream_timeout = if matches!(request.get("stream"), Some(Json::Bool(true))) {
+        seconds(request, "stream_timeout")
+    } else {
+        None
     };
-    info.insert("id".to_owned(), Json::Text(id.to_owned()));
-    request.insert("model_info".to_owned(), Json::Object(info));
+    let Some(value) = stream_timeout
+        .or_else(|| seconds(request, "timeout"))
+        .or_else(|| seconds(request, "request_timeout"))
+    else {
+        return Ok(());
+    };
+    deployment.timeout = Duration::try_from_secs_f64(value)
+        .map_err(|_error| field_error("timeout", "a non-negative duration"))?;
+    deployment.timeout_seconds = value;
+    Ok(())
 }
 
 impl ChatTarget {
@@ -122,12 +181,12 @@ impl ChatTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let deployment = self.pick(&request)?;
-        set_dispatch_key(&mut request, &deployment.model_id);
+        let mut deployment = self.pick(&request)?;
+        apply_timeout(&request, &mut deployment)?;
+        let calls = calls_for(&self.client.calls, &mut deployment, &mut request);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
         let prepared = Prepared(logging);
-        let calls = Arc::<ChatCalls>::clone(&self.client.calls);
         let mut inner = self.client.target(deployment, &bridge, &deadline, calls)?;
         inner.ports.logging = &prepared;
         inner.ports.model_metadata = self;

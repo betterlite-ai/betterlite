@@ -1,3 +1,4 @@
+mod dispatch;
 mod sdk;
 pub(crate) mod tests;
 
@@ -9,7 +10,6 @@ use betterlite_error::error::class_message;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
-use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -17,7 +17,6 @@ use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provi
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
 use betterlite_sdk::call_wrapper::error::{
     CallError, class_name, class_status, field_error, plain_error,
 };
@@ -66,10 +65,8 @@ impl ChatTarget {
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);
-            // The blocking SDK maps provider responses with an empty provider name.
-            if let (Some(_), None | Some("")) =
-                (&error.response_headers, exception.llm_provider.as_deref())
-            {
+            // The blocking SDK can leave the provider empty, even on a timeout before headers.
+            if matches!(exception.llm_provider.as_deref(), None | Some("")) {
                 let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
                 exception
                     .llm_provider
@@ -155,10 +152,12 @@ impl ChatTarget {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
         if let Some(id) = wanted
-            && let Some(found) = startup
-                .iter()
-                .find(|deployment| deployment.model_id == id)
-                .or_else(|| startup.get(*self.rows.startup.get(id)?))
+            && let Some(found) = self
+                .rows
+                .startup
+                .get(id)
+                .and_then(|index| startup.get(*index))
+                .or_else(|| startup.iter().find(|deployment| deployment.model_id == id))
         {
             let mut picked = found.clone();
             if let Some(Json::Text(key)) = request.get("api_key") {
@@ -201,28 +200,12 @@ pub(in crate::app::inference) fn record_attempt(
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
     };
-    let mut environment = setup_environment(model.clone(), request);
-    let params = &mut environment.litellm_params;
-    for key in ["model_info", "no-log", "acompletion"] {
-        if let Some(value) = request.get(key) {
-            params.insert(key.to_owned(), value.clone());
-        }
-    }
-    if let Some(Json::Text(base)) = request.get("api_base") {
-        params.insert("api_base".to_owned(), Json::Text(mask_api_base(base)));
-    }
-    for key in ["metadata", "litellm_metadata"] {
-        if let Some(Json::Object(fields)) = params.get_mut(key)
-            && let Some(Json::Text(base)) = fields.get_mut("api_base")
-        {
-            *base = mask_api_base(base);
-        }
-    }
+    let environment = sdk::attempt_environment(model.clone(), request);
     let mut state = handle
         .state
         .lock()
         .map_err(|poisoned| CallError::from(plain_error(&poisoned.to_string())))?;
-    update_environment_variables(&mut state, params, environment.update)
+    update_environment_variables(&mut state, &environment.litellm_params, environment.update)
         .map_err(|error| CallError::from(plain_error(&error.to_string())))
 }
 
