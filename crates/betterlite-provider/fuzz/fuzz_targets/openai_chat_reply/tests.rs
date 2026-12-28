@@ -460,7 +460,7 @@ async fn replays_the_priority_finish() {
 }
 
 #[test]
-fn read_error_ends_openai_stream_without_a_finish() {
+fn replays_the_read_error_without_a_finish() {
     let first = br#"data: {"model":"up","choices":[{"index":0,"delta":{"content":"Hello."}}]}
 
 "#;
