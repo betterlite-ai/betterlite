@@ -575,7 +575,7 @@ async fn serve_routes(app: Router) -> (String, JoinSet<()>) {
 #[tokio::test]
 async fn embedder_ollama_forwards_embedding_options() {
     let route = post(|Json(body): Json<RequestMap>| async move {
-        let expected: RequestMap = serde_json::from_str(r#"{"model":"nomic","input":["hello"],"dimensions":2,"truncate":false,"keep_alive":"5m","options":{"num_ctx":512}}"#).unwrap();
+        let expected: RequestMap = serde_json::from_str(r#"{"model":"nomic","input":["hello"],"dimensions":2,"truncate":false,"keep_alive":"5m","options":{"num_ctx":512,"num_gpu":1}}"#).unwrap();
         assert_eq!(body, expected);
         r#"{"embeddings":[[0.125,-0.5]]}"#
     });
@@ -585,7 +585,7 @@ async fn embedder_ollama_forwards_embedding_options() {
     install(&models, &base);
     let mut fields = deployment("ollama/nomic", &base, None);
     let native: RequestMap = serde_json::from_str(
-        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","options":{"num_ctx":512}}"#,
+        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","num_ctx":512,"options":{"num_gpu":1},"azure_ad_token":"unused"}"#,
     )
     .unwrap();
     fields.extend(native);
@@ -599,12 +599,40 @@ async fn embedder_ollama_forwards_embedding_options() {
 }
 
 #[rstest]
-#[case::reject(r#"{}"#, false, None)]
-#[case::allow(r#"{"allowed_openai_params":["dimensions"]}"#, false, Some(true))]
-#[case::drop(r#"{"drop_params":true}"#, false, Some(false))]
-#[case::global_drop(r#"{"drop_params":false}"#, true, Some(false))]
+#[case::reject("text-embedding-ada-002", "{}", false, None)]
+#[case::allow(
+    "text-embedding-ada-002",
+    r#"{"allowed_openai_params":["dimensions"]}"#,
+    false,
+    Some(true)
+)]
+#[case::drop(
+    "text-embedding-ada-002",
+    r#"{"drop_params":true}"#,
+    false,
+    Some(false)
+)]
+#[case::global_drop(
+    "text-embedding-ada-002",
+    r#"{"drop_params":false}"#,
+    true,
+    Some(false)
+)]
+#[case::explicit_drop_ada(
+    "text-embedding-ada-002",
+    r#"{"additional_drop_params":["dimensions"]}"#,
+    false,
+    Some(false)
+)]
+#[case::explicit_drop_v3(
+    "text-embedding-3-small",
+    r#"{"additional_drop_params":["dimensions"]}"#,
+    false,
+    Some(false)
+)]
 #[tokio::test]
 async fn embedder_openai_dimensions_policy(
+    #[case] model: &str,
     #[case] policy: &str,
     #[case] global: bool,
     #[case] expected: Option<bool>,
@@ -616,10 +644,9 @@ async fn embedder_openai_dimensions_policy(
     let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
     let mut inputs = deps(&[("OPENAI_API_KEY", "private"), ("OPENAI_API_BASE", &base)]);
     inputs.drop_params = global;
-    let mut args: RequestMap = serde_json::from_str(
-        r#"{"model":"text-embedding-ada-002","input":"hello","timeout":1,"dimensions":2}"#,
-    )
-    .unwrap();
+    let mut args: RequestMap =
+        serde_json::from_str(r#"{"input":"hello","timeout":1,"dimensions":2}"#).unwrap();
+    args.insert("model".to_owned(), ModelValue::Text(model.to_owned()));
     args.extend(serde_json::from_str::<RequestMap>(policy).unwrap());
     let result = Providers::new(&inputs).embed(args).await;
     if expected.is_some() {
@@ -671,6 +698,18 @@ impl Clock for Fixed {
     r#"{"dimensions":2}"#,
     r#"{"input_type":"search_document","texts":["hello"],"output_dimension":2}"#,
     r#"{"response_type":"embeddings_by_type","embeddings":{"float":[[0.125,-0.5]]}}"#
+)]
+#[case::titan_image(
+    "amazon.titan-embed-image-v1",
+    r#"{"dimensions":256}"#,
+    r#"{"inputText":"hello","embeddingConfig":{"outputEmbeddingLength":256}}"#,
+    r#"{"embedding":[0.125,-0.5],"inputTextTokenCount":1}"#
+)]
+#[case::nova(
+    "amazon.nova-2-multimodal-embeddings-v1:0",
+    r#"{"dimensions":256}"#,
+    r#"{"schemaVersion":"nova-multimodal-embed-v1","taskType":"SINGLE_EMBEDDING","singleEmbeddingParams":{"embeddingDimension":256,"embeddingPurpose":"GENERIC_INDEX","text":{"value":"hello","truncationMode":"END"}}}"#,
+    r#"{"embeddings":[{"embedding":[0.125,-0.5]}]}"#
 )]
 #[tokio::test]
 async fn embedder_signs_bedrock_for_selected_deployment(

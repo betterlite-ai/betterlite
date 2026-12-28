@@ -20,6 +20,7 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_provider::embedding_rerank_providers::{
     Common, EmbeddingRerank, FamilySettings, embedding,
 };
+use betterlite_provider::ollama_generate::embed::transform_embedding_request;
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -235,4 +236,16 @@ impl Providers {
             .map_err(|error| Box::new(OperationError::from(error)))?;
         Ok(PreparedRequest::EmbeddingRerank(prepared))
     }
+}
+
+pub(super) fn ollama_body(params: &Params, args: &Extra) -> Result<Extra, CallError> {
+    let names = "dimensions truncate keep_alive options mirostat mirostat_eta mirostat_tau num_ctx num_gqa num_gpu num_thread repeat_last_n repeat_penalty temperature seed stop tfs_z num_predict top_k top_p system template";
+    let mut fields = embedding_options(args, &names.split_whitespace().collect::<Vec<_>>());
+    if let Some(options) = fields.shift_remove("options") {
+        fields.shift_insert(0, "options".to_owned(), options);
+    }
+    let native = serde_json::from_value(serde_json::to_value(fields)?)?;
+    let prompts = slice::from_ref(&params.input);
+    let body = transform_embedding_request(&params.model, prompts, &native).map_err(Box::new)?;
+    Ok(serde_json::from_value(serde_json::to_value(body)?)?)
 }

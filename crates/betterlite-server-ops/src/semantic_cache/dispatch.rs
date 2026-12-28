@@ -2,7 +2,6 @@ mod bedrock;
 mod family;
 pub mod vertex;
 
-use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +20,7 @@ use betterlite_openai::openai_base_config::Headers;
 use betterlite_provider::azure_dispatch::{call, compose};
 use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_provider::ollama_generate::config::DEFAULT_API_BASE;
-use betterlite_provider::ollama_generate::embed::{embed_url, transform_embedding_request};
+use betterlite_provider::ollama_generate::embed::embed_url;
 use betterlite_provider::operation::OperationError;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
@@ -31,7 +30,7 @@ use serde_json::Number;
 use tokio::sync::OnceCell;
 
 use self::bedrock::Bedrock;
-use self::family::cohere_reply;
+use self::family::{cohere_reply, ollama_body};
 use self::vertex::VertexRuntime;
 use super::reply::{Reply, Vector};
 use super::{SemanticDeps, embedder::CallError};
@@ -70,6 +69,7 @@ struct Params {
     custom_llm_provider: Option<String>,
     drop_params: Option<bool>,
     allowed_openai_params: Option<Vec<String>>,
+    additional_drop_params: Option<Vec<String>>,
 }
 
 impl Params {
@@ -198,10 +198,12 @@ impl Providers {
     }
 
     fn dimensions(&self, params: &Params) -> Result<Option<u32>, CallError> {
-        let explicit = params
-            .allowed_openai_params
-            .as_ref()
-            .is_some_and(|names| names.iter().any(|name| name == "dimensions"));
+        let lists_dimensions =
+            |names: &Option<Vec<String>>| names.iter().flatten().any(|name| name == "dimensions");
+        if lists_dimensions(&params.additional_drop_params) {
+            return Ok(None);
+        }
+        let explicit = lists_dimensions(&params.allowed_openai_params);
         if params.dimensions.is_none() || params.model.contains("text-embedding-3") || explicit {
             return Ok(params.dimensions);
         }
@@ -270,14 +272,6 @@ impl Providers {
             serde_json::from_slice(&http.body)?,
         ))
     }
-}
-
-fn ollama_body(params: &Params, args: &Extra) -> Result<Extra, CallError> {
-    let fields = embedding_options(args, &["dimensions", "truncate", "keep_alive", "options"]);
-    let native = serde_json::from_value(serde_json::to_value(fields)?)?;
-    let prompts = slice::from_ref(&params.input);
-    let body = transform_embedding_request(&params.model, prompts, &native).map_err(Box::new)?;
-    Ok(serde_json::from_value(serde_json::to_value(body)?)?)
 }
 
 fn normalize_reply(provider: &str, options: &Params, reply: Json) -> Result<Reply, CallError> {

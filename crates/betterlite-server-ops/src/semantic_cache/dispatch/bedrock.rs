@@ -11,8 +11,9 @@ use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_bedrock::embedding_call::plan::{EmbeddingPlan as BedrockPlan, plan};
 use betterlite_bedrock::embedding_call::sign::{AsyncSigningInput, sign_owned};
 use betterlite_bedrock::embedding_call::{Clock, EmbeddingCall, EmbeddingEnvironment, ParamMap};
+use betterlite_bedrock::nova_embeddings::request::map_openai_params as nova_options;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
-use betterlite_bedrock::titan_embeddings::{cohere, v2};
+use betterlite_bedrock::titan_embeddings::{cohere, multimodal, v2};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
@@ -20,7 +21,6 @@ use secrecy::SecretString;
 use serde_json::value::to_raw_value;
 
 use super::embedding_options;
-use super::family::cohere_reply;
 use super::{
     CallError, EmbeddingPlan, Extra, Json, Mode, Params, Providers, Reply, send_embedding,
 };
@@ -35,29 +35,22 @@ pub(super) struct Bedrock {
 fn options(model: &str, args: &Extra) -> Result<ParamMap, serde_json::Error> {
     let standard = embedding_options(args, &["dimensions", "encoding_format"]);
     let standard_fields = serde_json::from_value(serde_json::to_value(standard)?)?;
-    let mut native: Object = args
-        .iter()
-        .filter(|(key, _)| {
-            AUTHENTICATION_PARAMS.contains(&key.as_str())
-                || matches!(
-                    key.as_str(),
-                    "model_id"
-                        | "input_type"
-                        | "normalize"
-                        | "truncate"
-                        | "embedding_types"
-                        | "output_dimension"
-                        | "embeddingTypes"
-                )
-        })
-        .map(|(key, value)| {
-            serde_json::from_value(serde_json::to_value(value)?).map(|field| (key.clone(), field))
-        })
-        .collect::<Result<_, _>>()?;
+    let names =
+        "model_id input_type normalize truncate embedding_types output_dimension embeddingTypes";
+    let mut allowed = AUTHENTICATION_PARAMS.to_vec();
+    allowed.extend(names.split_whitespace());
+    let mut native: Object =
+        serde_json::from_value(serde_json::to_value(embedding_options(args, &allowed))?)?;
     if model.contains("amazon.titan-embed-text-v2:0") {
         native = v2::map_openai_params(&standard_fields, native);
+    } else if model.contains("amazon.titan-embed-image-v1") {
+        native = multimodal::map_openai_params(&standard_fields, native);
     } else if model.contains("cohere.embed") {
         native = cohere::map_openai_params(&standard_fields, native);
+    } else if model.to_ascii_lowercase().contains("nova") {
+        let fields = serde_json::from_value(serde_json::to_value(standard_fields)?)?;
+        let options = serde_json::from_value(serde_json::to_value(native)?)?;
+        native = serde_json::from_value(serde_json::to_value(nova_options(&fields, options))?)?;
     }
     native
         .into_iter()
@@ -150,7 +143,7 @@ impl Providers {
             .await
             .map_err(Box::new)?;
         if prepared.data.is_some() {
-            return cohere_reply(raw, &prepared.model, input);
+            return self.cohere_reply(raw, &prepared.model, input).await;
         }
         let body = serde_json::from_value(serde_json::to_value(raw)?)?;
         let response = transform_response(
