@@ -367,13 +367,22 @@ fn subscription_request(member: Subscription) -> PreparedRequest {
 }
 
 #[rstest]
-#[case::reported(r#","cost":0.07"#, Decimal::new(7, 2))]
-#[case::reasoning("", Decimal::from(11_i32))]
+#[case::reported(r#","cost":0.07"#, 1, Decimal::new(7, 2))]
+#[case::reasoning("", 1, Decimal::from(11_i32))]
+#[case::reported_details(
+    r#","completion_tokens_details":{"reasoning_tokens":2}"#,
+    2,
+    Decimal::from(14_i32)
+)]
 #[tokio::test]
-async fn hidden_subscription_usage(#[case] quote: &str, #[case] expected: Decimal) {
+async fn hidden_subscription_usage(
+    #[case] fields: &str,
+    #[case] reasoning_tokens: u64,
+    #[case] expected: Decimal,
+) {
     let reported = USAGE.replace(
         r#""total_tokens":5"#,
-        &format!(r#""total_tokens":5{quote}"#),
+        &format!(r#""total_tokens":5{fields}"#),
     );
     let reasoning = LAST.replace(r#""content":"bye""#, r#""reasoning_content":"think""#);
     let frames = format!("{FIRST}{reasoning}{reported}{DONE}");
@@ -404,7 +413,7 @@ async fn hidden_subscription_usage(#[case] quote: &str, #[case] expected: Decima
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (2, 3));
     assert_eq!(
         usage.completion_tokens_details.unwrap().reasoning_tokens,
-        Some(1)
+        Some(reasoning_tokens)
     );
     assert_eq!(usage.cost, Some(expected));
     upstream.finish().unwrap();
