@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
@@ -13,8 +15,10 @@ use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target};
+use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
@@ -519,6 +523,29 @@ async fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
         .await
         .unwrap();
     assert_bearer(upstream, "real-key");
+}
+
+#[tokio::test]
+async fn chat_header_uses_the_generated_id_when_another_group_declares_it() {
+    let params = r#"{"model":"openai/gpt-4o","mock_response":"hello"}"#;
+    let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    litellm_params: {params}
+  - model_name: other
+    model_info: {{id: '{id}'}}
+    litellm_params: {{model: openai/gpt-4o-mini}}"
+    );
+    let (app, state) = Box::pin(booted(&source)).await;
+    assert_eq!(generated_ids(&state.config)[0].as_ref(), Some(&id));
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"chat","messages":[]}"#))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-litellm-model-id"], id.as_str());
 }
 
 #[tokio::test]

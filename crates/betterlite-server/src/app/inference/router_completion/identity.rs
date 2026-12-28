@@ -1,12 +1,48 @@
 pub(super) mod catalog;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use axum::Router;
+use axum::http::HeaderValue;
+use axum::response::Response;
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
+use tower::util::MapResponseLayer;
+
+// Pair by startup row because the public ID can also belong to a different deployment.
+pub(crate) fn public_chat_ids(
+    routes: Router,
+    config: &Config,
+    deployments: &[ChatDeployment],
+) -> Router {
+    let mut aliases = BTreeMap::new();
+    for (deployment, generated) in deployments.iter().zip(generated_ids(config)) {
+        if let Some(id) = generated
+            && *id != deployment.model_id
+            && let Ok(public) = HeaderValue::try_from(id)
+        {
+            aliases.insert(deployment.model_id.clone(), public);
+        }
+    }
+    if aliases.is_empty() {
+        return routes;
+    }
+    let ids = Arc::new(aliases);
+    routes.route_layer(MapResponseLayer::new(move |mut response: Response| {
+        if let Some(header) = response.headers_mut().get_mut("x-litellm-model-id")
+            && let Ok(key) = header.to_str()
+            && let Some(public) = ids.get(key)
+        {
+            header.clone_from(public);
+        }
+        response
+    }))
+}
 
 // Explicit IDs take precedence over generated IDs, even when the generated row comes first.
 pub(crate) fn startup_ids(config: &Config) -> BTreeMap<String, usize> {
