@@ -74,19 +74,15 @@ pub(crate) fn finish_arguments(
 
 fn resolve_timeout(request: &mut RequestMap, deployment: &JsonObject, defaults: &JsonObject) {
     let streaming = matches!(request.get("stream"), Some(Json::Bool(true)));
-    let timeout = [&*request, deployment, defaults]
+    let stream = [&*request, deployment, defaults].map(|source| source.get("stream_timeout"));
+    let ordinary =
+        [&*request, deployment].map(|map| [map.get("timeout"), map.get("request_timeout")]);
+    let timeout = stream
         .into_iter()
         .filter(|_| streaming)
-        .map(|source| source.get("stream_timeout"))
-        .chain([
-            request.get("timeout"),
-            request.get("request_timeout"),
-            deployment.get("timeout"),
-            deployment.get("request_timeout"),
-            defaults.get("timeout"),
-        ])
-        .flatten()
-        .find(|value| !matches!(value, Json::Null));
+        .chain(ordinary.into_iter().flatten())
+        .chain([defaults.get("timeout")])
+        .find_map(|field| field.filter(|value| !matches!(value, Json::Null)));
     if let Some(value) = timeout {
         request.insert(String::from("timeout"), value.clone());
     }

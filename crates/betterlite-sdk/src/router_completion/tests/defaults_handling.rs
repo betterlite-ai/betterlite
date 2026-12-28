@@ -3,7 +3,8 @@ use std::sync::Arc;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
-use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
+use super::support::{Harness, chat_request, deployment, json, object, settings, text};
+use super::{TestLookup, lock};
 use crate::call_setup::RequestMap;
 use crate::router_completion::ports::DeploymentClients;
 use crate::router_completion::support::merge_metadata;
@@ -11,22 +12,17 @@ use crate::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
 type Slot = Option<Box<dyn DeploymentSlot>>;
 
-struct Lookup;
-
-impl DeploymentClients for Lookup {
+impl DeploymentClients for TestLookup {
     fn update(&self, picked: &Deployment, call: &mut RequestMap) -> Result<(), RouterError> {
         let base = picked.litellm_params["api_base"].clone();
         merge_metadata(call, "metadata", object(&[("api_base", base)]))
     }
-
     fn sync_client(&self, _: &Deployment, call: &RequestMap) -> Json {
         Json::Object(call.clone())
     }
-
     fn async_client(&self, _: &Deployment, call: &RequestMap) -> Json {
         Json::Object(call.clone())
     }
-
     fn slot(&self, _: &Deployment, _: &RequestMap) -> Result<Slot, RouterError> {
         Ok(None)
     }
@@ -55,7 +51,7 @@ async fn selected_defaults(
     let extra = serde_json::from_str::<RequestMap>(params).unwrap();
     picked.litellm_params.extend(extra);
     let mut harness = Harness::new(options, picked);
-    Arc::get_mut(&mut harness.router.parts).unwrap().clients = Arc::new(Lookup);
+    Arc::get_mut(&mut harness.router.parts).unwrap().clients = Arc::new(TestLookup);
     let mut call = chat_request("group");
     call.extend(serde_json::from_str::<RequestMap>(input).unwrap());
     call.insert(String::from("metadata"), json(r#"{"team":"caller"}"#));
@@ -64,10 +60,7 @@ async fn selected_defaults(
     call.insert(String::from("tool_choice"), text("none"));
     call.extend(temperature.map(|value| (String::from("temperature"), json(value))));
     let args = run(&harness, call, sync).await.unwrap();
-    let Json::Object(lookup) = &args["client"] else {
-        panic!("missing lookup snapshot")
-    };
-    assert_eq!(lookup["api_key"], text("k2"));
+    assert!(matches!(&args["client"], Json::Object(lookup) if lookup["api_key"] == text("k2")));
     assert_eq!(args["model"], text("provider"));
     assert_eq!(args["api_base"], text("https://default.example"));
     assert_eq!(args["temperature"], json(temperature.unwrap_or("0.2")));
@@ -81,11 +74,9 @@ async fn selected_defaults(
 
 const STREAM: &str = r#"{"stream_timeout":7}"#;
 const TOOLS: &str = r#"[{"type":"function","function":{"name":"lookup"}}]"#;
-const DEFAULTS: &str = r#"{
-    "api_base":"https://default.example","model":"provider","api_key":"k2",
+const DEFAULTS: &str = r#"{"api_base":"https://default.example","model":"provider","api_key":"k2",
     "temperature":0.2,"timeout":30,"stream_timeout":10,"top_p":null,"metadata":{"team":"router"},
-    "tools":[{"type":"function","function":{"name":"search"}}],"tool_choice":"auto"
-}"#;
+    "tools":[{"type":"function","function":{"name":"search"}}],"tool_choice":"auto"}"#;
 
 async fn run(harness: &Harness, call: RequestMap, sync: bool) -> Result<RequestMap, RouterError> {
     let target = if sync {

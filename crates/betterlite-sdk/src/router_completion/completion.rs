@@ -9,6 +9,7 @@ use super::RouterCompletion;
 use super::acompletion::attempt_request;
 use super::answer_metadata::{SYNC_CALL, stamped, timed_call};
 use super::mirror::silent_mirrors;
+use super::ports::Routing;
 use super::stream_fallback::completion_stream_fallback;
 use super::support::{
     AttemptContext, ClientKind, content_policy_error, finish_arguments, provider_name, text_field,
@@ -96,10 +97,12 @@ async fn run_sync_attempt(
     context: &mut AttemptContext,
 ) -> Result<SyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
-    let arguments = sync_arguments(router, context).await?;
+    let arguments = sync_arguments(router, context)?;
+    check_sync(parts.routing.as_ref(), context).await?;
     let target = parts.sync_target.as_ref();
     let logging = context.scope.logging.as_ref();
     let answered = timed_call(parts, target, SYNC_CALL, arguments, logging).await?;
+    let model_name = context.model_name.clone().unwrap_or_default();
     let (outcome, hidden) = stamped(parts, context, answered).await;
     match outcome {
         CallOutcome::Response(response) => {
@@ -112,7 +115,6 @@ async fn run_sync_attempt(
             Ok(SyncAnswer::Response(Box::new(response)))
         }
         CallOutcome::ChatStream(stream) => {
-            let model_name = context.model_name.take().unwrap_or_default();
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let source = buffered_source(stream, model_name, provider, hidden);
             let fallback = completion_stream_fallback(
@@ -128,8 +130,7 @@ async fn run_sync_attempt(
     }
 }
 
-// litellm_params, the mirrors, the kwargs update, the gated pre-call checks and the final arguments.
-async fn sync_arguments(
+fn sync_arguments(
     router: &RouterCompletion,
     context: &mut AttemptContext,
 ) -> Result<RequestMap, RouterError> {
@@ -140,20 +141,22 @@ async fn sync_arguments(
     start_sync_mirrors(router, &mut params, context)?;
     let model_name = text_field(&params, "model")?.to_owned();
     context.model_name = Some(model_name);
-    let arguments = finish_arguments(
+    finish_arguments(
         &mut params,
         parts.clients.as_ref(),
         context,
         ClientKind::Sync,
         router,
-    )?;
-    let routing = parts.routing.as_ref();
+    )
+}
+
+async fn check_sync(routing: &dyn Routing, context: &AttemptContext) -> Result<(), RouterError> {
     if routing.model_names_contains(&context.group) || !routing.has_model_id(&context.group) {
         routing
             .check_sync(&context.deployment, &context.request)
             .await?;
     }
-    Ok(arguments)
+    Ok(())
 }
 
 fn start_sync_mirrors(
