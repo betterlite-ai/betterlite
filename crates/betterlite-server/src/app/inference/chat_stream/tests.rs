@@ -677,6 +677,39 @@ async fn ptu_charge(
 }
 
 #[tokio::test]
+async fn unrouted_usage_keeps_cost() {
+    let prices = "      input_cost_per_token: 1\n      output_cost_per_token: 2\n";
+    let (_app, state) = booted(&config("127.0.0.1:1", prices)).await;
+    let log = ChunkLog::default();
+    let prompt = USAGE.replace(
+        r#""completion_tokens":3"#,
+        r#""completion_tokens":0,"cost":0.04"#,
+    );
+    let completion = USAGE.replace(r#""prompt_tokens":2"#, r#""prompt_tokens":0"#);
+    let mut source = item_source(
+        &state,
+        sse(&[FIRST, &prompt, LAST, &completion, DONE]),
+        &log,
+        &TaskTracker::new(),
+    );
+    source.include_usage = true;
+    let deployment = state.executor.deployments.first().unwrap();
+    let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
+    let items = priced_items(source, deployment, Arc::clone(&state), &request, None);
+    let chunks: Vec<_> = items.collect().await;
+    let Some(Ok(StreamItem::Chunk(last))) = chunks.last() else {
+        panic!("missing usage chunk");
+    };
+    let frame: UsageFrame =
+        serde_json::from_slice(&serde_json::to_vec(&last.body).unwrap()).unwrap();
+    let usage = frame.usage.unwrap();
+    assert_eq!(usage.total_tokens, 5);
+    assert_eq!(usage.cost, Some(Decimal::new(4, 2)));
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(log.collected().chunks.len(), 3);
+}
+
+#[tokio::test]
 async fn hidden_usage_is_billed() {
     let prices = "      input_cost_per_token: 1\n      output_cost_per_token: 2\n";
     let (_app, state) = booted(&config("127.0.0.1:1", prices)).await;
@@ -771,7 +804,12 @@ async fn chunk_log_keeps_chunk_order() {
     ];
     assert_eq!(ids, expected);
     let collected = log.collected();
-    assert_eq!(collected.chunks, bodies);
+    let (terminal, deltas) = collected.chunks.split_last().unwrap();
+    assert_eq!(deltas, bodies);
+    let frame: UsageFrame = serde_json::from_slice(&serde_json::to_vec(terminal).unwrap()).unwrap();
+    let usage = frame.usage.unwrap();
+    assert!(usage.completion_tokens > 0);
+    assert_eq!(usage.cost, None);
     assert_eq!(collected.model.as_deref(), Some("gpt-4o-mini"));
     let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     assert_eq!(collected.messages.map(Json::List), Some(messages));
