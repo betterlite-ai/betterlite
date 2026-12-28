@@ -633,6 +633,35 @@ fn endpoint_moderation_headers() {
     }));
 }
 
+#[test]
+fn endpoint_moderation_order() {
+    let settings = [
+        ("OPENAI_PROJECT_ID", "proj-local"),
+        ("OPENAI_ORG_ID", "org-local"),
+        (
+            "OPENAI_CUSTOM_HEADERS",
+            "openai-project: alternate\nopenai-organization: other",
+        ),
+    ];
+    let replies = vec![
+        reply("429 Rate Limited", &[("retry-after-ms", "1")], "{}"),
+        reply("200 OK", &[], MODERATION),
+    ];
+    let (result, requests) = model_free_call(replies, &settings);
+    result.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|sent| {
+        let values = |prefix: &str| {
+            sent.head
+                .lines()
+                .filter_map(|line| line.strip_prefix(prefix))
+                .collect::<Vec<_>>()
+        };
+        values("openai-project: ") == ["alternate", "proj-local"]
+            && values("openai-organization: ") == ["other", "org-local"]
+    }));
+}
+
 #[rstest]
 #[case::name("bad name: secret".to_owned())]
 #[case::value("x-name: secret\rforged".to_owned())]

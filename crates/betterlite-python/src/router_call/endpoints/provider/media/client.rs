@@ -154,14 +154,6 @@ fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Che
     if let Some(value) = bearer {
         headers.insert("Authorization", value);
     }
-    for (name, key) in [
-        ("OpenAI-Organization", "OPENAI_ORG_ID"),
-        ("OpenAI-Project", "OPENAI_PROJECT_ID"),
-    ] {
-        if let Some(value) = env.get(key).filter(|text| !text.is_empty()) {
-            headers.insert(name, value.as_str());
-        }
-    }
     if let Some(custom) = env.get(CUSTOM) {
         if custom.len() > LIMIT {
             return Err(argument(CUSTOM, "at most 64 KiB"));
@@ -171,8 +163,16 @@ fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Che
             if index >= 256 {
                 return Err(argument(CUSTOM, "at most 256 header fields"));
             }
-            // Only exact dictionary keys replace earlier entries before HTTP case folding.
             headers.insert(name.trim(), value.trim());
+        }
+    }
+    // The SDK merges custom headers both before and after these defaults, preserving key order.
+    for (name, key) in [
+        ("OpenAI-Organization", "OPENAI_ORG_ID"),
+        ("OpenAI-Project", "OPENAI_PROJECT_ID"),
+    ] {
+        if let Some(value) = env.get(key).filter(|text| !text.is_empty()) {
+            headers.entry(name).or_insert(value.as_str());
         }
     }
     encode_headers(headers)
