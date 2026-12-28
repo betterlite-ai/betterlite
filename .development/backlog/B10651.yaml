@@ -1,0 +1,13 @@
+id: B10651
+milestone: R2 bug fixes
+title: "Streamed chat cost uses the shared deployment pricing path"
+status: todo
+depends_on: [B9694]
+file: tasks/B10651-chat-stream-billing-shared-deployment-pricing.yaml
+covers: []
+parent: null
+split_from: B9694
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

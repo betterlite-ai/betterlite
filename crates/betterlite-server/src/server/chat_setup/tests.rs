@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod tls;
+mod url_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;

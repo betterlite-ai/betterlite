@@ -3,6 +3,7 @@
 pub(crate) mod config_admin;
 mod database_cases;
 mod doubles;
+mod jobs;
 mod lifespan_cases;
 mod router_cases;
 mod shutdown_cases;

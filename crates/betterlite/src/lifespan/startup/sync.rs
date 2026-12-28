@@ -21,6 +21,7 @@ use super::loading::{ConfigRead, Loaded};
 use super::model_sync::ModelSyncParts;
 use super::runner::Booting;
 use super::shared::Shared;
+use crate::background_jobs::bodies::ports::ReloadRowsPort;
 use crate::background_jobs::register::reloads::storage_override;
 use crate::db_config_overlay::environ::SettingsSecrets;
 use crate::db_config_overlay::route_installer::decode_endpoints;
@@ -116,9 +117,13 @@ fn build_sync(
     let values = &loaders.loaded.values;
     let store = database.map(|handle| loaders.store(handle, &overlay));
     // DbObjectSync keeps the store as a trait object, so the routes take the timer's rows before it does
-    let reload_config = store.as_ref().map(|built| -> Arc<dyn ReloadConfigStore> {
-        Arc::new(built.reloads.reload_config_rows())
-    });
+    let rows = store
+        .as_ref()
+        .map(|built| Arc::new(built.reloads.reload_config_rows()));
+    let reload_config = rows
+        .clone()
+        .map(|shared| -> Arc<dyn ReloadConfigStore> { shared });
+    let reload_rows = rows.map(|shared| -> Arc<dyn ReloadRowsPort> { shared });
     let object_sync = sync_objects(loaders, &overlay, store);
     ConfigSync {
         overlay: overlay.state,
@@ -140,6 +145,7 @@ fn build_sync(
             config_ttl_seconds: values.config_ttl_seconds,
         },
         reload_config,
+        reload_rows,
     }
 }
 
