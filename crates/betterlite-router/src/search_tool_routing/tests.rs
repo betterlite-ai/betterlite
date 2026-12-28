@@ -945,10 +945,8 @@ fn from_value_keeps_tool_fields_and_all_parameters() {
     };
     assert_eq!(first.search_tool_id.as_deref(), Some("id-1"));
     assert_eq!(first.search_tool_name.as_deref(), Some("web"));
-    assert_eq!(
-        first.search_tool_info,
-        Some(json(r#"{"description":"first"}"#))
-    );
+    let info = json(r#"{"description":"first"}"#);
+    assert_eq!(first.search_tool_info, Some(info));
     let params = &first.litellm_params;
     assert_eq!(params.search_provider.as_deref(), Some("serper"));
     assert_eq!(params.api_key.as_ref().unwrap().expose_secret(), "user-key");
@@ -977,19 +975,22 @@ fn from_value_defers_missing_provider_until_selection() {
 }
 
 #[rstest::rstest]
-#[case::object("{}")]
-#[case::non_object_item("[{},1]")]
-#[case::sequence_item("[[]]")]
-#[case::wrong_info(r#"[{"search_tool_info":true}]"#)]
-#[case::wrong_params(r#"[{"litellm_params":false}]"#)]
-#[case::wrong_key(r#"[{"litellm_params":{"api_key":7}}]"#)]
-fn from_value_refuses_bad_shapes(#[case] source: &str) {
+#[case::object("{}", "search_tools")]
+#[case::non_object_item("[{},1]", "[1]")]
+#[case::sequence_item("[[]]", "[0]")]
+#[case::wrong_info(r#"[{"search_tool_info":true}]"#, "search_tool_info")]
+#[case::wrong_params(r#"[{"litellm_params":false}]"#, "litellm_params")]
+#[case::wrong_key(r#"[{"litellm_params":{"api_key":7}}]"#, "api_key")]
+#[case::misplaced(r#"[{"api_key":"sk-hidden","litellm_params":{}}]"#, "api_key")]
+#[case::unknown(r#"[{"typo":null}]"#, "typo")]
+fn from_value_refuses_bad_shapes(#[case] source: &str, #[case] field: &str) {
     let error = search_tools_from_value(json(source)).unwrap_err();
     let UserConfigRefusal::Invalid { message, param } = error else {
         panic!("an invalid search tool must fail admission");
     };
     assert_eq!(param.as_deref(), Some("search_tools"));
-    assert!(message.contains("search_tools"));
+    assert!(message.contains(field), "{message}");
+    assert!(!message.contains("sk-hidden"));
 }
 
 #[test]
