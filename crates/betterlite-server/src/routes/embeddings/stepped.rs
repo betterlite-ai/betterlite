@@ -100,7 +100,7 @@ async fn routed_embedding(
     let mut bound = state.clone();
     let deployment = match read_through::route(&mut bound, model, caller, Some(&hooked)).await {
         Ok(deployment) => deployment,
-        Err(error) => return read_through::not_found_response(error, &call_id),
+        Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
     let logging = Some(&hooked.logging);
     let exit = match SuccessExit::for_step(&request.server, logging, false).await {

@@ -1,4 +1,3 @@
-use crate::server::chat_setup::policy_key;
 use crate::state::ServerState;
 use axum::http::HeaderMap;
 use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
@@ -23,8 +22,9 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
+use super::EmbeddingState;
+use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
-use super::{EmbeddingState, embedding_port_failure};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
@@ -142,15 +142,6 @@ pub(crate) fn calls(
     })
 }
 
-pub(super) type Clients = [Option<ProxiedClient>; 2];
-
-pub(super) fn policy_clients(chat: &ChatExecutor) -> Clients {
-    [false, true].map(|verify| {
-        let key = policy_key(&chat.deployments, verify);
-        chat.client.deployments.get(&key).cloned()
-    })
-}
-
 pub(super) struct Settings {
     pub verify: Option<bool>,
     pub mock: Option<MockResponse>,
@@ -166,10 +157,8 @@ impl EmbeddingCall for Selected {
         let chat = &server.executor;
         // The stepped route strips client mock controls before selection.
         if let Some(mock) = &settings.mock {
-            let name = &call.deployment.litellm_model;
-            let model = name
-                .split_once('/')
-                .map_or(name.as_str(), |(_, model)| model);
+            let name = call.deployment.litellm_model.as_str();
+            let model = name.split_once('/').map_or(name, |(_, model)| model);
             let response =
                 (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
             return Ok(EmbeddingResult {
@@ -186,9 +175,9 @@ impl EmbeddingCall for Selected {
         }
         let client = match settings.verify {
             Some(verify) if !chat.client.network_mock => state
-                .clients
+                .policies
                 .get(usize::from(verify))
-                .and_then(Option::as_ref)
+                .and_then(|key| chat.client.deployments.get(key))
                 .ok_or(EmbeddingFailure::Mismatched)?,
             Some(_) | None => &chat.client,
         };

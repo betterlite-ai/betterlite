@@ -4,26 +4,22 @@ use axum::body::{Body, to_bytes};
 use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Router};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::Config;
+use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::{UpstreamResponse, pool::PoolError};
 use betterlite_http::tls::TlsError;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::operation::OperationError;
-use betterlite_provider::transform_retry::TransformRetryError;
+use betterlite_provider::{operation::OperationError, transform_retry::TransformRetryError};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_base::auth_context::{AuthContext, testing::caller_through_key_stage};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
-use std::collections::BTreeMap;
-use std::ffi::CStr;
 use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{collections::BTreeMap, ffi::CStr, time::Duration};
 use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
@@ -103,7 +99,8 @@ async fn installed_model_reference_reaches_the_hub() {
         "- model_name: emb\n  litellm_params: {{model: os.environ/MODEL, api_base: http://{}/hub, api_key: own}}",
         upstream.address
     );
-    let state = installed(&list, &list.replace("os.environ/MODEL", "huggingface/a/b"));
+    let live = list.replace("os.environ/MODEL", "huggingface/a/b, ssl_verify: true");
+    let state = installed(&list, &live);
     assert_eq!(state.executor.deployments[0].litellm_model, "openai/embed");
     let body = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
     let answer = post(adapters::routes(state), body, StatusCode::OK).await;
@@ -171,24 +168,29 @@ async fn assert_mock(router: Router, body: &str, id: &str, vector: &[f64]) {
 
 #[tokio::test]
 async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
-    let state = installed_hub(", weight: 3, rpm: 30, tpm: 120");
+    let state = installed_hub(", weight: 3, rpm: 30, tpm: 120, timeout: 0.125");
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
     assert_eq!(row.model_id, catalog.models[0].id().unwrap());
     assert_eq!(state.executor.deployments[0].weight, 0);
     assert_eq!((row.weight, row.rpm, row.tpm), (3, 30, 120));
+    assert_eq!(row.timeout, Duration::from_millis(125));
     assert!(row.global_drop_params);
     let body = r#"{"model":"public","input":"hello"}"#;
     assert_mock(adapters::routes(state), body, &row.model_id, &[1.0]).await;
 }
 
+#[rstest]
+#[case::installed("huggingface/a/b")]
+#[case::rejected_adapter("openai/embed")]
 #[tokio::test]
-async fn adapter_groups_include_team_names_and_exclude_unrelated_models() {
-    let list = "- model_name: emb
-  model_info: {team_id: red, team_public_model_name: served, id: private}
-  litellm_params: {model: huggingface/a/b, mock_response: [1]}";
+async fn adapter_groups_include_team_names_and_exclude_unrelated_models(#[case] model: &str) {
+    let kept = format!("model: {model}, mock_response: [1]");
+    let team = "team_id: red, team_public_model_name: served";
+    let info = format!("{team}, id: private");
+    let state = adapters::paired([REJECTED_HUB, &kept], [team, &info]);
     let key = caller_through_key_stage(r#"{"team_id":"red"}"#);
-    let router = adapters::routes(installed(list, list)).layer(Extension(key));
+    let router = adapters::routes(Arc::new(state)).layer(Extension(key));
     let body = r#"{"model":"served","input":"hello"}"#;
     assert_mock(router.clone(), body, "private", &[1.0]).await;
     let missing = body.replace("served", "unrelated");
@@ -227,35 +229,43 @@ async fn admitted_openai_keeps_its_mock_and_weight(#[case] info: &str) {
     assert_mock(saved, adapters::TEXT, scoped, &[1.0]).await;
 }
 
+const REJECTED_OPENAI: &str =
+    "model: openai/embed, weight: 1, tag_regex: ['('], mock_response: [9]";
+const REJECTED_HUB: &str =
+    "model: huggingface/a/b, weight: 1, tag_regex: ['('], mock_response: [9]";
+const RESERVED: &str = "access_windows: [{start: '00:00', end: '12:00', timezone: UTC, team_ids: [blue]}, {start: '12:00', end: '00:00', timezone: UTC, team_ids: [blue]}]";
+const HUB: &str = "model: huggingface/a/b, weight: 1, mock_response: [9]";
+#[rstest]
+#[case::skipped_openai(REJECTED_OPENAI, "")]
+#[case::skipped_embedding(REJECTED_HUB, "")]
+#[case::access_group(HUB, "access_groups: [other]")]
+#[case::blocked(HUB, "blocked: true, access_groups: [allowed]")]
+#[case::reserved(HUB, &format!("{RESERVED}, access_groups: [allowed]"))]
 #[tokio::test]
-async fn skipped_openai_weight_cannot_steal_a_huggingface_embedding() {
-    let rows = [
-        "model: openai/embed, weight: 1, tag_regex: ['('], mock_response: [9]",
-        "model: huggingface/org/embed, mock_response: [1]",
-    ];
-    let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
-    let router = adapters::routes(Arc::new(state));
+async fn only_eligible_embeddings_receive_weight(#[case] denied: &str, #[case] info: &str) {
+    let rows = [denied, "model: huggingface/a/b, mock_response: [1]"];
+    let state = adapters::paired(rows, [info, "id: kept, access_groups: [allowed]"]);
+    let key = caller_through_key_stage(r#"{"models":["allowed"],"team_id":"red"}"#);
+    let router = adapters::routes(Arc::new(state)).layer(Extension(key));
     assert_mock(router, adapters::TEXT, "kept", &[1.0]).await;
 }
-
+#[rstest]
+#[case::blocked(
+    "blocked: true",
+    "/embeddings: Invalid model name passed in model=emb."
+)]
+#[case::reserved(RESERVED, "Deployment emb is reserved for another team until ")]
 #[tokio::test]
-async fn skipped_embedding_cannot_supply_the_survivors_mock() {
-    let rows = [
-        "model: huggingface/org/embed, tag_regex: ['('], mock_response: [9]",
-        "model: huggingface/org/embed, timeout: 0.125, mock_response: [0.25, 0.5]",
-    ];
-    let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
-    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
-    assert_eq!(row.timeout, Duration::from_millis(125));
-    let router = adapters::routes(Arc::new(state)).layer(Extension(weighted("emb", "kept")));
-    assert_mock(router, adapters::TEXT, "kept", &[0.25, 0.5]).await;
+async fn unavailable_pool_refuses_embeddings(#[case] info: &str, #[case] message: &str) {
+    let state = adapters::paired([HUB; 2], [info; 2]);
+    let router = adapters::routes(Arc::new(state));
+    let body = post(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+    assert!(reply.error.message.starts_with(message));
 }
-
 #[tokio::test]
 async fn skipped_group_stays_absent_on_read_through() {
-    let invalid = "model: huggingface/org/embed, tag_regex: ['('], mock_response: [9]";
-    let state = adapters::paired([invalid; 2], [""; 2]);
+    let state = adapters::paired([REJECTED_HUB; 2], [""; 2]);
     let chat = Arc::clone(&state.executor);
     let recorder = RecordingReadThrough::new(true);
     let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
@@ -283,16 +293,12 @@ fn embedding_reuses_the_startup_client_pool() {
     let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     file.close().unwrap();
-    let services = shared(
-        Arc::clone(&chat.model_cost),
-        chat.client.clone(),
-        environment,
-    )
-    .unwrap();
+    let costs = Arc::clone(&chat.model_cost);
+    let services = shared(costs, chat.client.clone(), environment).unwrap();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(services));
     assert!(state.executor.client.tracker.close());
-    let [_, pooled] = super::policy_clients(&state.executor);
-    assert!(pooled.unwrap().tracker.is_closed());
+    let key = super::policy_key(&state.executor.deployments, true);
+    assert!(state.executor.client.deployments[&key].tracker.is_closed());
 }
 
 #[test]

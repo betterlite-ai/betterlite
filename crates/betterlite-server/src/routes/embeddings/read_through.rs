@@ -1,21 +1,26 @@
 use crate::api::request_intake::IntakeCaller;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
-use betterlite_auth::resolved_key::auth::readers::team_id;
-use betterlite_config::sections::{
-    Section as _, azure_credentials, bedrock_settings, mock_response::MockResponse,
-    router_weights::Group,
-};
+use betterlite_auth::model_grant_intersection::token::GrantToken;
+use betterlite_config::sections::router_weights::Weights;
+use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_provider::provider::embedding::Adapter;
+use betterlite_router::access_windows::reservation::reserved_deployments;
+use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::deployment_catalog::scope::{all_deployments, litellm_model};
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::model_catalog_lookup::fields::text as parameter;
-use betterlite_router::router_core::candidates::weights;
-use betterlite_router::simple_shuffle::{Candidate, scoped::select};
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::{alias::AliasTarget, fields::text as parameter};
+use betterlite_router::model_group_usage::access_filter::{
+    AccessFilterRequest, KeyGrants, filter_by_access_groups,
+};
+use betterlite_router::router_core::candidates::{weights, without_blocked};
+use betterlite_router::simple_shuffle::scoped::select;
+use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
-use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
+use std::{collections::BTreeMap, ptr};
 
 use axum::response::Response;
 use betterlite_core::operation::embedding::EmbeddingRoute;
@@ -44,7 +49,7 @@ pub(super) async fn route(
     let scope = router_weights::scope(caller, model).await;
     let executor = Arc::clone(&state.executor);
     let host = caller.server.as_ref();
-    let target = host.zip(hooked).map(|pair| Target::new(pair, model));
+    let target = host.zip(hooked).map(selection);
     // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
     let attempt = move || {
         let shared_executor = Arc::clone(&executor);
@@ -54,8 +59,11 @@ pub(super) async fn route(
         async move {
             let text = shared_model.as_deref().unwrap_or("None");
             let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-            let legacy = || Some(Ok((scoped.pick(&shared_executor).ok()?.clone(), None)));
-            let picked = current.map_or_else(legacy, |targeting| targeting.pick(&legacy));
+            let legacy = || scoped.pick(&shared_executor).ok();
+            let picked = match current {
+                Some(context) => admitted(&context, text, &legacy),
+                None => legacy().map(|row| Ok((row.clone(), None))),
+            };
             picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, text, true))
         }
     };
@@ -67,10 +75,7 @@ pub(super) async fn route(
             }
             Ok(row)
         }
-        Ok(Err(cause)) => Err(NotFound {
-            message: String::new(),
-            source: Some(cause),
-        }),
+        Ok(Err(error)) => Err(error),
         Err(error) => Err(NotFound {
             source: None,
             message: state
@@ -98,118 +103,132 @@ pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response
     render(route, call_id, None, Some(not_found.message))
 }
 
-type Pick = Result<(ChatDeployment, Option<Settings>), RowError>;
-struct Target {
+type Pick = Result<(ChatDeployment, Option<Settings>), NotFound>;
+struct Selection {
     server: Arc<ServerState>,
-    group: String,
     team: Option<String>,
-    scoped: Group,
+    grants: KeyGrants,
+    now: DateTime<Utc>,
+    scoped: Weights,
 }
-impl Target {
-    fn new(pair: (&Arc<ServerState>, &Hooked), model: Option<&str>) -> Arc<Self> {
-        let (server, step) = pair;
-        let name = model.unwrap_or("None");
-        let aliases = &server.config.sections.deployment_catalog.model_group_alias;
-        let group = aliases
-            .get(name)
-            .filter(|alias| !alias.model.is_empty())
-            .map_or(name, |alias| alias.model.as_str());
-        // Intake strips client weights, then the pre-call step installs the key or team's validated weights.
-        let scoped = step
-            .data
-            .get("_router_weights")
-            .and_then(|groups| groups.get(group))
-            .and_then(|settings| serde_json::from_value(settings.clone()).ok())
-            .unwrap_or_default();
-        Arc::new(Self {
-            server: Arc::clone(server),
-            group: group.to_owned(),
-            team: team_id(&step.hooks.key).map(str::to_owned),
-            scoped,
-        })
-    }
-
-    fn pick(&self, legacy: &dyn Fn() -> Option<Pick>) -> Option<Pick> {
-        let chat = &self.server.executor;
-        let catalog = &chat.model_cost.load().catalog;
-        let listed = chat.deployments.iter().enumerate();
-        let mut matches = listed.filter(|(_, row)| row.model_group == self.group);
-        let startup = matches
-            .clone()
-            .any(|(_, row)| Adapter::select(row, catalog).is_some());
-        if let Some(router) = self.server.shared.router.get() {
-            let view = router.catalog_snapshot();
-            let rows = all_deployments(&view, &self.group, self.team.as_deref());
-            let adapter = |row: &DeploymentSpec| {
-                let name = litellm_model(row);
-                let custom = parameter(&row.litellm_params, "custom_llm_provider");
-                let full = custom.map(|provider| format!("{provider}/{name}"));
-                Adapter::named(full.as_deref().unwrap_or(name), catalog).is_some()
-            };
-            if startup || rows.iter().any(adapter) {
-                return self.installed(&rows);
-            }
-            return legacy();
-        }
-        if !startup {
-            return legacy();
-        }
-        let mut candidates = Vec::new();
-        for (_, row) in matches.clone() {
-            let ChatDeployment {
-                weight, rpm, tpm, ..
-            } = *row;
-            let metrics = Candidate { weight, rpm, tpm };
-            candidates.push((row.model_id.as_str(), metrics));
-        }
-        let (index, row) = matches.nth(self.draw(&candidates)?)?;
-        Some(Ok((row.clone(), Some(self.settings(index)?))))
-    }
-
-    fn settings(&self, index: usize) -> Option<Settings> {
-        let config = &self.server.config;
-        let sections = &config.sections;
-        let azure = sections.azure_credentials.deployments.get(index)?;
-        Some(Settings {
-            verify: config.model_list.get(index)?.litellm_params.ssl_verify,
-            mock: sections.mock_response.deployments.get(index)?.clone(),
-            aws: sections.bedrock_settings.deployments.get(index)?.clone(),
-            token: azure.azure_ad_token.clone(),
-        })
-    }
-
-    fn installed(&self, rows: &[DeploymentSpec]) -> Option<Pick> {
-        let metrics = weights(rows)
-            .inspect_err(|error| tracing::warn!(%error,"invalid deployment weight"))
-            .ok()?;
-        let pool: Vec<_> = rows
-            .iter()
-            .zip(metrics)
-            .map(|(row, metric)| (row.id().unwrap_or_default(), metric))
-            .collect();
-        let spec = rows.get(self.draw(&pool)?)?;
-        Some(resolve(&self.server, spec).map(|(row, settings)| (row, Some(settings))))
-    }
-
-    fn draw(&self, pool: &[(&str, Candidate)]) -> Option<usize> {
-        let rng = &self.server.executor.random;
-        let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
-        select(pool, &self.scoped, &mut *random).ok()
-    }
+fn selection((state, step): (&Arc<ServerState>, &Hooked)) -> Arc<Selection> {
+    let key = GrantToken::of(&step.hooks.key);
+    let grants = KeyGrants {
+        models: key.models,
+        team_models: key.team_models,
+    };
+    let saved = step.data.get("_router_weights");
+    let scoped = saved
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    Arc::new(Selection {
+        server: Arc::clone(state),
+        team: key.team_id,
+        grants,
+        now: step.answered_at.to_utc(),
+        scoped,
+    })
 }
-
-#[derive(serde::Deserialize)]
-struct MockParams {
-    mock_response: Option<MockResponse>,
+fn admitted<'chat>(
+    context: &Selection,
+    requested: &str,
+    legacy: &dyn Fn() -> Option<&'chat ChatDeployment>,
+) -> Option<Pick> {
+    let server = &context.server;
+    let chat = &server.executor;
+    let catalog = &chat.model_cost.load().catalog;
+    let Some(router) = server.shared.router.get() else {
+        let row = legacy()?;
+        let settings = Adapter::select(row, catalog).and_then(|_| startup_settings(server, row));
+        return Some(Ok((row.clone(), settings)));
+    };
+    let team = context.team.as_deref();
+    let target = router.aliases.get(requested);
+    let group = target.and_then(AliasTarget::resolved).unwrap_or(requested);
+    let info = &server.config.sections.model_info_v1.deployments;
+    let startup = chat.deployments.iter().zip(info).any(|(row, meta)| {
+        let alias = meta.team_public_model_name.as_deref();
+        let named = meta.team_id.as_deref().zip(alias);
+        let public = team.is_some_and(|owner| named == Some((owner, group)));
+        (public || row.model_group == group) && Adapter::select(row, catalog).is_some()
+    });
+    let view = router.catalog_snapshot();
+    let rows = all_deployments(&view, group, team);
+    if startup
+        || rows.iter().any(|row| {
+            let name = litellm_model(row);
+            let custom = parameter(&row.litellm_params, "custom_llm_provider");
+            let full = custom.map(|provider| format!("{provider}/{name}"));
+            Adapter::named(full.as_deref().unwrap_or(name), catalog).is_some()
+        })
+    {
+        let query = router.catalog_queries(&view);
+        return installed(context, group, &rows, &query);
+    }
+    Some(Ok((legacy()?.clone(), None)))
+}
+fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
+    let mut rows = server.executor.deployments.iter();
+    let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
+    let config = &server.config;
+    let sections = &config.sections;
+    let azure = sections.azure_credentials.deployments.get(index)?;
+    Some(Settings {
+        verify: config.model_list.get(index)?.litellm_params.ssl_verify,
+        mock: sections.mock_response.deployments.get(index)?.clone(),
+        aws: sections.bedrock_settings.deployments.get(index)?.clone(),
+        token: azure.azure_ad_token.clone(),
+    })
+}
+fn installed(context: &Selection, group: &str, rows: &[Spec], query: &Queries<'_>) -> Option<Pick> {
+    let chat = &context.server.executor;
+    let team = context.team.as_deref();
+    let request = AccessFilterRequest {
+        model: group,
+        deployments: rows,
+        metadata: Some(&context.grants),
+        litellm_metadata: None,
+        team_id: team,
+    };
+    let allowed = filter_by_access_groups(&request, query.access_groups, &query.lookup)
+        .inspect_err(|error| tracing::warn!(%error, "invalid embedding access groups"))
+        .ok()?;
+    let zones = TimeZoneDatabase::bundled();
+    let eligible = match reserved_deployments(group, &allowed, team, context.now, &zones) {
+        Ok(available) => without_blocked(available),
+        Err(error) => {
+            let message = chat.redactor.redact_internal_details(&error.to_string());
+            let source = None;
+            return Some(Err(NotFound { message, source }));
+        }
+    };
+    let metrics = weights(&eligible)
+        .inspect_err(|error| tracing::warn!(%error, "invalid deployment weight"))
+        .ok()?;
+    let ids = eligible.iter().map(|row| row.id().unwrap_or_default());
+    let pool: Vec<_> = ids.zip(metrics).collect();
+    let empty = BTreeMap::new();
+    let scoped = context.scoped.get(group).unwrap_or(&empty);
+    let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
+    let index = select(&pool, scoped, &mut *random).ok()?;
+    drop(random);
+    Some(match resolve(&context.server, eligible.get(index)?) {
+        Ok((deployment, settings)) => Ok((deployment, Some(settings))),
+        Err(cause) => {
+            let source = Some(cause);
+            let message = String::new();
+            Err(NotFound { message, source })
+        }
+    })
 }
 
 pub(super) fn resolve(
     server: &ServerState,
-    spec: &DeploymentSpec,
+    spec: &Spec,
 ) -> Result<(ChatDeployment, Settings), RowError> {
     let params = &spec.litellm_params;
     let encoded = serde_json::to_vec(params)?;
-    let MockParams { mock_response } = serde_json::from_slice(&encoded)?;
+    let mock = serde_json::to_vec(&params.get("mock_response"))?;
     let mut decoder = serde_json::Deserializer::from_slice(&encoded);
     let entry = ModelDeployment {
         model_name: spec.model_name.clone(),
@@ -233,7 +252,7 @@ pub(super) fn resolve(
         .convert(&inputs.environment)?;
     let settings = Settings {
         verify: entry.litellm_params.ssl_verify,
-        mock: mock_response,
+        mock: serde_json::from_slice(&mock)?,
         aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
     };

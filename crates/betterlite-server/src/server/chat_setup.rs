@@ -227,9 +227,8 @@ fn outbound_client(
         &config.litellm_settings.proxy_trust,
         environment,
     )?);
-    // one entry for the default policy and one more for each deployment whose ssl_verify differs
-    let capacity = deployments.len().saturating_add(1);
-    let pool = ClientPool::new(capacity, TransportLimits::DEFAULT);
+    // A reloaded row can require either override even if startup rows all use the default.
+    let pool = ClientPool::new(3, TransportLimits::DEFAULT);
     let default_tls = TlsPolicy::resolve(config, environment, None)?;
     let network_mock = config.sections.openai_mock_transport.network_mock;
     let mut client = match pool.select(None, network_mock, &default_tls, &policy)? {
@@ -241,16 +240,13 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    let keys = [false, true].map(|verify| policy_key(deployments, verify));
+    for verify in [false, true] {
+        let tls = TlsPolicy::resolve(config, environment, Some(verify))?;
+        by_deployment.insert(policy_key(deployments, verify), pool.client(&tls, &policy)?);
+    }
     for (resolved, entry) in deployments.iter().zip(&config.model_list) {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        let outbound = pool.client(&tls, &policy)?;
-        if let Some(verify) = entry.litellm_params.ssl_verify
-            && let Some(key) = keys.get(usize::from(verify))
-        {
-            by_deployment.insert(key.clone(), outbound.clone());
-        }
-        by_deployment.insert(resolved.model_id.clone(), outbound);
+        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

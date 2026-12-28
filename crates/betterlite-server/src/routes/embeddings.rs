@@ -1,5 +1,5 @@
-use self::vertex::policy_clients;
 use crate::api::request_intake::IntakeCaller;
+use crate::server::chat_setup::policy_key;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -63,7 +63,7 @@ pub(crate) fn embedding_routes(
     runtimes: Runtimes<'_>,
 ) -> Router {
     let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
-    let clients = Arc::new(policy_clients(&executor));
+    let policies = [false, true].map(|verify| policy_key(&executor.deployments, verify));
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
@@ -74,7 +74,7 @@ pub(crate) fn embedding_routes(
         calls,
         vertex,
         workers: Arc::default(),
-        clients,
+        policies: Arc::new(policies),
         read_through,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
@@ -88,7 +88,7 @@ struct EmbeddingState {
     calls: Arc<dyn EmbeddingCall>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     workers: Arc<Workers>,
-    clients: Arc<vertex::Clients>,
+    policies: Arc<[String; 2]>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     step: StepSlot,
     cache: CacheStepSlot,
