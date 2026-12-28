@@ -244,6 +244,26 @@ fn replays_the_late_timeout() {
 }
 
 #[test]
+fn replays_the_reasoning_limit() {
+    let reasoning = "r".repeat(262_144);
+    let limit = TransportLimits::DEFAULT.body_bytes;
+    let count = limit.checked_div(reasoning.len()).unwrap();
+    let event = format!(
+        r#"{{"id":"one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{{"index":0,"delta":{{"reasoning_content":"{reasoning}"}}}}]}}"#
+    );
+    let origin = ProviderOrigin::new("openai");
+    for _ in 0..count {
+        origin
+            .project_frame(event.as_bytes(), "up", true)
+            .unwrap()
+            .unwrap();
+    }
+    origin
+        .project_frame(event.as_bytes(), "up", true)
+        .unwrap_err();
+}
+
+#[test]
 fn replays_the_response_limit() {
     let limit = TransportLimits::DEFAULT.body_bytes;
     let mut line = br#"data: {"token":{"text":"hi"}}"#.to_vec();
