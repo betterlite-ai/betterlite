@@ -16,6 +16,7 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
 use betterlite_logging::logging_privacy::CallbackMetadataError;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_router::router_observations::counter::CounterSink as _;
@@ -447,10 +448,13 @@ async fn generic_attempts_http() {
         body: PassthroughBody::Full(Box::new(Bytes::from_static(b"raw"))),
     };
     let target = target_for(Ok(GenericOutcome::Http(reply)));
-    let result = target
-        .call(call(SECOND, "allm_passthrough_route"))
-        .await
-        .unwrap();
+    let request = call(SECOND, "allm_passthrough_route");
+    let projection = SuccessResult::Other(Json::Null);
+    assert_eq!(
+        target.observe_passthrough(&request.args, projection.clone()),
+        projection
+    );
+    let result = target.call(request).await.unwrap();
     let GenericOutcome::Http(observed) = result else {
         panic!("HTTP reply")
     };

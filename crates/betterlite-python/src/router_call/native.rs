@@ -13,13 +13,11 @@ use betterlite_router_ports::router_caches::generic_attempts::{
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_generic::messages_stream::MessagesStream;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::types::PyString;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
 use crate::completion::ports::{SystemClock, TokioSleeper};
@@ -31,18 +29,17 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::endpoints::{Services, request::check_size};
+use super::endpoints::{
+    Services, answer::generic_answer, provider::relay::install, request::check_size,
+};
 use super::error::native;
-use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
-
-const UNSUPPORTED_PASSTHROUGH: &str =
-    "the call type answered an HTTP passthrough reply the router bridge cannot carry";
 
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
+    // Compaction keeps weak links to the original generic router and its completion parts.
     _summary: Arc<RouterGeneric>,
     pub(super) caches: RouterCaches,
     completion: Arc<RouterCompletion>,
@@ -69,7 +66,7 @@ impl NativeRouter {
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let runtime = get_runtime().handle().clone();
         let clock: Arc<dyn WrapperClock> = Arc::new(SystemClock::new());
-        let mut assembled = assemble(AssemblyInput {
+        let assembled = assemble(AssemblyInput {
             config: parsed,
             client,
             caches: caches.clone(),
@@ -79,19 +76,7 @@ impl NativeRouter {
             runtime,
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
-        let completion = with_callbacks(&assembled, &caches);
-        assembled.endpoints.parts.completion = completion.clone();
-        let generic = observed_generic(&mut assembled.endpoints, &caches)?;
-        Ok(Self {
-            completion: Arc::new(completion),
-            endpoints: assembled.endpoints,
-            _router: assembled.router,
-            generic,
-            _summary: assembled.generic,
-            caches,
-            session: assembled.session,
-            _sleeper: TokioSleeper,
-        })
+        Self::from_assembled(assembled, caches)
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -213,29 +198,6 @@ pub(super) fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<P
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub(super) fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
-    match outcome {
-        GenericOutcome::Json(body) => {
-            let text =
-                serde_json::to_string(&body).map_err(|source| ConvertError::Encode { source })?;
-            Ok(PyString::new(py, &text).into_any().unbind())
-        }
-        GenericOutcome::Stream(stream) => {
-            let handle = Py::new(
-                py,
-                NativeRouterMessagesStream::from(MessagesStream::new(stream)),
-            )?;
-            Ok(handle.into_any())
-        }
-        GenericOutcome::Bytes(bytes) => Ok(PyBytes::new(py, &bytes).into_any().unbind()),
-        GenericOutcome::Http(_reply) => Err(native(NativeErrorPayload::plain(
-            VALUE_ERROR,
-            String::from(UNSUPPORTED_PASSTHROUGH),
-        ))),
-    }
-}
-
 pub(super) fn observed_generic(
     services: &mut Services,
     caches: &RouterCaches,
@@ -296,5 +258,24 @@ pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> Ro
         parts: Arc::new(observed),
         settings: Arc::clone(&base.settings),
         counters: Arc::clone(&base.counters),
+    }
+}
+impl NativeRouter {
+    pub(super) fn from_assembled(mut assembled: Assembled, caches: RouterCaches) -> PyResult<Self> {
+        install(&mut assembled, &caches)
+            .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
+        let completion = with_callbacks(&assembled, &caches);
+        assembled.endpoints.parts.completion = completion.clone();
+        let generic = observed_generic(&mut assembled.endpoints, &caches)?;
+        Ok(Self {
+            completion: Arc::new(completion),
+            endpoints: assembled.endpoints,
+            _router: assembled.router,
+            generic,
+            _summary: assembled.generic,
+            caches,
+            session: assembled.session,
+            _sleeper: TokioSleeper,
+        })
     }
 }

@@ -1,4 +1,10 @@
-use self::generic_attempts::provider_class;
+pub mod attempts;
+pub mod generic_attempts;
+pub mod reads;
+pub mod scheduler;
+
+mod tests;
+
 use betterlite_anthropic::usage::{ReasoningTokenCounter, calculate_usage};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_stream_primitives::decode::JsonShape;
@@ -8,18 +14,12 @@ use betterlite_core::api::responses_stream_primitives::error_fields::{
 use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_sdk::call_setup::RequestMap;
 use std::convert::Infallible;
-
-pub mod attempts;
-pub mod generic_attempts;
-pub mod reads;
-pub mod scheduler;
-
-mod tests;
 
 use std::sync::Arc;
 
@@ -38,9 +38,10 @@ use betterlite_router::routing_value_store::{Clock, RoutingValueStore, StoreErro
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_types::ports::Executor;
 
-use self::attempts::AttemptLeg;
-use self::generic_attempts::ExecutorCallbacks;
+use self::attempts::{AttemptLeg, Callbacks};
+use self::generic_attempts::{ExecutorCallbacks, provider_class};
 use crate::router_source::RouterSource;
+use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterCachesError {
@@ -193,6 +194,13 @@ fn message_tokens(fields: RequestMap) -> i64 {
     }
 }
 
+const METADATA_FIELDS: &[&str] = &[
+    "model_group",
+    "deployment",
+    "internal_call_origin",
+    COUNTED_TOKENS_KEY,
+];
+
 fn callback_params(request: &RequestMap) -> RequestMap {
     let mut params = RequestMap::new();
     for key in ["model_info", "metadata", "litellm_metadata"] {
@@ -202,12 +210,7 @@ fn callback_params(request: &RequestMap) -> RequestMap {
         let names: &[&str] = if key == "model_info" {
             &["id"]
         } else {
-            &[
-                "model_group",
-                "deployment",
-                "internal_call_origin",
-                COUNTED_TOKENS_KEY,
-            ]
+            METADATA_FIELDS
         };
         let mut facts = RequestMap::new();
         for &name in names {
@@ -219,7 +222,12 @@ fn callback_params(request: &RequestMap) -> RequestMap {
                     value.clone()
                 }
                 Json::Number(count) if count.as_i64().is_some() => value.clone(),
-                _ => Json::Null,
+                Json::Null
+                | Json::Text(_)
+                | Json::Bool(_)
+                | Json::Number(_)
+                | Json::List(_)
+                | Json::Object(_) => Json::Null,
             };
             facts.insert(name.to_owned(), kept);
         }
@@ -241,10 +249,20 @@ fn response_terminal(event: &Json) -> Result<bool, ErrorClass> {
         _ => return Ok(false),
     };
     let error = object_field(payload, "error").unwrap_or(payload);
-    let object = match error {
-        Json::Object(fields) => StreamErrorObject::Mapping(fields),
-        _ => StreamErrorObject::Attributes(StreamErrorAttributes::default()),
+    let object = if let Json::Object(fields) = error {
+        StreamErrorObject::Mapping(fields)
+    } else {
+        StreamErrorObject::Attributes(StreamErrorAttributes::default())
     };
     let (status, message) = error_status_and_message(object);
     Err(provider_class(Some(status), &message))
+}
+
+impl<T: ?Sized> Callbacks<T> {
+    #[must_use]
+    pub fn observe_passthrough(&self, params: &RequestMap, result: SuccessResult) -> SuccessResult {
+        let attempt = self.generic(ALLM_PASSTHROUGH_ROUTE, params);
+        attempt.success(total_tokens(result.response()));
+        result
+    }
 }

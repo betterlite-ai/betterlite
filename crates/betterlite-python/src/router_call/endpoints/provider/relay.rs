@@ -1,26 +1,36 @@
+mod projection;
+use self::projection::handler;
 use super::{
     Arc, BTreeMap, Executor, GenericError, Json, ProxiedClient, SystemTime, WrapperClock,
     async_trait,
     error::{internal, status},
 };
 use crate::completion::ports::SystemIds;
+use crate::router_call::assembly::Assembled;
+use crate::router_call::endpoints::destination::guard;
 use betterlite_bedrock::{
     credentials::chain::AwsCredentialChain, passthrough::sdk_call::BedrockSdkCall,
 };
+use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_core::api::passthrough_call::{PassthroughRelay, ports::PassthroughPorts};
 use betterlite_core::api::responses_stream_driver::source::{
     PayloadSource, PrefetchedSource, SourceFailure,
 };
 use betterlite_logging::logging_state::correlation::CorrelationSettings;
+use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_models::decisions::HiddenParams;
+use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_sdk::router_call_contract::GenericStream;
-use betterlite_sdk::router_passthrough::{PassthroughRuntime, passthrough_executors};
+use betterlite_sdk::router_passthrough::{
+    ALLM_PASSTHROUGH_ROUTE, PassthroughRuntime, passthrough_executors,
+};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 pub(super) fn routes(
     client: &ProxiedClient,
     clock: Arc<dyn WrapperClock>,
     env: BTreeMap<String, String>,
+    success: Option<Arc<OwnedSuccessHandler>>,
 ) -> Result<Vec<(String, Executor)>, GenericError> {
     let secrets = Arc::new(SecretLookup::environment_only());
     let chain =
@@ -36,7 +46,7 @@ pub(super) fn routes(
         clock,
         ids: Arc::new(SystemIds),
     };
-    let routes = passthrough_executors(client.clone(), env, ports, None, runtime);
+    let routes = passthrough_executors(client.clone(), env, ports, success, runtime);
     Ok(routes)
 }
 pub(in crate::router_call::endpoints) enum Relay {
@@ -90,4 +100,46 @@ impl GenericStream for Relay {
     fn model(&self) -> Option<String> {
         None
     }
+}
+
+// Assembly also builds the unobserved compaction router. Only the public router has deployment callbacks.
+pub(in crate::router_call) fn install(
+    assembled: &mut Assembled,
+    caches: &RouterCaches,
+) -> Result<(), GenericError> {
+    let services = &mut assembled.endpoints;
+    let settings = &services.parts.completion.settings;
+    let clock = &services.parts.completion.parts.clock;
+    let session = &assembled.session;
+    let success = handler(caches, &services.source, clock);
+    let mut entries = routes(
+        &session.client,
+        Arc::clone(clock),
+        session.environment.clone(),
+        Some(success),
+    )?;
+    let mut plans = Settings::default();
+    for value in [
+        &settings.fallbacks,
+        &settings.context_window_fallbacks,
+        &settings.content_policy_fallbacks,
+    ] {
+        if let Json::List(chains) = value {
+            for chain in chains {
+                plans.fallbacks.push(super::convert(chain)?);
+            }
+        }
+    }
+    let catalog = assembled.router.catalog_snapshot();
+    let deployments = catalog.models.iter().map(|model| &model.litellm_params);
+    guard(
+        &mut entries,
+        deployments.chain([&settings.default_litellm_params]),
+        &plans,
+    );
+    services
+        .entries
+        .retain(|(name, _)| name != ALLM_PASSTHROUGH_ROUTE);
+    services.entries.extend(entries);
+    Ok(())
 }

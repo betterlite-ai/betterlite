@@ -91,7 +91,8 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
                 }
                 Ok(GenericOutcome::Json(body))
             }
-            Ok(reply @ (GenericOutcome::Bytes(_) | GenericOutcome::Http(_))) => {
+            Ok(reply @ GenericOutcome::Http(_)) => Ok(reply),
+            Ok(reply @ GenericOutcome::Bytes(_)) => {
                 attempt.success(0);
                 Ok(reply)
             }
@@ -224,23 +225,24 @@ impl Monitor {
 
     fn record(&mut self, event: &Json, attempt: &Attempt) {
         let message = object_field(event, "message").unwrap_or(event);
-        if let Some(usage) = usage_fields(message) {
-            // Only Messages splits input, caches and cumulative output across different events.
-            if attempt.call_type == ANTHROPIC_MESSAGES {
-                for key in [
-                    "input_tokens",
-                    "output_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                    "iterations",
-                    "total_tokens",
-                ] {
-                    if let Some(count) = usage.get(key) {
-                        self.usage.insert(key.to_owned(), count.clone());
-                    }
-                }
-            } else {
-                self.usage.clone_from(usage);
+        let Some(usage) = usage_fields(message) else {
+            return;
+        };
+        if attempt.call_type != ANTHROPIC_MESSAGES {
+            self.usage.clone_from(usage);
+            return;
+        }
+        // Only Messages splits input, caches and cumulative output across different events.
+        for key in [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+            "iterations",
+            "total_tokens",
+        ] {
+            if let Some(count) = usage.get(key) {
+                self.usage.insert(key.to_owned(), count.clone());
             }
         }
     }

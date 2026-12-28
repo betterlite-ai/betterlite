@@ -1,3 +1,4 @@
+pub(super) mod answer;
 pub(super) mod destination;
 pub(super) mod provider;
 pub(super) mod request;
@@ -7,7 +8,7 @@ use self::provider::{relay::Relay, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
-use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
+use super::native::{NativeRouter, async_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
@@ -226,7 +227,7 @@ impl Endpoints {
             if responses && let GenericOutcome::Stream(source) = outcome {
                 return async_answer(py, AsyncAnswer::Stream(Box::new(JsonStream(source))));
             }
-            generic_answer(py, outcome)
+            answer::generic_answer(py, outcome)
         })
     }
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {

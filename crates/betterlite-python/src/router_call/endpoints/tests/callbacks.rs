@@ -1,14 +1,21 @@
 use async_trait::async_trait;
-use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_error::openai::{OpenaiExceptionInput, map_openai_exception};
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 
 use super::wiring::factory_leg;
-use crate::router_call::assembly::{AssemblyInput, assemble};
+use super::{NativeRouter, NativeRouterEndpoints};
+use crate::router_call::assembly::{Assembled, AssemblyInput, assemble};
 use crate::router_call::native::observed_generic;
 use crate::router_call::settings::parse_with_environment;
+use betterlite_router::router_observations::counter::CounterSink as _;
+use betterlite_router::router_observations::keys::{UsageKeys, usage_keys};
+use betterlite_router_ports::router_caches::reads::CooldownReads;
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
+use chrono::{DateTime, FixedOffset};
 
 #[rstest]
 #[case::video("video_content", AttemptLeg::Sync)]
@@ -28,22 +35,45 @@ impl GenericCallExecutor for Served {
     }
 }
 
-#[tokio::test]
-async fn endpoint_generic_callbacks() {
-    let settings = r#"{"model_list":[{"model_name":"g","litellm_params":{"model":"openai/gpt-4o","tpm":100},"model_info":{"id":"first"}}]}"#;
-    let config = parse_with_environment(settings, BTreeMap::new()).unwrap();
+struct EndpointClock;
+impl WrapperClock for EndpointClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2026-03-03T08:13:10+02:00").unwrap()
+    }
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+const CHAT_MODEL: &str = "openai/gpt-4o";
+const CHAT_BODY: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","created":7,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#;
+
+fn endpoint_assembly(model: &str, base: &str) -> (Assembled, RouterCaches) {
+    let settings = format!(
+        r#"{{"num_retries":0,"model_list":[
+        {{"model_name":"g","litellm_params":{{"model":"{model}","tpm":100,"api_base":"{base}","api_key":"sk-test","order":1}},"model_info":{{"id":"first"}}}},
+        {{"model_name":"g","litellm_params":{{"model":"openai/gpt-4o-mini","tpm":100,"order":2}},"model_info":{{"id":"second"}}}}
+    ]}}"#
+    );
+    let config = parse_with_environment(&settings, BTreeMap::new()).unwrap();
     let caches = RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
     let scheduler = request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap();
-    let mut assembled = assemble(AssemblyInput {
+    let assembled = assemble(AssemblyInput {
         config,
         client: outbound_client(&BTreeMap::new()).unwrap(),
         caches: caches.clone(),
         tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
         scheduler,
-        clock: Arc::new(SystemClock::new()),
+        clock: Arc::new(EndpointClock),
         runtime: get_runtime().handle().clone(),
     })
     .unwrap();
+    (assembled, caches)
+}
+
+#[tokio::test]
+async fn endpoint_generic_callbacks() {
+    let (mut assembled, caches) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
     let services = &mut assembled.endpoints;
     services
         .entries
@@ -76,4 +106,244 @@ fn endpoint_metadata_limit() {
     body.push(' ');
     let error = Request::parse("aresponses", &body).unwrap_err();
     assert!(error.to_string().contains("16 MiB"));
+}
+
+struct Denied;
+#[async_trait]
+impl GenericCallExecutor for Denied {
+    async fn call(&self, _request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let class = map_openai_exception(&OpenaiExceptionInput {
+            model: CHAT_MODEL.to_owned(),
+            custom_llm_provider: "openai".to_owned(),
+            error_str: "rate limited".to_owned(),
+            status_code: Some(429),
+            status_code_is_synthesized: false,
+            message: None,
+            body: None,
+        });
+        Err(GenericError::from(class))
+    }
+}
+
+fn endpoint_keys(model: &str) -> UsageKeys {
+    usage_keys("first", model, EndpointClock.now().to_utc())
+}
+
+async fn assert_endpoint_attempt(
+    router: &NativeRouter,
+    model: &str,
+    failed: bool,
+    leg: AttemptLeg,
+) {
+    let counters = &router.caches.counters;
+    assert_eq!(counters.successes_for_minute("first"), i64::from(!failed));
+    assert_eq!(counters.failures_for_minute("first"), i64::from(failed));
+    assert_eq!(counters.successes_for_minute("second"), 0);
+    assert_eq!(counters.failures_for_minute("second"), 0);
+    assert_eq!(
+        counters.read(&endpoint_keys(model).rpm),
+        (leg == AttemptLeg::Async).then_some(1)
+    );
+    let reads = CooldownReads {
+        service: Arc::clone(&router.caches.cooldowns),
+    };
+    let cooled = reads
+        .cooling(&["first".to_owned(), "second".to_owned()])
+        .await;
+    assert_eq!(
+        cooled,
+        if failed {
+            vec!["first".to_owned()]
+        } else {
+            Vec::new()
+        }
+    );
+}
+
+#[rstest]
+#[case::blocking("embedding", AttemptLeg::Sync)]
+#[case::single("aembedding", AttemptLeg::Async)]
+#[case::batch("acreate_batch", AttemptLeg::Async)]
+#[case::video("video_content", AttemptLeg::Sync)]
+#[case::dispatch("avideo_content", AttemptLeg::Async)]
+#[case::factory("avector_store_create", AttemptLeg::Async)]
+#[tokio::test]
+async fn endpoint_wired_calls(
+    #[case] name: &str,
+    #[case] leg: AttemptLeg,
+    #[values(true, false)] failed: bool,
+) {
+    Python::initialize();
+    let (mut assembled, caches) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
+    let entries = &mut assembled.endpoints.entries;
+    let (_, executor) = entries.iter_mut().find(|(kind, _)| kind == name).unwrap();
+    *executor = if failed {
+        Arc::new(Denied)
+    } else {
+        Arc::new(Served)
+    };
+    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let body = r#"{"model":"g","input":"hello","video_id":"id"}"#;
+    let answer = if name == "avector_store_create" {
+        endpoints
+            .0
+            .factory
+            .call(name, arguments(body))
+            .await
+            .is_err()
+    } else {
+        let request = endpoints.0.parse(name, body).unwrap();
+        endpoints.0.run(request).await.is_err()
+    };
+    assert_eq!(answer, failed);
+    assert_endpoint_attempt(&router, CHAT_MODEL, failed, leg).await;
+}
+
+#[rstest]
+#[case::served("200 OK", CHAT_BODY, false)]
+#[case::limited(
+    "429 Too Many Requests",
+    r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
+    true
+)]
+#[tokio::test]
+async fn endpoint_chat_handoff(#[case] status: &str, #[case] body: &str, #[case] failed: bool) {
+    Python::initialize();
+    let server = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (assembled, caches) =
+        endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
+    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let request = endpoints
+        .0
+        .parse(
+            "atext_completion",
+            r#"{"model":"g","prompt":"cat","max_retries":0}"#,
+        )
+        .unwrap();
+    let result = endpoints.0.run(request).await;
+    assert_eq!(result.is_err(), failed);
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/chat/completions ")
+    );
+    assert_endpoint_attempt(&router, CHAT_MODEL, failed, AttemptLeg::Async).await;
+    assert_eq!(
+        router
+            .caches
+            .counters
+            .read(&endpoint_keys(CHAT_MODEL).tpm)
+            .unwrap_or_default(),
+        if failed { 0 } else { 12 }
+    );
+}
+
+#[tokio::test]
+async fn endpoint_buffered_usage() {
+    Python::initialize();
+    let body = concat!(
+        "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,",
+        "\"choices\":[{\"text\":\"trees\",\"index\":0,\"finish_reason\":\"stop\"}]}\n\n",
+        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let model = "openai/gpt-3.5-turbo-instruct";
+    let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
+    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let request = endpoints.0.parse("atext_completion",r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true},"complete_response":false}"#).unwrap();
+    let result = endpoints.0.run(request).await.unwrap();
+    let encoded = Python::attach(|py| result.extract::<String>(py)).unwrap();
+    let fields = arguments(&encoded);
+    assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/completions ")
+    );
+    assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(model).tpm),
+        Some(12)
+    );
+}
+
+const RELAY_STREAM: &str = concat!(
+    r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#,
+    "\n\n",
+    r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
+    "\n\ndata: [DONE]\n\n"
+);
+
+#[rstest]
+#[case::full(false, CHAT_BODY)]
+#[case::stream(true, RELAY_STREAM)]
+#[tokio::test]
+async fn endpoint_azure_usage(#[case] streaming: bool, #[case] body: &str) {
+    let server = serve(
+        reply("200 OK", &[("x-test", "relay")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let model = "azure/gpt-4o";
+    let (assembled, caches) = endpoint_assembly(model, &format!("http://{}", server.address));
+    let router = NativeRouter::from_assembled(assembled, caches).unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"g","method":"POST","endpoint":"/chat/completions","api_version":"2024-02-01","json":{{"messages":[{{"role":"user","content":"Hello"}}],"stream":{streaming}}}}}"#
+    ));
+    let request = GenericRequest {
+        call_type: ALLM_PASSTHROUGH_ROUTE.to_owned(),
+        args,
+        logging: None,
+        caller: None,
+    };
+    let GenericOutcome::Http(response) = router.generic.generic_call(request).await.unwrap() else {
+        panic!("HTTP response")
+    };
+    assert_eq!(response.status, 200);
+    assert!(
+        response
+            .headers
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("x-test") && value == "relay")
+    );
+    match response.body {
+        PassthroughBody::Full(bytes) => {
+            assert!(!streaming);
+            assert_eq!(bytes.to_vec(), body.as_bytes());
+        }
+        PassthroughBody::Stream(mut relay) => {
+            assert!(streaming);
+            let mut observed = Vec::new();
+            while let Some(bytes) = relay.next_chunk().await.unwrap() {
+                assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
+                assert_eq!(router.caches.counters.read(&endpoint_keys(model).rpm), None);
+                observed.extend(bytes);
+            }
+            relay.background_tasks.close();
+            relay.background_tasks.wait().await;
+            assert_eq!(observed, body.as_bytes());
+        }
+    }
+    server.finish().unwrap();
+    assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(model).tpm),
+        Some(12)
+    );
 }

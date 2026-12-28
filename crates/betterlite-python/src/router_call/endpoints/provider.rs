@@ -3,7 +3,7 @@ pub(super) mod error;
 pub(super) mod fields;
 mod files;
 mod media;
-pub(super) mod relay;
+pub(in crate::router_call) mod relay;
 mod resources;
 pub(super) mod text_options;
 pub(super) mod text_reply;
@@ -71,7 +71,7 @@ pub(in crate::router_call) fn entries(
         resources,
         api_base: Arc::clone(&api_base),
     });
-    let mut entries = relay::routes(client, clock, env)?;
+    let mut entries = relay::routes(client, clock, env, None)?;
     let mut videos = video::routes(&state);
     videos.extend(resources::containers(&state, &api_base)?);
     for (name, adapter) in &videos {
