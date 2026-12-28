@@ -1,6 +1,5 @@
 use super::{EmbeddingError, client_mock};
 use axum::http::HeaderMap;
-use betterlite_http::proxy::ProxiedClient;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,12 +33,12 @@ impl EmbeddingCall for Bound {
         let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) else {
             return other.embed(call).await;
         };
-        let config = &server.config;
-        let mocks = &config.sections.mock_response.deployments;
+        let embeddings = &server.embeddings;
+        let rows = &embeddings.rows;
+        let row = rows.get(*index).ok_or(EmbeddingFailure::Mismatched)?;
         let (requested, _) = client_mock(&call.request.passthrough, chat.mock.permission)
             .map_err(|source| EmbeddingError::Body { source })?;
-        let configured = mocks.get(*index).and_then(Option::as_ref);
-        if let Some(mock) = requested.as_ref().or(configured) {
+        if let Some(mock) = requested.as_ref().or(row.mock.as_ref()) {
             let response =
                 (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
             return Ok(EmbeddingResult {
@@ -49,28 +48,23 @@ impl EmbeddingCall for Bound {
             });
         }
         let runtimes = server.embedding_runtimes();
+        let pooled = &embeddings.executor.client.deployments;
+        let client = match row.verify {
+            Some(verify) if !chat.client.network_mock => pooled
+                .get(&verify.to_string())
+                .ok_or(EmbeddingFailure::Mismatched)?,
+            _ => &chat.client,
+        };
         let context = Context {
-            client: client(server, *index)?,
+            client,
             shared: runtimes.anthropic.map(Arc::as_ref),
             azure: runtimes.azure,
-            workers: &server.embeddings.workers,
-            index: *index,
-            config,
+            workers: &embeddings.workers,
+            settings: &row.aws,
+            token: row.token.as_ref(),
+            config: &server.config,
         };
         Ok(Box::pin(adapter.embed(model, &call, context)).await?)
-    }
-}
-
-fn client(server: &ServerState, index: usize) -> Result<&ProxiedClient, EmbeddingFailure> {
-    let rows = &server.config.model_list;
-    let row = rows.get(index).ok_or(EmbeddingFailure::Mismatched)?;
-    let tls = &server.embeddings.tls;
-    match row.litellm_params.ssl_verify.and_then(|key| tls.get(&key)) {
-        Some(Ok(selected)) => Ok(selected),
-        Some(Err(error)) => Err(EmbeddingFailure::Internal {
-            message: error.to_string(),
-        }),
-        None => Ok(&server.executor.client),
     }
 }
 

@@ -13,6 +13,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
+use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -26,7 +27,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mock::mock_settings;
@@ -223,10 +224,8 @@ fn outbound_client(
     environment: &BTreeMap<String, String>,
     deployments: &[ChatDeployment],
 ) -> Result<ProxiedClient, ChatSetupError> {
-    let policy = Arc::new(ProxyPolicy::resolve(
-        &config.litellm_settings.proxy_trust,
-        environment,
-    )?);
+    let trust = &config.litellm_settings.proxy_trust;
+    let policy = Arc::new(ProxyPolicy::resolve(trust, environment)?);
     // one entry for the default policy and one more for each deployment whose ssl_verify differs
     let capacity = deployments.len().saturating_add(1);
     let pool = ClientPool::new(capacity, TransportLimits::DEFAULT);
@@ -241,12 +240,46 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
+    let mut by_verification = BTreeMap::new();
     for (resolved, entry) in deployments.iter().zip(&config.model_list) {
-        let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
+        let verify = entry.litellm_params.ssl_verify;
+        let tls = TlsPolicy::resolve(config, environment, verify)?;
+        let outbound = pool.client(&tls, &policy)?;
+        if let Some(setting) = verify {
+            by_verification.insert(setting.to_string(), outbound.clone());
+        }
+        by_deployment.insert(resolved.model_id.clone(), outbound);
+    }
+    // Keep the policies below the chat ID namespace, since even explicit IDs can collide.
+    let policies = Arc::new(by_verification);
+    for outbound in by_deployment.values_mut() {
+        outbound.deployments = Arc::clone(&policies);
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)
+}
+
+fn selection_executor(chat: &ChatExecutor, deployments: Vec<ChatDeployment>) -> ChatExecutor {
+    let mut client = chat.client.clone();
+    if let Some(first) = chat.client.deployments.values().next() {
+        client.deployments = Arc::clone(&first.deployments);
+    }
+    let rng = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
+    ChatExecutor {
+        deployments,
+        client,
+        vertex_dispatch_settings: chat.vertex_dispatch_settings.clone(),
+        vertex_chat: None,
+        model_cost: Arc::clone(&chat.model_cost),
+        catalog: chat.catalog.clone(),
+        random: Mutex::new(rng.clone()),
+        clock: chat.clock,
+        next_id: chat.next_id,
+        mock: MockSettings::default(),
+        mock_chat: chat.mock_chat,
+        mock_embedding: chat.mock_embedding,
+        redactor: chat.redactor.clone(),
+    }
 }
 
 mod anthropic_defaults;

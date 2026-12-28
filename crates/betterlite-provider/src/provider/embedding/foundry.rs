@@ -80,9 +80,6 @@ pub(super) async fn embed(call: Call<'_>, out: &mut HeaderMap) -> Reply {
     send(call, &globals, out).await
 }
 async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) -> Reply {
-    let auth = &call.context.config.sections.azure_credentials.deployments;
-    let row = auth.get(call.context.index);
-    let token = row.and_then(|entry| entry.azure_ad_token.as_ref());
     let key = resolve_key(call.deployment.api_key.as_ref(), globals);
     let request = Wire {
         model: call.model,
@@ -93,7 +90,7 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) ->
             passthrough: mem::take(&mut call.options),
         },
         api_base: call.base,
-        api_key: key.as_ref().or(token),
+        api_key: key.as_ref().or(call.context.token),
         params: &Object::new(),
         timeout: call.deployment.timeout,
         mode: ClientKind::Asynchronous,

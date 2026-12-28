@@ -45,7 +45,7 @@ const TITAN: &str = "bedrock/amazon.titan-embed-text-v2:0";
 const TITAN_V1: &str = "bedrock/amazon.titan-embed-text-v1";
 const COHERE: &str = "bedrock/cohere.embed-english-v3";
 const REGION_KEY: &str = "aws_region_name: eu-west-1, api_key: own";
-const TEXT: &str = r#"{"model":"emb","input":"hello"}"#;
+pub(super) const TEXT: &str = r#"{"model":"emb","input":"hello"}"#;
 const HUB: &str = r#"{"model":"emb","input":["hello there","world"],"input_type":"rerank","wait_for_model":true,"headers":{"x-call":"one","x-replaced":"old"},"extra_headers":{"x-replaced":"two"}}"#;
 const FOUNDRY: &str = r#"{"data":[{"index":0,"object":"embedding","embedding":[0.25,0.5]}],"usage":{"prompt_tokens":4,"total_tokens":4}}"#;
 
@@ -84,7 +84,7 @@ fn endpoint(address: SocketAddr, model: &str, params: &str) -> Router {
     gateway(&row, "", BTreeMap::new(), None)
 }
 
-fn routes(state: Arc<ServerState>) -> Router {
+pub(super) fn routes(state: Arc<ServerState>) -> Router {
     let chat = Arc::clone(&state.executor);
     embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state))
 }
@@ -214,7 +214,7 @@ async fn foundry_global_base_and_key_fallback(
     assert!(sent.head.contains(&expected_auth));
 }
 
-fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
+pub(super) fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
     let rows = params
         .into_iter()
         .zip(ids)
@@ -223,7 +223,8 @@ fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
         })
         .collect::<Vec<_>>();
     let list = rows.join("\n");
-    let source = format!("model_list:\n{list}");
+    let source =
+        format!("router_settings: {{ignore_invalid_deployments: true}}\nmodel_list:\n{list}");
     let lookup = BTreeMap::new();
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);

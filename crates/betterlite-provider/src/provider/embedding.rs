@@ -20,6 +20,7 @@ use betterlite_openai::{compatible_wire::header_map, openai_base_config::Headers
 use betterlite_prompts::arguments::json::{Json, Object};
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
+use secrecy::SecretString;
 use std::{error::Error as Cause, io, slice, time::Instant};
 use thiserror::Error as ThisError;
 use tokio::sync::OnceCell;
@@ -39,7 +40,8 @@ pub struct Context<'call> {
     pub shared: Option<&'call AnthropicRuntime>,
     pub azure: &'call Composition,
     pub workers: &'call Workers,
-    pub index: usize,
+    pub settings: &'call AwsSettings,
+    pub token: Option<&'call SecretString>,
     pub config: &'call Config,
 }
 pub enum Adapter {
@@ -119,8 +121,7 @@ fn prepare<'call>(
     let missing = || unavailable(deployment);
     let shared = context.shared.ok_or_else(missing)?;
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
-    let rows = &runtime.settings.deployments;
-    let settings = rows.get(context.index).ok_or_else(missing)?;
+    let settings = context.settings;
     let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
     let mut fields: Object = convert(merged_request(deployment, &defaults)).map_err(internal)?;
     let body = |source| Error::Body { source };

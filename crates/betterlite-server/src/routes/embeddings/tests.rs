@@ -1,26 +1,31 @@
 #![cfg(test)]
 
-use axum::Router;
 use axum::body::Body;
 use axum::body::to_bytes;
 use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
+use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::tls::TlsError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_base::auth_context::{AuthContext, testing::master_caller};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tempfile::{NamedTempFile, tempdir};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -31,9 +36,10 @@ use crate::api::request_intake::IntakeCaller;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::state_for;
 use crate::routing::router_weights::scope;
-use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
+use crate::server::chat_setup::{ChatSetupError, chat_executor};
 use crate::server::shared_state::shared;
+use crate::state::ServerState;
 use crate::state::azure_runtime;
 use crate::state::regional_runtime;
 use async_trait::async_trait;
@@ -61,18 +67,79 @@ async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
     let expected = &original.executor.deployments[1].model_id;
     let state = state_for(&loader.load(source).unwrap());
     assert_eq!(&state.executor.deployments[1].model_id, expected);
-    let saved = format!(r#"{{"router_settings":{{"weights":{{"g":{{"{expected}":1}}}}}}}}"#);
-    let mut auth = master_caller();
-    let fields = serde_json::from_str(&saved).unwrap();
-    auth.principal.source_key.0 = Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
     let mut parts = Request::new(()).into_parts().0;
-    parts.extensions.insert(auth);
+    parts.extensions.insert(weighted("g", expected));
     parts.extensions.insert(Arc::clone(&state));
     let caller = IntakeCaller::from_request_parts(&mut parts, &())
         .await
         .unwrap();
     let choice = scope(&caller, Some("g")).await;
     assert_eq!(&choice.pick(&state.executor).unwrap().model_id, expected);
+}
+
+fn weighted(group: &str, id: &str) -> AuthContext {
+    let saved = format!(r#"{{"router_settings":{{"weights":{{"{group}":{{"{id}":1}}}}}}}}"#);
+    let mut auth = master_caller();
+    let fields = serde_json::from_str(&saved).unwrap();
+    auth.principal.source_key.0 = Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
+    auth
+}
+
+#[tokio::test]
+async fn skipped_embedding_cannot_supply_the_survivors_mock() {
+    let rows = [
+        "model: huggingface/org/embed, tag_regex: ['('], mock_response: [9]",
+        "model: huggingface/org/embed, mock_response: [0.25, 0.5]",
+    ];
+    let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
+    assert_eq!(state.embeddings.executor.deployments.len(), 1);
+    let router = adapters::routes(Arc::new(state)).layer(Extension(weighted("emb", "kept")));
+    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-model-id"], "kept");
+    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.data[0].embedding, [0.25_f64, 0.5_f64]);
+}
+
+const STRICT: &str = "litellm_settings: {ssl_verify: false}
+model_list:
+- model_name: emb
+  litellm_params: {model: huggingface/org/embed, ssl_verify: true}";
+
+#[test]
+fn embedding_reuses_the_startup_client_pool() {
+    let lookup = BTreeMap::new();
+    let config = ConfigLoader { lookup }.load(STRICT).unwrap();
+    let mut file = NamedTempFile::new().unwrap();
+    let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let cert = params.self_signed(&KeyPair::generate().unwrap()).unwrap();
+    file.write_all(cert.pem().as_bytes()).unwrap();
+    let path = file.path().display().to_string();
+    let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    file.close().unwrap();
+    let services = shared(
+        Arc::clone(&chat.model_cost),
+        chat.client.clone(),
+        environment,
+    )
+    .unwrap();
+    let state = ServerState::new(&config, Arc::new(chat), Arc::new(services));
+    assert!(state.executor.client.tracker.close());
+    let pooled = &state.embeddings.executor.client.deployments["true"];
+    assert!(pooled.tracker.is_closed());
+}
+
+#[test]
+fn embedding_ca_read_error_stays_typed_at_startup() {
+    let lookup = BTreeMap::new();
+    let config = ConfigLoader { lookup }.load(STRICT).unwrap();
+    let folder = tempdir().unwrap();
+    let missing = folder.path().join("missing.pem").display().to_string();
+    let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
+    let result = chat_executor(&config, &environment, StdRng::seed_from_u64(1));
+    assert!(matches!(result, Err(ChatSetupError::Client {
+        source: PoolError::Client(TlsError::ReadCa(source))
+    }) if source.kind() == ErrorKind::NotFound));
 }
 
 #[derive(serde::Deserialize)]
@@ -140,13 +207,7 @@ async fn embedding_provider_failure_preserves_message() {
 #[case::deployments("/openai/deployments/embed/embeddings")]
 #[tokio::test]
 async fn embedding_route_rejects_malformed_body(#[case] path: &str) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("model_list:\n")
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let executor = executor_for("model_list:\n");
     let request = Request::builder()
         .method("POST")
         .uri(path)
@@ -240,15 +301,9 @@ struct MockEmbeddingUsage {
 
 #[tokio::test]
 async fn mock_calls_behavior_tests_behavior() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
+    let executor = executor_for(
         "model_list:\n  - {model_name: embed, litellm_params: {model: openai/embed, api_base: 'http://127.0.0.1:1', timeout: 0.1, mock_response: [0.1, 0.2]}}\n",
-    )
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    );
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"embed","input":"hello"}"#))
@@ -282,13 +337,7 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
         "}}\n",
     ]
     .concat();
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let executor = executor_for(&source);
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(
@@ -308,15 +357,9 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
 
 #[tokio::test]
 async fn a_mock_embedding_answers_with_the_stripped_model() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
+    let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
-    )
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    );
     let request = Request::post("/openai/deployments/emb/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"input":"hello"}"#))
@@ -333,15 +376,9 @@ async fn a_mock_embedding_answers_with_the_stripped_model() {
 
 #[tokio::test]
 async fn a_mock_embedding_answers_with_the_body_model() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
+    let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
-    )
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    );
     let request = Request::post("/openai/deployments/emb/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"alias","input":"hello"}"#))
@@ -393,15 +430,9 @@ async fn an_undispatchable_embedding_answers_internal_server_error(
 #[case::empty_id("", false)]
 #[tokio::test]
 async fn an_embedding_answer_echoes_the_callers_call_id(#[case] sent: &str, #[case] echoed: bool) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
+    let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
-    )
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    );
     let request = Request::post("/embeddings")
         .header("content-type", "application/json")
         .header("x-litellm-call-id", sent)
@@ -451,13 +482,7 @@ async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
     let source = format!(
         "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let executor = executor_for(&source);
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(
@@ -480,13 +505,7 @@ async fn router_controls_never_reach_the_embedding_provider() {
     let source = format!(
         "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let executor = executor_for(&source);
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(
@@ -545,15 +564,9 @@ async fn provider_framework_tests_behavior(
 
 #[tokio::test]
 async fn an_unmocked_embedding_goes_through_the_provider_framework() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
+    let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: nlp_cloud/embed, api_base: 'http://127.0.0.1:1', api_key: k}}\n",
-    )
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    );
     let request = Request::post("/embeddings")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
@@ -635,13 +648,7 @@ async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
     let (call, vertex) = {
         let yaml =
             format!("model_list:\n  - {{model_name: emb, litellm_params: {{{deployment}}}}}\n");
-        let config = ConfigLoader {
-            lookup: BTreeMap::new(),
-        }
-        .load(&yaml)
-        .expect("config");
-        let executor =
-            chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+        let executor = executor_for(&yaml);
         let vertex = Arc::new(CountingVertex {
             calls: AtomicUsize::new(0),
         });
@@ -721,15 +728,9 @@ struct AnsweredEmbedding {
 async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
     // a loaded Config is large, so it drops here instead of sitting in this future across the await
     let call = {
-        let config = ConfigLoader {
-            lookup: BTreeMap::new(),
-        }
-        .load(
+        let executor = executor_for(
             "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
-        )
-        .expect("config");
-        let executor =
-            chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+        );
         let installed: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
         let request = Request::post("/embeddings")
             .header("content-type", "application/json")
@@ -845,12 +846,16 @@ fn embedding_router(
 
 fn embedding_executor() -> Arc<ChatExecutor> {
     let source = "model_list:\n  - model_name: embed-model\n    litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:9/v1', api_key: oracle-key}\n";
+    Arc::new(executor_for(source))
+}
+
+fn executor_for(source: &str) -> ChatExecutor {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .expect("config");
-    Arc::new(chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor"))
+    chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor")
 }
 
 async fn ask(

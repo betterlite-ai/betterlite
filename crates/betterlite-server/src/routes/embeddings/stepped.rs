@@ -92,6 +92,7 @@ async fn selected(
         state.calls = Arc::new(Bound(Arc::clone(server), Arc::clone(&state.calls), index));
         return Ok(row.clone());
     }
+    state.executor = Arc::clone(rows);
     read_through::route(state, model, caller).await
 }
 
