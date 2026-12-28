@@ -65,21 +65,6 @@ pub struct Exchange<'url> {
     pub deadline: Duration,
 }
 
-impl<'url> TryFrom<&'url PasswordRequest> for Exchange<'url> {
-    type Error = io::Error;
-
-    fn try_from(request: &'url PasswordRequest) -> Result<Self, Self::Error> {
-        Ok(Self {
-            method: request_method(request.method),
-            url: &request.url,
-            query: request.query.clone(),
-            headers: header_map(request.headers.clone())?,
-            body: form_body(&request.form),
-            deadline: TOKEN_TIMEOUT,
-        })
-    }
-}
-
 pub struct AzureHttp {
     pub runtime: Handle,
     pub client: ProxiedClient,
@@ -200,6 +185,21 @@ impl ClientSecretTransport for AzureHttp {
             query: request.query.clone(),
             headers,
             body: request_body,
+            deadline: TOKEN_TIMEOUT,
+        })
+    }
+}
+
+impl<'url> TryFrom<&'url PasswordRequest> for Exchange<'url> {
+    type Error = io::Error;
+
+    fn try_from(request: &'url PasswordRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            method: request_method(request.method),
+            url: &request.url,
+            query: request.query.clone(),
+            headers: header_map(request.headers.clone())?,
+            body: form_body(&request.form),
             deadline: TOKEN_TIMEOUT,
         })
     }

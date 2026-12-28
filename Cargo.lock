@@ -1289,19 +1289,18 @@ dependencies = [
  "betterlite-streaming",
  "caseless",
  "chrono",
- "encoding_rs",
  "futures-util",
  "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
  "jsonwebtoken",
  "lru",
- "mime",
  "num-traits",
  "p12-keystore",
  "pem",
  "percent-encoding",
  "pkcs8",
+ "rs-charset",
  "rstest",
  "rust_decimal",
  "secrecy",
@@ -11135,6 +11134,12 @@ checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "rs-charset"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5771d6855a4ac68701c12b9e57227a7b10d287cffa2a98b02236431163aca96"
 
 [[package]]
 name = "rsqlite-vfs"

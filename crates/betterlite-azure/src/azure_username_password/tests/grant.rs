@@ -179,16 +179,76 @@ fn oauth_error_key(
     assert_eq!(code.as_deref(), service_code);
 }
 
-#[test]
-fn bom_grant_and_error() {
+#[rstest]
+#[case::default("application/json")]
+#[case::lower("application/json; charset=utf-8")]
+#[case::signature("application/json; charset=UTF-8-SIG")]
+#[case::unknown("application/json; charset=unknown")]
+fn bom_grant_and_error(#[case] header: &str) {
     let body = format!("\u{feff}{}", token_body());
-    let token = grant(200, Some("application/json"), &body).unwrap();
+    let token = grant(200, Some(header), &body).unwrap();
     assert_eq!(token.access_token.expose_secret(), "tok-1");
     let denial = format!("\u{feff}{}", r#"{"error":"invalid_grant"}"#);
-    let error = grant(403, Some("application/json; charset=utf-8"), &denial).unwrap_err();
+    let error = grant(403, Some(header), &denial).unwrap_err();
     assert!(matches!(error, UsernamePasswordError::Authentication {
         status: 403, sdk_status: Some(403), source: PasswordTokenError::OAuth { code: Some(code), .. }
     } if code == "invalid_grant"));
+}
+
+#[rstest]
+#[case::uppercase("application/json; charset=UTF-8")]
+#[case::alias("application/json; charset=utf8")]
+#[case::quoted(r#"application/json ; Charset = "UTF-8""#)]
+#[case::short("application/json; charset=u8")]
+#[case::page("application/json; charset=cp65001")]
+fn bom_kept_by_utf8_alias(#[case] header: &str) {
+    let body = format!("\u{feff}{}", token_body());
+    assert!(matches!(
+        grant(200, Some(header), &body),
+        Err(UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::Json(_)
+        })
+    ));
+    let denial = format!("\u{feff}{}", r#"{"error":"invalid_grant"}"#);
+    assert!(matches!(
+        grant(403, Some(header), &denial),
+        Err(UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::Json(_)
+        })
+    ));
+}
+
+#[rstest]
+#[case::space("application/json ; charset=utf-32")]
+#[case::tab("application/json\t; charset = utf-32")]
+#[case::quoted(r#"application/json; note="test; charset=utf-8"; CHARSET="utf-32""#)]
+#[case::escaped(r#"application/json; note="\"; charset=utf-8; test"; charset=u32"#)]
+#[case::escaped_slash(r#"application/json; note="\\"; charset=utf-32"#)]
+#[case::quoted_semicolon(
+    r#"application/json; note="test; charset=utf-8; ignored"; charset=utf-32"#
+)]
+#[case::first("application/json; charset=utf-32; charset=utf-8")]
+fn wide_grant_charset(#[case] header: &str) {
+    assert!(matches!(
+        grant(200, Some(header), &token_body()),
+        Err(UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::Charset
+        })
+    ));
+    assert!(matches!(
+        grant(403, Some(header), r#"{"error":"invalid_grant"}"#),
+        Err(UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::Charset
+        })
+    ));
 }
 
 #[rstest]
@@ -196,9 +256,12 @@ fn bom_grant_and_error() {
 #[case::wide("application/json; charset=utf-32", &token_body())]
 #[case::wide_be("application/json; charset=UTF-32BE", &token_body())]
 #[case::ascii("application/json; charset=us-ascii", &token_body().replace("tok-1", "token-\u{e9}"))]
+#[case::ansi("application/json; charset=ANSI_X3.4-1968", &token_body().replace("tok-1", "token-\u{e9}"))]
+#[case::numeric("application/json; charset=646", &token_body().replace("tok-1", "token-\u{e9}"))]
 #[case::ascii_mark("application/json; charset=ascii", &format!("\u{feff}{}", token_body()))]
 #[case::latin_mark("application/json; charset=iso-8859-1", &format!("\u{feff}{}", token_body()))]
 #[case::even("application/json; charset=utf-16", "{}")]
+#[case::short("application/json; charset=u16", "{}")]
 #[case::odd_text("text/plain; charset=utf-16", "{} ")]
 #[case::quoted(
     r#"application/json; version=2; Charset="UTF-16""#,
@@ -218,6 +281,9 @@ fn mismatched_charset(#[case] header: &str, #[case] body: &str) {
 
 #[rstest]
 #[case::latin("application/json; charset=iso-8859-1")]
+#[case::oem("application/json; charset=cp437")]
+#[case::utf8("application/json; charset=UTF-8")]
+#[case::alias("application/json; charset=utf8")]
 #[case::unknown("application/json; charset=unknown")]
 fn msal_reads_utf8(#[case] header: &str) {
     let expected = "token-\u{e9}";
@@ -243,8 +309,10 @@ fn charset_error_match(
     #[case] body: &str,
     #[case] expected: Option<u16>,
     #[case] service: Option<&str>,
+    #[values("iso-8859-1", "cp437", "IBM437", "cp850")] charset: &str,
 ) {
-    let error = grant(403, Some("application/json; charset=iso-8859-1"), body).unwrap_err();
+    let header = format!("application/json; charset={charset}");
+    let error = grant(403, Some(&header), body).unwrap_err();
     assert!(!format!("{error} {error:?}").contains("sécret"));
     let UsernamePasswordError::Authentication {
         status: 403,
@@ -258,15 +326,24 @@ fn charset_error_match(
     assert_eq!(code.as_deref(), service);
 }
 
-#[test]
-fn ascii_grant_accepts_ascii() {
-    let token = grant(
-        200,
-        Some("application/json; charset=us-ascii"),
-        &token_body(),
-    )
-    .unwrap();
+#[rstest]
+#[case::us("us-ascii")]
+#[case::ansi("ANSI_X3.4-1968")]
+#[case::iso("iso-ir-6")]
+#[case::alternative("ansi-x3-4-1968")]
+fn ascii_grant_accepts_ascii(#[case] label: &str) {
+    let header = format!("application/json; charset={label}");
+    let token = grant(200, Some(&header), &token_body()).unwrap();
     assert_eq!(token.access_token.expose_secret(), "tok-1");
+    let non_ascii = token_body().replace("tok-1", "token-\u{e9}");
+    assert!(matches!(
+        grant(200, Some(&header), &non_ascii),
+        Err(UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::Charset
+        })
+    ));
 }
 
 #[test]
@@ -498,6 +575,8 @@ fn supplied_account_needs_subject_before_raw_identity() {
     ));
     let empty = body.replace(r#"{"aud":"ignored"}"#, "{}");
     assert_eq!(grant(200, None, &empty).unwrap().record.username, "user");
+    let null = body.replace(r#"{"aud":"ignored"}"#, r#"{"sub":null}"#);
+    assert_eq!(grant(200, None, &null).unwrap().record.username, "user");
 }
 
 #[rstest]
@@ -789,8 +868,12 @@ fn shared_time_warnings(
 #[rstest]
 #[case::below(399, "retry-after", "5", None)]
 #[case::explicit(400, "retry-after", "1.25", Some(1250))]
+#[case::separator(429, "retry-after", "1_2.5", Some(12500))]
+#[case::fraction(429, "retry-after", "0.1_2", Some(120))]
 #[case::negative(429, "retry-after", "-2", Some(1600))]
 #[case::date(400, "retry-after", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3000))]
+#[case::obsolete(429, "retry-after", "Tuesday, 14-Nov-23 22:13:23 GMT", Some(3000))]
+#[case::asctime(429, "retry-after", "Tue Nov 14 22:13:23 2023", Some(3000))]
 #[case::past(429, "retry-after", "Tue, 14 Nov 2023 22:13:19 GMT", Some(1600))]
 #[case::ms_date(429, "retry-after-ms", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3))]
 #[case::empty(400, "retry-after", "", None)]

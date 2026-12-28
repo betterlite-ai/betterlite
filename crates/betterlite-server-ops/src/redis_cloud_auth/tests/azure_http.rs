@@ -324,6 +324,11 @@ mod azure_http {
 
     #[rstest]
     #[case::invalid("retry-after", "abc", None)]
+    #[case::trailing("retry-after", "1_", None)]
+    #[case::leading("retry-after", "_1", None)]
+    #[case::repeated("retry-after", "0__1", None)]
+    #[case::by_decimal("retry-after", "0_.1", None)]
+    #[case::after_decimal("retry-after-ms", "1._5", None)]
     #[case::seconds("retry-after", "1", Some("2"))]
     #[case::milliseconds("retry-after-ms", "1", Some("2"))]
     #[case::azure("x-ms-retry-after-ms", "1", Some("2"))]

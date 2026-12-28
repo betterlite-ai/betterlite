@@ -2,11 +2,10 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use chrono::DateTime;
-use encoding_rs::{Encoding, UTF_8};
+use chrono::{DateTime, NaiveDateTime};
 use http::HeaderMap;
-use mime::{CHARSET, Mime};
 use num_traits::ToPrimitive as _;
+use rs_charset::{ConvStatus, Converter, SCONV_FROM_CHARSET, canonical_name};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretSlice};
 use serde::Deserialize;
@@ -75,34 +74,58 @@ struct StoredError<'body> {
     error: Option<&'body RawValue>,
 }
 
-// Both decodings share the same JSON layout, so a borrowed span can compare even private nested values.
 fn error_span(text: &str) -> Result<Option<&str>, PasswordTokenError> {
     serde_json::from_str::<StoredError<'_>>(text)
         .map(|stored| stored.error.map(RawValue::get))
         .map_err(PasswordTokenError::Json)
 }
 
-fn matching_json(header: &str, body: &str) -> Result<bool, PasswordTokenError> {
-    if body.is_empty() {
-        return Ok(false);
-    }
-    let json = json_media(header)?;
-    let mime = header.trim().parse::<Mime>().ok();
-    let Some(label) = mime.as_ref().and_then(|kind| kind.get_param(CHARSET)) else {
-        return Ok(json);
+// Like Message.get_param, take the first charset and leave its spelling intact.
+fn charset(header: &str) -> &str {
+    let mut quoted = false;
+    let mut escaped = false;
+    let parts = header.split(|ch| {
+        if ch == '"' && !escaped {
+            quoted = !quoted;
+        }
+        escaped = quoted && ch == '\\' && !escaped;
+        ch == ';' && !quoted
+    });
+    parts
+        .skip(1)
+        .filter_map(|part| part.split_once('='))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
+        .map_or("utf-8", |(_, value)| value.trim().trim_matches('"'))
+}
+
+fn matching_json(header: &str, body: &str, msal: &str) -> Result<bool, PasswordTokenError> {
+    let json = !body.is_empty() && json_media(header)?;
+    let label = charset(header);
+    let name = label.to_ascii_lowercase().replace([' ', '_'], "-");
+    let codec = match name.as_str() {
+        "utf-8" if label == "utf-8" => None,
+        "u8" | "utf" | "cp65001" | "utf8-ucs2" | "utf8-ucs4" => Some("UTF-8"),
+        "646" | "ansi-x3-4-1968" | "ansi-x3.4-1968" | "ansi-x3.4-1986" | "iso-646.irv-1991" => {
+            Some("ASCII")
+        }
+        "u16" => Some("UTF-16"),
+        "u32" => Some("UTF-32"),
+        _ => canonical_name(&name).or_else(|| canonical_name(&name.replace('-', ""))),
     };
-    // A UTF-32 JSON delimiter always contains NUL bytes, incompatible with MSAL's UTF-8 pass.
-    let name = label.as_str().to_ascii_lowercase().replace(['-', '_'], "");
-    if matches!(name.as_str(), "utf32" | "utf32le" | "utf32be")
-        || (matches!(name.as_str(), "ascii" | "usascii") && !body.is_ascii())
-    {
-        return Err(PasswordTokenError::Charset);
-    }
-    let encoding = Encoding::for_label(label.as_str().as_bytes()).unwrap_or(UTF_8);
-    let text = encoding
-        .decode_without_bom_handling_and_without_replacement(body.as_bytes())
-        .ok_or(PasswordTokenError::Charset)?;
-    Ok(json && (text == body || error_span(&text)? == error_span(body)?))
+    let mut decoded = Vec::new();
+    let core = match codec {
+        None => msal,
+        Some("UTF-8") => body,
+        Some(source) => {
+            let mut reader = Converter::new(source, "UTF-8", SCONV_FROM_CHARSET)
+                .ok_or(PasswordTokenError::Charset)?;
+            if reader.convert(body.as_bytes(), &mut decoded) != Ok(ConvStatus::Complete) {
+                return Err(PasswordTokenError::Charset);
+            }
+            str::from_utf8(&decoded).map_err(PasswordTokenError::Utf8)?
+        }
+    };
+    Ok(json && error_span(core)? == error_span(msal)?)
 }
 
 impl GrantReply {
@@ -118,8 +141,8 @@ impl GrantReply {
         let result = str::from_utf8(body)
             .map_err(PasswordTokenError::Utf8)
             .and_then(|utf8| {
-                let matched = matching_json(header, utf8)?;
                 let text = utf8.strip_prefix('\u{feff}').unwrap_or(utf8);
+                let matched = matching_json(header, utf8, text)?;
                 if status >= 500 {
                     return Err(PasswordTokenError::Http(status));
                 }
@@ -148,13 +171,11 @@ impl GrantReply {
 }
 
 fn json_subtype(subtype: &str) -> bool {
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-');
     subtype == "json"
-        || subtype.strip_suffix("+json").is_some_and(|prefix| {
-            !prefix.is_empty()
-                && prefix
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
-        })
+        || subtype
+            .strip_suffix("+json")
+            .is_some_and(|prefix| !prefix.is_empty() && prefix.bytes().all(allowed))
 }
 
 pub const GRANT_BACKOFF_MS: [u64; 3] = [0, 1600, 3200];
@@ -182,20 +203,27 @@ pub fn retry_delay(
     {
         return Ok(None);
     }
-    let scale = if seconds.is_some() {
-        1_000_000_000_u64
-    } else {
-        1_000_000_u64
-    };
+    let scale = seconds.as_ref().map_or(1_000_000_u64, |_| 1_000_000_000);
     let Some(value) = seconds
         .or_else(|| header("retry-after-ms"))
         .or_else(|| header("x-ms-retry-after-ms"))
     else {
         return Ok(Some(backoff));
     };
-    let delay = value.trim().parse::<Decimal>().or_else(|_error| {
-        DateTime::parse_from_rfc2822(value.trim())
-            .map(|date| Decimal::from(date.timestamp().saturating_sub(now)))
+    let raw = value.trim();
+    if raw.match_indices('_').any(|(index, _)| {
+        let (left, right) = raw.split_at(index);
+        !left.as_bytes().last().is_some_and(u8::is_ascii_digit)
+            || !right.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+    }) {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    let delay = raw.replace('_', "").parse::<Decimal>().or_else(|_error| {
+        DateTime::parse_from_rfc2822(raw)
+            .map(|date| date.naive_utc())
+            .or_else(|_| NaiveDateTime::parse_from_str(raw, "%A, %d-%b-%y %T GMT"))
+            .or_else(|_| NaiveDateTime::parse_from_str(raw, "%a %b %e %T %Y"))
+            .map(|date| Decimal::from(date.and_utc().timestamp().saturating_sub(now)))
             .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))
     })?;
     let wait = delay

@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
 use std::str::Utf8Error;
 
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -157,7 +157,7 @@ fn identity_claims(
     if matches!(envelope.error, TextField::Missing)
         && matches!(envelope.client_info, TextField::Missing)
     {
-        let supplied: ClaimsEnvelope<BTreeMap<String, Option<IgnoredAny>>> =
+        let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> =
             serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
         if let Some(claims) = supplied.id_token_claims
             && !claims.is_empty()
