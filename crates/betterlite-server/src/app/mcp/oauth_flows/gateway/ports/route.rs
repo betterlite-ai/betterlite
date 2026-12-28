@@ -109,12 +109,7 @@ fn policy_route(parts: &Parts) -> String {
 
 // The browser dependency calls the credential builder with populated fields and the wire body's size.
 type Prepared = (Request<Body>, Option<FailureContext>);
-fn prepare(
-    mut input: Request<Body>,
-    json: Bytes,
-    size: usize,
-    context: FailureContext,
-) -> Prepared {
+fn prepare(mut input: Request<Body>, json: Bytes, size: usize, hook: FailureContext) -> Prepared {
     let endpoint = input.uri().path().rsplit('/').next();
     if !matches!(endpoint, Some("authorize" | "token")) {
         return (input, None);
@@ -131,7 +126,7 @@ fn prepare(
     if length.is_none_or(HeaderValue::is_empty) {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
     }
-    (input.map(|_| Body::from(json)), Some(context))
+    (input.map(|_| Body::from(json)), Some(hook))
 }
 
 async fn policy(

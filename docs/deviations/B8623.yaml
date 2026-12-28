@@ -9,4 +9,7 @@ deviations:
   - what: Authorization rejects a signed UI cookie when its database-backed session key has been revoked.
     why: Reading only the user id lets a logged-out session authorize new credentials until the cookie expires.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/byok_oauth_endpoints.py#L85-L88
+  - what: OAuth requests that need body replay return HTTP 408 if the body takes longer than 30 seconds to read.
+    why: A stalled upload must not hold an authentication request open indefinitely.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L2171-L2172
 kept_bugs: []
