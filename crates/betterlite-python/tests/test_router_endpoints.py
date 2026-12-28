@@ -990,11 +990,11 @@ def test_calls_batch_groups(*, grouped: bool) -> None:
     messages: JsonValue = [first, [{"role": "user", "content": "fail"}]] if grouped else first
     with RouterServer() as server:
         router = router_for(server.url, GOOD_MODEL)
-        results = asyncio.run(router.abatch_completion(["public"], messages))
-    match results:
-        case [[models.ModelResponse() as row], [BadRequestError()]] if grouped:
-            assert row.choices[0].message.content == "first"
-        case [models.ModelResponse() as reply] if not grouped:
+        success, *failures = asyncio.run(router.abatch_completion(["public"], messages))
+    match success, failures:
+        case models.ModelResponse() as reply, [] if not grouped:
             assert reply.choices[0].message.content == "first"
+        case [models.ModelResponse() as row], [[BadRequestError()]] if grouped:
+            assert row.choices[0].message.content == "first"
         case object():
             pytest.fail("unexpected batch response shape")
