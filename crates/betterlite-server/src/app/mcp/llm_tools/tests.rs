@@ -111,26 +111,48 @@ impl ServerHandler for Echo {
         ])))
     }
 }
-fn chat_reply(first: bool, stream: bool) -> Response {
-    let mut message = json!({"role":"assistant","content":"finished"});
-    let mut reason = "stop";
-    if first {
-        message = json!({"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"alpha-echo","arguments":"{}"}}]});
-        reason = "tool_calls";
-    }
-    let mut data = json!({"id":"chatcmpl-model","created":1700000000,"model":"gpt-4o","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":reason}]});
-    if stream {
-        if first {
-            message["tool_calls"][0]["index"] = json!(0);
-        }
-        data["object"] = json!("chat.completion.chunk");
-        data["choices"] = json!([{"index":0,"delta":message,"finish_reason":null}]);
-        let mut end = data.clone();
-        end["choices"] = json!([{"index":0,"delta":{},"finish_reason":reason}]);
-        sse(&[data, end])
+fn model_reply(body: &JsonValue, first: bool) -> Response {
+    let chat = body.get("messages").is_some();
+    let data = if chat {
+        let (message, reason) = if first {
+            let call = json!({"id":"call_1","type":"function","function":{"name":"alpha-echo","arguments":"{}"}});
+            (
+                json!({"role":"assistant","tool_calls":[call]}),
+                "tool_calls",
+            )
+        } else {
+            (json!({"role":"assistant","content":"finished"}), "stop")
+        };
+        json!({"id":"chatcmpl-model","created":1700000000,"model":"gpt-4o","object":"chat.completion","choices":[{"index":0,"message":message,"finish_reason":reason}]})
     } else {
-        Json(data).into_response()
+        let item = if first {
+            json!({"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"alpha-echo","arguments":"{}"})
+        } else {
+            json!({"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"finished","annotations":[]}]})
+        };
+        json!({"id":"resp_one","object":"response","created_at":1700000000,"model":"gpt-4o","status":"completed","output":[item],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}})
+    };
+    if body["stream"] != true {
+        return Json(data).into_response();
     }
+    if chat {
+        chat_events(data)
+    } else {
+        responses_events(&data)
+    }
+}
+fn chat_events(mut data: JsonValue) -> Response {
+    let choice = &mut data["choices"][0];
+    let mut delta = choice["message"].take();
+    if let Some(calls) = delta.get_mut("tool_calls") {
+        calls[0]["index"] = json!(0);
+    }
+    let reason = choice["finish_reason"].take();
+    data["object"] = json!("chat.completion.chunk");
+    data["choices"] = json!([{"index":0,"delta":delta,"finish_reason":null}]);
+    let mut end = data.clone();
+    end["choices"] = json!([{"index":0,"delta":{},"finish_reason":reason}]);
+    sse(&[data, end])
 }
 fn sse(events: &[JsonValue]) -> Response {
     let mut body = String::new();
@@ -140,26 +162,17 @@ fn sse(events: &[JsonValue]) -> Response {
     body.push_str("data: [DONE]\n\n");
     ([("content-type", "text/event-stream")], body).into_response()
 }
-fn responses_reply(first: bool, stream: bool) -> Response {
-    let item = if first {
-        json!({"id":"fc_1","type":"function_call","status":"completed","call_id":"call_1","name":"alpha-echo","arguments":"{}"})
-    } else {
-        json!({"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"finished","annotations":[]}]})
-    };
-    let data = json!({"id":"resp_one","object":"response","created_at":1700000000,"model":"gpt-4o","status":"completed","output":[item],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}});
-    if stream {
-        let mut start = data.clone();
-        start["output"] = json!([]);
-        start["status"] = json!("in_progress");
-        sse(&[
-            json!({"type":"response.created","response":start,"sequence_number":0}),
-            json!({"type":"response.output_item.added","output_index":0,"item":item,"sequence_number":1}),
-            json!({"type":"response.output_item.done","output_index":0,"item":item,"sequence_number":2}),
-            json!({"type":"response.completed","response":data,"sequence_number":3}),
-        ])
-    } else {
-        Json(data).into_response()
-    }
+fn responses_events(data: &JsonValue) -> Response {
+    let item = &data["output"][0];
+    let mut start = data.clone();
+    start["output"] = json!([]);
+    start["status"] = json!("in_progress");
+    sse(&[
+        json!({"type":"response.created","response":start,"sequence_number":0}),
+        json!({"type":"response.output_item.added","output_index":0,"item":item,"sequence_number":1}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item,"sequence_number":2}),
+        json!({"type":"response.completed","response":data,"sequence_number":3}),
+    ])
 }
 
 async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<ServerState>) {
@@ -174,14 +187,9 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         capture.actions.lock().unwrap().push("model");
         let mut requests = capture.requests.lock().unwrap();
         let first = requests.is_empty();
-        let stream = body["stream"] == true;
-        let chat = body.get("messages").is_some();
+        let reply = model_reply(&body, first);
         requests.push(body);
-        if chat {
-            chat_reply(first, stream)
-        } else {
-            responses_reply(first, stream)
-        }
+        reply
     });
     let upstream = Router::new()
         .nest_service("/mcp", service)
