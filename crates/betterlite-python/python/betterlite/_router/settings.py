@@ -139,7 +139,9 @@ def fallback_list(
     return deepcopy(supplied)
 
 
-def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
+def timeouts(
+    timeout: float | None,
+) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
     raw = env_str("REQUEST_TIMEOUT", "")
     if not betterlite.request_timeout_explicitly_set and configured == DEFAULT_TIMEOUT:
@@ -149,8 +151,8 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
     # Native routing treats the environment as a stream deadline only with a constructor timeout.
     native = timeout if raw or configured is None else configured
     if timeout is None:
-        return DEFAULT_TIMEOUT if configured is None else configured, None, native
-    return timeout, configured, native
+        return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
+    return timeout, configured, native, None if raw else configured
 
 
 def ptu_pricing(info: dict[str, JsonValue]) -> bool:

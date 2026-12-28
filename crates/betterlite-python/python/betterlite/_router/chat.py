@@ -23,9 +23,12 @@ __all__ = ["RouterCalls", "RouterChat", "native_defaults"]
 
 
 def native_defaults(
-    params: Mapping[str, CallValue] | None,
+    params: Mapping[str, CallValue] | None, stream_default: float | None,
 ) -> dict[str, CallValue] | None:
     defaults = {} if params is None else dict(params)
+    if stream_default is not None:
+        # Generic dispatch checks this level after request and deployment stream deadlines.
+        defaults["stream_timeout"] = stream_default
     mock = defaults.get("mock_response")
     if is_response_format_class(mock):
         raise ValueError("Unsupported default_litellm_params.mock_response")

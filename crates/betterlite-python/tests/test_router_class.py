@@ -12,7 +12,7 @@ from typing import Final, Protocol
 
 import httpx
 import pytest
-import test_native_router_cooldown
+import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
 from completion_server import BROKEN_MODEL, CONTENT, GOOD_KEY, GOOD_MODEL, CompletionServer
 from endpoint_server import EndpointServer
@@ -40,7 +40,6 @@ from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
 from betterlite.exceptions import InternalServerError
-from betterlite.passthrough.timeout_utils import resolve_llm_passthrough_timeout
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
 from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
@@ -75,13 +74,10 @@ class ReferenceModule(Protocol):
     def __getattr__(self, name: str) -> type[ReferenceRouter]: ...
 
 
-class NativeRecorder:
-    def __init__(self) -> None:
-        self.settings: list[dict[str, JsonValue]] = []
-
+class NativeRecorder(list[dict[str, JsonValue]]):
     def __call__(self, text: str, tools: native.NativeToolCalls) -> native.NativeRouter:
         assert tools is TOOL_CALLS
-        self.settings.append(JSON_OBJECT.validate_json(text))
+        self.append(JSON_OBJECT.validate_json(text))
         return native.NativeRouter(text, tools)
 
 
@@ -91,13 +87,13 @@ def recorded() -> Iterator[list[dict[str, JsonValue]]]:
     original = router_settings.native_router
     router_settings.native_router = recorder
     try:
-        yield recorder.settings
+        yield recorder
     finally:
         router_settings.native_router = original
 
 
 REFERENCE: Final[ReferenceModule] = importlib.import_module("litellm")
-provider = test_native_router_cooldown.provider
+provider = cooldown.provider
 SIGNATURE: Final = inspect.signature(Router.__init__)
 RETRIES: Final = 2
 GLOBAL_FAILS: Final = 7
@@ -478,9 +474,11 @@ def test_build_package_timeout(
     inherited, separate = recorded
     assert inherited["timeout"] == configured
     assert separate["timeout"] == explicit.request_timeout
-    assert "default_litellm_params" not in separate
+    assert "default_litellm_params" not in inherited
+    assert separate["default_litellm_params"] == {"stream_timeout": configured}
     monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
     assert Router(timeout=5).request_timeout == configured
+    assert recorded[-1] == {"timeout": 5}
 
 
 @pytest.mark.parametrize(
@@ -503,25 +501,31 @@ def test_build_timeout_import(
     assert done.stdout.strip() == expected
 
 
-@pytest.mark.parametrize(("timeout", "expected"), [(None, 7.0), (5.0, 23.5)])
+class DeadlineRouter(Router):
+    async def probe(self) -> dict[str, JsonValue]:
+        # Generic dispatch only parses the winning timeout.
+        request = (
+            '{"call_type":"text_completion","args":{"model":"group","prompt":"hi",'
+            '"stream":true,"timeout":"probe","mock_response":"ok"}}'
+        )
+        raw = await self._native_router.generic_call(request)
+        return JSON_OBJECT.validate_json(cooldown.TEXT.validate_python(raw))
+
+
+@pytest.mark.parametrize("env", [False, True])
 def test_build_stream_timeout(
-    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]],
-    timeout: float | None, expected: float,
+    monkeypatch: pytest.MonkeyPatch, provider: CompletionServer, *, env: bool,
 ) -> None:
-    configured = 23.5
-    monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
-    betterlite.request_timeout = configured
-    betterlite.request_timeout_explicitly_set = True
-    router = Router(timeout=timeout)
-    (settings,) = recorded
-    expected_settings: dict[str, JsonValue] = {} if timeout is None else {"timeout": timeout}
-    assert settings == expected_settings
-    stream_timeout = configured if "timeout" in settings else None
-    assert router.request_timeout == stream_timeout
-    assert resolve_llm_passthrough_timeout(
-        kwargs={"stream": True, "timeout": 7}, router_timeout=router.timeout,
-        router_stream_timeout=stream_timeout,
-    ) == expected
+    if env:
+        monkeypatch.setenv("REQUEST_TIMEOUT", "23.5")
+    else:
+        monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+    betterlite.request_timeout = 23.5
+    entry = deployment("group", "openai/gpt-4o", provider.url, GOOD_KEY)
+    with pytest.raises(NativeError, match=r"kwargs\.timeout"):
+        asyncio.run(DeadlineRouter([entry], num_retries=0).probe())
+    live = DeadlineRouter([entry], timeout=5, num_retries=0)
+    assert "router_chat_messages" in asyncio.run(live.probe())
 
 
 def test_build_timeouts(
@@ -551,6 +555,7 @@ def test_build_timeouts(
     explicit = Router(timeout=2, cooldown_time=0)
     assert (explicit.timeout, explicit.request_timeout) == (2, 90.5)
     assert explicit.cooldown_time == 0
+    assert "timeout" not in recorded[-2]
 
 
 def test_build_explicit_settings() -> None:
@@ -636,25 +641,20 @@ def test_settings_validation() -> None:
         Router(content_policy_fallbacks=["invalid"])
 
 
-@pytest.mark.parametrize("mock", [ModelResponse(model="gpt-4o"), ValueError("failed mock")])
-def test_settings_deployment_mock(mock: ModelResponse | ValueError) -> None:
-    item: router_types.DeploymentTypedDict = {
-        "model_name": "demo",
-        "litellm_params": {"model": "openai/gpt-4o", "mock_response": mock},
-    }
-    match mock:
-        case ValueError():
-            with pytest.raises(ValueError, match="mock_response") as error:
-                Router([item])
-            assert error.value.__cause__ is mock
-        case ModelResponse():
-            text = settings_text(SIGNATURE, model_list=[item])
-            assert JSON_OBJECT.validate_json(text)["model_list"] == [{
-                "model_name": "demo",
-                "litellm_params": {
-                    "model": "openai/gpt-4o", "mock_response": mock.model_dump(exclude_none=True),
-                },
-            }]
+def test_settings_deployment_mock() -> None:
+    failure = ValueError("failed mock")
+    params: router_types.LiteLLMParamsTypedDict = {"model": "openai/gpt-4o"}
+    params["mock_response"] = failure
+    item: router_types.DeploymentTypedDict = {"model_name": "demo", "litellm_params": params}
+    with pytest.raises(ValueError, match="mock_response") as error:
+        Router([item])
+    assert error.value.__cause__ is failure
+    mock = ModelResponse(model="gpt-4o")
+    params["mock_response"] = mock
+    text = settings_text(SIGNATURE, model_list=[item])
+    expected = {"model": "openai/gpt-4o", "mock_response": mock.model_dump(exclude_none=True)}
+    rows = JSON_OBJECT.validate_json(text)["model_list"]
+    assert rows == [{"model_name": "demo", "litellm_params": expected}]
 
 
 def test_settings_unknown_values() -> None:
@@ -931,8 +931,7 @@ def test_build_global_fallbacks(recorded: list[dict[str, JsonValue]]) -> None:
     assert betterlite.fallbacks == [{"primary": ["backup"]}]
     betterlite.default_fallbacks = None
     explicit = Router(fallbacks=[], context_window_fallbacks=[], content_policy_fallbacks=[])
-    assert explicit.fallbacks == []
-    assert explicit.context_window_fallbacks == []
+    assert explicit.fallbacks == explicit.context_window_fallbacks == []
     assert explicit.content_policy_fallbacks == []
     inherited, cleared = recorded
     assert inherited["fallbacks"] == router.fallbacks

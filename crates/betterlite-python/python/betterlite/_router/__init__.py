@@ -114,7 +114,9 @@ class Router(RouterCalls, RouterEndpoints):
             settings.CONTENT_FALLBACKS, content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
         )
-        self.timeout, self.request_timeout, native_timeout = settings.timeouts(timeout)
+        self.timeout, self.request_timeout, native_timeout, stream_default = settings.timeouts(
+            timeout
+        )
         options = settings.RouterOptions(
             set_verbose=set_verbose, debug_level=debug_level,
             ignore_invalid_deployments=ignore_invalid_deployments,
@@ -149,7 +151,7 @@ class Router(RouterCalls, RouterEndpoints):
             max_fallbacks=betterlite.max_fallbacks if max_fallbacks is None else max_fallbacks,
             timeout=native_timeout,
             stream_timeout=stream_timeout,
-            default_litellm_params=native_defaults(default_litellm_params),
+            default_litellm_params=native_defaults(default_litellm_params, stream_default),
             default_fallbacks=default_fallbacks, fallbacks=self.fallbacks,
             context_window_fallbacks=self.context_window_fallbacks,
             content_policy_fallbacks=self.content_policy_fallbacks,
