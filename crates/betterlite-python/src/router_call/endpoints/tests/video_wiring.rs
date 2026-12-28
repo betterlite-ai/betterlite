@@ -171,7 +171,7 @@ fn endpoint_video_list_usage(
 
 fn video_usage_router(address: SocketAddr) -> NativeRouter {
     let settings = format!(
-        r#"{{"num_retries":0,"default_litellm_params":{{"metadata":{{"model_group":"misc"}}}},"model_list":[
+        r#"{{"num_retries":0,"default_litellm_params":{{"metadata":{{"model_group":"misc","_litellm_router_usage_counted_tokens":0}}}},"model_list":[
         {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"order":1,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
         {{"model_name":"public","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":3,"tpm":50,"order":2,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
         {{"model_name":"other","model_info":{{"id":"other"}},"litellm_params":{{"model":"openai/sora-2","rpm":9,"tpm":900}}}}

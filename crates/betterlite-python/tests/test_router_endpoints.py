@@ -649,21 +649,22 @@ def rejecting_provider(
             worker.join()
 
 
-@pytest.mark.parametrize("expected", [APIConnectionError, APITimeoutError])
-def test_calls_moderation_io(
-    expected: type[APIConnectionError], monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.mark.parametrize("kind", [APIConnectionError, APITimeoutError])
+def test_calls_provider_io(kind: type[APIConnectionError], monkeypatch: pytest.MonkeyPatch) -> None:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError, bind_and_activate=False) as server:
         server.server_bind()
-        if expected is APITimeoutError:
+        if kind is APITimeoutError:
             server.server_activate()
-        monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+        base = f"http://127.0.0.1:{server.server_port}/custom/v1"
+        monkeypatch.setenv("OPENAI_BASE_URL", base)
         monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
         monkeypatch.setenv("DEFAULT_MAX_RETRIES", "1")
-        with pytest.raises(expected) as raised:
+        with pytest.raises(kind) as raised:
             asyncio.run(router_for(None, GOOD_MODEL).amoderation(input="hi", timeout=0.1))
     error = raised.value
-    assert error.__class__ is expected
+    assert error.__class__ is kind
+    assert error.request is not None
+    assert error.request.url == f"{base}/moderations"
     assert error.type is error.code is error.param is error.body is None
 
 
@@ -679,10 +680,9 @@ def test_calls_moderation_retries(
     expected = Timeout if status == HTTPStatus.REQUEST_TIMEOUT else RateLimitError
     with server as router, pytest.raises(expected) as raised:
         asyncio.run(router.amoderation(input="hi"))
-    error = raised.value
-    assert error.code == "denied"
-    match error:
-        case Timeout() | RateLimitError():
+    match raised.value:
+        case (Timeout() | RateLimitError()) as error:
+            assert error.code == "denied"
             assert error.status_code == status
             assert error.response is not None
             assert error.response.headers["x-attempt"] == last
@@ -800,17 +800,19 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
 
 
-@pytest.mark.parametrize("channel", ["metadata", "litellm_metadata"])
-def test_calls_video_list(channel: str) -> None:
+@pytest.mark.parametrize("channel", ["metadata", "litellm_metadata", None])
+def test_calls_video_list(channel: str | None) -> None:
     limits = {"rpm": 7, "tpm": 120}
+    marker: dict[str, JsonValue] = {"_litellm_router_usage_counted_tokens": 0}
+    defaults = marker.copy() if channel is None else {}
+    defaults["model_group"] = "misc"
     with closing(VideoServer()) as server:
-        router = router_for(server.url, "sora-2", limits=limits, metadata={"model_group": "misc"})
-        marker: dict[str, CallValue] = {channel: {"_litellm_router_usage_counted_tokens": 0}}
+        router = router_for(server.url, "sora-2", limits=limits, metadata=defaults)
+        args: dict[str, CallValue] = {} if channel is None else {channel: marker}
         page = JSON_OBJECT.validate_python(router.video_list(model="public"))
-        pending = router.avideo_list(model="public", **marker)
-        listed = JSON_OBJECT.validate_python(asyncio.run(pending))
+        reply = JSON_OBJECT.validate_python(asyncio.run(router.avideo_list(model="public", **args)))
     assert "_hidden_params" not in page
-    hidden = JSON_OBJECT.validate_python(listed.pop("_hidden_params"))
+    hidden = JSON_OBJECT.validate_python(reply.pop("_hidden_params"))
     assert hidden["model_id"] == "east"
     headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
     assert headers["x-litellm-model-group"] == "public"
@@ -818,7 +820,7 @@ def test_calls_video_list(channel: str) -> None:
     assert headers["x-ratelimit-remaining-requests"] == limits["rpm"] - 1
     assert headers["x-ratelimit-limit-tokens"] == limits["tpm"]
     assert headers["x-ratelimit-remaining-tokens"] == limits["tpm"]
-    assert page == listed
+    assert page == reply
     assert page["data"]
 
 
@@ -871,11 +873,9 @@ def check_bodyless(error: BadRequestError, status: HTTPStatus) -> None:
     (408, Timeout, True), (409, APIError, True), (429, RateLimitError, True), (504, Timeout, True),
 ])
 def test_calls_sdk_status(
-    operation: str,
-    status: int,
+    operation: str, status: int,
     expected: type[BadRequestError | NotFoundError | RateLimitError | Timeout | APIError],
-    *,
-    with_code: bool,
+    *, with_code: bool,
 ) -> None:
     server = rejecting_provider(status, with_code=with_code)
     with server as router, pytest.raises(expected) as raised:
@@ -975,11 +975,10 @@ def test_calls_container_files() -> None:
         deleted = asyncio.run(router.adelete_container_file(**args))
         match retrieved, deleted:
             case (
-                containers.ContainerFileObject() as file,
-                containers.DeleteContainerFileResponse() as deletion,
+                containers.ContainerFileObject(id=file_id),
+                containers.DeleteContainerFileResponse(id=deleted_id, deleted=True),
             ):
-                assert file.id == deletion.id == FILE_ID
-                assert deletion.deleted
+                assert file_id == deleted_id == FILE_ID
             case object():
                 pytest.fail("expected container file response models")
 
