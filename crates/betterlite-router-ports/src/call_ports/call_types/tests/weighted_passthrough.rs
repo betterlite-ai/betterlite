@@ -45,9 +45,11 @@ async fn run_generic(
         .await
 }
 
+type SelectionAttempts = Arc<Mutex<Vec<(String, Option<Json>)>>>;
+
 #[derive(Default)]
 struct SelectionLog {
-    attempts: Arc<Mutex<Vec<(String, Option<Json>)>>>,
+    attempts: SelectionAttempts,
 }
 
 impl Compaction for SelectionLog {
