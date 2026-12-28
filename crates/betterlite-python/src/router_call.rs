@@ -1,6 +1,7 @@
 mod assembly;
 mod convert;
 mod dispatcher;
+mod endpoints;
 mod error;
 mod executors;
 mod messages_stream;
@@ -18,6 +19,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<NativeRouter>()?;
     module.add_class::<NativeRouterChatStream>()?;
     module.add_class::<NativeRouterMessagesStream>()?;
+    endpoints::register(module)?;
     Ok(())
 }
 

@@ -1,0 +1,261 @@
+mod media;
+use self::media::{character_parts, edit_body, media_reference};
+use super::super::fields::{
+    argument, opt_i64, opt_text, query_pairs, reject_remaining, require_text, take_map,
+    take_text_map,
+};
+use super::super::{
+    SessionState, Target, convert,
+    error::{EndpointError, internal},
+};
+use super::{check_provider, choose, field_parts, headers, json_body, media_part};
+use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
+use betterlite_core::api::video_router_calls::types::{VideoCallKind as Kind, VideoUpload};
+use betterlite_http::proxy::multipart::MultipartPart as HttpPart;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::decisions::Json;
+use betterlite_openai::video_edits::character::transform_video_create_character_request as create_character_request; // ast-grep-ignore: no-long-names
+use betterlite_openai::video_edits::character::transform_video_get_character_request as get_character_request; // ast-grep-ignore: no-long-names
+use betterlite_openai::video_edits::edit::{
+    VideoEditRequest, transform_video_edit_request as edit_request,
+};
+use betterlite_openai::video_edits::extension::VideoExtensionRequest;
+use betterlite_openai::video_edits::extension::transform_video_extension_request as extension_request; // ast-grep-ignore: no-long-names
+use betterlite_openai::videos::config::complete_url;
+use betterlite_openai::videos::content::content_request;
+use betterlite_openai::videos::create::{VideoCreate, create_request};
+use betterlite_openai::videos::list::list_request;
+use betterlite_openai::videos::remix::remix_request;
+use betterlite_openai::videos::segment::path_url;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use http::{HeaderMap, Method};
+use std::time::Duration;
+struct Build<'ctx> {
+    fields: &'ctx mut RequestMap,
+    upload: Option<VideoUpload>,
+    base: &'ctx str,
+    query: Vec<(String, String)>,
+    extra_body: Option<RequestMap>,
+    boundary: String,
+    model: &'ctx str,
+}
+type Built = (Method, String, Vec<(String, String)>, RequestBody);
+type WireResult<T> = Result<T, GenericError>;
+pub(super) fn prepare(
+    kind: Kind,
+    state: &SessionState,
+    mut fields: RequestMap,
+    custom: Option<&str>,
+    upload: Option<VideoUpload>,
+) -> WireResult<(OutboundRequest, String, String)> {
+    let (provider, model, base, request_headers, timeout) =
+        resolve_call(kind, state, &mut fields, custom)?;
+    let mut extra_query = take_map(&mut fields, "extra_query")?;
+    let extra_body = take_map(&mut fields, "extra_body")?;
+    for key in "client _file_encoding specific_deployment original_generic_function model api_base api_key timeout organization model_info".split_whitespace() {
+        fields.shift_remove(key);
+    }
+    let query = if kind == Kind::List {
+        Vec::new()
+    } else {
+        query_pairs(extra_query.take())?
+    };
+    let context = Build {
+        fields: &mut fields,
+        upload,
+        base: &base,
+        query,
+        extra_body,
+        boundary: (state.executor.next_id)().to_string(),
+        model: &model,
+    };
+    let (method, url, outbound_query, body) = build(kind, context, extra_query)?;
+    reject_remaining(&fields)?;
+    Ok((
+        OutboundRequest {
+            method,
+            url: url.parse().map_err(EndpointError::Invalid)?,
+            query: outbound_query,
+            headers: request_headers,
+            body,
+            deadline: timeout,
+        },
+        provider,
+        model,
+    ))
+}
+fn resolve_call(
+    kind: Kind,
+    state: &SessionState,
+    fields: &mut RequestMap,
+    custom: Option<&str>,
+) -> WireResult<(String, String, String, HeaderMap, Duration)> {
+    let (provider, model) = choose(kind, fields, custom)?;
+    check_provider(kind, &provider, &model)?;
+    let mut target: Target = convert(fields)?;
+    let explicit_key = target.api_key.clone();
+    if !model.is_empty() {
+        target.model = Some(format!("openai/{model}"));
+    }
+    let deployment = target.resolve(state)?;
+    let base = complete_url(Some(deployment.api_base.as_str()));
+    let extra_headers = take_text_map(fields, "extra_headers")?;
+    let request_headers = headers(state, explicit_key, extra_headers)?;
+    let wire_model = Some(model)
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| String::from("omni-moderation-latest"));
+    Ok((
+        provider,
+        wire_model,
+        base,
+        request_headers,
+        deployment.timeout,
+    ))
+}
+fn build(kind: Kind, mut context: Build<'_>, extra_query: Option<RequestMap>) -> WireResult<Built> {
+    let get = |url, query| (Method::GET, url, query, RequestBody::Empty);
+    match kind {
+        Kind::Generation => generation(context),
+        Kind::List => list(context, &extra_query.unwrap_or_default()),
+        Kind::Status => {
+            let id = require_text(context.fields, "video_id")?;
+            let url = path_url(&id, context.base, "").map_err(internal)?;
+            Ok(get(url, context.query))
+        }
+        Kind::Content => {
+            let id = require_text(context.fields, "video_id")?;
+            let variant = opt_text(context.fields, "variant")?;
+            let (url, _params) =
+                content_request(&id, context.base, variant.as_deref()).map_err(internal)?;
+            Ok(get(url, context.query))
+        }
+        Kind::GetCharacter => {
+            let id = require_text(context.fields, "character_id")?;
+            let url = get_character_request(&id, context.base).map_err(internal)?;
+            Ok(get(url, context.query))
+        }
+        Kind::Remix => remix(context),
+        Kind::CreateCharacter => {
+            let name = require_text(context.fields, "name")?;
+            let (upload, video_text) = media_input(&mut context, "video")?;
+            let media = media_reference(upload.as_ref(), video_text.as_deref())
+                .ok_or_else(|| argument("video", "a file reference"))?;
+            let form = create_character_request(&name, media, context.base);
+            let parts = character_parts(form.files, upload.as_ref())?;
+            Ok(multipart(form.url, context.query, context.boundary, parts))
+        }
+        Kind::Edit => edit(context),
+        Kind::Extension => extension(context),
+    }
+}
+fn generation(mut context: Build<'_>) -> WireResult<Built> {
+    let prompt = require_text(context.fields, "prompt")?;
+    let seconds = opt_text(context.fields, "seconds")?;
+    let (reference_file, reference_text) = media_input(&mut context, "input_reference")?;
+    let mut options_fields = context.fields.clone();
+    if let Some(duration) = seconds {
+        options_fields.insert(String::from("seconds"), Json::Text(duration));
+    }
+    if let Some(mut overrides) = context.extra_body.take() {
+        overrides.retain(|_key, value| !matches!(value, Json::Null));
+        options_fields.extend(overrides);
+    }
+    options_fields.retain(|key, _value| !is_litellm_owned_kwarg(key));
+    context
+        .fields
+        .retain(|key, _| !matches!(key.as_str(), "size" | "user" | "characters"));
+    let options: VideoCreate = convert(&options_fields)?;
+    let reference = media_reference(reference_file.as_ref(), reference_text.as_deref());
+    let form = create_request(context.model, &prompt, context.base, &options, reference);
+    let mut parts = field_parts(&form.fields)?;
+    for part in form.files {
+        parts.push(media_part(part, reference_file.as_ref())?);
+    }
+    Ok(multipart(
+        context.base.to_owned(),
+        context.query,
+        context.boundary,
+        parts,
+    ))
+}
+fn list(context: Build<'_>, extra_query: &RequestMap) -> WireResult<Built> {
+    let extra = convert(extra_query)?;
+    let fields = context.fields;
+    let after = opt_text(fields, "after")?;
+    let limit = opt_i64(fields, "limit")?;
+    let order = opt_text(fields, "order")?;
+    let _user = opt_text(fields, "user")?;
+    let (url, params) = list_request(
+        context.base,
+        after.as_deref(),
+        limit,
+        order.as_deref(),
+        &extra,
+    );
+    let request_map: RequestMap = convert(&params)?;
+    let query = query_pairs(Some(request_map))?;
+    Ok((Method::GET, url, query, RequestBody::Empty))
+}
+fn remix(context: Build<'_>) -> WireResult<Built> {
+    let (video_id, prompt) = prompt_fields(context.fields)?;
+    let _user = opt_text(context.fields, "user")?;
+    let extra = convert(&context.extra_body.unwrap_or_default())?;
+    let (url, data) = remix_request(&video_id, &prompt, context.base, &extra).map_err(internal)?;
+    Ok((Method::POST, url, context.query, json_body(&data)?))
+}
+fn edit(mut context: Build<'_>) -> WireResult<Built> {
+    let (video_id, prompt) = prompt_fields(context.fields)?;
+    let (upload, video_text) = media_input(&mut context, "video")?;
+    let video_file = media_reference(upload.as_ref(), video_text.as_deref());
+    let form = edit_request(VideoEditRequest {
+        prompt,
+        video_id,
+        api_base: context.base.to_owned(),
+        video_file,
+        extra_body: context.extra_body,
+        prefetched_source_data: None,
+    });
+    edit_body(form, upload.as_ref(), context.boundary, context.query)
+}
+fn media_input(
+    context: &mut Build<'_>,
+    field: &str,
+) -> WireResult<(Option<VideoUpload>, Option<String>)> {
+    let upload = context.upload.take().filter(|file| file.field == field);
+    let text = opt_text(context.fields, field)?;
+    Ok((upload, text))
+}
+fn extension(context: Build<'_>) -> WireResult<Built> {
+    let (video_id, prompt) = prompt_fields(&mut *context.fields)?;
+    let seconds = require_text(&mut *context.fields, "seconds")?;
+    let form = extension_request(VideoExtensionRequest {
+        prompt,
+        video_id,
+        seconds,
+        api_base: context.base.to_owned(),
+        extra_body: context.extra_body,
+    });
+    let body = json_body(&form.body)?;
+    Ok((Method::POST, form.url, context.query, body))
+}
+
+fn prompt_fields(fields: &mut RequestMap) -> WireResult<(String, String)> {
+    let video_id = require_text(fields, "video_id")?;
+    let prompt = require_text(fields, "prompt")?;
+    Ok((video_id, prompt))
+}
+
+const fn multipart(
+    url: String,
+    query: Vec<(String, String)>,
+    boundary: String,
+    parts: Vec<HttpPart>,
+) -> Built {
+    (
+        Method::POST,
+        url,
+        query,
+        RequestBody::Multipart { boundary, parts },
+    )
+}

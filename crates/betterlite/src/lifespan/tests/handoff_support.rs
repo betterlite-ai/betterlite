@@ -14,8 +14,8 @@ use tempfile::TempDir;
 
 use super::fakes::StartupStep;
 use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
-use crate::background_jobs::RegisteredJobs;
 use crate::background_jobs::ports::WorkerHeartbeat;
+use crate::background_jobs::{BackgroundJobInputs, RegisteredJobs};
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::schedule::CleanupSchedule;
 use crate::job_scheduler::env::JobDefaults;
@@ -90,7 +90,6 @@ pub(crate) enum Extra {
     Tracked,
     LegacyLimiter,
     LateFailure,
-    Jobs,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -157,9 +156,6 @@ fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
         failing.push(StartupStep::PromptInjection);
     }
     harness.startup.track_worker_task = extras.contains(&Extra::Tracked);
-    if extras.contains(&Extra::Jobs) {
-        *harness.startup.jobs.lock().unwrap() = Some(registered_jobs());
-    }
     if extras.contains(&Extra::LegacyLimiter) {
         harness
             .environment
@@ -186,6 +182,10 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
 }
 
 impl Handoff {
+    pub(crate) fn take_job_inputs(&self) -> Option<BackgroundJobInputs> {
+        self.prepared.recording.job_inputs.lock().unwrap().take()
+    }
+
     pub(crate) fn started(&self) -> &Started {
         &self.startup.as_ref().unwrap().started
     }

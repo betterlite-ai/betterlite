@@ -10,7 +10,8 @@ const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 const TOOLSET_ROUTES: [&str; 2] = [TOOLSET_PATH, TOOLSET_DETAIL_PATH];
 
 pub(super) fn admits(route: &str, method: &str) -> bool {
-    check_route_access(route, &TOOL_ROUTE_PATTERNS)
+    (route == "/v1/mcp/make_public" && method == "POST")
+        || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &TOOLSET_ROUTES)
         || classifier::is_mcp_discovery_route(route, Some(method))
         || route == DISCOVER_PATH

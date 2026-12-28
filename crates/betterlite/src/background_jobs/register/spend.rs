@@ -14,10 +14,12 @@ mod ptu;
 
 pub(super) async fn register(
     scheduler: &mut dyn BackgroundScheduler,
-    inputs: &BackgroundJobInputs,
+    inputs: &mut BackgroundJobInputs,
 ) -> Result<(), BackgroundJobError> {
     exports::register(scheduler, inputs).await?;
     prometheus_budget(scheduler, inputs)?;
+    // The subscriber can replace general settings during export setup.
+    inputs.general_settings = (inputs.current_general_settings)().await;
     capture::register(scheduler, inputs)?;
     ptu::register(scheduler, inputs).await?;
     Ok(())

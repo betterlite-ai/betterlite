@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::EnvironmentLookup;
@@ -29,6 +29,7 @@ use betterlite_guardrails::third_party_init_a::lasso::LassoFolderArgs;
 use indexmap::IndexMap;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::Instant;
 use ulid::Ulid;
 
 use super::super::scan_vendors::convert;

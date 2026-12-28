@@ -1,0 +1,13 @@
+id: B10655
+milestone: R2 bug fixes
+title: "Gateway embeddings forward OpenAI headers, default the encoding format, validate optional params and pin Vertex deployments like LiteLLM"
+status: todo
+depends_on: [B10654]
+file: tasks/B10655-gateway-embedding-params-and-vertex-pins.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

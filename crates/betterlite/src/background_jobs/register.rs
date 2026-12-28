@@ -19,7 +19,7 @@ mod startup;
 
 pub(crate) async fn register_on<R>(
     scheduler: &mut dyn BackgroundScheduler,
-    inputs: &BackgroundJobInputs,
+    inputs: &mut BackgroundJobInputs,
     rng: &mut R,
 ) -> Result<CleanupScheduleState, BackgroundJobError>
 where
@@ -27,8 +27,18 @@ where
 {
     startup::register(scheduler, inputs, &mut *rng).await?;
     reloads::register(scheduler, inputs).await?;
+    // The fallback URL is live after add_deployment but the send hour is a startup constant.
+    let url = "PROMETHEUS_URL";
+    inputs.environment.remove(url);
+    if let Some(value) = inputs.current_environment.lock().await.get(url) {
+        inputs.environment.insert(url.to_owned(), value.clone());
+    }
+    inputs.general_settings = (inputs.current_general_settings)().await;
+    inputs.slack_alerting = (inputs.current_alerting)();
     alerting::register(scheduler, inputs, &mut *rng).await?;
     spend::register(scheduler, inputs).await?;
+    // The subscriber can update retention while PTU setup runs.
+    inputs.general_settings = (inputs.current_general_settings)().await;
     finish::register(scheduler, inputs, &mut *rng)
 }
 
