@@ -27,10 +27,16 @@ pub(crate) const DEFAULT_OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
 impl OpenAiSpeech {
     // Sharing the audio transport does not authorize a provider to receive OpenAI credentials.
-    pub(crate) const CREDENTIAL_PROVIDERS: [ProviderIdentity; 2] = [
-        ProviderIdentity::Known(ProviderId::Openai),
-        ProviderIdentity::Known(ProviderId::LitellmProxy),
-    ];
+    pub(crate) async fn provider_connection(
+        secrets: &LiveSecrets,
+        bases: [Option<&str>; 2],
+        keys: [Option<&SecretString>; 2],
+    ) -> Result<(String, Option<SecretString>), LiveChainError> {
+        let api_base = Self::base(secrets, bases).await?;
+        let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
+        let api_key = live_value(secrets, &tiers, &[], ReadAs::Secret).await?;
+        Ok((api_base, api_key))
+    }
 
     // Speech and transcription share this chain but read the key and organization in opposite order.
     pub(crate) async fn base(
@@ -76,15 +82,14 @@ impl OpenAiSpeech {
     ) -> Result<Self, SpeechCallError> {
         let call = branch.call;
         let base = branch.resolved.api_base.as_deref();
-        let key = call.api_key.as_ref();
-        if Self::CREDENTIAL_PROVIDERS.contains(&branch.resolved.provider) {
+        let key = branch.resolved.api_key.as_ref().or(call.api_key.as_ref());
+        if branch.resolved.provider == ProviderIdentity::Known(ProviderId::Openai) {
             let scopes = [call.organization.as_deref(), call.project.as_deref()];
             return Self::openai_config(base, key, scopes, settings, secrets).await;
         }
-        let api_base = Self::base(secrets, [base, settings.api_base.as_deref()]).await?;
+        let bases = [base, settings.api_base.as_deref()];
         let keys = [key, settings.api_key.as_ref()];
-        let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
-        let api_key = live_value(secrets, &tiers, &[], ReadAs::Secret).await?;
+        let (api_base, api_key) = Self::provider_connection(secrets, bases, keys).await?;
         Ok(Self {
             api_base,
             api_key,

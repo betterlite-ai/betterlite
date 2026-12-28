@@ -18,8 +18,8 @@ use super::super::error::SpeechFailure;
 use super::super::operations::SpeechOperationKind;
 use super::super::service::BranchCall;
 use super::support::{
-    Harness, RecordingTransport, base_call, header, loaded_settings, logging_state, named_voice,
-    object, redactor, runtime,
+    Fixture, Harness, RecordingTransport, base_call, header, loaded_settings, logging_state,
+    named_voice, object, redactor, runtime,
 };
 use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
 use crate::api::speech_call_plan::error::AspeechError;
@@ -84,30 +84,41 @@ fn live_speech_rotates_the_hosted_key() {
     assert_eq!(reads(&reader), [KEY, KEY]);
 }
 
-#[rstest]
-#[case::openai("openai/tts-1")]
-#[case::proxy("litellm_proxy/tts-1")]
-fn live_speech_asks_for_key_before_scopes(#[case] model: &str) {
+#[test]
+fn live_speech_asks_for_key_before_scopes() {
     let reader = recording(&[(KEY, "managed")]);
     let harness = speech(&reader);
-    harness.run_ok(&request(model));
+    harness.run_ok(&request("openai/tts-1"));
     assert_eq!(reads(&reader), [KEY, ORGANIZATION, PROJECT]);
     let sent = harness.transport.sent();
     assert_eq!(sent[0].url.as_str(), "https://speech.test/v1/audio/speech");
 }
 
 #[rstest]
-#[case::managed("litellm_settings: {}")]
-#[case::configured("litellm_settings: {openai_key: openai-only}")]
-fn live_groq_speech_never_receives_openai_credentials(#[case] source: &str) {
+#[case::environment("groq/playai-tts", "litellm_settings: {}", false)]
+#[case::managed("groq/playai-tts", "litellm_settings: {}", true)]
+#[case::configured("groq/playai-tts", "litellm_settings: {openai_key: openai-only}", true)]
+#[case::proxy("litellm_proxy/tts-1", "litellm_settings: {}", true)]
+fn live_speech_isolates_openai_credentials(
+    #[case] model: &str,
+    #[case] source: &str,
+    #[case] use_manager: bool,
+) {
     let reader = recording(&[
         (KEY, "private"),
         (ORGANIZATION, "private"),
         (PROJECT, "private"),
     ]);
-    let mut harness = speech(&reader);
-    harness.settings = loaded_settings(source, &[]);
-    let failure = harness.run_err(&request("groq/playai-tts"));
+    let variables = [(KEY, "openai-only")];
+    let mut harness = Harness::new(
+        loaded_settings(source, &variables),
+        RecordingTransport::ok("audio/mpeg", &[1]),
+        &variables,
+    );
+    if use_manager {
+        harness.secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    }
+    let failure = harness.run_err(&request(model));
     assert_eq!(
         failure.failure,
         SpeechFailure::Class {
@@ -158,10 +169,16 @@ fn live_supplied_speech_client_uses_its_own_key(
     assert_eq!(reads(&reader), expected_reads);
 }
 
-#[test]
-fn live_groq_speech_accepts_the_generic_key_and_skips_openai_scopes() {
+#[rstest]
+#[case::generic(&[], "Bearer shared")]
+#[case::provider(&[("GROQ_API_KEY", "groq")], "Bearer groq")]
+fn live_groq_speech_accepts_the_generic_key_and_skips_openai_scopes(
+    #[case] variables: &[(&str, &str)],
+    #[case] expected: &str,
+) {
     let reader = recording(&[(KEY, "private")]);
     let mut harness = speech(&reader);
+    harness.fixture = Fixture::with_environment(variables);
     harness.settings = loaded_settings(
         "litellm_settings: {api_key: shared, openai_key: private}",
         &[],
@@ -174,10 +191,7 @@ fn live_groq_speech_accepts_the_generic_key_and_skips_openai_scopes() {
         sent[0].url.as_str(),
         "https://api.groq.com/openai/v1/audio/speech"
     );
-    assert_eq!(
-        header(&sent[0], "authorization").as_deref(),
-        Some("Bearer shared")
-    );
+    assert_eq!(header(&sent[0], "authorization").as_deref(), Some(expected));
     assert!(reads(&reader).is_empty());
 }
 

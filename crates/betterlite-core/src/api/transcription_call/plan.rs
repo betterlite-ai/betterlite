@@ -272,26 +272,26 @@ pub async fn openai_credentials(
     settings: &Settings,
     secrets: &LiveSecrets,
 ) -> Result<OpenAiCredentials, LiveChainError> {
-    let read = ReadAs::Secret;
-    let api_base = OpenAiSpeech::base(secrets, [base, settings.api_base.as_deref()]).await?;
-    let keys = [key, settings.api_key.as_ref()];
-    let [given, global] = keys.map(|tier| tier.map(SecretString::expose_secret));
-    // B9210 keeps the OpenAI key and organization off third-party transcription hosts.
-    if !OpenAiSpeech::CREDENTIAL_PROVIDERS.contains(provider) {
+    let bases = [base, settings.api_base.as_deref()];
+    // B9210 permits the proxy to use OpenAI credentials for transcription.
+    if !matches!(
+        provider,
+        ProviderIdentity::Known(ProviderId::Openai | ProviderId::LitellmProxy)
+    ) {
+        let keys = [key, settings.api_key.as_ref()];
+        let (api_base, api_key) = OpenAiSpeech::provider_connection(secrets, bases, keys).await?;
         return Ok(OpenAiCredentials {
             api_base,
-            api_key: live_value(secrets, &[given, global], &[], read).await?,
+            api_key,
             organization: None,
         });
     }
+    let api_base = OpenAiSpeech::base(secrets, bases).await?;
     let org = [settings.organization.as_deref()];
-    let organization = live_value(secrets, &org, &["OPENAI_ORGANIZATION"], read).await?;
-    let openai = settings
-        .openai_key
-        .as_ref()
-        .map(SecretString::expose_secret);
-    let tiers = [given, global, openai];
-    let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], read).await?;
+    let organization = live_value(secrets, &org, &["OPENAI_ORGANIZATION"], ReadAs::Secret).await?;
+    let keys = [key, settings.api_key.as_ref(), settings.openai_key.as_ref()];
+    let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
+    let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], ReadAs::Secret).await?;
     Ok(OpenAiCredentials {
         api_base,
         api_key,

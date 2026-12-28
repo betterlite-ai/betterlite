@@ -1,11 +1,12 @@
 task: B10502
 deviations:
   - what: >-
-      Speech uses the OpenAI key, organization and project fallbacks only for openai and litellm_proxy.
-      Other providers using the OpenAI transport can use a supplied client's credential,
-      the call key or litellm.api_key. Without a credential the call fails before transport.
+      Only OpenAI speech uses the OpenAI key, organization and project fallbacks. Other providers on
+      the shared transport, including Groq and litellm_proxy, use a supplied client's credential,
+      the resolved provider or caller key, or litellm.api_key. Without a credential the SDK rejects
+      the call before sending a request. Azure OpenAI uses its separate Azure credentials.
     why: >-
-      LiteLLM can send an OpenAI credential to a third-party speech provider such as Groq.
-      Speech follows the same credential isolation policy as transcription in B9210.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8335-L8372
+      LiteLLM can disclose OPENAI_API_KEY from the environment or Vault to a third-party speech
+      provider when the caller supplies no key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8335-L8358
 kept_bugs: []
