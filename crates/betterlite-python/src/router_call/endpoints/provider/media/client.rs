@@ -13,6 +13,7 @@ use betterlite_http::{
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::moderation_response::ModerationResponse;
 use betterlite_openai::workload_identity::{
+    auth::WorkloadIdentityAuth,
     cache::WorkloadIdentityCredentials,
     config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
     error::WorkloadIdentityError,
@@ -57,28 +58,31 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         }
     }
 
-    pub(in crate::router_call::endpoints) async fn authorization(
+    fn identity(
         &self,
         deployment: &ChatDeployment,
-    ) -> Result<SecretString, GenericError> {
+    ) -> Result<Option<Arc<WorkloadIdentityAuth<T>>>, WorkloadIdentityError> {
         let environment = WorkloadIdentityEnvironment {
             env_api_key: self.state.defaults.api_keys.first(),
             litellm_api_base: None,
             credentials: &openai_credentials::Settings::default(),
             identity: &self.state.openai_identity,
         };
+        let base = Some(deployment.endpoint.as_str());
+        resolve_config(deployment.api_key.as_ref(), base, environment)?
+            .map(|config| self.credentials.workload_identity_auth(&config))
+            .transpose()
+    }
+
+    pub(in crate::router_call::endpoints) async fn authorization(
+        &self,
+        deployment: &ChatDeployment,
+    ) -> Result<SecretString, GenericError> {
         let redactor = &self.state.redactor;
         let failure = |error: WorkloadIdentityError| {
             plain_error(&redactor.redact_internal_details(&error.to_string()))
         };
-        let base = Some(deployment.endpoint.as_str());
-        let config =
-            resolve_config(deployment.api_key.as_ref(), base, environment).map_err(failure)?;
-        if let Some(identity) = config {
-            let auth = self
-                .credentials
-                .workload_identity_auth(&identity)
-                .map_err(failure)?;
+        if let Some(auth) = self.identity(deployment).map_err(failure)? {
             let token = auth.get_token().await.map_err(failure)?;
             let value = token.expose_secret();
             Ok(SecretString::from(format!("Bearer {value}")))
@@ -139,10 +143,9 @@ impl<T: WorkloadIdentityTransport> Client<T> {
     ) -> Result<UpstreamResponse, HttpError> {
         let client = &self.state.client;
         let mut request = client.json_request(post, "application/json")?;
-        request.headers_mut().extend(headers.clone());
-        request
-            .headers_mut()
-            .insert("x-stainless-retry-count", HeaderValue::from(attempt));
+        let fields = request.headers_mut();
+        fields.extend(headers.clone());
+        fields.insert("x-stainless-retry-count", HeaderValue::from(attempt));
         client.execute_buffered(request, BODY_LIMIT).await
     }
 }
