@@ -142,6 +142,8 @@ async fn legacy_time_header() {
     assert!(seconds > 0.0_f64, "{header}");
     assert!(seconds <= 60.0_f64, "{header}");
     assert_eq!(header_text(&refused, "reset_at"), None);
+    let body: JsonMap = serde_json::from_str(&refused.text).unwrap();
+    assert!(body["error"].get("provider_specific_fields").is_none());
     assert_eq!(provider_calls(&proxy), 0);
     stop(&proxy).await;
 }
@@ -218,6 +220,14 @@ async fn dynamic_legacy_uses_the_served_deployment() {
     assert_eq!(
         header_text(&answer, "x-ratelimit-remaining-litellm-project-requests"),
         Some("9")
+    );
+    assert_eq!(
+        header_text(&answer, "x-ratelimit-remaining-model-tokens"),
+        Some("993")
+    );
+    assert_eq!(
+        header_text(&answer, "x-ratelimit-remaining-litellm-project-tokens"),
+        Some("993")
     );
     assert_eq!(header_text(&answer, "x-litellm-key-spend"), None);
     assert!(!answer.text.contains("_hidden_params"), "{}", answer.text);

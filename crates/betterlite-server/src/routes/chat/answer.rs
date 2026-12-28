@@ -14,6 +14,8 @@ use super::failure::internal_failure;
 use super::headers::success_headers;
 use super::{CallContext, PreparedChat};
 
+mod usage;
+
 // the JSON answer with the deployment's success headers; a stepped request's body is what post_call_success_hook hands back
 pub(super) async fn completion_response(
     answer: ChatCompletionAnswer,
@@ -44,6 +46,7 @@ pub(super) async fn completion_response(
         Ok(reply) => reply,
         Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
     };
+    usage::record(&stepped, deployment, &body).await;
     let logging = Arc::clone(&stepped.hooked.logging);
     let post_call = stepped.hooked.post_call(body, &mut response_headers);
     let outcome = stepped

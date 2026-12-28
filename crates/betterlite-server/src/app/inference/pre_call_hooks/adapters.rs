@@ -129,8 +129,13 @@ fn rate_limited(exception: ProxyException) -> PreCallFailure {
         .iter()
         .map(|(name, value)| (name.clone(), JsonValue::String(value.clone())))
         .collect();
+    let detail = if exception.provider_specific_fields.is_empty() {
+        JsonValue::String(exception.message.clone())
+    } else {
+        JsonValue::from_iter(exception.provider_specific_fields.clone())
+    };
     let init = ProxyRateLimitErrorInit {
-        detail: JsonValue::String(exception.message.clone()),
+        detail,
         headers: Some(headers),
         category: None,
         rate_limit_type: None,
