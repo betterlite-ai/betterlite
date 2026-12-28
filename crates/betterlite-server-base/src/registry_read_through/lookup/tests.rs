@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
@@ -131,19 +132,20 @@ async fn an_agent_missing_from_the_database_returns_none() {
 }
 
 struct FakeGuardrailRegistry {
-    callback: GuardrailCallback,
+    callback: Arc<GuardrailCallback>,
     present: Arc<AtomicBool>,
     lookups: Arc<AtomicUsize>,
 }
 
+#[async_trait]
 impl GuardrailLookup for FakeGuardrailRegistry {
-    fn initialized(&self, guardrail_name: &str) -> Option<&GuardrailCallback> {
+    async fn initialized(&self, guardrail_name: &str) -> Option<Arc<GuardrailCallback>> {
         self.lookups.fetch_add(1, Ordering::SeqCst);
         if !self.present.load(Ordering::SeqCst) {
             return None;
         }
         let named = self.callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name);
-        named.then_some(&self.callback)
+        named.then(|| Arc::clone(&self.callback))
     }
 }
 
@@ -199,7 +201,7 @@ async fn an_initialized_guardrail_is_returned_without_a_read_through() {
     let lookups = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = FakeGuardrailRegistry {
-        callback: callback("pii"),
+        callback: Arc::new(callback("pii")),
         present: Arc::clone(&present),
         lookups: Arc::clone(&lookups),
     };
@@ -220,7 +222,7 @@ async fn a_missing_guardrail_is_looked_up_again_after_the_read_through_loads_it(
     let lookups = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = FakeGuardrailRegistry {
-        callback: callback("pii"),
+        callback: Arc::new(callback("pii")),
         present: Arc::clone(&present),
         lookups: Arc::clone(&lookups),
     };
@@ -241,7 +243,7 @@ async fn a_guardrail_missing_from_the_database_returns_none() {
     let lookups = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = FakeGuardrailRegistry {
-        callback: callback("pii"),
+        callback: Arc::new(callback("pii")),
         present: Arc::clone(&present),
         lookups: Arc::clone(&lookups),
     };
@@ -254,4 +256,25 @@ async fn a_guardrail_missing_from_the_database_returns_none() {
     assert!(found.is_none());
     assert_eq!(lookups.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_owned_guardrail_callback_outlives_the_lookup() {
+    let present = Arc::new(AtomicBool::new(true));
+    let found = {
+        let registry = FakeGuardrailRegistry {
+            callback: Arc::new(callback("pii")),
+            present: Arc::clone(&present),
+            lookups: Arc::new(AtomicUsize::new(0)),
+        };
+        let read_through = RegistryReadThrough::new(GuardrailLoadResync {
+            present,
+            found: true,
+            calls: Arc::new(AtomicUsize::new(0)),
+        });
+        get_guardrail_with_read_through(&registry, &read_through, "pii").await
+    };
+    let owned = found.unwrap();
+    assert_eq!(owned.base.settings.guardrail_name.as_deref(), Some("pii"));
+    assert_eq!(Arc::strong_count(&owned), 1);
 }

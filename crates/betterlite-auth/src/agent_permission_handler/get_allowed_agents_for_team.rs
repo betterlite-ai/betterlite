@@ -10,7 +10,6 @@ use super::reads::AgentTableReads;
 use super::unified_access_group;
 use crate::agent_access_groups::access::AgentAccess;
 use crate::agent_access_groups::reads::AccessGroupReads;
-use crate::auth_model_patterns::access_groups::AccessGroupLookup;
 use crate::auth_team_lookup::error::TeamLookupError;
 use crate::auth_team_lookup::lookup::{TeamRequest, TeamSource};
 use crate::auth_team_lookup::team::get_team_object;
@@ -27,7 +26,7 @@ pub(crate) async fn allowed_agents_for_team<Reads, Table, Unified>(
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     let Some(key) = auth else {
         return Ok(AgentAccess::Unrestricted);
@@ -55,7 +54,7 @@ async fn declared_team_access<Reads, Table, Unified>(
 where
     Reads: AccessGroupReads,
     Table: AgentTableReads,
-    Unified: AccessGroupLookup,
+    Unified: AccessGroupReads,
 {
     let request = TeamRequest {
         team_id,
@@ -88,11 +87,9 @@ where
         ids.extend(db_agent_ids(&grants.agents, declared, strict).await?);
     }
     if !unified.is_empty() {
-        ids.extend(unified_access_group::agent_ids(
-            grants.unified.as_ref(),
-            unified,
-            strict,
-        )?);
+        ids.extend(
+            unified_access_group::agent_ids(grants.unified.as_ref(), unified, strict).await?,
+        );
     }
     Ok(AgentAccess::Restricted(ids))
 }

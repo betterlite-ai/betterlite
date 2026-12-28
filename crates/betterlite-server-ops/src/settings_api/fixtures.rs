@@ -31,12 +31,12 @@ use betterlite_server_management::{
     ui_theme_routes::UiThemeState,
     user_banner_routes::BannerState,
 };
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
@@ -53,9 +53,9 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             invalidation: Arc::<Ports>::clone(&ports),
             probe: Arc::<Ports>::clone(&ports),
             audit: Arc::<Ports>::clone(&ports),
-            config: Arc::clone(&signup.config),
+            config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
             cache_is_redis: false,
-            environment: Arc::new(BTreeMap::new()),
+            environment: Arc::default(),
         },
         search: SearchState {
             config: Arc::clone(&signup.config),

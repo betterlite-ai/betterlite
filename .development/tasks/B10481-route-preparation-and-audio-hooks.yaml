@@ -1,0 +1,172 @@
+id: B10481
+title: One route preparation and one proxy hook adapter, and speech and transcription add the key's data and run the proxy hooks their LiteLLM handlers call
+description: >-
+  LiteLLM's speech (proxy_server.py L12522-L12654) and transcription (L12655-L12812) handlers, like its moderations
+  and rerank handlers, never run base_process_llm_request. Each calls the proxy steps itself:
+  add_litellm_data_to_request on the body (litellm_pre_call_utils.py L1993-L2582; it writes the key's metadata,
+  user_api_key_hash, alias, team, user and org among it), sets data["user"] from the key's user_id when the body has
+  none (L12560-L12561, L12694-L12695), runs ProxyLogging.pre_call_hook with call type aspeech or transcription, then
+  route_request. A served call spawns update_request_status(call id, "success") and puts
+  post_call_response_headers_hook's headers over its success headers (L12606-L12613, L12771-L12778). Any failure
+  inside the handler's try block runs post_call_failure_hook with the data held so far and drops its answer, then
+  raises the handler's own error.
+
+
+  betterlite runs almost none of it: routes/audio.rs builds AudioState with `hooks: None`, so speech and
+  transcription add no key metadata and run no pre_call_hook, no status update, no headers hook and no failure hook,
+  so a pre_call guardrail or the v3 limiter never sees them and B10450's per-call logs carry no key identity. This
+  task builds the two shared pieces the handler-level routes need and puts them on speech and transcription; B10504
+  puts them on moderations and rerank. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  One preparation. Five routes already run request_setup::prepare over an empty placeholder chat request, each with
+  its own copy: rerank's ProxyPreparation (api/rerank_routes.rs, PLACEHOLDER_REQUEST), api/assistant_runs/handler.rs
+  (placeholder_request), api/realtime_secret_routes/flow.rs (EMPTY_CHAT in enrich),
+  api/assistant_object_routes/preparation.rs (empty_chat_request) and api/assistant_thread_routes/state.rs (the
+  inline `{"messages":[]}`). Move it once into api/request_setup.rs as `prepare_route_data(server, caller, body) ->
+  Result<RequestData, IntakeFailure>`, which builds the empty chat request and answers prepare's data, and switch
+  those five callers to it, each keeping its own error mapping and its own early return when it has no server or no
+  key. Beside it write a `RoutePreparation` trait whose `prepare(&self, caller: &IntakeCaller, body: &[u8])` answers
+  the same, and `ServerPreparation`, its impl over the server state that calls prepare_route_data. Rerank's
+  RerankPreparation and ProxyPreparation go in favor of them; its handler maps the IntakeFailure with
+  RerankFailure::from_intake as today. request_setup::prepare reads the body as JSON (source_data), so every caller
+  hands it the JSON bytes of its decoded map with the trusted litellm_call_id on top, as rerank's decoded_body does.
+
+
+  One hook adapter. In app/inference/handler_hooks.rs (declare it in app/inference.rs) write `HandlerHooks`, built
+  once per routes() call with `HandlerHooks::from_server(state)` from `state.shared.proxy_logging` (B8610's slot),
+  B10353's FailureExit and the request tracker. Its methods: `pre_call(key, data, call_type)` runs
+  route_hooks::pre_call_hook with the generic endpoint type and answers the hooked data or the ProxyHookError;
+  `succeeded(call_id, tasks)` spawns route_hooks::update_request_status with RequestStatus::Success on the tracker
+  without waiting; `response_headers(data, key, response, request_headers)` answers
+  route_hooks::post_call_response_headers_hook's headers; `failed(key, data, error)` runs B10353's hook step with no
+  logging object, as LiteLLM's no-object branch does for a call that never built one, and drops the replacement it
+  answers. Each route's port gets one impl in its own file under app/inference/handler_hooks/ that only converts the
+  route's types and calls these four, so the forwarding has one home; this task writes audio.rs, B10504 adds
+  moderation.rs and rerank.rs, B10480 image.rs.
+
+
+  Speech and transcription (api/audio_routes and routes/audio.rs). AudioState gains `preparation:
+  Arc<dyn RoutePreparation>` and its `hooks` become `Arc<dyn AudioHooks>`, never None in production; tests that
+  passed None get a no-op impl in tests/support.rs. AudioHooks takes the caller's UserAPIKeyAuth in pre_call and
+  response_headers, and gains `succeeded` and `failed`. The handlers take the IntakeCaller extractor as rerank's
+  does. The order follows LiteLLM: decode (speech's JSON body, or transcription's form fields without the file, as a
+  JSON map), put the trusted litellm_call_id over it, run the preparation, fill `user` and the user model, run
+  pre_call with CallType::Aspeech or CallType::Transcription, call the provider, spawn the success status, build the
+  success headers with the hooked data and put the headers hook's headers over them. Speech hands the headers hook
+  JSON null as the response, since its body is a byte stream; transcription hands it the transcription JSON. Every
+  failure from the decode on runs `failed` once with the data held at that point (the call id alone before the body
+  is decoded), then answers through render::failure as today.
+
+
+  Tests. app::inference::handler_hooks tests over B8399's proxy_logging::testing ProxyLogging (RecordingProxyHooks
+  and RecordingStatusWriter): pre_call reaches the recording hooks once and answers what they set; succeeded records
+  ("<call id>", Success) after the tracker drains; failed reaches the failure hook once and answers nothing even when
+  the hook sets a replacement. api::request_setup tests named `route_preparation_`: ServerPreparation writes the
+  key's user_api_key_hash into the data's metadata and keeps the body's fields. api::audio_routes tests named
+  `handler_hooks_`, over a ServerState from a config.yaml against a betterlite_http_fixture mock upstream with a test
+  ProxyLogging in the state's slot, for speech and for transcription: the data the pre_call hook sees carries
+  metadata.user_api_key_hash; a pre_call rejection answers its error with no upstream request and runs the failure
+  hook once; a served call records one Success status and carries a header the headers hook set; an upstream 500 runs
+  the failure hook once.
+
+
+  HTTP case tools/oracle/cases/api/handler-hooks/speech-rpm-limit-429.yaml, shaped like limiter/rpm-limit-429.yaml:
+  one openai/tts-1 deployment at {{upstream}} with litellm_params.default_api_key_rpm_limit 0, POST /v1/audio/speech
+  with model, input and voice, so the v3 limiter's pre_call_hook refuses the call before any upstream request;
+  compare the status, the error body and the rate_limit_type and retry-after headers, list reset_at and
+  x-litellm-call-id as present, and ignore /error/message with the wall-clock reason the chat case gives. Run it with
+  `--self-check` first so LiteLLM's own answer fixes the shape.
+scope:
+  paths:
+  - crates/betterlite-server/src/api/request_setup.rs
+  - crates/betterlite-server/src/api/request_setup/**
+  - crates/betterlite-server/src/app/inference.rs
+  - crates/betterlite-server/src/app/inference/handler_hooks.rs
+  - crates/betterlite-server/src/app/inference/handler_hooks/**
+  - crates/betterlite-server/src/api/audio_routes.rs
+  - crates/betterlite-server/src/api/audio_routes/**
+  - crates/betterlite-server/src/routes/audio.rs
+  - crates/betterlite-server/src/api/rerank_routes.rs
+  - crates/betterlite-server/src/api/rerank_routes/handler.rs
+  - crates/betterlite-server/src/api/rerank_routes/tests.rs
+  - crates/betterlite-server/src/api/rerank_routes/tests/**
+  - crates/betterlite-server/src/api/assistant_runs/handler.rs
+  - crates/betterlite-server/src/api/realtime_secret_routes/flow.rs
+  - crates/betterlite-server/src/api/assistant_object_routes/preparation.rs
+  - crates/betterlite-server/src/api/assistant_thread_routes/state.rs
+  - tools/oracle/cases/api/handler-hooks/speech-rpm-limit-429.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12522-L12654
+  why: The speech handler's order, the user fill from the key, pre_call_hook with aspeech, the status, the headers hook and the failure hook.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12655-L12812
+  why: The transcription handler does the same with call type transcription and the form fields as data.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1993-L2582
+  why: add_litellm_data_to_request, the step that writes the key's metadata into the data.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3197-L3315
+  why: post_call_failure_hook sets the status to fail, logs a proxy-only error and runs every callback's failure hook.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3348-L3376
+  why: The no-object branch builds a logging object for a call that never had one, with the key's metadata.
+dod:
+- text: >-
+    One prepare_route_data in api/request_setup.rs adds the key's data for rerank, assistant runs, assistant objects,
+    assistant threads and realtime secrets, and none of them keeps a placeholder chat request of its own.
+  proof: [preparation-tests, no-stand-ins]
+- text: >-
+    HandlerHooks runs ProxyLogging's pre_call_hook, the spawned success status, the headers hook and B10353's
+    failure hook step with no logging object, and drops the hook's replacement.
+  proof: [adapter-tests]
+- text: >-
+    Speech and transcription prepare the data, run pre_call_hook with aspeech and transcription, the status, the
+    headers hook and the failure hook in LiteLLM's order.
+  proof: [audio-tests, no-stand-ins, oracle]
+- text: The audio, rerank, request setup, assistant and realtime secret tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: preparation-tests
+    why: The shared preparation is missing or drops the key's metadata or the body's fields.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::request_setup::tests::.*route_preparation_/)'
+  - id: adapter-tests
+    why: HandlerHooks skips a hook, waits on the status, or answers the failure hook's replacement.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::handler_hooks::/)'
+  - id: audio-tests
+    why: Speech or transcription still runs no preparation, pre-call, status, headers or failure hook.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/handler-hooks/speech-rpm-limit-429.yaml)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::.*handler_hooks_/)'
+  - id: no-stand-ins
+    why: The audio routes still pass no hooks, or a route keeps its own placeholder chat request.
+    run: >-
+      test -z "$(grep -n 'hooks: None' crates/betterlite-server/src/routes/audio.rs)"
+      && test -z "$(grep -n 'struct ProxyPreparation' crates/betterlite-server/src/api/rerank_routes.rs)"
+      && test -z "$(grep -n 'fn placeholder_request' crates/betterlite-server/src/api/assistant_runs/handler.rs)"
+      && test -z "$(grep -n 'EMPTY_CHAT' crates/betterlite-server/src/api/realtime_secret_routes/flow.rs)"
+      && test -z "$(grep -n 'fn empty_chat_request' crates/betterlite-server/src/api/assistant_object_routes/preparation.rs)"
+      && test -z "$(grep -nF '"messages":[]' crates/betterlite-server/src/api/assistant_thread_routes/state.rs)"
+  - id: regressions
+    why: The new handler order, the shared preparation or the port changes broke an existing audio, rerank, request setup, assistant or realtime secret test.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/handler_hooks.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::/) | test(/^api::rerank_routes::/) | test(/^api::request_setup::/) | test(/^api::assistant_runs::/) | test(/^api::assistant_object_routes::/) | test(/^api::assistant_thread_routes::/) | test(/^api::realtime_secret_routes::/) | test(/^app::inference::handler_hooks::/)'
+oracle_cases:
+- tools/oracle/cases/api/handler-hooks/speech-rpm-limit-429.yaml
+deviations: []
+out_of_scope:
+- "The failure exit and its hook step: B10353. ProxyLogging's hook functions: B8399."
+- "Moderations' preparation and hooks and rerank's HandlerHooks impl: B10504, after this task."
+- "Speech and transcription on the router: B10429. It lands after this task and keeps these steps around the moved call."
+- "Each call's own logging state: B10450. It lands after this task and reads the key metadata added here."
+- "The image routes' hooks, the Responses reads' call hooks and the ImageHooks impl on HandlerHooks: B10480."
+pitfalls:
+- "Transcription's pre_call_hook call type is `transcription`, not atranscription; only speech uses the a-prefixed `aspeech`."
+- "LiteLLM ignores what post_call_failure_hook answers on both audio routes and raises its own error; never answer the replacement."
+- "The transcription upload stays beside the data as today; the JSON map the hooks see holds the form fields, never the file bytes."
+- "request_setup::prepare parses its body as JSON, so hand it the serialized form-field map, never transcription's multipart bytes, or every transcription answers 400."
+- "Spawn the success status on the request tracker; the route must not wait on the status writer."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

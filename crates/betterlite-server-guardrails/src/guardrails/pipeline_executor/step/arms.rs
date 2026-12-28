@@ -68,6 +68,7 @@ where
         .own_hooks
         .post_call_success(OwnPostCall {
             guardrail_name: &call.step.guardrail,
+            callback: Some(call.guardrail),
             data: &mut *working,
             user_api_key_dict: setup.user_api_key_dict,
             response: &mut stored,

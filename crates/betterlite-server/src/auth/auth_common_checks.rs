@@ -9,8 +9,11 @@ use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::auth_policy_support::extract::ToolNameExtractors;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
-use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
+use betterlite_config::sections::auth_common_checks::{
+    Settings as CommonSettings, parse_block_unpriced,
+};
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
+use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 
@@ -18,7 +21,9 @@ use self::rule::{CommonChecksRule, CommonChecksStageInput};
 use self::wiring::{run_checks, stage_failure, store_token};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_model_patterns::max_recurse_depth_for_request;
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::request_body_safety::request_object;
+use crate::auth::route_match::decoded_route_path;
 use crate::auth::{query_json, resolver_for};
 use crate::error_body::AuthenticationFailure;
 use crate::key_headers::headers_json;
@@ -48,7 +53,7 @@ pub(crate) fn stage_input(
         CommonChecksStageInput {
             context,
             rule,
-            route: request.uri().path().to_owned(),
+            route: request_route(request),
             method: Some(request.method().as_str().to_uppercase()),
             body: request_body(request, body),
             headers: headers_json(request.headers()),
@@ -169,7 +174,17 @@ fn tenant_inputs(state: Option<&Arc<ServerState>>) -> (bool, Option<Arc<ToolName
 
 fn settings_for(state: Option<&Arc<ServerState>>) -> (CommonSettings, PricingSettings) {
     let settings = state.map_or_else(CommonSettings::default, |server| {
-        *server.auth_common_checks.settings
+        let startup = *server.auth_common_checks.settings;
+        let shared = &server.shared;
+        // common_checks reads the module attribute per request, which a stored row sets
+        CommonSettings {
+            block_unpriced: shared.config_sync.runtime_overrides.current(
+                "block_requests_for_models_without_pricing",
+                &startup.block_unpriced,
+                |value| parse_block_unpriced(value, &shared.environment),
+            ),
+            apply_user_budget_to_team_keys: startup.apply_user_budget_to_team_keys,
+        }
     });
     let pricing_settings = state.map_or_else(PricingSettings::default, |server| {
         *server.auth_pricing.settings
@@ -177,13 +192,28 @@ fn settings_for(state: Option<&Arc<ServerState>>) -> (CommonSettings, PricingSet
     (settings, pricing_settings)
 }
 
+// WebSocket auth carries the decoded route in its synthetic body input, which the URI re-encodes
+fn request_route(request: &Request<Body>) -> String {
+    if request.extensions().get::<WebSocketBody>().is_none() {
+        return request.uri().path().to_owned();
+    }
+    if let Some(input) = request.extensions().get::<RequestBodyInput>() {
+        return input.route_path.clone();
+    }
+    decoded_route_path(request.uri().path()).unwrap_or_else(|| request.uri().path().to_owned())
+}
+
 // LiteLLM reads the parsed JSON or form body the auth chain already buffered
 fn request_body(request: &Request<Body>, body: Option<&Bytes>) -> JsonObject {
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
+    let content_type = if request.extensions().get::<WebSocketBody>().is_some() {
+        "application/json"
+    } else {
+        request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    };
     let Some(bytes) = body else {
         return JsonObject::new();
     };

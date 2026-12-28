@@ -13,12 +13,11 @@ use super::{
     ATTRIBUTE_ERROR, Flow, HIDDEN_UNIFIED_FILE, INVALID_REQUEST, NONE_TRAINING_FILE, Start,
     VALUE_ERROR, incoming_body, router_missing, validate_managed,
 };
-use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) async fn run<K>(start: Start<'_, K>) -> Response
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let Start {
         state,
@@ -54,7 +53,7 @@ async fn create<K>(
     request: &FineTuningJobCreate,
 ) -> Result<Response, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     flow.pre_call(RouteType::CreateFineTuningJob).await?;
     validate_managed(
@@ -80,7 +79,7 @@ async fn create_job<K>(
     request: &FineTuningJobCreate,
 ) -> Result<TuningJob, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     if !request.training_file.is_empty() {
         let unified = is_base64_encoded_unified_id(&request.training_file, MANAGED_FILE_ID_PREFIX);
@@ -99,7 +98,7 @@ where
 
 async fn resolved_create<K>(flow: &Flow<'_, K>, unified_id: &str) -> Result<TuningJob, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     let Some(executor) = flow.state.resolved.as_deref() else {
         return Err(router_missing());
@@ -127,7 +126,7 @@ async fn sdk_create<K>(
     provider: CreateProvider,
 ) -> Result<TuningJob, Failure>
 where
-    K: PreCallKey,
+    K: Sync,
 {
     providers::overlay(
         flow.state.providers.as_ref(),

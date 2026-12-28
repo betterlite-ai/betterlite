@@ -1,0 +1,67 @@
+id: B10422
+title: The gateway's own deployment picks are deleted once every route selects through the router
+description: >-
+  LiteLLM picks a deployment only inside the router (router.py get_available_deployment and its async twin); the
+  proxy's routes hand their data to route_request (route_llm_request.py L431-L725) and never shuffle a model list of
+  their own. betterlite still carries the copies it used before its routes moved onto the router: routing::simple_shuffle
+  (pick_deployment and pick_matching), B9800's standalone routing in messages_call/standalone.rs, the /v1/messages chat
+  adapter's own pick (routes/anthropic_messages/gateway/chat.rs L232-L251) and B023's Scope::pick in
+  routing/router_weights.rs. After B10418 to B10421, B10429, B10430 and B10577 move the routes that called them, no
+  caller is left, so this task deletes them. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Deletions. Delete routing/simple_shuffle.rs and its tests, B9800's StandaloneRouting and standalone_routing with
+  their tests (B8804 left /v1/messages on the router routing with None for no router), and
+  B023's Scope::pick with whatever of Scope no caller reads after it (keep router_weights' parse,
+  parse_request_settings and strip_untrusted_root_controls, which the key and team writes call). The /v1/messages
+  chat adapter (gateway/chat.rs) finds its ChatDeployment with B9946's resolution over the call's model_info.id and
+  litellm_params instead of its own lookup, so a database row resolves there too. Drop `pub mod simple_shuffle;` from
+  routing.rs. After this no file under crates/betterlite-server/src names pick_deployment or pick_matching.
+
+
+  Tests. routes::anthropic_messages::gateway tests keep passing with the shared resolution, and
+  routing::router_weights tests keep the parse, parse_request_settings and strip_untrusted_root_controls cases. No
+  HTTP case: a deletion changes no answer, and the moves that changed answers carry their own cases.
+scope:
+  paths:
+  - crates/betterlite-server/src/routing.rs
+  - crates/betterlite-server/src/routing/simple_shuffle.rs
+  - crates/betterlite-server/src/routing/simple_shuffle/**
+  - crates/betterlite-server/src/routing/router_weights.rs
+  - crates/betterlite-server/src/routing/router_weights/**
+  - crates/betterlite-server/src/messages_call.rs
+  - crates/betterlite-server/src/messages_call/standalone.rs
+  - crates/betterlite-server/src/messages_call/tests.rs
+  - crates/betterlite-server/src/messages_call/tests/**
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  why: route_request hands every route's data to the router, so no route picks a deployment itself.
+dod:
+- text: No gateway code picks a deployment outside the router; simple_shuffle, the standalone routing and the copies are gone.
+  proof: [no-picks, regressions]
+checks:
+  optional: []
+  commands:
+  - id: no-picks
+    why: A deployment pick outside the router is left in the server.
+    run: test ! -e crates/betterlite-server/src/routing/simple_shuffle.rs && test -z "$(grep -rlE 'pick_deployment|pick_matching|standalone_routing|router_weights::scope' crates/betterlite-server/src)"
+  - id: regressions
+    why: The deletions or the shared resolution broke a messages, Anthropic messages or router weights test.
+    run: >-
+      test ! -e crates/betterlite-server/src/routing/simple_shuffle.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^routes::anthropic_messages::/) | test(/^routing::router_weights::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Moving the routes onto the router: B10418 (chat), B10419 (completions, embeddings), B10420 (images), B10421 (Responses create), B10429 (audio), B10430 (Responses reads, moderations) and B10577 (realtime, client secrets, token counting). /v1/messages on the router routing: B8804."
+- "Scoped weights in the router: B10425, which must land first so deleting Scope::pick loses nothing."
+pitfalls:
+- 'Keep router_weights'' parse, parse_request_settings and strip_untrusted_root_controls; only the pick and the scope resolution it alone reads go.'
+- 'The no-picks check greps the whole server crate for pick_deployment, pick_matching and standalone_routing; rename nothing to dodge it.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

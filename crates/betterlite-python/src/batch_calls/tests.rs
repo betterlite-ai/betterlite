@@ -1,13 +1,16 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::xai_identity;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
+use betterlite_core::api::batch_provider_create::http::{
+    BatchTransport, create_status, sdk_status, xai_status,
+};
 use betterlite_core::api::batch_provider_create::transports::BatchCreateTransport;
 use betterlite_core::api::batch_provider_create::{
     BatchProvider, BatchProviderCreateCall, BatchProviderCreateInput, ProviderBatchCall,
@@ -16,6 +19,8 @@ use betterlite_core::api::batch_provider_create::{
 use betterlite_core::api::batch_provider_read::call::{
     AnthropicBatchReadCall, BatchProviderReadCall,
 };
+use betterlite_core::api::batch_provider_read::hidden::HiddenParams;
+use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_provider_read::{BatchProviderReadInput, BatchReadDispatch};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::{CreateBatchRequest, WireDecodeLimits};
@@ -27,13 +32,13 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 use serde::Deserialize;
 
-use super::convert::{CallMode, HiddenParams, parse};
-use super::error::{DispatchFailure, payload_for};
+use super::convert::{CallMode, parse};
+use super::error::payload_for;
 use super::register;
 use super::session::BatchCore;
-use super::transport::{BatchDispatch, BatchTransport, create_status, sdk_status, xai_status};
 
 const BATCH: &str = r#"{"id":"batch-1","completion_window":"24h","created_at":0,"endpoint":"/v1/chat/completions","input_file_id":"file-1","object":"batch","status":"validating"}"#;
 const CREATE: &str = r#"{"completion_window":"24h","endpoint":"/v1/chat/completions","input_file_id":"file-1","custom_llm_provider":"openai","model":"gpt-4o"}"#;
@@ -56,8 +61,8 @@ impl BatchCreateTransport for Answers {
     fn create(
         &self,
         _call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        Ok(self.0.clone())
+    ) -> impl Future<Output = Result<BatchObject, BatchProviderCreateError>> + Send {
+        ready(Ok(self.0.clone()))
     }
 }
 
@@ -93,6 +98,31 @@ impl BatchReadDispatch for RefusesRead {
     }
 }
 
+// answers the anthropic target's base and key as the batch id, so a test reads what the call resolved
+struct EchoesAnthropic;
+
+impl BatchReadDispatch for EchoesAnthropic {
+    type Error = DispatchFailure;
+
+    fn retrieve(
+        &self,
+        call: &BatchProviderReadCall,
+    ) -> impl Future<Output = Result<BatchObject, DispatchFailure>> + Send {
+        ready(Ok(echoed(call)))
+    }
+}
+
+fn echoed(call: &BatchProviderReadCall) -> BatchObject {
+    let BatchProviderReadCall::Anthropic(anthropic) = call else {
+        panic!("the anthropic provider takes its own branch");
+    };
+    let base = anthropic.api_base.as_deref().unwrap_or_default();
+    let key = anthropic.api_key.as_ref().map(ExposeSecret::expose_secret);
+    let mut answer = batch();
+    answer.id = format!("{base} {}", key.unwrap_or_default());
+    answer
+}
+
 fn core() -> BatchCore {
     BatchCore::build(EMPTY_ENVIRONMENT).unwrap()
 }
@@ -122,14 +152,6 @@ fn transport() -> BatchTransport {
     }
 }
 
-fn dispatch() -> BatchDispatch {
-    BatchDispatch {
-        client: proxied(),
-        xai: xai_identity::Settings::default(),
-        limits: decode_limits(),
-    }
-}
-
 fn openai_call() -> ProviderBatchCall {
     ProviderBatchCall {
         body: CreateBatchRequest::default(),
@@ -150,8 +172,8 @@ fn openai_call() -> ProviderBatchCall {
 #[test]
 fn create_with_answers_the_batch_and_hidden_params() {
     let input: BatchProviderCreateInput = parse(CREATE).unwrap();
-    let answer = core()
-        .create_with(input, CallMode::Sync, Answers(batch()))
+    let answer = get_runtime()
+        .block_on(core().create_with(input, CallMode::Sync, Answers(batch())))
         .unwrap();
     let view: AnswerView = parse(&answer).unwrap();
     assert_eq!(view.id, "batch-1");
@@ -170,8 +192,8 @@ fn create_with_answers_the_batch_and_hidden_params() {
 #[test]
 fn create_with_marks_an_async_call() {
     let input: BatchProviderCreateInput = parse(CREATE).unwrap();
-    let answer = core()
-        .create_with(input, CallMode::Async, Answers(batch()))
+    let answer = get_runtime()
+        .block_on(core().create_with(input, CallMode::Async, Answers(batch())))
         .unwrap();
     let view: AnswerView = parse(&answer).unwrap();
     assert_eq!(view.id, "batch-1");
@@ -183,8 +205,8 @@ fn create_with_reports_an_unsupported_provider() {
         r#"{"completion_window":"24h","endpoint":"/v1/chat/completions","input_file_id":"file-1","custom_llm_provider":"bedrock"}"#,
     )
     .unwrap();
-    let error = core()
-        .create_with(input, CallMode::Sync, Answers(batch()))
+    let error = get_runtime()
+        .block_on(core().create_with(input, CallMode::Sync, Answers(batch())))
         .unwrap_err();
     let payload = payload_for(&error, "bedrock", None).unwrap();
     assert_eq!(payload.error_type, "BadRequestError");
@@ -207,6 +229,21 @@ fn retrieve_with_answers_the_batch_and_hidden_params() {
     assert_eq!(view.hidden_params.litellm_model_name, None);
     // retrieve carries no model and the default provider, so get_api_base reports null
     assert_eq!(view.hidden_params.api_base, None);
+}
+
+#[test]
+fn retrieve_with_reads_the_anthropic_environment_through_the_session_secrets() {
+    let core = BatchCore::build(
+        r#"{"environment":{"ANTHROPIC_API_BASE":"http://a","ANTHROPIC_BASE_URL":"http://b","ANTHROPIC_API_KEY":"key"}}"#,
+    )
+    .unwrap();
+    let input: BatchProviderReadInput =
+        parse(r#"{"batch_id":"batch-1","provider":"anthropic"}"#).unwrap();
+    let answer = get_runtime()
+        .block_on(core.retrieve_with(input, CallMode::Sync, EchoesAnthropic))
+        .unwrap();
+    let view: AnswerView = parse(&answer).unwrap();
+    assert_eq!(view.id, "http://a key");
 }
 
 #[test]
@@ -244,7 +281,7 @@ fn retrieve_with_refuses_an_unsupported_provider() {
 fn transport_refuses_an_unwired_create_provider() {
     let transport = transport();
     let azure = BatchProviderCreateCall::Azure(openai_call());
-    match transport.create(&azure) {
+    match get_runtime().block_on(transport.create(&azure)) {
         Err(BatchProviderCreateError::UnsupportedProvider { provider }) => {
             assert_eq!(provider, BatchProvider::Azure);
         }
@@ -260,7 +297,7 @@ fn transport_refuses_an_unwired_create_provider() {
         timeout: 600.0,
         is_async: false,
     });
-    match transport.create(&config) {
+    match get_runtime().block_on(transport.create(&config)) {
         Err(BatchProviderCreateError::UnsupportedProvider { provider }) => {
             assert_eq!(provider, BatchProvider::Bedrock);
         }
@@ -270,7 +307,8 @@ fn transport_refuses_an_unwired_create_provider() {
 
 #[test]
 fn transport_reports_a_bad_openai_body() {
-    let outcome = transport().create(&BatchProviderCreateCall::OpenAiCompatible(openai_call()));
+    let call = BatchProviderCreateCall::OpenAiCompatible(openai_call());
+    let outcome = get_runtime().block_on(transport().create(&call));
     assert!(matches!(
         outcome,
         Err(BatchProviderCreateError::Provider { status: 400 })
@@ -279,9 +317,10 @@ fn transport_reports_a_bad_openai_body() {
 
 #[test]
 fn transport_reports_a_bad_xai_timeout() {
-    let mut call = openai_call();
-    call.timeout = -1.0_f64;
-    let outcome = transport().create(&BatchProviderCreateCall::Xai(call));
+    let mut xai = openai_call();
+    xai.timeout = -1.0_f64;
+    let call = BatchProviderCreateCall::Xai(xai);
+    let outcome = get_runtime().block_on(transport().create(&call));
     assert!(matches!(
         outcome,
         Err(BatchProviderCreateError::Provider { status: 400 })
@@ -298,7 +337,7 @@ fn dispatch_refuses_an_unwired_read_provider() {
         max_retries: None,
         is_async: false,
     }));
-    let outcome = get_runtime().block_on(dispatch().retrieve(&call));
+    let outcome = get_runtime().block_on(transport().retrieve(&call));
     match outcome {
         Err(DispatchFailure::Unsupported { provider }) => {
             assert_eq!(provider, "anthropic");

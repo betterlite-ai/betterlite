@@ -66,6 +66,12 @@ where
     }
 
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the ports read the engine's observation while the policy keeps the engine private
+    pub const fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    #[must_use]
     pub fn snapshot(&self) -> ReconnectSnapshot {
         ReconnectSnapshot {
             consecutive_failures: self.failures.load(Ordering::SeqCst),

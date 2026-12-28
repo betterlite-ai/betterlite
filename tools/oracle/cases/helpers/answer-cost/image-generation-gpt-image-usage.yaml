@@ -1,0 +1,22 @@
+kind: helper
+name: answer-cost-image-generation-gpt-image-usage
+call:
+  b10468:
+    model_cost:
+      gpt-image-1: {input_cost_per_image_token: 0.00001, input_cost_per_token: 0.000005, litellm_provider: openai, mode: image_generation, output_cost_per_image_token: 0.00004}
+    model: gpt-image-1
+    call_type: image_generation
+    answer: {created: 1700000000, data: [{url: "https://example.invalid/image.png"}], size: 1024x1024, quality: high, usage: {input_tokens: 11, input_tokens_details: {text_tokens: 8, image_tokens: 3}, output_tokens: 5, total_tokens: 16}, _hidden_params: {}}
+    cache_hit: null
+    custom_llm_provider: openai
+    base_model: null
+    optional_params: {}
+    custom_pricing: false
+    prompt: ""
+    standard_built_in_tools_params: null
+    router_model_id: null
+    data_residency: null
+    vertex_location: null
+    region_name: null
+env: {}
+compare: {ignore: []}

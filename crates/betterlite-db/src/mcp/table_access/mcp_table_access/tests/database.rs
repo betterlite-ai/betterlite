@@ -18,9 +18,10 @@ use crate::mcp::table_access::types::{
     IdentifierField, LockedWrite, LockedWriteOutcome, McpServerAccess as _, ServerWrite,
 };
 use crate::mcp::table_access::user_tables::{
-    db_find_user_credential_row, db_find_user_credential_rows, db_find_user_env_var_rows,
-    db_upsert_user_credential_row,
+    db_find_dcr_client_blob, db_find_user_credential_row, db_find_user_credential_rows,
+    db_find_user_env_var_rows, db_upsert_user_credential_row,
 };
+use crate::mcp_stored_contracts::JsonValue;
 use crate::postgres_store::session::PostgresStore;
 
 const STORAGE: &str = r#"
@@ -57,6 +58,12 @@ CREATE TABLE "LiteLLM_MCPUserEnvVars" (
 );
 INSERT INTO "LiteLLM_MCPUserEnvVars" (id, user_id, server_id, values_b64)
 VALUES ('e1', 'u1', 's1', 'blob-1'), ('e2', 'u2', 's1', 'blob-2');
+CREATE TABLE "LiteLLM_MCPServerOAuthClient" (
+    server_id text PRIMARY KEY,
+    credentials jsonb
+);
+INSERT INTO "LiteLLM_MCPServerOAuthClient" (server_id, credentials)
+VALUES ('config-a', '"{\"client_id\": \"sealed\"}"'), ('config-b', NULL);
 "#;
 
 #[derive(Parser)]
@@ -296,4 +303,24 @@ async fn env_var_rows_are_read_with_the_given_where_or_unfiltered() {
         .await
         .expect("the read runs");
     assert_eq!(every.len(), 2);
+}
+
+#[tokio::test]
+async fn the_oauth_client_read_returns_the_stored_blob_and_none_without_one() {
+    let (_fixture, writer) = seeded().await;
+    let stored = db_find_dcr_client_blob(&writer, "config-a")
+        .await
+        .expect("the read runs");
+    assert!(
+        stored == Some(JsonValue::String(r#"{"client_id": "sealed"}"#.to_owned())),
+        "the blob comes back as stored"
+    );
+    let empty = db_find_dcr_client_blob(&writer, "config-b")
+        .await
+        .expect("the read runs");
+    assert!(empty.is_none(), "a NULL blob reads as no client");
+    let missing = db_find_dcr_client_blob(&writer, "config-c")
+        .await
+        .expect("the read runs");
+    assert!(missing.is_none(), "a missing row reads as no client");
 }

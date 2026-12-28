@@ -1,0 +1,9 @@
+kind: helper
+name: alias-listing-entries
+call:
+  b10490:
+    operation: caller_aliases
+    team_aliases: {friendly: gpt, collides: gpt, missing: absent}
+    entries: [[gpt, internal], [collides, direct]]
+env: {}
+compare: {ignore: []}

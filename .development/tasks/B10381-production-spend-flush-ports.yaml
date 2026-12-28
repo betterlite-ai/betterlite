@@ -1,0 +1,209 @@
+id: B10381
+title: The Redis and in-memory spend balance passes run over the spend runtime slot with production writers
+description: >-
+  LiteLLM's update_spend job and its shutdown flush call db_update_spend_transaction_handler, which commits the
+  in-memory spend queues through the Redis buffer or straight to the database (db_spend_update_writer.py
+  L1495-L1531). In betterlite both branches exist in betterlite-db, B1748's `RedisSpendFlush` and B1747's
+  `MemorySpendFlush`, each generic over its writers, and nothing outside tests builds either one. So B10294's
+  `ProductionShutdown::new(redis_pass, memory_pass, spend_logs)` and B10291's `SpendFlushInputs` take
+  `SpendFlushPassPort` (background_jobs/bodies/ports.rs) and only test doubles implement it. Most production writers
+  exist in betterlite-db. Two pieces do not: a `ResetCache` for the cache entries a committed table leaves stale, and a
+  `SpendLogFailureSink` that turns a failed commit into LiteLLM's db_exceptions alert. This task builds both, the two
+  passes over a `SpendRuntime` with production writers, and the slot adapter that ProductionShutdown and the job bodies
+  take for both arguments. SpendLogsPort's production side is not here. Nothing under lifespan/production or
+  background_jobs/bodies changes except bodies/error.rs, since B10298 and B10380 own those files. The architect
+  declares `pub mod reset_caches;` and `pub mod spend_flush;` in background_jobs/adapters.rs before this task starts.
+
+
+  Parts. In betterlite-server spend/runtime/parts.rs add `pub struct SpendFlushParts`, what every spend commit needs
+  once a database is open: `store: Arc<PostgresStore>`, `user_api_keys: Arc<AuthCache<DualCache<LocalMemoryOps>>>`
+  (the gateway's user_api_key_cache, betterlite-auth auth_cache), `spend_counters: Arc<DualCache<LocalMemoryOps>>`
+  (LiteLLM's spend_counter_cache), `daily: Arc<DailyCommitParts<PostgresDailyChunks>>` and `canceller: Arc<dyn
+  StatementCanceller>` (betterlite-db tool_policy_store::deadline). `daily` is the one daily commit recipe: its writer
+  is `PostgresDailyChunks` over the same store, and its clock, jitter, pause and failure sink are the ones every spend
+  commit retries with (SystemWriteClock, migration_ledger::lock's SystemJitter, tool_spend's TokioPause and
+  DbFailureAlerts in production). B10382's daily tag commits read the same Arc from the runtime. In spend/runtime.rs
+  `SpendRuntime` gains `pub flush: Mutex<Option<Arc<SpendFlushParts>>>`, None from `new`, and `pub fn
+  attach_flush(&self, parts: Arc<SpendFlushParts>) -> Result<(), SpendRuntimeError>`, which refuses a second attach
+  with a new `FlushAttached` variant. `new`'s signature and SpendRuntimeParts stay as they are, because the
+  SpendRuntimeParts literal in crates/betterlite/src/lifespan/production/tests/support.rs is in B10298's scope. Whoever
+  installs the runtime attaches the parts once the database is open; a runtime with none attached has no database.
+
+
+  Reset caches. In crates/betterlite/src/background_jobs/adapters/reset_caches.rs write `pub struct ResetCaches { pub
+  spend_counters: Arc<DualCache<LocalMemoryOps>>, pub user_api_keys: Arc<AuthCache<DualCache<LocalMemoryOps>>> }`
+  implementing betterlite-db's `ResetCache` (budget_reset_policy::cache_invalidation): `delete_spend_counters` calls
+  `DualCache::async_delete_cache_keys` and `delete_user_api_keys` calls `AuthCache::async_delete_keys`, each with the
+  whole key list. Its Failure is `ResetCacheError`, with the DualCacheError and the AuthCacheError as #[source]
+  variants. This is the one production ResetCache, and B10383's budget reset phases take it too. LiteLLM deletes
+  `team_membership:<user>:<team>` and the project key from user_api_key_cache after those tables commit (L2168-L2178,
+  L2296-L2304); B1745's EntitySpendCommit already builds those keys and calls delete_user_api_keys once per table.
+
+
+  The passes. In crates/betterlite/src/background_jobs/adapters/spend_flush.rs write `pub async fn
+  commit_memory_spend(runtime: &SpendRuntime, flush: &SpendFlushParts, retries: u32) -> Result<(), SpendFlushError>`
+  and `pub async fn commit_redis_spend(...)` with the same arguments. Both build the same writers once per call, in
+  one place: `PostgresEntityTables { store, clock, deadline: SpendDeadline::SOURCE }`, `PostgresWindowSpend` over
+  `WindowSpendStore::from_store` and `SqlWindowSpendLogs { store }`, `SpendRetryPolicy { retries, clock, jitter,
+  pause, failures }` borrowed from flush.daily's fields, and `ResetCaches` over clones of flush's two cache Arcs as the
+  entity cache; both take flush.daily as their daily parts. The memory pass is `MemorySpendFlush` over runtime.entity,
+  runtime.daily's user, team, org, end_user and agent queues, runtime.window, runtime.discovery and
+  `PostgresToolDiscovery { store, ids: &UuidToolIdGenerator, bounds: StatementBounds { deadline: STATEMENT_DEADLINE,
+  canceller }, clock }` (STATEMENT_DEADLINE from betterlite-server-ops tool_policy_routes::state, as the tool policy
+  routes bound the same upsert). The Redis pass is `RedisSpendFlush` with `SpendUpdateQueues` over the same six queues
+  and `window: Some(&runtime.window)`, runtime.publisher, runtime.redis_buffer and runtime.leases as the lease. Run
+  each through betterlite-db's `SpendFlushPass::commit_spend_updates(retries)`. `SpendFlushError`, in this module, has
+  a Memory variant with the MemoryFlushError and a Redis variant with the RedisFlushError, each a #[source].
+
+
+  The slot adapter. In the same module write `pub enum SpendBuffer { Redis, Memory }` and `pub struct RuntimeSpendPass
+  { pub runtime: Arc<OnceLock<Arc<SpendRuntime>>>, pub buffer: SpendBuffer }` implementing SpendFlushPassPort. It holds
+  Started.spend_runtime's slot type and reads the slot on every call. With the slot empty (no runtime installed) or no
+  parts attached (no database) it answers Ok(()) and touches no queue: LiteLLM's shutdown flush returns early when
+  prisma_client is None (proxy_server.py L1095-L1097) and its update_spend job is only scheduled with a prisma client
+  (L1504-L1515). Otherwise it runs the pass its buffer names with the attached parts. Add `SpendFlush(#[source]
+  SpendFlushError)` to JobBodyError (background_jobs/bodies/error.rs) for that error. OnceLock is a disallowed type:
+  spend_flush.rs and its tests each open with one `#![expect(clippy::disallowed_types, reason = "...")]` naming the
+  slot start fills later.
+
+
+  Token and tracker (decision 1). The memory pass's `shutdown` token is a fresh `CancellationToken` per call, never
+  runtime.shutdown_signal: ProductionShutdown's flush_spend (lifespan/production/shutdown_ports.rs) and
+  SpendRuntime::shutdown cancel that signal before they flush, and a cancelled token makes flush_daily_spend_queue
+  hand every daily commit back as Cancelled (spend_flush/daily.rs interrupt_daily_commit), so the last flush would
+  write no daily rows. Nothing cancels a pass on purpose: the job scheduler aborts in-flight jobs (job_scheduler.rs
+  shutdown, abort_all), and the shutdown flush has to finish. The cost: an aborted job never reaches
+  interrupt_daily_commit's requeue, so a daily commit that then fails loses its rows. `daily_commits` is runtime.tasks:
+  flush_spend closes and waits that tracker before its final pass, so a commit an aborted job left running ends before
+  the last flush, and the final pass joins its own commits.
+
+
+  Failure alerts. In betterlite-server state/auth_key_lookup/failure_hook.rs add `impl SpendLogFailureSink for
+  DbFailureAlerts`. emit is synchronous, as LiteLLM's _raise_failed_update_spend_exception only schedules the handler
+  with create_task (utils.py L7906-L7926): read the alerts slot and, when it holds ProxyAlerts, spawn
+  `failure_handler(&ProxyHookError::Other(event.diagnostic), event.duration, event.call_type, "")` on that
+  ProxyAlerts' own `tasks` tracker; with an empty slot, do nothing. failure_handler sends the db_exceptions alert and
+  the DB service failure hook (utils.py L3156-L3195).
+
+
+  Tests. In spend/runtime/tests.rs: `runtime_attach_flush_keeps_one_parts` (the runtime holds the attached Arc and
+  refuses a second). In reset_caches/tests.rs: `reset_caches_delete_spend_counters` (the given keys leave the spend
+  counter cache, others stay) and `reset_caches_delete_user_api_keys` (a team membership key and a key object both
+  leave the auth cache). In spend_flush/tests.rs (split into spend_flush/tests/ if it grows), over a Postgres fixture
+  provisioned with betterlite-db's `catalog_statements(&PACKAGED_CATALOGS)` as background_jobs/bodies/tests/support.rs
+  does, and a runtime from `SpendRuntime::new` built by one support function, reachable from other test modules
+  (`pub(crate)`) so B10382's daily tag tests build their runtime with it: `memory_pass_commits_entity_and_daily_spend`
+  (seeded key and user rows gain the queued increments, the queued daily user row, window increment and discovered tool
+  are in Postgres, and the queues are empty); `memory_pass_commits_after_the_runtime_signal_is_cancelled` (cancel
+  runtime.shutdown_signal and close and wait runtime.tasks as flush_spend does, then a queued daily row still lands);
+  `memory_pass_reports_a_failed_commit` (with the key table dropped the pass returns SpendFlushError::Memory and a
+  recording sink in flush.daily got one event with call_type update_spend); `memory_pass_evicts_the_committed_membership`
+  (a cached `team_membership:u1:t1` entry is gone after a queued team member increment commits);
+  `redis_pass_commits_as_the_lease_holder`, over a Redis fixture with use_redis_transaction_buffer on (a queued key
+  increment reaches Postgres and the buffer lists are empty afterwards); `redis_pass_without_the_lease_leaves_postgres`
+  (while a second PodLockManager over the same Redis holds db_spend_update_job, the pass publishes and Postgres is
+  unchanged); `slot_pass_answers_ok_with_an_empty_slot` and `slot_pass_answers_ok_without_flush_parts` (both buffers,
+  the queued update still in its queue); `slot_pass_runs_the_installed_runtime` (Memory over a slot holding a runtime
+  with parts attached: the queued key increment is in Postgres). In betterlite-server failure_hook/tests.rs:
+  `spend_log_failure_reaches_the_db_alert` (with DbExceptions in the alert types, the recording service hook gets
+  FailureService::Db, call_type update_spend and the diagnostic) and `spend_log_failure_without_alerts_sends_nothing`.
+scope:
+  paths:
+    - crates/betterlite/src/background_jobs/adapters/spend_flush.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_flush/**
+    - crates/betterlite/src/background_jobs/adapters/reset_caches.rs
+    - crates/betterlite/src/background_jobs/adapters/reset_caches/**
+    - crates/betterlite/src/background_jobs/bodies/error.rs
+    - crates/betterlite-server/src/spend/runtime.rs
+    - crates/betterlite-server/src/spend/runtime/parts.rs
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/failure_hook.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/failure_hook/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L1495-L1531
+    why: db_update_spend_transaction_handler picks the Redis or the in-memory pass; the adapter's two buffers are its branches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L1532-L1694
+    why: _commit_spend_updates_to_db_with_redis, which RedisSpendFlush ports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L1741-L1855
+    why: _commit_spend_updates_to_db_without_redis_buffer, which MemorySpendFlush ports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L2168-L2178
+    why: A committed team membership evicts its user_api_key_cache entry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L2296-L2304
+    why: A committed project evicts its user_api_key_cache entry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L1999-L2020
+    why: _handle_spend_update_failure retries with jitter and then reports the failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7906-L7926
+    why: The failure handler is scheduled with create_task, so the sink's emit only spawns it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195
+    why: ProxyLogging.failure_handler sends the db_exceptions alert and the DB service failure hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1095-L1103
+    why: The shutdown flush returns early without a prisma client, the adapter's empty answer, and runs with n_retry_times=3.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1504-L1515
+    why: The scheduled jobs, update_spend among them, start only with a prisma client.
+dod:
+  - text: >-
+      commit_memory_spend commits the runtime's entity, five daily, window and discovery queues to Postgres with the
+      given retry count, evicts the user_api_key_cache entries a committed table leaves stale, reports a failed commit
+      to flush.daily's failure sink, and still writes daily rows after the runtime's shutdown_signal was cancelled.
+    proof: [memory-pass]
+  - text: >-
+      commit_redis_spend publishes the memory queues to the runtime's Redis buffer and, while it holds the
+      db_spend_update_job lease, commits them to Postgres; without the lease Postgres stays as it was.
+    proof: [redis-pass]
+  - text: >-
+      RuntimeSpendPass runs the pass its buffer names on the slot's runtime with its attached parts, and answers Ok(())
+      without touching a queue when the slot is empty or no parts are attached.
+    proof: [slot-pass]
+  - text: SpendRuntime keeps the one SpendFlushParts attached to it and refuses a second, with new's signature unchanged.
+    proof: [runtime-flush]
+  - text: ResetCaches implements ResetCache over the spend counter cache and the auth cache, deleting every given key.
+    proof: [reset-caches]
+  - text: >-
+      DbFailureAlerts implements SpendLogFailureSink: an update_spend failure reaches the db_exceptions alert and the
+      DB service failure hook on the alerts' tracker, and an empty alerts slot sends nothing.
+    proof: [failure-sink]
+checks:
+  optional: []
+  commands:
+    - id: memory-pass
+      why: the memory pass is missing, keeps stale cache entries, drops daily rows once the runtime signal is cancelled, or loses its failure report
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::spend_flush::/) & test(/memory_pass_/)'
+    - id: redis-pass
+      why: the Redis pass is missing, skips the lease, or commits without holding it
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::spend_flush::/) & test(/redis_pass_/)'
+    - id: slot-pass
+      why: the adapter fails or drains a queue without a runtime or a database, or never reaches the installed runtime
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::spend_flush::/) & test(/slot_pass_/)'
+    - id: runtime-flush
+      why: the runtime does not keep its flush parts, takes a second set, or the change broke the runtime tests
+      run: >-
+        grep -q 'pub fn attach_flush' crates/betterlite-server/src/spend/runtime.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::/)'
+    - id: reset-caches
+      why: a spend counter or user_api_key_cache entry survives its delete
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::reset_caches::/)'
+    - id: failure-sink
+      why: a failed spend commit sends no db_exceptions alert, or an empty alerts slot panics or sends one
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::failure_hook::/) & test(/spend_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "SpendLogsPort's production side (SpendLogsJob with its Postgres GuardrailRollupSink, the request usage queues it counts and the baseline accounting store), installing the spend runtime and handing these adapters to ProductionShutdown: B10388."
+  - "Making Started.spend_runtime the slot these adapters read, and passing them to ProductionShutdown: B10388 (B8610 passes no spend ports until then)."
+  - "DailyTagCommitPort's two adapters over the runtime's attached SpendFlushParts.daily: B10382."
+  - "The budget reset's ResetPhasePort and the WindowCounterCache impl on ResetCaches: B10383."
+  - "Installing the SpendRuntime and attaching SpendFlushParts built from Started's store, caches and failure alerts: no task owns it yet (B10379 notes the same gap)."
+  - "The daily tag queue (runtime.daily.tag): update_daily_tag_spend's own job commits it."
+pitfalls:
+  - "Never hand runtime.shutdown_signal to a pass: both shutdown paths cancel it first, and interrupt_daily_commit then returns every daily commit as Cancelled."
+  - "Call the passes through SpendFlushPass::commit_spend_updates(retries); its impls write the count into the policy and the daily parts, while flush() alone keeps the count the parts were built with."
+  - "The memory pass and SpendUpdateQueues take five daily queues; leave runtime.daily.tag out, since DailySpendQueues has no tag slot and the tag job commits it."
+  - "RedisSpendFlush restores the uncommitted cohorts and releases db_spend_update_job itself; wrap it in no second lease and no retry loop."
+  - "Every writer takes a PostgresStore by value: clone flush.store with PostgresStore::clone and never build a second pool or a second DailyCommitParts."
+  - "Clone the attached parts' Arc out of runtime.flush before any await, so no lock is held across one."
+  - "emit runs inside a commit's retry path, so it spawns on ProxyAlerts.tasks and never awaits; tokio::spawn is a disallowed method."
+  - "Hand AuthCache::async_delete_keys the whole key list once; it splits the keys between its two partitions itself."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 2

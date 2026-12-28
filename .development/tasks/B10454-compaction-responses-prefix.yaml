@@ -1,0 +1,145 @@
+id: B10454
+title: Context compaction turns a Responses history into chat messages and tools through the one tool-call cache
+description: >-
+  When the complexity router compacts a Responses request, LiteLLM's _compactor_input (context_compaction.py
+  L339-L357) hands the older items to _native_prefix (L300-L314). That converts the items with
+  LiteLLMCompletionResponsesConfig.transform_responses_api_input_to_messages (transformation.py L487-L532, with the
+  default replay_reasoning=False) and the tools with transform_responses_api_tools_to_chat_completion_tools
+  (L2042-L2059), and keeps only the tool list, not the web search options. The input transform reads the one
+  module-level TOOL_CALLS_CACHE (L140): a function_call_output whose call the cache holds gets that assistant tool
+  call in front of its tool message (L1636-L1687). B385 ported the shape in betterlite-router
+  (crates/betterlite-router/src/compaction_history/compactor.rs): compactor_input and native_prefix call a
+  `ResponsesPrefix` trait for the two conversions, and the only implementation is the test fake CheckedConverter in
+  compaction_history/tests/support.rs. B336's compact_to_fit has nothing to hand it. This task writes the production
+  converter. Paths without a crate are under crates/betterlite-router/src/.
+
+
+  The converter. In compaction_history/prefix.rs (declare `pub mod prefix;` in compaction_history.rs) write
+  `CachedPrefix { cache: Arc<DualLocalCache>, limits: ApiLimits }` implementing ResponsesPrefix. Its messages reads
+  the parent request's `instructions` text (absent or not a string reads as None), builds betterlite-core's
+  InputRequest with `input: Some(Json::List(items.to_vec()))` and those instructions, and calls
+  `responses_input_messages::input_messages(&request, false, self.limits, &self.cache)`, the same call
+  static_eligibility/tokens.rs makes, then reads each returned message as a betterlite_openai ChatMessage. Its tools
+  calls betterlite-core's `responses_tools_to_chat` (responses_tool_namespaces/responses_tools.rs), logs each of the
+  conversion's warnings with tracing::warn as LiteLLM's verbose_logger.warning does for an unsupported builtin, drops
+  web_search_options, and reads each ChatTool as a Tool through serde. Write no second input or tool converter: both
+  conversions are betterlite-core's. Add `Send + Sync` as supertraits of ResponsesPrefix, so B336's service can hold
+  the converter as `Arc<dyn ResponsesPrefix>`; the test fake already holds only Mutexes.
+
+
+  Errors. LiteLLM lets the transform's own exception out of _native_prefix unchanged: a ValueError for a top-level
+  function that collides with a flattened namespace tool (L1954-L1973), a validation error for an input item that is
+  not one. They are neither _reject's BadRequestError nor _unavailable's ContextWindowExceededError. Add
+  `ErrorKind::Conversion` to compaction_history/error.rs and turn CompactionError's `source` into an enum
+  `CompactionSource { Json(serde_json::Error), Input(InputMessagesError), Tools(NamespaceToolsError) }`, so the
+  converter's failure keeps its typed cause (history.rs's one `Some(source)` becomes `Some(CompactionSource::Json(...))`).
+  B336 answers Conversion as the plain exception it stands for. The router probe's failure_kind
+  (tools/oracle/src/router_probes/compaction_history/steps.rs) matches ErrorKind exhaustively, so give FailureKind in
+  wire.rs a `Conversion` member and map the new kind to it; the probe only drives the chat surface, so no case changes.
+
+
+  Tests in compaction_history/prefix/tests.rs, over a cache from B10395's `DualLocalCache::with_clock` written with
+  B10395's `store_tool_calls`: `prefix_reads_the_cached_call` (an input holding only a function_call_output for a
+  stored call id answers the assistant message with that tool call, then the tool message);
+  `prefix_puts_instructions_first` (a request with instructions answers the system message first);
+  `prefix_flattens_namespace_tools` (a namespace tool with two functions answers two chat function tools named
+  `<namespace>__<name>`, and a web_search tool adds no chat tool); `prefix_conflict_is_a_conversion_error` (a function
+  tool named like a flattened namespace member answers kind Conversion with the Tools source);
+  `compactor_input_reads_the_cache` (compactor_input over ParentInput::Responses with a CachedPrefix answers a
+  SummaryRequest whose messages hold the stored call).
+
+
+  Oracle. No route reaches compaction until B336 and B9810 wire it, so the b10454 helper compares the two conversions
+  with LiteLLM's. The Python side seeds TOOL_CALLS_CACHE with the case's calls through set_cache and calls the two
+  public LiteLLMCompletionResponsesConfig methods _native_prefix calls; the Rust side seeds a with_clock cache through
+  store_tool_calls and calls native_prefix with a CachedPrefix. Compare the messages and the tools. Give each case
+  its own call ids, since LiteLLM's cache lives as long as the helper process. Add a helper_case corpus seed per
+  case.
+scope:
+  paths:
+  - crates/betterlite-router/src/compaction_history.rs
+  - crates/betterlite-router/src/compaction_history/prefix.rs
+  - crates/betterlite-router/src/compaction_history/prefix/**
+  - crates/betterlite-router/src/compaction_history/compactor.rs
+  - crates/betterlite-router/src/compaction_history/error.rs
+  - crates/betterlite-router/src/compaction_history/history.rs
+  - crates/betterlite-router/src/compaction_history/tests/support.rs
+  - tools/oracle/src/router_probes/compaction_history/steps.rs
+  - tools/oracle/src/router_probes/compaction_history/wire.rs
+  - tools/oracle/cases/helpers/compaction-prefix/**
+  - tools/oracle/fuzz/corpus/helper_case/compaction-prefix-*
+  - tools/oracle/src/helpers/router/b10454.rs
+  - tools/oracle/src/helpers/router/b10454/**
+  - tools/oracle/helpers/b10454.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L300-L314
+  why: _native_prefix, the two conversions this task's converter performs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L339-L357
+  why: _compactor_input hands the instructions and older items to _native_prefix.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L487-L532
+  why: transform_responses_api_input_to_messages, instructions first and replay_reasoning off.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1636-L1687
+  why: A function_call_output reads its call from TOOL_CALLS_CACHE.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L2042-L2059
+  why: The tool transform; _native_prefix keeps the tools and drops the web search options.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1954-L1973
+  why: A colliding namespace tool raises a ValueError, and it leaves _native_prefix unchanged.
+dod:
+- text: >-
+    CachedPrefix converts a Responses history into chat messages through betterlite-core's input_messages over the
+    cache it holds, so a function_call_output whose call is stored gets the assistant tool call in front.
+  proof: [prefix-tests, oracle]
+- text: >-
+    CachedPrefix converts Responses tools through responses_tools_to_chat, flattening namespaces and dropping the web
+    search options, and a transform failure is a Conversion error that keeps its typed source.
+  proof: [prefix-tests, oracle]
+- text: The b10454 helper compares both conversions with LiteLLM's on cases with their own seeds.
+  proof: [helper-python, helper-case-corpus, oracle]
+- text: The compaction history tests and the compaction history probe still pass with the new error kind.
+  proof: [regressions, oracle]
+checks:
+  optional: [mutants]
+  commands:
+  - id: prefix-tests
+    why: the production converter is missing, builds its own cache, or drops the cached call, the instructions or a namespace tool
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^compaction_history::prefix::/)'
+  - id: helper-python
+    why: the b10454 adapter is missing or fails the strict Python checks
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10454.py tools/oracle/helpers/b10454)" &&
+      uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+  - id: helper-case-corpus
+    why: no new b10454 seed reaches the shared helper case parser
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/compaction-prefix-*")" &&
+      grep -lE '^[[:space:]]+b10454:' tools/oracle/fuzz/corpus/helper_case/compaction-prefix-* &&
+      cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: regressions
+    why: the error kind, the source enum or the Send + Sync bound broke a compaction history test
+    run: >-
+      grep -q 'Conversion' crates/betterlite-router/src/compaction_history/error.rs &&
+      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^compaction_history::/)'
+oracle_cases:
+- tools/oracle/cases/helpers/compaction-prefix/instructions-then-items.yaml
+- tools/oracle/cases/helpers/compaction-prefix/cached-call-before-output.yaml
+- tools/oracle/cases/helpers/compaction-prefix/uncached-output.yaml
+- tools/oracle/cases/helpers/compaction-prefix/namespace-tools-flattened.yaml
+- tools/oracle/cases/routing/compaction-history/no-compactor-available.yaml
+- tools/oracle/cases/routing/compaction-history/tool-pairs-kept.yaml
+deviations: []
+out_of_scope:
+- "compact_to_fit and its Responses surface, where ParentInput::Responses gets this converter over the cache its service takes: B336, after this task. The server passes Shared's tool_calls (B10395), the gateway compaction step B9810 the same, and B6022's NativeRouter its own cache until B10445 swaps in the Python package's shared NativeToolCalls cache."
+- "The one tool-call cache, DualLocalCache::with_clock and store_tool_calls: B10395. The Python package's cache: B10445."
+- "_compactor_input, native_prefix, the history partition and the budget: B385, built."
+pitfalls:
+- "_native_prefix calls the input transform with its default replay_reasoning=False; passing true turns prior reasoning items into reasoning_content instead of readable text."
+- "LiteLLM reads instructions from the parent payload, not from the items; an empty instructions string adds no system message, and input_messages already filters it."
+- "transform_responses_api_tools_to_chat_completion_tools answers a pair; _native_prefix keeps only the list, so a web_search tool contributes nothing to the prefix tools."
+- "TOOL_CALLS_CACHE in the helper process outlives one case; a call id reused across cases lets one case read another's call."
+- "compaction_history/tests/support.rs's CheckedConverter must still satisfy the trait once it gains Send + Sync; keep its Mutex fields."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

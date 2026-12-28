@@ -1,0 +1,52 @@
+kind: http_scenario
+name: cursor-body-detection
+config: |
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: nonempty-messages
+    request:
+      method: POST
+      path: /cursor/chat/completions
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        model: gpt-4o
+        messages: [{role: user, content: hello}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id":"chatcmpl-fixed","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - name: empty-chat-stub
+    request:
+      method: POST
+      path: /cursor/chat/completions
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body:
+        model: gpt-4o
+        messages: []
+        input: [{role: user, content: hello}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /upstream/0/body/metadata/endpoint, why: The gateways listen on different local ports.}
+        - {pointer: /upstream/0/body/metadata/litellm_api_version, why: Each gateway reports its own package version.}
+        - {pointer: /id, why: Each gateway generates its own completion or encrypted response ID.}
+        - {pointer: /created, why: The chat conversion timestamps each result with the local clock.}

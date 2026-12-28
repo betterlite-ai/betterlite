@@ -41,12 +41,13 @@ pub(super) async fn connect(
 pub(super) async fn create_resource(
     admin: &ConnectionOptions,
     resource: Resource,
-    statement: &str,
+    template: &str,
 ) -> Result<PostgresFixture, FixtureError> {
     let options = admin.with_database(&resource.0)?;
     let mut drivers = JoinSet::new();
     let client = connect(admin, &mut drivers).await?;
-    let created = timed("create resource", client.batch_execute(statement))
+    let statement = resource.create_statement(template);
+    let created = timed("create resource", client.batch_execute(&statement))
         .await
         .and_then(|result| result.map_err(FixtureError::Database));
     drop(client);

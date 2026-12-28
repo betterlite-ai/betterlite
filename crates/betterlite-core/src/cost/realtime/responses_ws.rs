@@ -134,3 +134,19 @@ pub fn split_by_service_tier(
     }
     Ok(Some(parts))
 }
+
+// Ports the Responses websocket normalization: the combined usage, and the tier only when every billable event shares it.
+pub fn billing(results: Vec<Event>) -> Result<RealtimeBilling, RealtimeCostError> {
+    let usage = usage_sum(&collect_usage(&results)?)?;
+    let partition = partition_by_service_tier(&results)?;
+    let service_tier = if partition.len() == 1 {
+        partition.into_keys().next().flatten()
+    } else {
+        None
+    };
+    Ok(RealtimeBilling {
+        results,
+        usage,
+        service_tier,
+    })
+}

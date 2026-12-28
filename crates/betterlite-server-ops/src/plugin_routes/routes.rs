@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::startup::process_environment;
+use betterlite_error::envelope::DetailBody;
 pub(crate) use betterlite_server_base::caller_identity::Identity;
 use serde::{Deserialize, Serialize};
 
@@ -30,11 +31,6 @@ struct PluginEntry {
     name: String,
     display_name: String,
     url: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[derive(Serialize)]

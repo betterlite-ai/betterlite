@@ -1,0 +1,13 @@
+id: B10328
+milestone: M8 platform
+title: The ClickHouse, trace spend, legacy OTel and New Relic loggers read turn_off_message_logging per event
+status: todo
+depends_on: [B10324, B8742, B110]
+file: tasks/B10328-loggers-read-turn-off-message-logging.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

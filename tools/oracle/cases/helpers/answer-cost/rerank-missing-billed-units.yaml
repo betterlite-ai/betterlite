@@ -1,0 +1,22 @@
+kind: helper
+name: answer-cost-rerank-missing-billed-units
+call:
+  b10468:
+    model_cost:
+      rerank-english-v3.0: {input_cost_per_query: 0.002, input_cost_per_token: 0.0, litellm_provider: cohere, max_input_tokens: 4096, max_output_tokens: 4096, max_tokens: 4096, mode: rerank, output_cost_per_token: 0.0}
+    model: rerank-english-v3.0
+    call_type: rerank
+    answer: {id: rerank-1, results: [], meta: {}, _hidden_params: {}}
+    cache_hit: null
+    custom_llm_provider: cohere
+    base_model: null
+    optional_params: {}
+    custom_pricing: false
+    prompt: ""
+    standard_built_in_tools_params: null
+    router_model_id: null
+    data_residency: null
+    vertex_location: null
+    region_name: null
+env: {}
+compare: {ignore: []}

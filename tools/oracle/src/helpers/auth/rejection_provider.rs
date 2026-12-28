@@ -91,12 +91,12 @@ struct FixtureSnapshot {
 }
 
 impl DeploymentSnapshot for FixtureSnapshot {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError> {
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
         match self.router {
             RouterKind::Absent => Ok(None),
-            RouterKind::Empty => Ok(Some(&[])),
+            RouterKind::Empty => Ok(Some(Arc::from(Vec::<Json>::new()))),
             RouterKind::Unreadable => Err(SnapshotError::Unreadable),
-            RouterKind::Deployments => Ok(Some(&self.deployments)),
+            RouterKind::Deployments => Ok(Some(Arc::from(self.deployments.as_slice()))),
         }
     }
 }

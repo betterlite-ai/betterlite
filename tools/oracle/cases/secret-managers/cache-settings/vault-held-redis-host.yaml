@@ -1,0 +1,39 @@
+# REDIS_HOST lives only in Vault, so GET /cache/settings fills host from the manager's answer and port from the environment, with no cache block configured.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-redis-host-cache-settings
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    model_list: []
+    general_settings:
+      master_key: oracle-cache-settings-vault
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - REDIS_HOST
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  REDIS_PORT: "6399"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: 127.0.0.1
+request:
+  method: GET
+  path: /cache/settings
+  headers:
+    authorization: Bearer oracle-cache-settings-vault
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

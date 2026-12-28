@@ -1,0 +1,34 @@
+kind: probe
+name: call-native-leg
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: classify
+        config:
+          efficient_profile: fast
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+          max_output_tokens: 321
+        efficient_model: probe-fast
+        capable_model: probe-strong
+        task:
+          prompt: explain routing
+          encrypted_task:
+            type: agent_message
+            id: item-1
+            content:
+              - {type: input_text, text: hello}
+              - {type: encrypted_content, encrypted_content: blob}
+          cost: "0.0012"
+        reply:
+          kind: text
+          content: >-
+            {"crux":"explain","demands":{"reasoning":"multistep","scope":"coupled","specification":"clear"},
+            "verification":"partial","forecasts":{"efficient":{"likely_failure":"omission","p_solve":0.6},
+            "capable":{"likely_failure":"error","p_solve":0.9}}}
+compare:
+  ignore:
+    - {pointer: /warnings, why: LiteLLM's Responses conversion emits a pydantic ReadOnly warning with no Rust counterpart}

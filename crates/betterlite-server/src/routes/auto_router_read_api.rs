@@ -6,8 +6,8 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
+use betterlite_error::envelope::DetailBody;
 use chrono::Utc;
-use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auto_router_read_api::access::caller_api_key;
@@ -20,21 +20,17 @@ use crate::auto_router_read_api::service::{benchmarks_for, session_for};
 use crate::auto_router_read_api::store::AutoRouterReadStore;
 use crate::auto_router_read_api::{BENCHMARKS_PATH, SESSION_PATH, VIEW_ACTION};
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::routing::auto_router_read_api::{ConfiguredRouter, configured_deployments};
 use crate::shadow_eval_lifecycle::access::require_admin;
 use crate::shadow_eval_validation::access::AdminRole;
 use crate::state::ServerState;
-use crate::tracing_routes::router::{ValidationBody, ValidationIssue, unauthenticated};
+use crate::tracing_routes::router::ValidationIssue;
 
 // what the two reads open, resolved once when the router is built
 struct ReadState {
     store: Option<Arc<dyn AutoRouterReadStore>>,
     deployments: Vec<ConfiguredRouter>,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -110,7 +106,7 @@ fn failure(error: &ReadApiError) -> Response {
         msg,
     }) = error
     {
-        let body = ValidationBody {
+        let body = DetailBody {
             detail: vec![ValidationIssue {
                 kind,
                 loc: vec!["query".to_owned(), (*parameter).to_owned()],

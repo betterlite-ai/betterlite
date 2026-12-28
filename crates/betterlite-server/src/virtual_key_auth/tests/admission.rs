@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -7,18 +6,23 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use crate::routes;
+use crate::routes::tests::{empty_config, state_over};
 use crate::state::ServerState;
 use crate::virtual_key_auth::ports::CustomAuth;
 use crate::virtual_key_auth::tests::support::*;
@@ -28,9 +32,8 @@ async fn echo_token(Extension(token): Extension<UserAPIKeyAuth>) -> String {
 }
 
 fn application(state: Arc<ServerState>) -> Router {
-    routes::router(
+    routes::tests::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(echo_token)),
         Router::new(),
     )
@@ -160,16 +163,38 @@ async fn access_group_grant_is_denied_without_router_deployments() {
     assert!(text.contains("key_model_access_denied"), "{text}");
 }
 
+#[rstest]
+#[case::actor("agent-1", "gpt-allowed")]
+#[case::target("other-agent", "a2a/managed")]
 #[tokio::test]
-async fn agent_key_without_a_managed_port_is_refused() {
+async fn plain_request_passes_until_the_actor_or_target_is_managed(
+    #[case] agent_id: &str,
+    #[case] model: &str,
+) {
     let state = keyed_state(&[
         ("token", JsonData::String("sk-test-hash".to_owned())),
         ("user_id", JsonData::String("user-1".to_owned())),
-        ("agent_id", JsonData::String("agent-1".to_owned())),
-        ("models", listed_models(&["gpt-allowed"])),
+        ("agent_id", JsonData::String(agent_id.to_owned())),
+        ("models", listed_models(&[model])),
     ]);
-    let response = application(state)
-        .oneshot(completion("gpt-allowed"))
+    let registry = Arc::clone(&state.shared.agents.registry);
+    let application = application(state);
+    let allowed = application
+        .clone()
+        .oneshot(completion(model))
+        .await
+        .expect("the plain agent reaches the router");
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(body_text(allowed).await, "user-1");
+
+    registry.register_agent(
+        serde_json::from_str(
+            r#"{"agent_id":"agent-1","agent_name":"managed","identity_managed":true,"agent_card_params":{}}"#,
+        )
+        .unwrap(),
+    );
+    let response = application
+        .oneshot(completion(model))
         .await
         .expect("the request reaches the router");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -239,6 +264,31 @@ async fn seed_team(pool: &Pool) {
         )
         .await
         .expect("the seeded team inserts");
+}
+
+#[tokio::test]
+async fn postgres_admission_checks_retirement_outside_the_registry() {
+    let (fixture, pool, _url) = database().await;
+    pool.get()
+        .await
+        .unwrap()
+        .execute(
+            r#"INSERT INTO "LiteLLM_RetiredAgent" (original_agent_id) VALUES ($1)"#,
+            &[&"retired"],
+        )
+        .await
+        .unwrap();
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore {
+        pool: Some(pool.clone()),
+    }));
+    let state = state_over(&empty_config(), Some(stores));
+    let admission = state.auth_admission.managed.as_ref().unwrap();
+    let mut auth = token(&[("agent_id", JsonData::String("retired".to_owned()))]);
+    let failure = admission.admit(&mut auth).await.unwrap_err();
+    pool.close();
+    fixture.close_async().await.unwrap();
+    assert_eq!(failure.status, 403);
+    assert_eq!(failure.detail, "Agent no longer exists");
 }
 
 #[tokio::test]

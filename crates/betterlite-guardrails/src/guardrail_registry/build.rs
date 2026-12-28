@@ -21,6 +21,7 @@ use crate::tool_policy::error::ToolPolicyError;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup, initialize_tool_policy};
 
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
+use super::classes::ClassBuilder;
 use super::error::RegistryError;
 use super::integrations;
 
@@ -44,7 +45,8 @@ const LAKERA_V2_HOOKS: &[GuardrailEventHooks] = &[
     GuardrailEventHooks::PostCall,
 ];
 
-const PRESIDIO_HOOKS: &[GuardrailEventHooks] = &[
+// the legacy presidio callback builds its base over the same list
+pub const PRESIDIO_HOOKS: &[GuardrailEventHooks] = &[
     GuardrailEventHooks::PreCall,
     GuardrailEventHooks::DuringCall,
     GuardrailEventHooks::PostCall,
@@ -60,6 +62,7 @@ pub struct GuardrailFactories {
     policies: Arc<dyn ToolPolicyLookup + Send + Sync>,
     names: Arc<dyn RequestToolNames + Send + Sync>,
     hooks: Option<HookPorts>,
+    pub(super) classes: Option<Arc<dyn ClassBuilder>>,
 }
 
 // What each args struct adds to the base settings, as LiteLLM's constructors do with setdefault
@@ -138,6 +141,7 @@ impl GuardrailFactories {
             policies,
             names,
             hooks: None,
+            classes: None,
         }
     }
 
@@ -147,7 +151,13 @@ impl GuardrailFactories {
         self
     }
 
-    pub fn build(
+    #[must_use]
+    pub fn with_classes(mut self, classes: Arc<dyn ClassBuilder>) -> Self {
+        self.classes = Some(classes);
+        self
+    }
+
+    pub async fn build(
         &self,
         kind: &str,
         params: &LitellmParams,
@@ -183,13 +193,9 @@ impl GuardrailFactories {
                 .map(|_args| Vec::new())
                 .map_err(RegistryError::Enterprise),
             integrations::TOOL_POLICY => self.tool_policy_callbacks(params, name, strict_modes),
-            other => Ok(vec![hook_callback(
-                other,
-                params,
-                name,
-                strict_modes,
-                self.hooks.as_ref(),
-            )?]),
+            other => Ok(vec![
+                hook_callback(other, params, name, strict_modes, self.hooks.as_ref()).await?,
+            ]),
         }
     }
 
@@ -215,19 +221,23 @@ impl GuardrailFactories {
     }
 }
 
-fn hook_callback(
+async fn hook_callback(
     kind: &str,
     params: &LitellmParams,
     name: &str,
     strict_modes: bool,
     hooks: Option<&HookPorts>,
 ) -> Result<GuardrailCallback, RegistryError> {
-    match hooks.map(|ports| build_hook_spec(kind, params, name, ports)) {
-        None | Some(None) => Err(RegistryError::Unsupported {
+    let built = match hooks {
+        Some(ports) => build_hook_spec(kind, params, name, ports).await,
+        None => None,
+    };
+    match built {
+        None => Err(RegistryError::Unsupported {
             kind: kind.to_owned(),
         }),
-        Some(Some(Err(error))) => Err(RegistryError::Hook(error)),
-        Some(Some(Ok(spec))) => spec_callback(spec, kind, strict_modes),
+        Some(Err(error)) => Err(RegistryError::Hook(error)),
+        Some(Ok(spec)) => spec_callback(spec, kind, strict_modes),
     }
 }
 

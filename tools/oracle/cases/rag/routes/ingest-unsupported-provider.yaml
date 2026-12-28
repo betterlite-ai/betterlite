@@ -1,0 +1,20 @@
+kind: http_scenario
+name: rag-ingest-unsupported-provider
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: ingest-unsupported-provider
+    request:
+      method: POST
+      path: /v1/rag/ingest
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {file_id: file-oracle-1, ingest_options: {vector_store: {custom_llm_provider: not-a-provider, vector_store_id: vs_oracle}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      body: whole

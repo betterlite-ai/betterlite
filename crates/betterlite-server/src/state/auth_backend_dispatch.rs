@@ -7,6 +7,8 @@ use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use betterlite_config::types::Config;
 use secrecy::ExposeSecret as _;
 
+use crate::app::agents::auth_ports::identity::StoreAgentIdentity;
+use crate::app::agents::services::AgentServices;
 use crate::state::shared::Shared;
 
 mod tests;
@@ -16,14 +18,14 @@ pub struct Slot {
     pub(crate) settings: DispatchSettings,
     pub(crate) routing_overrides: Option<Vec<RoutingOverride>>,
     pub(crate) database: bool,
-    // B8646 builds StoreAgentIdentity from AgentServices and hands it to this slot.
+    // The managed-agent lookup a composition installs before the JWT stage is built.
     agent_identity: Option<Arc<dyn AgentIdentity>>,
     installed: Mutex<Ports>,
 }
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, _shared: &Shared) -> Self {
+    pub fn new(config: &Config, shared: &Shared) -> Self {
         let general = &config.sections.auth_backend_dispatch;
         let jwt = &config.sections.jwt_settings;
         Self {
@@ -38,7 +40,9 @@ impl Slot {
             },
             routing_overrides: jwt.routing.routing_overrides.clone(),
             database: database_configured(config),
-            agent_identity: None,
+            agent_identity: Some(Arc::new(StoreAgentIdentity {
+                store: AgentServices::new(config, shared).store,
+            })),
             installed: Mutex::new(Ports::default()),
         }
     }

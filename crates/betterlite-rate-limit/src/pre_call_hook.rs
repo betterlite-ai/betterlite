@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
+use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_rate_limit_error::ProxyRateLimitProjectionError;
 use betterlite_error::rate_limit::ProxyRateLimitError;
 use tokio::sync::oneshot;
@@ -57,7 +58,7 @@ pub struct RateLimitPreCallHook {
 pub struct PreCallHookRequest<'request> {
     pub auth: &'request UserAPIKeyAuth,
     pub data: &'request mut RequestData,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub endpoint: CapEndpoint,
     pub stash: &'request RequestStashSlot,
 }
@@ -81,7 +82,7 @@ pub enum PreCallHookError {
     #[error(transparent)]
     Projection(#[from] ProxyRateLimitProjectionError),
     #[error("the batch rate limiter is not registered for {call_type:?}")]
-    MissingBatchLimiter { call_type: CallType },
+    MissingBatchLimiter { call_type: HookCallType },
     #[error("the request capacity admission task ended without a result")]
     AdmissionTaskLost,
     #[error("{0}")]
@@ -156,7 +157,7 @@ impl CallTypeRateLimiter for RateLimitPreCallHook {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &RateLimitCallData,
-        call_type: CallType,
+        call_type: HookCallType,
         stash: &RequestStashSlot,
     ) -> Result<(), CallTypeRateLimitError> {
         let mut owned = data.clone();
@@ -244,5 +245,9 @@ struct SharedModelGroups(Arc<dyn ModelGroupResolver>);
 impl ModelGroupResolver for SharedModelGroups {
     fn resolve(&self, model: &str) -> Option<String> {
         self.0.resolve(model)
+    }
+
+    fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
+        self.0.deployment_catalog()
     }
 }

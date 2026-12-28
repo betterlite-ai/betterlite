@@ -409,3 +409,80 @@ async fn reinit_dual_config_slot_reports_and_replaces_its_redis() {
         .expect("the replaced redis");
     assert!(Arc::ptr_eq(&held, &redis));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_slot_keeps_the_redis_kwargs_the_cache_opened_with() {
+    let refused = refused_port();
+    let port = refused.address.port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    runtime
+        .init_cache(&cache_params(&format!(
+            r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}}}"#
+        )))
+        .expect("the redis cache opens");
+    let live = runtime.slot.live().expect("the slot holds the cache");
+    assert_eq!(live.redis.host.as_deref(), Some("127.0.0.1"));
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    assert!(Arc::ptr_eq(&live.cache, &cache));
+    runtime
+        .init_cache(&cache_params(r#"{"type": "local"}"#))
+        .expect("the local cache opens");
+    let replaced = runtime.slot.live().expect("the slot holds the new cache");
+    assert!(replaced.redis.host.is_none());
+    assert_eq!(replaced.cache.cache_type, LiteLlmCacheType::Local);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_redis_backend_reads_the_live_environment() {
+    let refused = refused_port();
+    let port = refused.address.port().to_string();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    runtime
+        .reinit
+        .env
+        .secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment(&[
+            ("REDIS_HOST", "127.0.0.1"),
+            ("REDIS_PORT", port.as_str()),
+        ]));
+    let resolved = runtime
+        .init_cache(&cache_params(r#"{"type": "redis"}"#))
+        .expect("the redis cache opens over the live environment")
+        .expect("a usage client");
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    assert!(matches!(&cache.backend, Backend::Redis(_)));
+    let usage = runtime.usage_redis().expect("the usage redis is published");
+    assert!(Arc::ptr_eq(&usage, &resolved));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_environment_fallback_reads_the_live_environment() {
+    let refused = refused_port();
+    let port = refused.address.port().to_string();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    runtime
+        .reinit
+        .env
+        .secrets
+        .environment
+        .lock()
+        .await
+        .extend(environment(&[
+            ("REDIS_HOST", "127.0.0.1"),
+            ("REDIS_PORT", port.as_str()),
+        ]));
+    let resolved = runtime
+        .init_cache(&cache_params(r#"{"type": "local"}"#))
+        .expect("the local cache opens")
+        .expect("the usage redis builds from the live environment");
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    assert!(matches!(&cache.backend, Backend::Memory(_)));
+    let attached = caches.spend.caches();
+    assert!(Arc::ptr_eq(&attached[0], &resolved));
+}

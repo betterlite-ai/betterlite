@@ -75,7 +75,7 @@ pub(super) fn params(trusted: TrustedModelCredentials) -> S3AccessParams {
 
 pub(super) fn secrets() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),
@@ -95,6 +95,7 @@ pub(super) fn credential_cache() -> Arc<CredentialCache> {
         CredentialCache::new(DualLocalCache {
             memory: Arc::new(Mutex::new(memory)),
             default_in_memory_ttl: None,
+            scope: None,
             diagnostics,
         })
         .expect("the credential cache takes capacity 1000"),

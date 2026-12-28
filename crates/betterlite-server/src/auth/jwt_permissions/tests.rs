@@ -119,9 +119,8 @@ async fn run_request(
     route: &str,
     body: &'static str,
 ) -> (StatusCode, String, bool) {
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(route, post(mark_called)),
         Router::new(),
     )

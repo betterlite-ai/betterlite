@@ -6,6 +6,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::JsonObject;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::project_provider_headers;
 use betterlite_models::decisions::Json as ParamJson;
 use betterlite_redact::structured::mask_credentials_in_payload;
@@ -153,9 +154,4 @@ pub(super) fn detail_response(status: u16, message: String) -> Response {
 #[derive(Serialize)]
 struct DetailMessage {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: DetailMessage,
 }

@@ -20,8 +20,8 @@ const RESERVED_PARAMS: [&str; 2] = ["model", "OPENAI_TRANSCRIPTION_PARAMS"];
 
 // LiteLLM's defaults, read from the environment in get_complete_url and validate_environment
 const DEFAULT_API_BASE: &str = "https://api.deepgram.com/v1";
-const API_KEY_VARIABLE: &str = "DEEPGRAM_API_KEY";
-const API_BASE_VARIABLE: &str = "DEEPGRAM_API_BASE";
+pub const API_KEY_VARIABLE: &str = "DEEPGRAM_API_KEY";
+pub const API_BASE_VARIABLE: &str = "DEEPGRAM_API_BASE";
 
 #[derive(Clone, Debug)]
 pub struct DeepgramTranscriptionConfig {

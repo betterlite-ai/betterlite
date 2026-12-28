@@ -1,0 +1,18 @@
+task: B10295
+deviations:
+  - what: A non-empty policies key stops startup with "no policy engine is installed for 'policies'"; LiteLLM initializes its policy engine from the configured policies.
+    why: The policy runtime is B9320's work, and refusing keeps a deployment that relies on configured policies from starting with them silently inactive.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7122-L7138
+  - what: RegistryPromptCallbacks keys a prompt callback by the synthetic class name CustomPromptManagement plus its prompt_id and prompt_template_model string fields, where LiteLLM keys callbacks by their Python class name and every public str, bool and int attribute. Two prompt clients that agree on those two fields share one key, and the callback registry keeps the first.
+    why: betterlite has one PromptManagementClient type in place of LiteLLM's per-integration CustomPromptManagement subclasses, and prompt_template, prompt_optional_params and completed_messages are structured values that LiteLLM's scalar-only key skips too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L314-L329
+  - what: When the CallbackRegistry write lock is busy, RegistryPromptCallbacks skips adding or removing the prompt callback and logs an error, while the prompt itself still loads into the registry. LiteLLM updates its callback lists directly.
+    why: The synchronous PromptCallbackManager methods cannot await a tokio RwLock, and logging the skip keeps prompt loading from hanging or panicking.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_registry.py#L202-L203
+  - what: An audit_log_callbacks value that is not a list of strings stops startup with a config error naming litellm_settings.audit_log_callbacks; LiteLLM loops over the raw value and fails later with a Python TypeError for a value that is not iterable or an entry that is not a string.
+    why: betterlite parses the list before loading any callback, so a malformed entry is refused with its setting named.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6518-L6536
+  - what: A default_vertex_config value that is present and neither null nor a mapping stops the step with "config field 'default_vertex_config' must be a mapping"; LiteLLM spreads the value into VertexPassThroughCredentials and fails with a Python TypeError.
+    why: betterlite refuses a wrong config type with an error that names the field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/passthrough_endpoint_router.py#L228-L249
+kept_bugs: []

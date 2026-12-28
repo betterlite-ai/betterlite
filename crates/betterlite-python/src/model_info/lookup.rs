@@ -1,7 +1,7 @@
 use super::convert::{ModelQuery, ProviderQuery};
 use super::error::ModelInfoError;
-use super::fetch::HttpFetch;
 use super::state::{Runtime, State, normalizers};
+use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_models::decisions::Json;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::fireworks_catalog_metadata::{

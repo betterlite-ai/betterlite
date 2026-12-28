@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -52,6 +53,7 @@ fn applied(name: &str) -> GuardrailToApply<FakeGuardrail> {
             r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
         )
         .unwrap(),
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }
@@ -232,6 +234,7 @@ impl BaseTranslation for FakeProvider {
     fn get_structured_messages(
         &self,
         _data: &BTreeMap<String, GuardrailValue>,
+        _tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
         Some(Vec::new())
     }
@@ -622,7 +625,12 @@ fn defaults_scan_key_and_stream_builders_are_absent() {
 fn defaults_structured_messages_and_tool_names_are_empty() {
     let handler = Dispatch::new(vec![("bedrock".to_owned(), provider())]);
     let data = BTreeMap::from([("model".to_owned(), text("glm-4"))]);
-    assert!(handler.get_structured_messages(&data).is_none());
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    assert!(
+        handler
+            .get_structured_messages(&data, &tool_calls)
+            .is_none()
+    );
     assert!(handler.extract_request_tool_names(&data).is_empty());
 }
 

@@ -6,6 +6,7 @@ use crate::call_setup::credentials::CredentialError;
 use crate::call_setup::function_setup::CallSetupError;
 use crate::call_setup::hooks::HookError;
 use crate::call_setup::text::DebugTextError;
+use crate::call_wrapper::response_headers::ResponseHeaders;
 
 // RawRequestCaptured is LiteLLM's sentinel: the provider translation stopped before sending to record the request
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct CallError {
     // LiteLLM stamps these on the exception in the async wrapper only
     pub num_retries: Option<i64>,
     pub timeout: Option<Json>,
+    // only a provider answer sets these; boxed, since RouterError carries them under result_large_err's limit
+    pub response_headers: Option<Box<ResponseHeaders>>,
 }
 
 impl From<ErrorClass> for CallError {
@@ -32,6 +35,7 @@ impl From<ErrorClass> for CallError {
             kind: CallErrorKind::Normal,
             num_retries: None,
             timeout: None,
+            response_headers: None,
         }
     }
 }

@@ -241,7 +241,7 @@ async fn call_systemone_fails_closed_on_a_status_error() {
     assert_eq!(
         result,
         Err(TypeSafeError::Unavailable {
-            message: "TypeSafe evaluation service returned an error".to_owned()
+            message: "TypeSafe evaluation service request failed".to_owned()
         })
     );
 }

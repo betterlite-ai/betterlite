@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
@@ -281,7 +281,7 @@ impl ProxyCallback for Fake {
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         self.act("pre_call", data).await
     }
@@ -290,7 +290,7 @@ impl ProxyCallback for Fake {
         &self,
         data: &mut JsonMap,
         _user_api_key_dict: Option<&UserAPIKeyAuth>,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<(), ProxyHookError> {
         self.act("moderation", data).await.map(|_answer| ())
     }

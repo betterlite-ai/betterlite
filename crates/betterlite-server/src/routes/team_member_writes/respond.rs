@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_server_management::member_request_contracts::MemberContractError;
 use betterlite_server_management::team_member_writes::error::MemberWriteError;
@@ -9,11 +10,6 @@ use serde::Serialize;
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
 }
 
 #[derive(Serialize)]

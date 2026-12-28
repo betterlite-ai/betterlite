@@ -3,27 +3,29 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
+use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::api::rerank_call::{AsyncRerankArgs, AsyncRerankPlan, PlanEntry, arerank};
 use betterlite_core::api::rerank_provider_plan::plan::{
     CatalogIdentity, RerankException, RerankPlan,
 };
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 use super::RerankRouter;
-use super::operations::ProxyOperations;
+use super::operations::{ProxyOperations, RerankContext};
 
 // The no-router branch: litellm.arerank runs directly with the request's model string
 pub(crate) struct DirectRerank {
@@ -32,11 +34,13 @@ pub(crate) struct DirectRerank {
     cohere: cohere_rerank_settings::Settings,
     host: jina_infinity_rerank::Settings,
     environment: BTreeMap<String, String>,
-    catalog: Arc<ModelCatalog>,
+    // each rerank resolves its provider over the map this store holds when the call starts
+    pub(super) model_cost: Arc<CatalogStore>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
     registry: JSONProviderRegistry,
     globals: GlobalCredentials,
+    vertex_mint: CredentialCache,
 }
 
 impl DirectRerank {
@@ -55,12 +59,11 @@ impl DirectRerank {
                 headers: (!provider.headers.is_empty()).then(|| provider.headers.clone()),
                 togetherai_api_key: None,
                 drop_params: config.sections.drop_params.policy.global_drop_params,
-                environment: Environment::default().resolve(&environment),
             },
             cohere: config.sections.cohere_rerank_settings.clone(),
             host: config.sections.jina_infinity_rerank.clone(),
             environment,
-            catalog: Arc::clone(&state.shared.bundled_catalog),
+            model_cost: Arc::clone(&state.shared.model_cost),
             known_model_names: config
                 .model_list
                 .iter()
@@ -69,6 +72,22 @@ impl DirectRerank {
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
             globals: GlobalCredentials::from(config),
+            vertex_mint: vertex_credential_cache(state),
+        }
+    }
+
+    pub(super) fn resolution<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
+        ResolutionContext {
+            catalog: snapshot.catalog.as_ref(),
+            known_model_names: &self.known_model_names,
+            custom_providers: &self.custom_providers,
+            environment: &self.environment,
+            registry: self.registry.clone(),
+            policies: ProviderPolicies::default(),
+            globals: self.globals.clone(),
         }
     }
 }
@@ -77,15 +96,8 @@ impl DirectRerank {
 impl RerankRouter for DirectRerank {
     async fn arerank(&self, args: AsyncRerankArgs) -> Result<RerankResponse, RerankException> {
         let redactor = &self.server.executor.redactor;
-        let context = ResolutionContext {
-            catalog: self.catalog.as_ref(),
-            known_model_names: &self.known_model_names,
-            custom_providers: &self.custom_providers,
-            environment: &self.environment,
-            registry: self.registry.clone(),
-            policies: ProviderPolicies::default(),
-            globals: self.globals.clone(),
-        };
+        let model_cost = self.model_cost.load();
+        let context = self.resolution(&model_cost);
         let identity = CatalogIdentity { context: &context };
         let call_id = args
             .kwargs
@@ -94,18 +106,19 @@ impl RerankRouter for DirectRerank {
             .unwrap_or_default();
         let mut logging = logging_state(redactor, "arerank", &args.model, &call_id, &args.kwargs)
             .map_err(|error| logging_failure(&args.model, &error))?;
-        let operations = ProxyOperations::new(
-            &self.environment,
-            &self.cohere,
-            &self.host,
-            self.server.shared.client.clone(),
+        let operations = ProxyOperations::new(RerankContext {
+            environment: &self.environment,
+            cohere: &self.cohere,
+            host: &self.host,
+            server: self.server.as_ref(),
             redactor,
-        );
+            vertex_mint: &self.vertex_mint,
+        });
         let plan = RerankPlan {
             identity: &identity,
             operations: &operations,
             settings: &self.settings,
-            environment: &self.environment,
+            secrets: &self.server.shared.live_secrets,
             redactor,
         };
         let entry = PlanEntry { plan: &plan };
@@ -119,7 +132,7 @@ impl RerankRouter for DirectRerank {
 }
 
 // LiteLLM applies the YAML environment_variables to the process before serving, so the rerank provider reads them too
-fn environment(state: &ServerState) -> BTreeMap<String, String> {
+pub(crate) fn environment(state: &ServerState) -> BTreeMap<String, String> {
     let mut environment = state.shared.environment.clone();
     for (name, value) in &state.config.environment_variables {
         match value {

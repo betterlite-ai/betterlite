@@ -5,6 +5,7 @@ use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, b
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{DbError, ErrorType};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::{DbError as NativeDbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
@@ -103,7 +104,8 @@ fn cache_keys(mappings: &[JwtMappingRow]) -> Vec<String> {
 
 // The live table over B714's routed reader; both reads carry B715's jwt_key_mapping deadline.
 pub struct DatabaseJwtMappings {
-    pub reader: PostgresStore,
+    // each read picks the read target when it runs, so a reader marked unavailable falls back to the writer
+    pub stores: RoutedStores,
     pub default_deadline_seconds: f64,
     pub tracker: Arc<DbLookupStallTracker<SystemClock>>,
     pub tasks: TaskTracker,
@@ -126,7 +128,8 @@ impl JwtMappingSource for DatabaseJwtMappings {
         filter: &JwtMappingFilter,
     ) -> Result<Option<JwtMappingRow>, JwtError> {
         let session = self
-            .reader
+            .stores
+            .read_target()
             .session()
             .await
             .map_err(|error| JwtError::Lookup(DbLookupError::Database(native_fault(&error))))?;
@@ -152,7 +155,7 @@ impl JwtMappingSource for DatabaseJwtMappings {
         if hashed_tokens.is_empty() {
             return Ok(Vec::new());
         }
-        let store = self.reader.clone();
+        let store = self.stores.read_target().clone();
         let tokens = hashed_tokens.to_vec();
         let lookup = async move { query_token_mappings(&store, &tokens).await };
         let request = LookupRequest {

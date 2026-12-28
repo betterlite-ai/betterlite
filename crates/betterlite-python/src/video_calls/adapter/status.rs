@@ -1,19 +1,19 @@
 use async_trait::async_trait;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_status_transport::config::{VideoErrorClasses, VideoStatusConfig};
-use betterlite_core::api::video_status_transport::error::{BaseLlmException, ProviderFailure};
+use betterlite_core::api::video_status_transport::error::{
+    BaseLlmException, ProviderFailure, provider_failure,
+};
+use betterlite_core::api::video_status_transport::openai::{error_class, retrieve_object};
 use betterlite_core::api::video_status_transport::records::{
     Headers, Params, VideoEnvironment, VideoReply, VideoRequestContext,
 };
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::segment::path_url;
-use betterlite_openai::videos::status::status_response;
 use http::header::{HeaderName, HeaderValue};
 
 use super::OpenAiVideoConfig;
-use super::support::{check_response, provider_failure};
 use crate::video_calls::clients::StatusClient;
-use crate::video_calls::convert::fields::json;
 
 // LiteLLM's OpenAIVideoConfig over the status transport: the retrieve transform plus the error class
 #[async_trait]
@@ -65,10 +65,7 @@ impl VideoStatusConfig for OpenAiVideoConfig {
         reply: VideoReply<'_>,
         _client: Option<&StatusClient>,
     ) -> Result<VideoObject, ProviderFailure> {
-        check_response(reply.raw_response)?;
-        let video = status_response(&reply.raw_response.body, reply.custom_llm_provider)
-            .map_err(provider_failure)?;
-        json(&video).map_err(provider_failure)
+        retrieve_object(&reply)
     }
 
     // ast-grep-ignore: no-long-names
@@ -89,11 +86,6 @@ impl VideoErrorClasses for OpenAiVideoConfig {
         status_code: u16,
         headers: &Headers,
     ) -> BaseLlmException {
-        BaseLlmException {
-            status_code,
-            message: error_message.to_owned(),
-            headers: headers.clone(),
-            status_code_is_synthesized: false,
-        }
+        error_class(error_message, status_code, headers)
     }
 }

@@ -40,6 +40,13 @@ scope:
   paths:
     - crates/betterlite-server/src/app/inference/google_agents.rs
     - crates/betterlite-server/src/app/inference/google_agents/**
+    - crates/betterlite-server/src/app/inference.rs
+    - crates/betterlite-server/src/app/inference/json_tail.rs
+    - crates/betterlite-server/src/app/inference/google_generation/answers.rs
+    - crates/betterlite-server/src/app/inference/google_generation/tests.rs
+    - crates/betterlite-server/src/api/genai_routes.rs
+    - crates/betterlite-server/src/api/genai_routes/error.rs
+    - crates/betterlite-server/src/api/agents/collection_routes.rs
     - crates/betterlite-server/src/api/agents/collection_routes/processing.rs
     - crates/betterlite-server/src/api/agents/collection_routes/handlers.rs
     - crates/betterlite-server/src/api/agents/collection_routes/tests.rs
@@ -92,6 +99,7 @@ dod:
     proof: [deviation-rows]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::google_agents::/) | test(/^messages_call::/) | test(/^api::agents::collection_routes::/) | test(/^auth::request_body_safety::/)'
   commands:
     - id: agents-tests
       why: a route does not reach the upstream, a step is skipped, the template scan is missing, or a failure answers wrong

@@ -6,8 +6,8 @@ use betterlite_config::sections::content_filter_catalog::patterns::PatternCatalo
 use betterlite_config::sections::content_filter_catalog::roots::ContentFilterRootsError;
 use betterlite_config::sections::guardrail_params::error::GuardrailParamsError;
 use betterlite_env::EnvError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
-use serde::Serialize;
 use thiserror::Error;
 
 use crate::guardrails::provider_forms::error::FormError;
@@ -64,11 +64,6 @@ pub(super) enum ReadError {
         #[source]
         source: serde_json::Error,
     },
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 impl ReadError {

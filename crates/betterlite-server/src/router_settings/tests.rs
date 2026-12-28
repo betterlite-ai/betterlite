@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -14,7 +12,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 
 use super::catalog::field_default;
@@ -622,12 +620,7 @@ fn caching_groups_is_unsupported_configuration() {
 }
 
 fn application(config: &Config) -> Router {
-    router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(config), Router::new(), Router::new())
 }
 
 #[rstest]

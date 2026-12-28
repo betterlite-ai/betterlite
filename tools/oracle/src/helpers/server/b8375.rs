@@ -96,6 +96,7 @@ fn invoke_cli(
         startup: None,
         shutdown: None,
         serve: None,
+        collector_handler: None,
     };
     let code = runtime.block_on(run_cli(args, environment, &io, &parts));
     Ok((code, output, stderr))

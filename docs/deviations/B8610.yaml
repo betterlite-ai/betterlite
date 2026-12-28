@@ -1,0 +1,12 @@
+task: B8610
+deviations:
+  - what: >-
+      LiteLLM can start without a database. Without DATABASE_URL, the betterlite proxy, gateway
+      and backend require general_settings.disable_budget_reservation to be true. Otherwise
+      startup fails with MissingSettlementBackend before the server binds its port.
+    why: >-
+      The budget services need a database to settle reservations. Starting without one would
+      silently disable the configured protection. The tests inputs_failing_budget_stops_run_before_it_binds
+      and inputs_disabled_reservations_serve_without_a_database cover both settings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11347-L11360
+kept_bugs: []

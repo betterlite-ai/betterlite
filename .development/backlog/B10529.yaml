@@ -1,0 +1,13 @@
+id: B10529
+milestone: M8 platform
+title: The Python package's skills and messages sessions read the Anthropic key, token and base per call through the session's secret reader
+status: todo
+depends_on: [B10519, B10473]
+file: tasks/B10529-python-anthropic-sessions-read-live.yaml
+covers: []
+parent: null
+split_from: B10519
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

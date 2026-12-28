@@ -4,15 +4,16 @@ use std::time::Duration;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_openai::threads::error::ThreadsError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::api::resource_sdk_settings::ResourceSdkSettings;
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 
 use super::super::connection::{MessageParams, PrepareInput, Route, prepare};
 use super::super::error::{MessageError, SetupError};
 use super::super::options::{MessageData, OptionError};
 use super::super::service::{MessageRequest, Operation};
-use super::{Fixture, MESSAGE_REPLY, call, data, empty_settings, json, params, request};
+use super::{Fixture, MESSAGE_REPLY, call, data, empty_settings, json, params, request, runtime};
 
 const NOT_FOUND_BODY: &str = r#"{"error":{"message":"no thread","type":"invalid_request_error","param":"thread_id","code":"model_not_found"}}"#;
 const BAD_REQUEST_BODY: &str = r#"{"error":{"message":"bad role","type":"invalid_request_error","param":"role","code":"unsupported_value"}}"#;
@@ -177,18 +178,20 @@ fn message_settings_and_failures_reads_the_azure_timeout() {
 fn facade_token(
     message: &MessageData,
     params: &MessageParams,
-    settings: &ResourceSdkSettings,
+    secrets: &LiveSecrets,
 ) -> Option<String> {
+    let settings = empty_settings();
     let input = PrepareInput {
         provider: "azure",
         operation: "create_thread",
         data: Some(message),
         params,
-        settings,
+        settings: &settings,
+        secrets,
         drop_params: false,
         asynchronous: false,
     };
-    let prepared = prepare(&input).unwrap();
+    let prepared = runtime().block_on(prepare(&input)).unwrap();
     let Route::Azure(credentials) = prepared.route else {
         panic!("expected the azure route");
     };
@@ -199,16 +202,15 @@ fn facade_token(
 
 #[test]
 fn message_settings_and_failures_selects_the_azure_ad_token() {
-    let mut settings = empty_settings();
-    settings.azure_ad_token = Some(SecretString::from("env-token"));
+    let secrets = environment_only(&[("AZURE_AD_TOKEN", "env-token")]);
     let message = data(r#"{"role":"user","content":"hello"}"#);
     let mut params = params("azure");
-    assert_eq!(facade_token(&message, &params, &settings), None);
+    assert_eq!(facade_token(&message, &params, &secrets), None);
     params.extra_body = Some(Some(BTreeMap::new()));
-    assert_eq!(facade_token(&message, &params, &settings), None);
+    assert_eq!(facade_token(&message, &params, &secrets), None);
     params.extra_body = Some(None);
     assert_eq!(
-        facade_token(&message, &params, &settings),
+        facade_token(&message, &params, &secrets),
         Some(String::from("env-token"))
     );
     params.extra_body = Some(Some(BTreeMap::from([(
@@ -216,7 +218,7 @@ fn message_settings_and_failures_selects_the_azure_ad_token() {
         json(r#""body-token""#),
     )])));
     assert_eq!(
-        facade_token(&message, &params, &settings),
+        facade_token(&message, &params, &secrets),
         Some(String::from("body-token"))
     );
 }

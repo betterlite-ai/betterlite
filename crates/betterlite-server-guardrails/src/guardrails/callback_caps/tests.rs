@@ -7,6 +7,7 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
@@ -563,6 +564,7 @@ fn combined_callback_list_puts_dynamic_first_and_drops_later_duplicates() {
 #[case::sensitive_route(sensitive_route(), false)]
 #[case::modified_response(modified_response(), false)]
 #[case::rejected_request(rejected_request(), false)]
+#[case::provider_rate_limit(ProxyHookError::Provider { status: 429, message: "rate limited".to_owned() }, false)]
 #[case::other(ProxyHookError::Other("boom".to_owned()), false)]
 fn is_client_error_classifies_every_variant(#[case] error: ProxyHookError, #[case] expected: bool) {
     assert_eq!(is_client_error(&error), expected);
@@ -590,12 +592,16 @@ async fn defaults_answer_not_overridden_for_request_hooks() {
         .expect("an empty auth dictionary builds a key");
     let mut data = JsonMap::new();
     let answer = plain
-        .pre_call(&auth, &mut data, CallType::Acompletion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Acompletion))
         .await
         .expect("the default pre-call hook succeeds");
     assert_eq!(answer, PreCallReturn::Unchanged);
     plain
-        .moderation(&mut data, Some(&auth), CallType::Acompletion)
+        .moderation(
+            &mut data,
+            Some(&auth),
+            HookCallType::Known(CallType::Acompletion),
+        )
         .await
         .expect("the default moderation hook succeeds");
 }

@@ -1,0 +1,147 @@
+id: B10321
+title: DeploymentSync reschedules the spend log cleanup on the live proxy scheduler once register_jobs made it
+description: >-
+  LiteLLM keeps one module-level APScheduler. initialize_scheduled_background_jobs creates it (proxy_server.py L10585)
+  before its first add_deployment (L10760), and every later general_settings sync reaches it through
+  _apply_retention_settings (L7963-L7994): while the scheduler is still stopped the hook returns at once (L7968-L7970),
+  and after that a stored change to maximum_spend_logs_retention_period, maximum_spend_logs_retention_interval,
+  maximum_spend_logs_cleanup_cron or the other retention keys removes or re-adds spend_log_cleanup_job on the live
+  scheduler (_reschedule_spend_log_cleanup_job, L7761-L7800). In betterlite, B10299 builds the one DeploymentSync before
+  register_jobs exists, so `GeneralSettingsEffects.scheduler` (crates/betterlite/src/deployment_sync/ports.rs) is None
+  for the life of the process and a stored retention change only applies at the next restart. This task hands the
+  scheduler over once register_jobs has built it.
+
+
+  The slot. In deployment_sync/ports.rs, `GeneralSettingsEffects.scheduler` becomes `Arc<CleanupSchedulerSlot>`, with
+  `pub type LiveCleanupScheduler = Arc<tokio::sync::Mutex<dyn CleanupScheduler + Send>>` and `pub type
+  CleanupSchedulerSlot = std::sync::OnceLock<LiveCleanupScheduler>` declared beside it. B10299's `sync_values`
+  (crates/betterlite/src/lifespan/sync_wiring.rs) makes the one empty slot, `build_deployment_sync` puts a clone into
+  the effects, and start keeps another.
+
+
+  One scheduler behind one mutex. B10294 made `register_jobs` return `RegisteredJobs { scheduler: ProxyScheduler, ..
+  }` and the steps that act on the scheduler (`model_info_refresh`, the RoiScheduledSync position, RemoveModelInfoJob,
+  PauseScheduledJobs, StopInFlightJobs) take it; B10298's start keeps it in a private field of Started
+  (lifespan/started.rs) for stop. Right after `register_jobs(job_inputs(...))` returns, start wraps the scheduler once
+  in `Arc<tokio::sync::Mutex<ProxyScheduler>>`, keeps that Arc in Started in place of the owned value, and sets the slot
+  with a clone of it (it unsizes to LiveCleanupScheduler). A slot that is already set is a LifespanError naming the
+  step, never a panic. The StartupSteps and ShutdownSteps methods in lifespan/ports.rs that took the scheduler take
+  `&tokio::sync::Mutex<ProxyScheduler>` and lock it for their own work; production.rs and the recording fakes in
+  lifespan/tests.rs and proxy_cli/tests/doubles.rs follow. No second ProxyScheduler is built.
+
+
+  The startup attempt. LiteLLM records the schedule the startup block registered on proxy_config
+  (record_cleanup_schedule_attempt, L7852-L7853, called at L10911), so the first sync after startup compares against
+  it. In betterlite, background_jobs/register/finish.rs registers the startup cleanup job with a local
+  `CleanupScheduleState` that is then dropped. Return that state in `RegisteredJobs` (background_jobs/inputs.rs, a new
+  `cleanup: CleanupScheduleState` field, passed up through register.rs's register_on and background_jobs.rs's
+  register_background_jobs), and have start write it into the one OverlayState's `cleanup` field under the overlay
+  lock before it sets the slot.
+
+
+  The sync side. deployment_sync/steps.rs's apply_general_settings reads the slot. An empty slot is LiteLLM's stopped
+  scheduler: the cleanup hook returns without computing or recording anything, which is what the reconcile inside
+  register_jobs (background_jobs/register/reloads.rs L45) must see. A set slot is locked for the row's application and
+  passed on as today. Model that in db_config_overlay/general.rs: `CleanupInputs.scheduler` becomes an enum
+  `CleanupTarget<'run>` with `Pending` (apply_retention returns at once) and `Live(&'run mut (dyn CleanupScheduler +
+  Send))` (on_settings_changed as now). Update the constructors in deployment_sync/tests/support.rs (906 of its 1000
+  lines, so change the literal only and put new helpers in the new test module), model_read_through/tests/support.rs
+  and db_config_overlay/tests/support.rs.
+
+
+  Shutdown. job_scheduler/shutdown.rs's stop_in_flight_jobs awaits the in-flight jobs while it holds `&mut
+  ProxyScheduler`. An in-flight add_deployment job that reaches apply_general_settings locks the same mutex, so a guard
+  held across that wait stalls the drain until its finish timeout. stop_in_flight_jobs takes the
+  `&tokio::sync::Mutex<ProxyScheduler>`: it takes the in-flight snapshot under the lock, releases it while waiting, and
+  locks again to call shutdown. pause_scheduled_jobs keeps its signature and the caller locks.
+
+
+  Tests. deployment_sync/tests/cleanup_slot.rs (declared with `mod cleanup_slot;` in deployment_sync/tests.rs), with a
+  recording CleanupScheduler: a sync before the slot is set records nothing and adds no job; after the slot is set, a
+  stored maximum_spend_logs_retention_period adds spend_log_cleanup_job and removing it removes the job; with the
+  startup state written into OverlayState, an unchanged row adds nothing. In lifespan/handoff_tests.rs,
+  `handoff_cleanup_scheduler_slot` drives start with the recording fakes and asserts the slot is set once, holds the
+  same Arc Started keeps (Arc::ptr_eq), and OverlayState's cleanup state equals what register_jobs returned. In
+  job_scheduler/shutdown/tests.rs, `in_flight_job_takes_the_scheduler_lock`: a running job that locks the scheduler
+  mutex finishes inside the drain instead of running into the finish timeout.
+scope:
+  paths:
+    - crates/betterlite/src/deployment_sync/ports.rs
+    - crates/betterlite/src/deployment_sync/steps.rs
+    - crates/betterlite/src/deployment_sync/tests.rs
+    - crates/betterlite/src/deployment_sync/tests/**
+    - crates/betterlite/src/model_read_through/tests/support.rs
+    - crates/betterlite/src/db_config_overlay/general.rs
+    - crates/betterlite/src/db_config_overlay/tests/support.rs
+    - crates/betterlite/src/background_jobs.rs
+    - crates/betterlite/src/background_jobs/inputs.rs
+    - crates/betterlite/src/background_jobs/register.rs
+    - crates/betterlite/src/background_jobs/register/finish.rs
+    - crates/betterlite/src/background_jobs/tests.rs
+    - crates/betterlite/src/background_jobs/tests/**
+    - crates/betterlite/src/job_scheduler/shutdown.rs
+    - crates/betterlite/src/job_scheduler/shutdown/**
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/sync_wiring.rs
+    - crates/betterlite/src/lifespan/sync_wiring/**
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/**
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7963-L7994
+    why: _apply_retention_settings, with the early return while the scheduler is stopped.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7761-L7800
+    why: _reschedule_spend_log_cleanup_job, which removes or re-adds spend_log_cleanup_job on the live scheduler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7852-L7853
+    why: record_cleanup_schedule_attempt, the startup schedule the first sync compares against.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10870-L10911
+    why: The startup registration that records its attempt on proxy_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10563-L10600
+    why: initialize_scheduled_background_jobs creates the scheduler before its first add_deployment.
+dod:
+  - text: A stored retention change adds, replaces or removes spend_log_cleanup_job on the one live scheduler without a restart, and a sync before the hand-over records nothing.
+    proof: [cleanup-slot]
+  - text: start sets the slot once with the scheduler Started keeps and writes the startup cleanup attempt into OverlayState.
+    proof: [slot-handover]
+  - text: Stopping in-flight jobs releases the scheduler lock while it waits, so an in-flight sync that needs it finishes inside the drain.
+    proof: [shutdown-drain]
+  - text: The lifespan, overlay, background job, read-through and deployment sync tests still pass over the shared scheduler.
+    proof: [lifespan-regression]
+checks:
+  optional: []
+  commands:
+    - id: cleanup-slot
+      why: the hand-over never reaches DeploymentSync, or a sync before it records an attempt and later hides the job
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::tests::cleanup_slot::/)'
+    - id: slot-handover
+      why: the effects, start and Started hold different slots or schedulers, or the startup attempt is lost
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cleanup_scheduler_slot/)'
+    - id: shutdown-drain
+      why: stop_in_flight_jobs holds the scheduler lock across its wait
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^job_scheduler::shutdown::tests::in_flight_job_takes_the_scheduler_lock/)'
+    - id: lifespan-regression
+      why: the shared scheduler changed the lifespan order or broke the overlay, background job and read-through tests
+      run: grep -q 'LiveCleanupScheduler' crates/betterlite/src/deployment_sync/ports.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^db_config_overlay::/) | test(/^background_jobs::/) | test(/^model_read_through::/) | test(/^deployment_sync::/) | test(/^job_scheduler::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The cleanup trigger, stagger and job body: B8370, B8372 and the merged cleanup_schedule module."
+  - "Building DeploymentSync and the job inputs: B10299. The start order and Started: B10298. The ROI job on the same scheduler: B8677."
+pitfalls:
+  - "on_settings_changed with no scheduler still records last_attempt; passing None for an empty slot makes the first sync after the hand-over see no change and never add the job."
+  - "Arc<tokio::sync::Mutex<ProxyScheduler>> unsizes to the slot's dyn type only through a clone of the Arc; a second Mutex around a moved scheduler splits the jobs from the one stop pauses."
+  - "apply_general_settings locks the overlay before the scheduler; keep that order everywhere, including start's write of the startup attempt, or the two can deadlock."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

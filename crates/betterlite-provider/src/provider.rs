@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_openai::chat::provider_error::ErrorBodyKind;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 
 use crate::aiohttp_openai_dispatch::AiohttpOpenAi;
@@ -11,6 +12,7 @@ use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::Azure;
 use crate::azure_dispatch::call::{AdapterComposition, Composition};
+use crate::bedrock_dispatch::BedrockChat;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
@@ -25,8 +27,9 @@ use crate::regional_host_dispatch::gateway::Regional;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
-use crate::xai_mistral::XaiMistral;
+use crate::xai_mistral::{XAI_MISTRAL_SLUGS, XaiMistral};
 
+pub mod credentials;
 pub mod media_providers;
 pub mod speech_providers;
 pub mod subscription;
@@ -44,6 +47,7 @@ pub enum Provider {
     AzureAi(AzureAi),
     Anthropic(Anthropic),
     Bedrock(Bedrock),
+    BedrockChat(BedrockChat),
     VertexAi(VertexAi),
     Gemini(Gemini),
     XaiMistral(XaiMistral),
@@ -58,7 +62,7 @@ pub enum Provider {
     Regional(Regional),
 }
 
-// The three stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
+// The stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
 pub trait Adapter {
     const NAME: &'static str;
 
@@ -80,6 +84,15 @@ pub trait Adapter {
         Err(OperationError::UnavailableAdapter {
             provider: Self::NAME.to_owned(),
         })
+    }
+
+    // a family whose arms read provider variables answers them here through LiveSecrets, into the call's own deployment
+    fn credentials<'call>(
+        &'call self,
+        _request: &'call OperationRequest,
+        _deployment: &'call mut Deployment,
+    ) -> impl Future<Output = Result<(), OperationError>> + Send + 'call {
+        ready(Ok(()))
     }
 
     fn execute(
@@ -127,6 +140,17 @@ macro_rules! dispatch_to_adapters {
             }
 
             #[must_use]
+            pub fn credentials<'call>(
+                &'call self,
+                request: &'call OperationRequest,
+                deployment: &'call mut Deployment,
+            ) -> Pin<Box<dyn Future<Output = Result<(), OperationError>> + Send + 'call>> {
+                match self {
+                    $(Self::$variant(adapter) => Box::pin(adapter.credentials(request, deployment)),)+
+                }
+            }
+
+            #[must_use]
             pub fn execute<'call>(
                 &'call self,
                 client: &'call ProxiedClient,
@@ -152,6 +176,27 @@ macro_rules! dispatch_to_adapters {
 }
 
 impl Provider {
+    // The slug the resolver read: an OpenAI deployment is openai, and every other one is the prefix custom_llm_provider put on the model.
+    #[must_use]
+    pub fn slug(deployment: &ChatDeployment) -> &str {
+        match &deployment.provider {
+            DeploymentProvider::OpenAi { .. } => "openai",
+            DeploymentProvider::Unsupported { model } => model
+                .split_once('/')
+                .map_or(model.as_str(), |(slug, _model)| slug),
+        }
+    }
+
+    // llm_http_handler builds a native xAI or Mistral failure with get_error_class, which keeps no provider body
+    #[must_use]
+    pub fn error_body(deployment: &ChatDeployment) -> ErrorBodyKind {
+        if XAI_MISTRAL_SLUGS.contains(&Self::slug(deployment)) {
+            ErrorBodyKind::MessageOnly
+        } else {
+            ErrorBodyKind::Structured
+        }
+    }
+
     // The model the resolver keeps carries the slug that picks aiohttp or a stub; OpenAI is named by the resolver itself
     pub fn from_deployment(
         deployment: &ChatDeployment,
@@ -159,12 +204,9 @@ impl Provider {
     ) -> Result<Self, OperationError> {
         match &deployment.provider {
             DeploymentProvider::OpenAi { .. } => Ok(Self::OpenAi(OpenAi)),
-            DeploymentProvider::Unsupported { model } => Self::from_slug(
-                model
-                    .split_once('/')
-                    .map_or(model.as_str(), |(slug, _model)| slug),
-                composition,
-            ),
+            DeploymentProvider::Unsupported { .. } => {
+                Self::from_slug(Self::slug(deployment), composition)
+            }
         }
     }
 
@@ -188,10 +230,12 @@ impl Provider {
             "anthropic_text" => Ok(Self::Anthropic(Anthropic {
                 surface: Surface::Legacy,
             })),
-            "bedrock" => Ok(Self::Bedrock(Bedrock)),
+            "bedrock" => Ok(Self::BedrockChat(BedrockChat::Runtime)),
+            "bedrock_mantle" => Ok(Self::BedrockChat(BedrockChat::Mantle)),
+            "amazon_nova" => Ok(Self::BedrockChat(BedrockChat::Nova)),
             "vertex_ai" | "vertex_ai_beta" => Ok(Self::VertexAi(VertexAi)),
             "gemini" => Ok(Self::Gemini(Gemini)),
-            "xai" | "mistral" | "codestral" => Ok(Self::XaiMistral(XaiMistral)),
+            native if XAI_MISTRAL_SLUGS.contains(&native) => Ok(Self::XaiMistral(XaiMistral)),
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
@@ -218,6 +262,7 @@ dispatch_to_adapters!(
     AzureAi,
     Anthropic,
     Bedrock,
+    BedrockChat,
     VertexAi,
     Gemini,
     XaiMistral,

@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use url::Url;
 
+pub mod logger;
 pub mod observer;
 mod tests;
 

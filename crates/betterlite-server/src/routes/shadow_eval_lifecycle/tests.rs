@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -13,26 +13,21 @@ use betterlite_auth::auth_identity::records::{
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_models::source::CatalogStore;
 use chrono::{Duration, Utc};
-use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret;
 
 use super::{
-    LifecycleState, UnbuiltJudgeSdk, identity_of_caller, lifecycle_response, lifecycle_state,
+    LifecycleState, identity_of_caller, judge_resolution, lifecycle_response, lifecycle_state,
     start_deps, start_route, stop_route, store_from_state,
 };
 use crate::auth::auth_identity::AuthContext;
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::sdk::JudgeSdk as _;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, snapshot_over, state_for};
 use crate::shadow_eval_job_loading::jobs::ShadowEvalDirection;
 use crate::shadow_eval_lifecycle::body::ShadowBodyError;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -78,18 +73,8 @@ fn state() -> Arc<LifecycleState> {
         store: None,
         globals: GlobalCredentials::default(),
         anthropic: AnthropicSettings::default(),
+        model_cost: Arc::new(CatalogStore::bundled()),
     })
-}
-
-fn judge_call() -> JudgeCall {
-    JudgeCall {
-        model: "judge-model".to_owned(),
-        messages: Vec::new(),
-        num_retries: 0,
-        fallbacks: None,
-        drop_params: false,
-        params: IndexMap::new(),
-    }
 }
 
 fn configured_config(lookup: BTreeMap<String, String>) -> Config {
@@ -169,22 +154,18 @@ fn lifecycle_response_maps_every_error_code() {
 }
 
 #[tokio::test]
-async fn the_unbuilt_judge_sdk_refuses_a_call() {
-    let error = UnbuiltJudgeSdk
-        .acompletion(judge_call())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.message,
-        "start-time validation never dispatches a judge call"
-    );
-}
-
-#[tokio::test]
 async fn store_from_state_builds_a_store_from_the_configured_url() {
     let state = state_for(&configured_config(BTreeMap::new()));
     assert!(store_from_state(&state).is_some());
+}
+
+#[test]
+fn the_lifecycle_state_holds_the_server_catalog() {
+    let server = state_for(&configured_config(BTreeMap::new()));
+    assert!(Arc::ptr_eq(
+        &judge_resolution(&lifecycle_state(&server)).catalog,
+        &server.shared.model_cost.load().catalog
+    ));
 }
 
 #[rstest]
@@ -238,22 +219,10 @@ fn lifecycle_state_carries_the_configured_credentials_into_start_validation(
 
 // The start validation reads the same credentials the lifecycle state was built from.
 fn carried_credentials(state: &LifecycleState, want_key: Option<&str>, want_token: Option<&str>) {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let no_names = BTreeSet::new();
-    let environment = BTreeMap::new();
-    let resolution = ResolutionContext {
-        catalog: catalog.as_ref(),
-        known_model_names: &no_names,
-        custom_providers: &no_names,
-        environment: &environment,
-        registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
-        globals: GlobalCredentials::default(),
-    };
+    let resolution = judge_resolution(state);
+    let context = resolution.context();
     let cache = ProviderCache::default();
-    let sdk = UnbuiltJudgeSdk;
-    let deps = start_deps(state, &sdk, &resolution, &cache);
+    let deps = start_deps(state, &context, &cache);
     let carried = deps.credentials.settings;
     assert_eq!(
         carried.api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -293,4 +262,30 @@ fn lifecycle_response_passes_a_started_job_through_with_its_status() {
         .unwrap();
     let answered = lifecycle_response(Ok(started), StatusCode::CREATED);
     assert_eq!(answered.status(), StatusCode::CREATED);
+}
+
+fn judge_provider(state: &LifecycleState, model: &str) -> Option<String> {
+    let resolution = judge_resolution(state);
+    let request = ResolutionRequest {
+        model,
+        custom_llm_provider: None,
+        api_base: None,
+        api_key: None,
+    };
+    let resolved = resolve(&request, &resolution.context()).ok()?;
+    Some(resolved.provider.slug().to_owned())
+}
+
+#[test]
+fn shadow_eval_lifecycle_follows_a_swapped_cost_map() {
+    let server = state_for(&empty_config());
+    let state = lifecycle_state(&server);
+    let model = "judge-family-model";
+    assert_eq!(judge_provider(&state, model), None);
+    server.shared.model_cost.store(snapshot_over(
+        r#"{"fallback_generalizations": {"rules": [
+            {"name": "judge", "pattern": "^judge-family-", "model_info": {"litellm_provider": "anthropic"}}
+        ]}}"#,
+    ));
+    assert_eq!(judge_provider(&state, model).as_deref(), Some("anthropic"));
 }

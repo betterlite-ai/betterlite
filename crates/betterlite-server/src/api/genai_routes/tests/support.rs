@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
-use betterlite_auth::auth_identity::records::{
-    CredentialRef, NetworkContext, Principal, SourceKey,
-};
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
-use betterlite_core::api::genai_chat_output::GenAiOutputError;
+use betterlite_core::api::genai_chat_input::GenAiInputError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::chat::{ChatMessage, MessageContent, Role as ChatRole};
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -24,28 +21,13 @@ use crate::api::genai_routes::ports::{
     TokenCounter, TranslateContents,
 };
 use crate::api::genai_routes::routes;
-use crate::auth::auth_identity::AuthContext;
+use crate::api::llm_api_exception::{LlmApiAnswer, StatusAnswer};
+use crate::utility_routes::UtilityRouteError;
 
-pub(super) fn auth_context() -> AuthContext {
-    AuthContext {
-        principal: Principal {
-            principal_type: PrincipalType::Human,
-            subject: "admin-user".to_owned(),
-            issuer: None,
-            audience: Vec::new(),
-            user: None,
-            organization: None,
-            teams: Vec::new(),
-            project: None,
-            end_user: None,
-            roles: vec![Role::PlatformAdmin],
-            scopes: Vec::new(),
-            auth_method: AuthMethod::ApiKey,
-            credential_ref: CredentialRef::default(),
-            network: NetworkContext::default(),
-            source_key: SourceKey::default(),
-        },
-    }
+// the caller B003's key auth inserts, cut down to the one field the tests read back
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TestKey {
+    pub(super) subject: String,
 }
 
 pub(super) fn text(value: &str) -> Json {
@@ -75,6 +57,11 @@ pub(super) fn unscripted() -> ProxyException {
         message: "no scripted outcome".to_owned(),
         ..failure("500", "internal_server_error", None)
     }
+}
+
+// the error serde gives for a body that is not JSON, standing in for any translation failure
+pub(super) fn untranslatable() -> GenAiInputError {
+    GenAiInputError::Encode(serde_json::from_str::<Json>("").unwrap_err())
 }
 
 pub(super) fn failure(code: &str, error_type: &str, param: Option<&str>) -> ProxyException {
@@ -109,10 +96,8 @@ pub(super) fn answer(body: GenerationBody) -> GenerationAnswer {
     }
 }
 
-pub(super) fn events(
-    chunks: Vec<Vec<u8>>,
-) -> BoxStream<'static, Result<Vec<u8>, GenAiOutputError>> {
-    stream::iter(chunks.into_iter().map(Ok)).boxed()
+pub(super) fn events(chunks: Vec<Vec<u8>>) -> BoxStream<'static, Result<Bytes, io::Error>> {
+    stream::iter(chunks.into_iter().map(|chunk| Ok(Bytes::from(chunk)))).boxed()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,16 +109,16 @@ pub(super) struct RecordedCall {
 }
 
 pub(super) struct FakeGeneration {
-    generate: Mutex<Option<Result<GenerationAnswer, Box<ProxyException>>>>,
-    stream: Mutex<Option<Result<GenerationAnswer, Box<ProxyException>>>>,
+    generate: Mutex<Option<Result<GenerationAnswer, LlmApiAnswer>>>,
+    stream: Mutex<Option<Result<GenerationAnswer, LlmApiAnswer>>>,
     generate_calls: Mutex<Vec<RecordedCall>>,
     stream_calls: Mutex<Vec<RecordedCall>>,
 }
 
 impl FakeGeneration {
     fn new(
-        generate: Option<Result<GenerationAnswer, Box<ProxyException>>>,
-        stream: Option<Result<GenerationAnswer, Box<ProxyException>>>,
+        generate: Option<Result<GenerationAnswer, LlmApiAnswer>>,
+        stream: Option<Result<GenerationAnswer, LlmApiAnswer>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             generate: Mutex::new(generate),
@@ -156,11 +141,15 @@ impl FakeGeneration {
     }
 
     pub(super) fn failing(exception: ProxyException) -> Arc<Self> {
-        Self::new(Some(Err(Box::new(exception))), None)
+        Self::new(Some(Err(LlmApiAnswer::Proxy(Box::new(exception)))), None)
+    }
+
+    pub(super) fn refusing(answer: StatusAnswer) -> Arc<Self> {
+        Self::new(Some(Err(LlmApiAnswer::Status(answer))), None)
     }
 
     pub(super) fn stream_failing(exception: ProxyException) -> Arc<Self> {
-        Self::new(None, Some(Err(Box::new(exception))))
+        Self::new(None, Some(Err(LlmApiAnswer::Proxy(Box::new(exception)))))
     }
 
     pub(super) fn calls(&self) -> Vec<RecordedCall> {
@@ -178,26 +167,29 @@ impl FakeGeneration {
     }
 }
 
-fn recorded(call: &GenerateContentCall<'_>) -> RecordedCall {
+fn recorded(call: &GenerateContentCall<'_, TestKey>) -> RecordedCall {
     RecordedCall {
         model: call.model.to_owned(),
         data: call.data.clone(),
-        subject: call.context.principal.subject.clone(),
-        headers: call.headers.clone(),
+        subject: call.key.subject.clone(),
+        headers: call.request.headers.clone(),
     }
 }
 
 fn take(
-    outcome: &Mutex<Option<Result<GenerationAnswer, Box<ProxyException>>>>,
-) -> Result<GenerationAnswer, Box<ProxyException>> {
+    outcome: &Mutex<Option<Result<GenerationAnswer, LlmApiAnswer>>>,
+) -> Result<GenerationAnswer, LlmApiAnswer> {
     outcome
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_else(|| Err(Box::new(unscripted())))
+        .unwrap_or_else(|| Err(LlmApiAnswer::Proxy(Box::new(unscripted()))))
 }
 
-fn record(recorded_calls: &Mutex<Vec<RecordedCall>>, invocation: &GenerateContentCall<'_>) {
+fn record(
+    recorded_calls: &Mutex<Vec<RecordedCall>>,
+    invocation: &GenerateContentCall<'_, TestKey>,
+) {
     recorded_calls
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -205,31 +197,31 @@ fn record(recorded_calls: &Mutex<Vec<RecordedCall>>, invocation: &GenerateConten
 }
 
 #[async_trait]
-impl GenerateContentDispatch for FakeGeneration {
+impl GenerateContentDispatch<TestKey> for FakeGeneration {
     async fn generate(
         &self,
-        call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        call: GenerateContentCall<'_, TestKey>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         record(&self.generate_calls, &call);
         take(&self.generate)
     }
 
     async fn stream(
         &self,
-        call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        call: GenerateContentCall<'_, TestKey>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         record(&self.stream_calls, &call);
         take(&self.stream)
     }
 }
 
 pub(super) struct FakeTranslator {
-    messages: Mutex<Option<Result<Vec<ChatMessage>, Box<ProxyException>>>>,
+    messages: Mutex<Option<Result<Vec<ChatMessage>, GenAiInputError>>>,
     calls: Mutex<Vec<(String, Json)>>,
 }
 
 impl FakeTranslator {
-    fn new(messages: Option<Result<Vec<ChatMessage>, Box<ProxyException>>>) -> Arc<Self> {
+    fn new(messages: Option<Result<Vec<ChatMessage>, GenAiInputError>>) -> Arc<Self> {
         Arc::new(Self {
             messages: Mutex::new(messages),
             calls: Mutex::new(Vec::new()),
@@ -244,8 +236,8 @@ impl FakeTranslator {
         Self::new(Some(Ok(messages)))
     }
 
-    pub(super) fn failing(exception: ProxyException) -> Arc<Self> {
-        Self::new(Some(Err(Box::new(exception))))
+    pub(super) fn failing(error: GenAiInputError) -> Arc<Self> {
+        Self::new(Some(Err(error)))
     }
 
     pub(super) fn calls(&self) -> Vec<(String, Json)> {
@@ -257,11 +249,7 @@ impl FakeTranslator {
 }
 
 impl TranslateContents for FakeTranslator {
-    fn messages(
-        &self,
-        model: &str,
-        contents: &Json,
-    ) -> Result<Vec<ChatMessage>, Box<ProxyException>> {
+    fn messages(&self, model: &str, contents: &Json) -> Result<Vec<ChatMessage>, GenAiInputError> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -270,17 +258,17 @@ impl TranslateContents for FakeTranslator {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .unwrap_or_else(|| Err(Box::new(unscripted())))
+            .unwrap_or_else(|| Err(untranslatable()))
     }
 }
 
 pub(super) struct FakeCounter {
-    outcome: Mutex<Option<Result<Option<TokenCountResponse>, Box<ProxyException>>>>,
+    outcome: Mutex<Option<Result<Option<TokenCountResponse>, UtilityRouteError>>>,
     calls: Mutex<Vec<(TokenCountRequest, bool)>>,
 }
 
 impl FakeCounter {
-    fn new(outcome: Option<Result<Option<TokenCountResponse>, Box<ProxyException>>>) -> Arc<Self> {
+    fn new(outcome: Option<Result<Option<TokenCountResponse>, UtilityRouteError>>) -> Arc<Self> {
         Arc::new(Self {
             outcome: Mutex::new(outcome),
             calls: Mutex::new(Vec::new()),
@@ -295,8 +283,8 @@ impl FakeCounter {
         Self::new(Some(Ok(response)))
     }
 
-    pub(super) fn failing(exception: ProxyException) -> Arc<Self> {
-        Self::new(Some(Err(Box::new(exception))))
+    pub(super) fn failing(error: UtilityRouteError) -> Arc<Self> {
+        Self::new(Some(Err(error)))
     }
 
     pub(super) fn calls(&self) -> Vec<(TokenCountRequest, bool)> {
@@ -313,7 +301,7 @@ impl TokenCounter for FakeCounter {
         &self,
         request: &TokenCountRequest,
         call_endpoint: bool,
-    ) -> Result<Option<TokenCountResponse>, Box<ProxyException>> {
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -322,7 +310,7 @@ impl TokenCounter for FakeCounter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .unwrap_or_else(|| Err(Box::new(unscripted())))
+            .unwrap_or_else(|| Err(UtilityRouteError::Proxy(Box::new(unscripted()))))
     }
 }
 
@@ -334,7 +322,7 @@ pub(super) fn detail(modality: Modality, token_count: i64) -> PromptTokenDetail 
 }
 
 pub(super) fn gen_router(generation: Arc<FakeGeneration>) -> Router {
-    routes(GenaiRoutesState {
+    routes::<TestKey>(GenaiRoutesState {
         generation,
         translator: FakeTranslator::silent(),
         token_counter: FakeCounter::silent(),
@@ -343,7 +331,7 @@ pub(super) fn gen_router(generation: Arc<FakeGeneration>) -> Router {
 }
 
 pub(super) fn count_router(translator: Arc<FakeTranslator>, counter: Arc<FakeCounter>) -> Router {
-    routes(GenaiRoutesState {
+    routes::<TestKey>(GenaiRoutesState {
         generation: FakeGeneration::silent(),
         translator,
         token_counter: counter,
@@ -363,14 +351,11 @@ pub(super) fn get(path: &str) -> Request<Body> {
     authorised("GET", path, Body::empty())
 }
 
-// the same POST without the AuthContext B003's key auth middleware inserts
+// the same POST without the key B003's key auth middleware inserts
 pub(super) fn unauthenticated(path: &str, body: &str) -> Request<Body> {
-    Request::builder()
-        .method("POST")
-        .uri(path)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_owned()))
-        .unwrap()
+    let mut request = post(path, body);
+    request.extensions_mut().remove::<TestKey>();
+    request
 }
 
 fn authorised(method: &str, path: &str, body: Body) -> Request<Body> {
@@ -378,7 +363,9 @@ fn authorised(method: &str, path: &str, body: Body) -> Request<Body> {
         .method(method)
         .uri(path)
         .header("content-type", "application/json")
-        .extension(auth_context())
+        .extension(TestKey {
+            subject: "admin-user".to_owned(),
+        })
         .body(body)
         .unwrap()
 }

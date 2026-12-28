@@ -13,15 +13,20 @@ use betterlite_openai::cohere_chat_v2::reply::{
     AssistantReply, ReplyInput as V2ReplyInput, decode_cohere_chat_v2,
 };
 use betterlite_openai::cohere_streams;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
+use http::HeaderMap;
 use uuid::Uuid;
 
 use super::Common;
 use super::error::FamilyError;
-use super::request::{http_headers, url};
+use super::request::url;
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
-use crate::prepared::body;
+use crate::prepared::body::{
+    self,
+    headers::{insert_sources, merged_sources, supplied_error},
+};
 use crate::prepared::deployment::Deployment;
 
 // main.py's two Cohere chat defaults, which differ in host as well as version
@@ -49,11 +54,6 @@ pub fn prepare(
         .settings
         .resolve_api_base(common.api_base)
         .unwrap_or_else(|| default.to_owned());
-    let mut headers = common
-        .settings
-        .resolve_headers(common.headers, common.extra_headers);
-    let key = common.settings.resolve_api_key(common.api_key);
-    cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
     let body = body(
         route,
         (model.as_str(), base.as_str()),
@@ -64,13 +64,27 @@ pub fn prepare(
     let decode = envelope(route, model, request.clone());
     Ok(EmbeddingRerankPrepared(Call {
         url: url("cohere", &base)?,
-        headers: http_headers(&headers)?,
+        headers: chat_headers(common, request)?,
         body: serde_json::to_vec(&Json::Object(body))?,
         timeout: common.timeout,
         stream,
         client_model: request.model.clone(),
         decode,
     }))
+}
+
+fn chat_headers(common: &Common<'_>, request: &ChatRequest) -> Result<HeaderMap, FamilyError> {
+    let supplied = request.supplied_headers().map_err(supplied_error)?;
+    let mut headers = common
+        .settings
+        .resolve_headers(supplied.as_ref().or(common.headers), common.extra_headers);
+    let key = common.settings.resolve_api_key(common.api_key);
+    cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
+    let mut wire_headers = HeaderMap::new();
+    let mut ordered = request.supplied_header_entries().map_err(supplied_error)?;
+    ordered.extend(headers);
+    insert_sources(&mut wire_headers, merged_sources(Headers::new(), &ordered))?;
+    Ok(wire_headers)
 }
 
 // LiteLLM mints the reply's id and reads the clock, so the envelope is made before the answer arrives

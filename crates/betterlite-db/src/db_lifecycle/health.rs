@@ -8,6 +8,7 @@ use tracing::{debug, error, info, warn};
 use super::{
     DatabaseFailure, HealthFailureReporter, LifecycleDatabase, LifecycleFuture, ProxyStateSink,
 };
+use crate::database_failures::traceback::failure_traceback;
 
 pub const HEALTH_CHECK_TRIES: u32 = 3;
 pub const HEALTH_CHECK_BUDGET: Duration = Duration::from_secs(10);
@@ -28,6 +29,7 @@ pub trait HealthTarget: Send + Sync {
 pub struct HealthFailure {
     pub message: String,
     pub duration: Duration,
+    pub traceback: String,
 }
 
 pub trait HealthCheck: Send + Sync {
@@ -74,7 +76,9 @@ where
             let Err(failure) = target.probe().await else {
                 return Ok(());
             };
-            warn!("LiteLLM Prisma Client Exception health_check(): {failure}");
+            let error_msg = format!("LiteLLM Prisma Client Exception health_check(): {failure}");
+            warn!("{error_msg}");
+            let traceback = failure_traceback(&failure, &error_msg);
             let connection_failure = failure.is_connection_failure();
             self.spawn_report(FailedProbe {
                 target,
@@ -83,6 +87,7 @@ where
                 failure: HealthFailure {
                     message: failure.to_string(),
                     duration: attempt_started.elapsed(),
+                    traceback,
                 },
             });
             match retry_decision(attempt, started.elapsed()) {

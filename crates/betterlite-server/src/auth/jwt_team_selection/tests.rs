@@ -196,9 +196,8 @@ async fn run_request(
     rule: Arc<JwtTeamSelectionRule>,
 ) -> (StatusCode, String, bool) {
     let reached = Arc::new(AtomicBool::new(false));
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

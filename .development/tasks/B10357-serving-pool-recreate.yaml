@@ -1,0 +1,195 @@
+id: B10357
+title: Recreate the serving Postgres pool in place and take the watchdog clock from the caller
+description: >-
+  B10292's database lifecycle adapters (crates/betterlite/src/startup_checks/database_steps/lifecycle.rs and
+  lifecycle/**) repair a read-only or failed writer by evicting the idle sessions of the current pool. A session that
+  was checked out during the repair goes back into the pool and is served again, still read-only, and nothing counts
+  the repair, so force_recreate does less than LiteLLM's recreate_prisma_client: that one replaces the whole client,
+  sessions in use included, and adds one to engine_generation. And betterlite-db's `Watchdog`
+  (db_lifecycle/watchdog.rs) types its field as `Arc<ReadOnlyWriter<Reconnect>>`. That pins ReadOnlyWriter's clock to its
+  SystemClock default, so no caller can drive the read-only recreate backoff with a clock of its own.
+
+
+  LiteLLM's callers all hold one PrismaWrapper whose __getattr__ forwards to the current client, so a recreate moves
+  every holder at once. In betterlite every holder clones `PostgresStore { pub pool: Option<Pool> }`
+  (postgres_store/session.rs), and 546 struct literals in 361 files build that struct. Building a new pool would
+  strand them all (database_refresh/replacement.rs `recreate` closes the old handle before it publishes the new one),
+  and retyping the field would touch all 361 files. So this task leaves PostgresStore as it is and recreates the
+  sessions inside the one deadpool Pool every clone shares.
+
+
+  betterlite-db, in database_refresh/native.rs and the new database_refresh/native_recreate.rs:
+
+  - `NativePoolProvider::build` adds a deadpool `pre_recycle` hook that discards a session created before the pool's
+  last recreate (deadpool's `Metrics.created` against the recreate's retirement mark), so a session checked out
+  during a recreate is dropped when it comes back instead of being handed out again.
+
+  - `NativePool` gains the recreate gate (a `TokioLock`, auth_reconnect/lock.rs) and the generation (completed
+  recreates, an `AtomicU64`), both `pub` since the betterlite crate and its tests use them, plus the retirement mark
+  the hook shares. LiteLLM keeps _reconnection_lock and _engine_generation the same way, on the wrapper every caller
+  holds. The existing fields stay `pub(crate)`.
+
+  - `pub async fn recreate_locked(&self, expected_generation: Option<u64>) -> Result<bool, NativePoolError>` on
+  NativePool, for a caller that holds the gate, as replace_locked's caller holds replacement_lock. It answers false and logs when
+  expected_generation no longer matches. Otherwise it marks every existing session retired, evicts the idle ones
+  with `Pool::retain`, opens one fresh session (NativePoolError::Open when that fails, the generation unchanged), and
+  only then adds one to the generation.
+
+
+  Clock: `Watchdog<Database, Reconnect, Clock = SystemClock>` with `read_only: Arc<ReadOnlyWriter<Reconnect,
+  Clock>>` and `Clock: ReconnectClock` on its impl. The default keeps db_lifecycle/tests/support.rs's harness
+  compiling. auth_reconnect/clock.rs implements ReconnectClock for `Arc<C>` where `C: ReconnectClock + ?Sized`, so
+  the lifecycle can hold one `Arc<dyn ReconnectClock>`.
+
+
+  B10292's adapters in crates/betterlite/src/startup_checks/database_steps/:
+
+  - `lifecycle::start` also takes the serving `Arc<NativePool>` (`Running.pool`, the pool whose `NativePool::store`
+  built the DatabaseHandle's store; database_steps.rs's `finish` already passes `running.pool` to start as its `writer` since B10292). `LifecycleInputs.clock` becomes `Arc<dyn ReconnectClock>`,
+  and the ReadOnlyWriter and the Watchdog both run on it.
+
+  - `PostgresReconnect` (B10292: AuthReconnect over PostgresLifecycle, which implements ReconnectEngine) holds the serving pool and recovers under its recreate gate instead of a TokioLock of its
+  own. It reads the pool's generation before it waits for the gate, as _run_reconnect_cycle snapshots
+  _engine_generation at entry. Its repair step is `recreate_locked` with that generation, followed by the writable
+  check it already makes. reconnect still skips the repair when the writer probe answers writable, as the direct
+  path does. A forced call whose recreate was declined answers false, as _ForcedRecreateDeclined makes
+  attempt_db_reconnect do. writer_unavailable is cleared only after a writable check, as today.
+
+  - With no `writer_generation` in LifecycleInputs, the writer generation is the serving pool: a `ProbeGeneration`
+  over it answers the pool's generation, and its `settle` waits on the recreate gate (`TokioLock::acquire` with the
+  settle time, the hold dropped at once), as wait_for_planned_engine_replacement waits on _reconnection_lock. So
+  HealthChecker's planned-replacement suppression sees a force_recreate. With a writer_generation given, the
+  HealthTarget probes keep following it as today, but reconnect and force_recreate still run their writer probe, the
+  recreate and the writable check on the serving pool, since its store is the one requests use.
+
+
+  betterlite-server-ops, in database_startup/heartbeat.rs and native.rs: `open_pool` checks out one session at
+  startup and hands it to HeartbeatTask for the worker's life, so a recreate never retires it and every beat after a
+  failover keeps writing through the old session. LiteLLM's beat and deregister go through prisma_client.db on each
+  call. A `PooledHeartbeat` over the serving `Arc<NativePool>` implements HeartbeatDatabase by checking out a session
+  for each call and running PostgresDatabase's statement on it, with one error enum for the checkout and the query.
+  open_pool keeps its startup session check, drops that session, and starts the heartbeat over PooledHeartbeat.
+
+
+  Tests run against the nextest Postgres server, as database_refresh/tests and B10292's lifecycle tests do.
+  database_refresh/tests/native.rs: `native_recreate_moves_every_store_clone_to_fresh_sessions` (two
+  `NativePool::store()` clones taken before a recreate both get sessions with new backend pids after it, and the
+  generation reads 1); `native_recreate_discards_a_session_returned_after_it` (a session checked out across the
+  recreate never comes back out of the pool once dropped); `native_recreate_declines_a_moved_generation` (Some(0)
+  after one recreate answers false and leaves the idle session's pid and the generation as they were);
+  `native_recreate_reports_a_failed_connect` (a pool over an unreachable URL answers NativePoolError::Open and keeps
+  generation 0). db_lifecycle/tests/watchdog.rs: `watchdog_read_only_backoff_follows_the_injected_clock` (a
+  Watchdog over the fake clock recreates a read-only writer once, backs off on the next turn, and recreates again
+  only after the fake clock passes the cooldown). lifecycle/reconnect/tests.rs:
+  `force_recreate_retires_a_session_held_across_it` (a session set to default_transaction_read_only and held during
+  force_recreate is never served again, every later session of the handle's store is writable, writer_unavailable is
+  cleared and the generation is 1); `force_recreate_declines_after_a_concurrent_recreate` (a force_recreate that
+  waited on the gate while another recreate finished answers false and leaves the generation at 1);
+  `read_only_cooldown_follows_the_lifecycle_clock` (through start_watchdog with a test clock, ReadOnlyWriter::recreate
+  moves the generation to 1, backs off inside the auth_reconnect cooldown, and moves it to 2 once the test clock
+  passes it). lifecycle/postgres/tests.rs: `serving_pool_generation_reaches_the_health_target` (a lifecycle started
+  without a writer generation answers generation 0, then 1 after force_recreate, and wait_for_replacement returns at
+  once while the gate is free and waits up to the settle time while a recreate holds it). betterlite-server-ops
+  database_startup/tests/postgres.rs: `pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate` (over a NativePool
+  with max_size 1, an upsert through PooledHeartbeat, the idle session's pg_backend_pid read, recreate_locked, a
+  second upsert: both write the row, and the idle session's pid differs from the first).
+scope:
+  paths:
+    - crates/betterlite-db/src/auth_reconnect/clock.rs
+    - crates/betterlite-db/src/database_refresh/native.rs
+    - crates/betterlite-db/src/database_refresh/native_recreate.rs
+    - crates/betterlite-db/src/database_refresh/tests/native.rs
+    - crates/betterlite-db/src/database_refresh/tests/support.rs
+    - crates/betterlite-db/src/db_lifecycle/watchdog.rs
+    - crates/betterlite-db/src/db_lifecycle/tests/support.rs
+    - crates/betterlite-db/src/db_lifecycle/tests/watchdog.rs
+    - crates/betterlite/src/startup_checks/database_steps/lifecycle.rs
+    - crates/betterlite/src/startup_checks/database_steps/lifecycle/**
+    - crates/betterlite/src/startup_checks/database_steps.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
+    - crates/betterlite-server-ops/src/database_startup/heartbeat.rs
+    - crates/betterlite-server-ops/src/database_startup/native.rs
+    - crates/betterlite-server-ops/src/database_startup/tests/postgres.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L478-L508
+    why: engine_generation and wait_for_planned_engine_replacement, the count and the bounded settle wait HealthChecker reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L510-L605
+    why: recreate_prisma_client, the generation guard under the reconnection lock, the old client retired, a new one connected, then the generation bumped.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L808-L828
+    why: __getattr__ forwards to the current client, so every holder of the wrapper follows a recreate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6174-L6187
+    why: The reconnect cycle's timeout and the generation snapshot taken before any await.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6246-L6309
+    why: The direct reconnect, with the writer probe, the recreate under the expected generation, SELECT 1 on the writer and the forced decline.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6682-L6706
+    why: recreate_read_only_writer, whose cooldown backoff reads the clock the caller now passes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6748-L6786
+    why: _planned_engine_replacement_absorbed settles on the reconnection lock and compares the generation.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/proxy_worker_heartbeat.py#L66-L77
+    why: beat and deregister run through prisma_client.db on each call, so the heartbeat follows a recreate.
+dod:
+  - text: A recreate of a native pool moves every PostgresStore clone to fresh sessions, never serves a session returned to the pool after it, counts in the pool's generation, and declines when the generation moved.
+    proof: [pool-recreate]
+  - text: reconnect and force_recreate repair through that recreate under the serving pool's gate, and HealthChecker reads the serving pool's generation and gate when no writer generation is given.
+    proof: [lifecycle-adapters]
+  - text: The watchdog's read-only recreate backoff runs on the clock its caller passes.
+    proof: [watchdog-clock, lifecycle-adapters]
+  - text: The worker heartbeat checks out a serving pool session for each statement, so a recreate retires the session it used.
+    proof: [heartbeat-session]
+checks:
+  optional: []
+  commands:
+    - id: pool-recreate
+      why: a recreate closes the shared pool, serves a retired session again, counts a recreate whose fresh session failed, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::native::native_recreate_moves_every_store_clone_to_fresh_sessions$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::native::native_recreate_discards_a_session_returned_after_it$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::native::native_recreate_declines_a_moved_generation$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::native::native_recreate_reports_a_failed_connect$/)'
+    - id: watchdog-clock
+      why: the watchdog ignores the injected clock, or the named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^db_lifecycle::tests::watchdog::watchdog_read_only_backoff_follows_the_injected_clock$/)'
+    - id: lifecycle-adapters
+      why: force_recreate still evicts idle sessions only, a declined forced recreate reports success, the health target misses the serving pool's generation, or a named test is missing
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::force_recreate_retires_a_session_held_across_it$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::force_recreate_declines_after_a_concurrent_recreate$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::read_only_cooldown_follows_the_lifecycle_clock$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::postgres::tests::serving_pool_generation_reaches_the_health_target$/)'
+    - id: heartbeat-session
+      why: the heartbeat still holds one session for its life, or the named test is missing
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::postgres::pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate$/)'
+    - id: database-startup-regression
+      why: the pooled heartbeat broke B051's database startup, heartbeat or refresh tests
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::/)'
+    - id: refresh-regression
+      why: the hook or the new NativePool fields broke B713's pool generation tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::/)'
+    - id: lifecycle-regression
+      why: the default clock parameter broke B8396's watchdog, health or view tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^db_lifecycle::/)'
+    - id: database-steps-regression
+      why: the serving pool parameter or the clock type broke B10292's open, migration, Redis or lifecycle tests
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::/)'
+oracle_cases: []
+deviations:
+  - what: A recreate lets each session already in use finish its query and drops the session when it comes back.
+    why: LiteLLM kills the query engine process, and every query in flight fails with it; a deadpool session can be retired without breaking the query it runs, and no working setup relies on that failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L572-L586
+out_of_scope:
+  - "Retyping PostgresStore's pool field: 546 struct literals in 361 files build it, so the store keeps its one deadpool Pool and the recreate happens inside it."
+  - "The Prisma engine parts of the cited ranges: the engine pid kill, the engine watcher cleanup and re-arm, on_engine_replaced, and the datasource and http arguments. A native pool has no engine process, and its connection settings and size come from NativePoolProvider::build. The DATABASE_URL reread on each attempt too: betterlite reads the environment once at startup, so a recreate reuses the pool's own connection settings."
+  - "Token refresh for the serving pool: B10358, with the production token minters in B10361. B854's DatabaseRefreshLoop implements CredentialRefresh (database_startup/refresh.rs), but no production TokenMinter exists, so production builds no loop, and open_pool's pool is on no generation a refresh could reach."
+  - "Opening a read replica pool from DATABASE_URL_READ_REPLICA and recreating it after the writer (RoutingPrismaWrapper.recreate_prisma_client and _recreate_reader): B10358. No production code opens a reader pool, and B714's RoutingDatabase::recreate already holds the writer-then-reader order, so this task adds no reader step of its own."
+  - "One ServingEngine and ServingReconnect that replace B10292's PostgresReconnect and PoolReconnect (cooldown, escalation threshold, stale-engine waiver), and their use at the NoPlanReconnect, reconnect None and NoReconnect sites B10265 and B10266 left: B10359 for the watchdog, the object sync reads and the settings reloads, B10362 for the server's key read, compose.rs and the tool policy routes. Here reconnect and force_recreate run B10292's direct path under the serving pool's gate."
+  - "Building LifecycleInputs with the production clock: B10294, whose database_setup calls open_database."
+pitfalls:
+  - "Never close the shared deadpool Pool in a recreate. Every PostgresStore clone holds it, a closed Pool stays closed, and Running's close is the only step that may close it."
+  - "Pool::retain drops idle sessions only. Without the pre_recycle hook a session checked out during the recreate goes back into the pool and is served again, still read-only."
+  - "The retirement mark is compared with deadpool's Metrics.created, and deadpool stamps that with std Instant::now, so the mark is std Instant::now taken at the recreate and not the injected ReconnectClock. Say so in a one-line comment."
+  - "TokioLock is not reentrant. recreate_locked must not take the gate, since PostgresReconnect holds it across the repair and the writable check."
+  - "Read the generation before waiting for the gate. A value read under the gate always matches, and the guard never declines."
+  - "Add to the generation only after the fresh session opened, as _engine_generation moves only after connect(). A failed recreate leaves it, so HealthChecker does not absorb a real outage."
+  - "ConfigDatabase in database_steps/tests.rs builds its pool with a NoTls Manager. Tests of the recreate need a pool from NativePoolProvider so the hook is on, as closed_pool_running in tests/lifecycle_tests.rs builds one with sslmode=disable."
+  - "betterlite-db's worker_heartbeat.rs is at 255 of its 300 lines and database_startup/tests.rs at 966 of 1000, so PooledHeartbeat goes in database_startup/heartbeat.rs and its test in tests/postgres.rs."
+  - "ProxyWorkerHeartbeat::beat logs a failed write at debug and returns, so the heartbeat test calls PooledHeartbeat's upsert directly and a failure shows."
+  - "PooledHeartbeat builds a PostgresDatabase over each checked-out session and calls its method; the heartbeat SQL stays private to worker_heartbeat.rs and is never copied."
+  - "with_schema's database is empty, so the heartbeat test creates LiteLLM_ProxyWorkerHeartbeat itself and builds its NativePool from SchemaDatabase.url with sslmode=disable, as closed_pool_running does."
+review_level: security
+budget:
+  max_changed_lines: 1400
+  max_new_expects: 0

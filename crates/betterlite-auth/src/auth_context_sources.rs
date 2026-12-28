@@ -1,6 +1,7 @@
 pub mod alias;
 pub mod budgets;
 pub mod claude;
+pub mod claude_view;
 pub mod context;
 pub mod router_alias;
 pub mod router_settings;

@@ -1,0 +1,16 @@
+name: search
+config: 'general_settings: {master_key: search-test}'
+env:
+  TINYFISH_API_BASE: '{{upstream}}'
+request: {method: GET, path: /search_tools/list, headers: {Authorization: Bearer search-test}, body: null}
+upstream: []
+database:
+  seed:
+    users: [{user_id: search-internal}]
+    teams: [{team_id: search-team-open}, {team_id: search-team-config-only}, {team_id: search-team-shared}]
+    keys:
+      - {token: sk-search-key-denied, user_id: search-internal, team_id: search-team-open, role: internal_user}
+      - {token: sk-search-team-denied, user_id: search-internal, team_id: search-team-config-only, role: internal_user}
+      - {token: sk-search-allowed, user_id: search-internal, team_id: search-team-shared, role: internal_user}
+      - {token: sk-search-unrestricted, user_id: search-internal, team_id: search-team-open, role: internal_user}
+    search_tools: grants

@@ -133,6 +133,7 @@ pitfalls:
 - 'Close a stream once: `close` after the end does nothing and does not raise.'
 - 'The names `get`, `delete` and `create` shadow nothing inside the package, but `from betterlite.interactions import *` must give only the eight names in `__all__`.'
 - "Ruff flags LiteLLM's own signatures here (PLR0913, PLR0917, FBT001, A002, ASYNC109). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
+- "The native provider configs are B10583's: the session builds one GoogleInteractionsShared from its settings and, per call, calls interaction_configs with StreamHandles over the same Arc state and callbacks that call's AsyncInteractionCreateDeps holds, then hands the pair to acreate as its lookup and to aget, adelete and acancel (B10584). The blocking methods run those async entries on the runtime too, never B3499's sync create: that one records into a plain &mut LoggingState, so a sync stream would log against a state the StreamHandles never see. A stream's success logging runs on the session's own TaskTracker, drained in close."
 review_level: standard
 budget:
   max_changed_lines: 1500

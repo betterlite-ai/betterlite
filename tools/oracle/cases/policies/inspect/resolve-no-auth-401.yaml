@@ -1,0 +1,17 @@
+name: policies-inspect-resolve-no-auth-401
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policies/resolve
+  headers: {content-type: application/json}
+  body:
+    model: gpt-4o
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

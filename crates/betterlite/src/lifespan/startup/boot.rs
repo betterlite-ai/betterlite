@@ -27,17 +27,10 @@ pub(super) async fn run(
 ) -> Result<(), LifespanError> {
     let environment_master_key = master_key_from_environment(&runner.inputs.environment);
     let settings = &runner.inputs.config.document.general_settings;
-    let (master_key, master_key_in_general_settings) = match settings.get(MASTER_KEY_SETTING) {
-        Some(_) => (
-            runner.inputs.config.general_settings.master_key.clone(),
-            true,
-        ),
-        None => (environment_master_key.clone(), false),
-    };
     let input = BootInput {
-        master_key,
+        master_key: runner.inputs.config.general_settings.master_key.clone(),
         environment_master_key,
-        master_key_in_general_settings,
+        master_key_in_general_settings: settings.contains_key(MASTER_KEY_SETTING),
         config_file_path: config_path.map(str::to_owned),
         override_flags: OverrideFlags {
             env_is_on: override_from_environment(&runner.inputs.environment),

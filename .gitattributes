@@ -1,1 +1,2 @@
 **/fuzz/corpus/** -whitespace
+tools/oracle/fixtures/multipart-oracle/guardrail-native-stream/*.sse whitespace=-blank-at-eof

@@ -1,0 +1,36 @@
+kind: probe
+name: io-token-limits-missing-usage-keeps-reservation
+probes:
+  - clock: {unix_millis: 60000, monotonic_millis: 1000}
+    samples: []
+    operation:
+      io_token_limits:
+        request:
+          metadata:
+            trace: keep
+            _litellm_itpm_reserved: 10
+            _litellm_otpm_reserved: 5
+            _litellm_itpm_cache_key: global_router:a:gpt-4o:itpm:00-00
+            _litellm_otpm_cache_key: global_router:a:gpt-4o:otpm:00-00
+        counters:
+          global_router:a:gpt-4o:itpm:00-00: 12
+          global_router:a:gpt-4o:otpm:00-00: 9
+          global_router:a:gpt-4o:itpm:00-01: 1
+          global_router:a:gpt-4o:otpm:00-01: 2
+        events:
+          - {kind: success, usage: {total_tokens: 22}}
+          - {kind: failure}
+  - clock: {unix_millis: 60000, monotonic_millis: 1000}
+    samples: []
+    operation:
+      io_token_limits:
+        request:
+          litellm_params:
+            metadata:
+              _litellm_itpm_reserved: 0
+              _litellm_otpm_reserved: 10
+              _litellm_otpm_cache_key: output
+        counters: {output: 11}
+        events:
+          - {kind: success}
+          - {kind: failure}

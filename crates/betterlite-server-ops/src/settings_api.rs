@@ -20,12 +20,12 @@ use betterlite_server_management::{
 use betterlite_server_spend::cost_settings_routes::{
     port::ConfigOverlayPort as CostPort, routes as cost_routes,
 };
-use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 pub(crate) mod audit_header;
 mod fixtures;
-mod overlay;
+pub mod live_effects;
+pub mod overlay;
 pub(crate) mod override_environment;
 mod tests;
 

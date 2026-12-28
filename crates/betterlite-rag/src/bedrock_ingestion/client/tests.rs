@@ -733,6 +733,7 @@ fn rag_cache(events: Arc<Mutex<Vec<String>>>) -> CredentialCache {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).unwrap()),
             emit: Arc::new(move |event: CacheEvent| {
@@ -759,7 +760,7 @@ async fn client_b594_resolver_forwards_static_keys() {
         timeout: Duration::from_secs(5),
     };
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(Ports),
         azure_tokens: Arc::new(Ports),
         clock: Arc::new(Ports),

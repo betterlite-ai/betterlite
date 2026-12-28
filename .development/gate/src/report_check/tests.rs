@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 
 use crate::answer::parse_answer;
@@ -158,6 +159,35 @@ fn a_fix_turn_copies_the_kept_parts_from_the_last_saved_done_answer() {
     assert!(merged.prior_art.is_empty());
     assert!(merged.kept.is_empty());
     assert!(journal.path().join("attempt-4-worker.report.json").exists());
+}
+
+#[test]
+fn a_fix_turn_keeps_the_saved_tests_of_the_mutants_it_does_not_list_again() {
+    let journal = tempfile::tempdir().unwrap();
+    let saved = DONE.replace(
+        r#""mutants":[]"#,
+        r#""mutants":[{"mutant":"src/a.rs:1:1: replace a with ()","test":"a_runs"},{"mutant":"src/b.rs:2:1: replace b with ()","test":"b_runs"}]"#,
+    );
+    with_kept(parse_answer(&saved, "test").unwrap(), journal.path(), 2).unwrap();
+    let touched = DONE.replace(
+        r#""mutants":[]"#,
+        r#""mutants":[{"mutant":"src/b.rs:2:1: replace b with ()","test":"b_still_runs"}]"#,
+    );
+    let merged = with_kept(parse_answer(&touched, "test").unwrap(), journal.path(), 3).unwrap();
+    let pairs: Vec<(&str, &str)> = merged
+        .mutants
+        .iter()
+        .map(|entry| (entry.mutant.as_str(), entry.test.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("src/b.rs:2:1: replace b with ()", "b_still_runs"),
+            ("src/a.rs:1:1: replace a with ()", "a_runs")
+        ]
+    );
+    let stored = fs::read_to_string(journal.path().join("attempt-3-worker.report.json")).unwrap();
+    assert!(stored.contains("a_runs"), "{stored}");
 }
 
 #[test]

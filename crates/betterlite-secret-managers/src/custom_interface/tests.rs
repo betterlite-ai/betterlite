@@ -1,13 +1,17 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::ready;
+use std::io;
 use std::task::{Context, Poll, Waker};
 
+use betterlite_pyhost::json_values::JsonValue;
 use secrecy::SecretString;
 
+use super::CustomValue::{Array, Bool, Integer, Null, Number, Object, String as Text};
 use super::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
-    CustomSecretManagerName, CustomSecretWrite,
+    CustomSecretManagerName, CustomSecretOperation, CustomSecretWrite,
 };
 
 struct ReadsOnly {
@@ -41,6 +45,62 @@ fn custom_interface_behaviors() {
     manager_name_defaults_are_preserved();
     read_methods_are_required_and_callable();
     unsupported_writes_and_deletes_are_reported();
+    custom_values_convert_to_json();
+    host_call_failures_keep_their_operation();
+}
+
+fn custom_values_convert_to_json() {
+    let cases = [
+        (Null, JsonValue::Null),
+        (Bool(true), JsonValue::Bool(true)),
+        (Integer(-3), JsonValue::from(-3_i64)),
+        (
+            Text("value".to_owned()),
+            JsonValue::String("value".to_owned()),
+        ),
+        (Number("42".to_owned()), JsonValue::from(42_i64)),
+        (Number("1.5".to_owned()), JsonValue::from(1.5_f64)),
+        (
+            Number("not-a-number".to_owned()),
+            JsonValue::String("not-a-number".to_owned()),
+        ),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(JsonValue::from(&value), expected);
+    }
+    let array = JsonValue::from(&Array(vec![
+        Text("entry".to_owned()),
+        Array(vec![Bool(false)]),
+    ]));
+    assert_eq!(
+        serde_json::to_string(&array).unwrap(),
+        r#"["entry",[false]]"#
+    );
+    let object = JsonValue::from(&Object(BTreeMap::from([
+        ("count".to_owned(), Integer(7)),
+        ("flag".to_owned(), Bool(true)),
+        ("inner".to_owned(), Object(BTreeMap::new())),
+        ("none".to_owned(), Null),
+    ])));
+    assert_eq!(
+        serde_json::to_string(&object).unwrap(),
+        r#"{"count":7,"flag":true,"inner":{},"none":null}"#
+    );
+}
+
+fn host_call_failures_keep_their_operation() {
+    let error = CustomSecretError::Host {
+        operation: CustomSecretOperation::AsyncRead,
+        source: io::Error::other("deadline elapsed"),
+    };
+    assert!(matches!(
+        error,
+        CustomSecretError::Host {
+            operation: CustomSecretOperation::AsyncRead,
+            ..
+        }
+    ));
+    assert!(error.to_string().contains("host call failed"));
 }
 
 fn manager_name_defaults_are_preserved() {

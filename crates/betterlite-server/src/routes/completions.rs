@@ -1,17 +1,15 @@
+use crate::api::request_intake::IntakeCaller;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use async_trait::async_trait;
-use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
-use axum::http::HeaderMap;
-use axum::http::HeaderValue;
-use axum::http::header::CONTENT_TYPE;
-use axum::response::{IntoResponse as _, Response};
+use axum::extract::{Path, State};
+use axum::http::request::Parts;
+use axum::response::Response;
 use axum::routing::post;
-use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -21,44 +19,63 @@ use betterlite_core::operation::text_completion::{
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_core::xai_mistral::fim;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
-use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
-use betterlite_openai::text_completion_request::{CompletionRequest, CompletionRequestError};
+use betterlite_openai::text_completion_request::CompletionRequest;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, RuntimeError};
 use betterlite_tokenizer::count::Counter;
 use tokio::sync::OnceCell;
-use uuid::Uuid;
 
+use crate::app::inference::failure_logging::FailureSlot;
+use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::response_cache::CacheStepSlot;
+use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::pre_call::rewrites::resolve_call_id;
+use crate::pre_call::step_port::PreCall;
+use crate::routes::chat::call_hooks::{CallFailure, RouteCall, dispatch_call, request_data};
 use crate::state::ServerState;
 
-use super::chat::headers::success_headers;
-
+use self::answer::completion_answer;
+use self::blocked::hook_answer;
 use self::bridge::{chat_bridge, text_answer, text_stream};
-use self::error::{FailureAnswer, failure_answer, render};
+use self::cached::{store_completion, storing};
+use self::error::{failure_answer, internal_failure, render, request_failure};
+use self::failed::{call_failed, step_failure};
+use self::stepped::{StepRequest, stepped_completion};
+use self::success_log::{StreamExits, recorded, recorded_chat, stream_exits};
 
+mod answer;
+mod blocked;
 mod bridge;
+mod cached;
 mod error;
+mod failed;
+mod options;
 mod read_through;
+mod stepped;
 pub(crate) mod streaming;
+mod success_log;
 mod tests;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let executor = Arc::clone(&state.executor);
     let mut router = Router::new();
     router = router.route("/completions", post(completions));
     router = router.route("/v1/completions", post(completions));
     router = router.route("/engines/{model}/completions", post(completions));
     router = router.route("/openai/deployments/{model}/completions", post(completions));
-    router.with_state(CompletionState {
+    router.with_state(completion_state(state))
+}
+
+fn completion_state(state: &Arc<ServerState>) -> CompletionState {
+    let executor = Arc::clone(&state.executor);
+    CompletionState {
         state: Arc::clone(state),
-        execution: Arc::new(CompletionExecutor {
-            client: executor.client.clone(),
-            bundled_catalog: Arc::clone(&executor.bundled_catalog),
-            catalog: OnceCell::new(),
-        }),
+        execution: Arc::new(CompletionExecutor::new(
+            executor.client.clone(),
+            Arc::clone(&executor.model_cost),
+        )),
         dispatch: Arc::new(Dispatch::new(
             executor.deployments.clone(),
             Arc::new(NoRules),
@@ -71,7 +88,10 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .include_call_id_in_error_body,
         counter: None,
         anthropic: state.anthropic_runtime.runtime.clone(),
-    })
+        step: pre_call_step(state),
+        cache: Arc::new(OnceCell::new()),
+        failure: Arc::new(OnceCell::new()),
+    }
 }
 
 #[derive(Clone)]
@@ -84,18 +104,10 @@ struct CompletionState {
     counter: Option<Arc<Counter>>,
     // the one runtime the application built; a configuration it cannot load fails at startup, so the route builds none
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
-}
-
-impl CompletionState {
-    // the per-request handle the route's dispatch calls run through
-    fn calls(&self) -> Arc<CompletionCalls> {
-        Arc::new(CompletionCalls {
-            state: Arc::clone(&self.state),
-            execution: Arc::clone(&self.execution),
-            counter: self.counter.clone(),
-            anthropic: self.anthropic.clone(),
-        })
-    }
+    step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    cache: CacheStepSlot,
+    // the failure exit compiles its redaction patterns, so the route builds it once, on its first stepped request
+    failure: FailureSlot,
 }
 
 // one per request: LiteLLM's completion route answers a failure with the call id header alone, never with the provider's
@@ -104,6 +116,8 @@ struct CompletionCalls {
     execution: Arc<CompletionExecutor>,
     counter: Option<Arc<Counter>>,
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
+    // a logged stream's chat chunks, which its end of stream assembles, and the steps a broken stream runs
+    exits: Option<Arc<StreamExits>>,
 }
 
 impl CompletionCalls {
@@ -125,14 +139,15 @@ impl TextCompletionCall for CompletionCalls {
     }
 
     async fn endpoint(&self, deployment: &ChatDeployment) -> CompletionEndpoint {
-        self.execution.endpoint(deployment).await
+        self.execution.endpoint(deployment)
     }
 
     async fn stream(
         &self,
         call: TextCompletionCallInput<'_>,
     ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-        text_stream(self, &call).await
+        let answer = text_stream(self, &call).await?;
+        Ok(recorded(answer, self.exits.as_ref()))
     }
 
     async fn chat(
@@ -140,156 +155,140 @@ impl TextCompletionCall for CompletionCalls {
         call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-        chat_bridge(self, &call, mode).await
+        // prefix_provider keeps the declared provider on the resolved model, so its prefix selects the FIM leaf
+        let codestral = match &call.deployment.provider {
+            Provider::Unsupported { model } => model.strip_prefix("text-completion-codestral/"),
+            Provider::OpenAi { .. } => None,
+        };
+        let Some(model) = codestral else {
+            let bridged = chat_bridge(self, &call, mode).await?;
+            return Ok(recorded_chat(bridged, self.exits.as_ref()));
+        };
+        let prompts = &self.anthropic()?.prompt_factory;
+        let settings = &self.state.config.sections.codestral_credentials;
+        let client = self.execution.client.clone();
+        let answered = fim(&call, model, client, prompts, settings).await?;
+        Ok(recorded_chat(answered, self.exits.as_ref()))
     }
 }
 
 async fn completions(
     State(mut state): State<CompletionState>,
-    counter: Option<Extension<Arc<Counter>>>,
-    path_model: Option<Path<String>>,
-    headers: HeaderMap,
+    model_in_path: Option<Path<String>>,
+    caller: IntakeCaller,
+    parts: Parts,
     body: Bytes,
 ) -> Response {
-    state.counter = counter.map(|Extension(shared)| shared);
+    state.counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let started = Instant::now();
-    let call_id = resolve_call_id(
-        headers
-            .get("x-litellm-call-id")
-            .and_then(|value| value.to_str().ok()),
-    );
+    let path_model = model_in_path.map(|Path(model)| model);
+    // the step runs where the server put itself on the request; a route test without it stays bare
+    let stepped = caller
+        .server
+        .as_ref()
+        .and_then(|_server| request_data(&body));
+    if let Some(data) = stepped {
+        let request = StepRequest {
+            parts: &parts,
+            path_model,
+            data,
+            started,
+        };
+        return Box::pin(stepped_completion(&state, request, &caller)).await;
+    }
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
-        Err(error) => {
-            let mut include = state.include_call_id;
-            // LiteLLM's _read_request_body reads an empty body as {} and never builds a call id for a body it cannot parse
-            if let CompletionRequestError::Body { source } = &error {
-                include &= body.is_empty() || !(source.is_syntax() || source.is_eof());
-            }
-            let answer = FailureAnswer {
-                status: 400,
-                error_type: Some(String::from("invalid_request_error")),
-                param: None,
-                message: error.to_string(),
-            };
-            return render(&answer, &call_id, include);
-        }
+        Err(error) => return request_failure(&error, &body, &call_id, state.include_call_id),
     };
-    let model = path_model
-        .map(|Path(model)| model)
-        .or_else(|| request.model.clone());
-    let deployment = match read_through::deployment_or_answer(&state.state, model.as_deref()).await
-    {
+    let model = path_model.or_else(|| request.model.clone());
+    let deployment = match read_through::route(&state.state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
-        Err(answer) => return render(&answer, &call_id, state.include_call_id),
+        Err(answer) => return render(&answer, Some(&call_id), state.include_call_id),
     };
-    execute(&state, request, &deployment, &call_id, started).await
+    let call = RouteCall {
+        id: &call_id,
+        started,
+        include_call_id: state.include_call_id,
+        stepped: None,
+        exit: None,
+    };
+    Box::pin(execute(&state, request, &deployment, call, None)).await
 }
 
 async fn execute(
     state: &CompletionState,
     request: CompletionRequest,
     deployment: &ChatDeployment,
-    call_id: &str,
-    started: Instant,
+    mut call: RouteCall<'_>,
+    attempt: Option<Box<CacheAttempt>>,
 ) -> Response {
+    let include = call.include_call_id;
     let asked_model = request.model.clone();
-    let endpoint = state.execution.endpoint(deployment).await;
-    let operation = text_operation(request, state.calls(), state, deployment, call_id);
-    let context = DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    let answered = state.dispatch.execute(operation, &context).await;
-    let mut result = match answered {
+    let streaming = request.stream == Some(true);
+    let failure = match step_failure(state, &call).await {
+        Ok(failure) => failure,
+        Err(error) => return internal_failure(&error.to_string(), call.id, include),
+    };
+    // only a logged stream keeps the chat chunks its end of stream assembles
+    let exits = stream_exits(&call, failure.as_ref(), streaming).map(Arc::new);
+    let endpoint = state.execution.endpoint(deployment);
+    let operation = dispatch_operation(state, request, deployment, &call, exits.clone());
+    let outcome = dispatch_call(&state.dispatch, operation, call.id, call.stepped.as_mut()).await;
+    let mut result = match outcome {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, call_id, started);
+            return streaming::render(storing(stream, attempt), deployment, &call, exits).await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
                 entry: "text_stream",
             };
-            return render(&failure_answer(unbuilt), call_id, state.include_call_id);
+            return render(&failure_answer(unbuilt), Some(call.id), include);
         }
-        Err(error) => return render(&failure_answer(error), call_id, state.include_call_id),
+        Err(CallFailure::Call(error)) => {
+            return Box::pin(call_failed(error, &call, failure.as_deref())).await;
+        }
+        Err(CallFailure::Hook(error)) => {
+            return Box::pin(hook_answer(error, streaming, deployment, call)).await;
+        }
     };
+    store_completion(attempt.as_deref(), &result);
     // common_request_processing._override_openai_response_model answers the model the client named
     if let Some(model) = asked_model {
         result.response.model = Some(model);
     }
-    // the completion handler leaves get_custom_headers no provider header, so a text answer has only x-litellm-*
-    if matches!(endpoint, CompletionEndpoint::Text) {
-        let headers = success_headers(
-            &HeaderMap::new(),
-            deployment,
-            call_id,
-            result.upstream_time,
-            started.elapsed(),
-        );
-        return (headers, Json(result.response)).into_response();
-    }
-    chat_response(&result, deployment, call_id, state, started)
+    Box::pin(completion_answer(result, endpoint, deployment, call)).await
 }
 
-// the dispatch operation for the route's parsed request: a stream or a buffered completion
-fn text_operation(
-    request: CompletionRequest,
-    calls: Arc<CompletionCalls>,
+// the operation a completion request dispatches to, with the provider calls behind it and the step's state an xAI failure posts on
+fn dispatch_operation(
     state: &CompletionState,
+    request: CompletionRequest,
     deployment: &ChatDeployment,
-    call_id: &str,
+    call: &RouteCall<'_>,
+    exits: Option<Arc<StreamExits>>,
 ) -> Operation {
+    let calls = Arc::new(CompletionCalls {
+        state: Arc::clone(&state.state),
+        execution: Arc::clone(&state.execution),
+        counter: state.counter.clone(),
+        anthropic: state.anthropic.clone(),
+        exits,
+    });
     let streaming = request.stream == Some(true);
-    let call = TextCompletionRequest {
-        call_id: call_id.to_owned(),
+    let operation = TextCompletionRequest {
+        call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         dispatch: Arc::clone(&state.dispatch),
         calls,
+        logging: call.stepped.as_ref().map(|step| Arc::clone(&step.logging)),
     };
     if streaming {
-        Operation::TextStream(call)
+        Operation::TextStream(operation)
     } else {
-        Operation::TextCompletion(call)
+        Operation::TextCompletion(operation)
     }
-}
-
-// A chat answer keeps its provider headers, which the route repeats with llm_provider-
-fn chat_response(
-    result: &TextCompletionResult,
-    deployment: &ChatDeployment,
-    call_id: &str,
-    state: &CompletionState,
-    started: Instant,
-) -> Response {
-    match text_answer_body(&result.response) {
-        Ok(body) => {
-            let headers = success_headers(
-                &result.upstream_headers,
-                deployment,
-                call_id,
-                result.upstream_time,
-                started.elapsed(),
-            );
-            json_response(headers, body)
-        }
-        Err(failure) => {
-            let answer = FailureAnswer {
-                status: failure.status,
-                error_type: failure.error_type,
-                param: failure.param,
-                message: failure.message,
-            };
-            render(&answer, call_id, state.include_call_id)
-        }
-    }
-}
-
-// the chat endpoint's text answer is written by the bridge, so the route adds its own content type
-fn json_response(mut headers: HeaderMap, body: Vec<u8>) -> Response {
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    (headers, body).into_response()
 }

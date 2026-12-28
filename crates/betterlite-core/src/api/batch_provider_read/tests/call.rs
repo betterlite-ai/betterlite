@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::batch_provider_read::Payload;
-use betterlite_config::sections::resource_sdk_settings;
 use betterlite_openai::batches::records::BatchStatus;
 use betterlite_openai::batches::sdk::{Timeout, TimeoutPhases};
 use betterlite_prompts::arguments::json::Json;
@@ -10,8 +8,9 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use super::{
-    ProviderStatus, Recorded, RecordedAws, RecordedParams, answer, answered, bare_aws, bare_params,
-    bare_resources, base_settings, configured, failed, input, recorded_calls, request, scripted,
+    ProviderStatus, Recorded, RecordedAws, RecordedParams, answer, answered, answered_with,
+    bare_aws, bare_params, bare_resources, base_settings, configured, failed, input,
+    recorded_calls, request, scripted,
 };
 use crate::api::api_boundaries::{ApiLimitError, ApiLimits};
 use crate::api::batch_provider_read::call::{
@@ -22,6 +21,7 @@ use crate::api::batch_provider_read::{
     BatchProviderRead, BatchProviderReadInput, BatchReadOptionalParams, BatchReadProvider,
     BatchReadTimeoutValue,
 };
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 
 fn json_value(text: &str) -> Json {
     serde_json::from_str(text).expect("a JSON value")
@@ -556,11 +556,12 @@ async fn openai_prefers_the_request_parameters() {
 
 #[tokio::test]
 async fn azure_reads_the_configured_and_environment_settings() {
-    let mut resources = bare_resources();
-    resources.azure_api_base = Some("https://azure-env.example".to_owned());
-    resources.azure_api_version = Some("2024-06-01".to_owned());
-    resources.azure_openai_api_key = Some(SecretString::from("azure-env-key".to_owned()));
-    let (_, calls) = answered(configured(resources), &input("azure")).await;
+    let environment = environment_only(&[
+        ("AZURE_API_BASE", "https://azure-env.example"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+        ("AZURE_OPENAI_API_KEY", "azure-env-key"),
+    ]);
+    let (_, calls) = answered_with(base_settings(), &input("azure"), environment).await;
     let Recorded::Azure {
         api_base,
         api_key,
@@ -600,10 +601,9 @@ fn raw_azure_params() -> BatchReadOptionalParams {
 // the azure client reads the raw kwargs, so the request values stay unresolved inside litellm_params
 #[tokio::test]
 async fn azure_forwards_the_raw_kwargs() {
-    let mut resources = bare_resources();
-    resources.azure_api_base = Some("https://azure-env.example".to_owned());
+    let environment = environment_only(&[("AZURE_API_BASE", "https://azure-env.example")]);
     let call = with_params(input("azure"), raw_azure_params());
-    let (_, calls) = answered(configured(resources), &call).await;
+    let (_, calls) = answered_with(base_settings(), &call, environment).await;
     let Recorded::Azure {
         api_base,
         api_key,
@@ -640,14 +640,14 @@ async fn azure_forwards_the_raw_kwargs() {
 
 async fn vertex_credentials_of(
     credentials: Option<Json>,
-    resources: resource_sdk_settings::Settings,
+    environment: &[(&str, &str)],
 ) -> Option<VertexReadCredentials> {
     let params = BatchReadOptionalParams {
         vertex_credentials: credentials,
         ..bare_params()
     };
     let call = with_params(input("vertex_ai"), params);
-    let (_, calls) = answered(configured(resources), &call).await;
+    let (_, calls) = answered_with(base_settings(), &call, environment_only(environment)).await;
     let Recorded::VertexAi {
         vertex_credentials, ..
     } = &calls[0]
@@ -663,7 +663,7 @@ async fn vertex_credentials_accept_an_inline_account() {
         panic!("an object");
     };
     assert_eq!(
-        vertex_credentials_of(Some(Json::Object(fields.clone())), bare_resources()).await,
+        vertex_credentials_of(Some(Json::Object(fields.clone())), &[]).await,
         Some(VertexReadCredentials::ServiceAccount(Box::new(fields)))
     );
 }
@@ -677,10 +677,8 @@ async fn vertex_credentials_read_the_shared_chain(
     #[case] credentials: Option<Json>,
     #[case] expected: &str,
 ) {
-    let mut resources = bare_resources();
-    resources.vertexai_credentials = Some(SecretString::from("env-ca.json".to_owned()));
     assert_eq!(
-        vertex_credentials_of(credentials, resources).await,
+        vertex_credentials_of(credentials, &[("VERTEXAI_CREDENTIALS", "env-ca.json")]).await,
         Some(VertexReadCredentials::Path(SecretString::from(
             expected.to_owned()
         )))
@@ -731,8 +729,8 @@ async fn vertex_credentials_reject_other_types(#[case] credentials: Json) {
 async fn vertex_reads_the_configured_settings() {
     let mut resources = bare_resources();
     resources.vertex_project = Some("configured-project".to_owned());
-    resources.vertexai_location = Some("europe-west4".to_owned());
-    let (_, calls) = answered(configured(resources), &input("vertex_ai")).await;
+    let environment = environment_only(&[("VERTEXAI_LOCATION", "europe-west4")]);
+    let (_, calls) = answered_with(configured(resources), &input("vertex_ai"), environment).await;
     let Recorded::VertexAi {
         vertex_project,
         vertex_location,
@@ -774,13 +772,11 @@ async fn anthropic_reads_its_own_environment(
     #[case] base_url: Option<&str>,
     #[case] expected: &str,
 ) {
-    let settings = Box::new(Payload {
-        resources: bare_resources(),
-        anthropic_api_base: api_base.map(str::to_owned),
-        anthropic_base_url: base_url.map(str::to_owned),
-        anthropic_api_key: Some(SecretString::from("sk-anthropic".to_owned())),
-    });
-    let (_, calls) = answered(settings, &input("anthropic")).await;
+    let mut environment = vec![("ANTHROPIC_API_KEY", "sk-anthropic")];
+    environment.extend(api_base.map(|base| ("ANTHROPIC_API_BASE", base)));
+    environment.extend(base_url.map(|base| ("ANTHROPIC_BASE_URL", base)));
+    let secrets = environment_only(&environment);
+    let (_, calls) = answered_with(base_settings(), &input("anthropic"), secrets).await;
     let Recorded::Anthropic {
         api_base: recorded_base,
         api_key,
@@ -821,6 +817,7 @@ async fn extra_entries_over_the_limit_are_rejected() {
             max_items: 1,
         },
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service.run(&call).await.expect_err("the limit rejects");
     assert!(matches!(
@@ -849,6 +846,7 @@ async fn an_oversized_request_is_rejected() {
             max_items: 8,
         },
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service.run(&call).await.expect_err("the limit rejects");
     assert!(matches!(

@@ -77,7 +77,7 @@ rules:
   - id: one-responsibility-per-file
     title: One file, one responsibility
     statement: >-
-      Each file owns one responsibility and is named after it: a wire format, a route, an auth check, a retry policy. A file that mixes two gets split along the seam. Source files stay under 300 lines and tests.rs files under 1000, functions under 40 lines, cognitive complexity 15, 5 arguments, nesting depth 4 and one boolean parameter.
+      Each file owns one responsibility and is named after it: a wire format, a route, an auth check, a retry policy. A file that mixes two gets split along the seam. Source files stay under 300 lines and tests.rs files under 1000, functions under 40 lines, cognitive complexity 15, 5 arguments, nesting depth 4 and one boolean parameter. The limits count the code as rustfmt lays it out: a change never adds #[rustfmt::skip] to pack statements onto fewer lines, and code that outgrows a limit gets split.
     why: A file that does three things gets changed for three reasons, and every change risks the other two.
     enforced_by: [file-size, clippy]
     reviewed: true
@@ -488,9 +488,9 @@ rules:
     title: The config, router and wire-format crates run mutants
     statement: >-
       A task that changes the config crate, the router or a wire-format crate runs the mutants check, and every mutant in the code it changed is caught by a test.
-    why: Those crates decide what reaches a provider and what comes back, and a test suite that lets a mutant live there passes while the behavior is wrong.
+    why: Those crates decide what reaches a provider and what comes back, and a test suite that lets a mutant live there passes while the behavior is wrong. Pull requests start no mutants parts since pull request 4767 (Max asked on 12-27 to cut the hours of CI), so reviews leave this rule out until mutants run again.
     enforced_by: [mutants]
-    reviewed: true
+    reviewed: false
     example:
       instead_of: |
         checks:

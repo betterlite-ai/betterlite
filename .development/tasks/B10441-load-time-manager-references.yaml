@@ -1,0 +1,134 @@
+id: B10441
+title: The config load resolves os.environ/ references through the secret manager the raw file selects
+description: >-
+  LiteLLM's get_config brings the secret manager up from the raw file first (_initialize_secret_manager_from_raw_config,
+  proxy_server.py L5789-L5828) and only then resolves every os.environ/ reference in the file through get_secret
+  (_check_for_os_environ_vars, L5748-L5787, called at L6069-L6071). So `model_list[].litellm_params.api_key:
+  os.environ/OPENAI_KEY`, a master_key or any other reference reads Vault, AWS Secrets Manager or CyberArk when the
+  manager holds the name (hosted_keys allowing it and access_mode readable), and an `os.environ/oidc/...` reference
+  fetches its token (secret_managers/main.py L189-L313). betterlite loads the typed Config before any of that:
+  lifespan/config_source.rs `load` builds `ConfigLoader { lookup: environment.clone() }`, the loader resolves each
+  reference by name from the plain environment (betterlite-config resolve.rs `resolve_string`, `resolve_number`), and a
+  name the environment lacks fails the whole load with ConfigError::MissingEnvironment. B8873's RawSecretManager runs
+  later, in startup/shared.rs `resolve` through config_load/secrets.rs `bootstrap_secrets`, from the already loaded
+  Config. The router build (router_boot's Resolver) and database models (B8382) do resolve through SecretLookup, but a
+  manager-held or OIDC reference stops startup before they run. B129's OIDC and manager HTTP cases depend on this
+  path. Paths without a crate are under crates/betterlite/src/.
+
+
+  Before the typed load. lifespan/config_source.rs `load` takes the lifespan's one SecretLookup (built once with
+  betterlite-server's `production_secret_lookup(environment)`) besides the path and the environment. It reads the file
+  and resolves its includes as betterlite-config's includes.rs `load_file` does (make the two steps it calls reachable
+  rather than repeating them), and then, off the async runtime on a plain thread as config_load/environment.rs
+  `resolve_environment` runs env_overlay (a manager read is a blocking call and ReqwestExchange refuses it inside the
+  runtime): projects general_settings.key_management_system and key_management_settings from the resolved map through
+  B8873's secret_manager_bootstrap section and runs `RawSecretManager::initialize` over that lookup with
+  litellm_settings.ssl_verify; collects the reference names of the resolved map with LiteLLM's walk (values of
+  mappings and mappings inside lists, to DEFAULT_MAX_RECURSE_DEPTH, a string directly inside a list left alone); and
+  reads each name through `lookup.get_secret(environment, "os.environ/<name>")`. A text answer, or a boolean answer
+  rendered as true or false, goes into a copy of the environment under that name, and the typed load runs with
+  `ConfigLoader { lookup: <that copy> }`. A name with no answer is removed from the copy, even when the environment
+  holds it: once the manager is consulted, get_secret answers None for a name it lacks and reads os.environ only after
+  a manager exception (main.py L315-L344), and B8500's lookup does the same. The loader then fails with
+  MissingEnvironment for it, as B835 and B189 decided for references that resolve to nothing. The copy is the loader's only; the environment the rest of
+  startup reads stays the process environment plus environment_variables, as LiteLLM writes resolved values into the
+  config dict and never into os.environ. The walk is db_config_overlay/environ.rs's: split its traversal into one
+  function that visits each reference string, used by its resolver and by this collector, so the two never drift. Log
+  LiteLLM's warning "<reference> is absent from the configured secret manager" when the manager was consulted and
+  answered nothing.
+
+
+  After it. startup.rs builds the lookup once before choosing the config source and keeps it on the Runner;
+  load_config_file and initialize.rs's worker path pass it to `load`; config_load/secrets.rs `bootstrap_secrets` takes
+  that lookup instead of building one, so resolve's RawSecretManager::initialize finds the installed client and
+  returns, and Started.secrets is the lookup the load used. proxy_cli/database.rs passes a production lookup over its
+  environment.
+
+
+  Tests. lifespan/config_source/tests.rs (new, `mod tests;` in config_source.rs), names starting
+  `manager_reference_`, over a lookup whose cell already holds a fake Vault reader (so initialize keeps it): a model
+  api_key only the fake holds loads; a name the fake lacks fails MissingEnvironment even with the environment holding
+  it; a name outside hosted_keys reads the environment and fails MissingEnvironment when it is absent there;
+  access_mode write_only reads the environment; an `os.environ/oidc/env/<VAR>` master_key loads with the token the
+  variable holds; a string directly in a list is not read through the lookup; the environment startup keeps has no
+  manager value in it. db_config_overlay/tests.rs, names starting `environ_walk_`: the resolver and the collector
+  visit the same references. lifespan/tests.rs, `startup_reuses_the_load_lookup`: Started.secrets is Arc::ptr_eq
+  with the lookup the load initialized. HTTP case
+  tools/oracle/cases/secret-managers/manager-held/vault-held-provider-key.yaml: `native_feature_eligibility: true`, since
+  LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), key_management_system hashicorp_vault,
+  key_management_settings.hosted_keys [ORACLE_VAULT_PROVIDER_KEY] (without it every get_secret name at boot goes to
+  the mock), HCP_VAULT_ADDR "{{upstream}}", a fixture HCP_VAULT_TOKEN, the model's api_key
+  os.environ/ORACLE_VAULT_PROVIDER_KEY with no such variable; upstream answers for the Vault KV v2 read, body
+  {"data": {"data": {"key": "vault-provider-secret"}}}, and for the chat completion; compare the upstream
+  authorization header Bearer vault-provider-secret on POST /v1/chat/completions.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/config_source.rs
+    - crates/betterlite/src/lifespan/config_source/**
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/initialize.rs
+    - crates/betterlite/src/lifespan/config_load/secrets.rs
+    - crates/betterlite/src/lifespan/config_load/tests.rs
+    - crates/betterlite/src/lifespan/config_load/tests/**
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/db_config_overlay/environ.rs
+    - crates/betterlite/src/db_config_overlay/tests.rs
+    - crates/betterlite/src/db_config_overlay/tests/**
+    - crates/betterlite/src/proxy_cli/database.rs
+    - crates/betterlite-config/src/sections/includes.rs
+    - tools/oracle/cases/secret-managers/manager-held/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5748-L5787
+    why: The whole-file reference walk, its depth limit, the list rule and the absent-from-manager warning.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5789-L5828
+    why: The manager comes up from the raw file before the walk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6060-L6075
+    why: get_config calls the two in that order before load_config reads any value.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L189-L365
+    why: get_secret's prefix removal, OIDC branch, hosted_keys and access_mode gate and environment fallback, as B8500's SecretLookup ports them.
+dod:
+  - text: The lifespan initializes the secret manager from the raw file and resolves the file's os.environ/ references through that lookup before the typed load, so manager-held and OIDC references load and a missing plain name still fails.
+    proof: [reference-tests, oracle]
+  - text: The reference walk is one traversal shared with db_config_overlay's resolver.
+    proof: [walk-tests]
+  - text: Startup keeps one SecretLookup from the load to Started.secrets, and no manager value enters the environment the rest of startup reads.
+    proof: [reference-tests, startup-tests, regressions]
+checks:
+  optional: []
+  commands:
+    - id: reference-tests
+      why: the load still resolves references from the plain environment, or leaks manager values into it
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::config_source::tests::manager_reference_/)'
+    - id: walk-tests
+      why: the collector walks the file differently from the overlay resolver
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_config_overlay::tests::environ_walk_/)'
+    - id: startup-tests
+      why: resolve builds a second lookup instead of the one the load initialized
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::startup_reuses_the_load_lookup$/)'
+    - id: regressions
+      why: the new load order broke config loading, the overlay reload, startup or the CLI database path
+      run: >-
+        grep -q 'SecretLookup' crates/betterlite/src/lifespan/config_source.rs
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^db_config_overlay::/) | test(/^config_boot::/) | test(/^proxy_cli::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::includes::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/manager-held/vault-held-provider-key.yaml
+deviations: []
+out_of_scope:
+  - "get_secret itself, OIDC and the manager dispatch: B8500, B4411, B4410. RawSecretManager and the bootstrap section: B8873. The overlay's reload resolver: B8379."
+  - "The env-held and OIDC HTTP comparisons: B129, after this task."
+  - "Provider default credentials LiteLLM reads per call with get_secret_str (OPENAI_API_KEY and the like): B10460 for router chat attempts and B10470 to B10479 and the tasks after them for the rest; a custom manager is B10461."
+  - "Router build and database model resolution: router_boot's Resolver and B8382 already read through SecretLookup."
+pitfalls:
+  - "get_secret answers a Bool for a manager or environment value that reads as True or False; get_secret_str drops it, so read with get_secret and render the boolean as text for the loader's shared parser."
+  - "The overlay copy must not replace the environment Started carries; provider defaults would then read manager values LiteLLM reads per call through hosted_keys, a different rule."
+  - "RawSecretManager::initialize returns early when a real client is installed; a test that pre-installs a fake must use a client other than SecretManagerClient::Uninitialized or initialize replaces it."
+  - "The Vault manager's first request at boot takes the first upstream answer; read the harness's upstream queue and LiteLLM's HashicorpSecretManager init before ordering the case's answers."
+  - "load_file serializes the include-resolved map to JSON before loading; collect names from that same map, after includes, or an included file's references are missed."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

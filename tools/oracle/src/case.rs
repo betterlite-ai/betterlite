@@ -50,6 +50,9 @@ pub struct Case {
     #[serde(default)]
     pub(crate) request: Box<Request>,
     pub(crate) upstream: Vec<UpstreamAnswer>,
+    // the first N provider calls wait at the mock until all N arrive, for calls one request sends side by side
+    #[serde(default)]
+    pub(crate) upstream_barrier: usize,
     #[serde(default)]
     pub(crate) compare: Box<Compare>,
     #[serde(default)]
@@ -216,6 +219,11 @@ pub(crate) fn validate(path: &Path, case: &Case) -> Result<(), OracleError> {
         .map_err(|source| invalid(source.to_string()))?;
     config_include_fixtures::validate(FixtureTree::Files, &case.files)
         .map_err(|source| invalid(source.to_string()))?;
+    if case.upstream_barrier == 1 || case.upstream_barrier > case.upstream.len() {
+        return Err(invalid(
+            "upstream_barrier holds two or more of the case's upstream answers".to_owned(),
+        ));
+    }
     if case.files.is_empty() && case.env.values().any(|value| value.contains("{{files}}")) {
         return Err(invalid(
             "env names {{files}} but the case declares no files".to_owned(),

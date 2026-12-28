@@ -5,13 +5,14 @@ use betterlite_azure::azure_certificate::credential::StdFiles;
 use betterlite_azure::azure_client_secret::provider::ProviderCache;
 use betterlite_azure::azure_client_secret::transport::Clock as TokenClock;
 use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
+use betterlite_azure::azure_default_chain::error::DefaultChainError;
 use betterlite_azure::azure_default_chain::grant::{
     ChainPlacement, ChainToken, ClientSecretRecord, Grant, GrantError, Grants as _, LinkError,
     ManagedIdentityRecord,
 };
 use betterlite_azure::azure_default_chain::native::NativeGrants;
 use betterlite_azure::azure_default_chain::provider::{
-    ProviderRequest, get_azure_ad_token_provider,
+    AzureTokenProvider, ProviderRequest, get_azure_ad_token_provider,
 };
 use betterlite_azure::azure_hosted_identity::request::HostedIo;
 use betterlite_azure::azure_managed_identity::environment::ManagedIdentityEnvironment;
@@ -129,9 +130,9 @@ impl KeptProvider {
 }
 
 impl<H: AzureIo> SdkAzureGrants<H> {
-    fn token_through<F>(&self, fetch: F) -> Result<ChainToken, AzureGrantError>
+    fn token_through<F, T>(&self, fetch: F) -> T
     where
-        F: FnOnce(&NativeGrants<'_, ProductionHost>) -> Result<ChainToken, AzureGrantError>,
+        F: FnOnce(&NativeGrants<'_, ProductionHost>) -> T,
     {
         self.client_secrets.lend(
             || {
@@ -171,6 +172,30 @@ impl<H: AzureIo> SdkAzureGrants<H> {
                 (native.client_secrets, result)
             },
         )
+    }
+
+    // a database token passes no credential, so AZURE_CREDENTIAL or the inferred one decides
+    pub(crate) fn with_provider<T, F>(
+        &self,
+        environment: &ChainEnvironment,
+        scope: &str,
+        credential: Option<AzureCredentialType>,
+        use_provider: F,
+    ) -> Result<T, DefaultChainError>
+    where
+        F: FnOnce(
+            &AzureTokenProvider<'_, NativeGrants<'_, ProductionHost>>,
+        ) -> Result<T, DefaultChainError>,
+    {
+        self.token_through(|native| {
+            let request = ProviderRequest {
+                scope: Some(scope),
+                credential,
+                environment,
+                grants: native,
+            };
+            use_provider(&get_azure_ad_token_provider(&request)?)
+        })
     }
 }
 
@@ -236,18 +261,16 @@ impl<H: AzureIo> AzureGrants for SdkAzureGrants<H> {
     fn default_credential(&self, scope: &str) -> Result<SecretString, AzureGrantError> {
         self.default_tokens
             .get_or_fetch(&[scope], &*self.clock, || {
-                self.token_through(|native| {
-                    let provider = get_azure_ad_token_provider(&ProviderRequest {
-                        scope: Some(scope),
-                        credential: Some(AzureCredentialType::DefaultAzureCredential),
-                        environment: &self.chain_environment,
-                        grants: native,
-                    })
-                    .map_err(|source| AzureGrantError::DefaultCredential { source })?;
-                    provider
-                        .token()
-                        .map_err(|source| AzureGrantError::DefaultCredential { source })
-                })
+                self.with_provider(
+                    &self.chain_environment,
+                    scope,
+                    Some(AzureCredentialType::DefaultAzureCredential),
+                    // the method path is not general over the grants lifetimes
+                    |provider: &AzureTokenProvider<'_, NativeGrants<'_, ProductionHost>>| {
+                        provider.token()
+                    },
+                )
+                .map_err(|source| AzureGrantError::DefaultCredential { source })
             })
             .map(|token| token.token)
     }

@@ -434,13 +434,13 @@ impl ReservationFixture {
         let effects = Arc::new(Effects::default());
         let usage = Arc::new(RecordingUsage::new(Arc::clone(&effects)));
         let adjustments = TokenAdjustments {
-            windows: WindowStore {
+            windows: Arc::new(WindowStore {
                 cache: Arc::new(RecordingCache::new(entries, Arc::clone(&effects))),
                 rate_limiter_script: None,
                 counter_read_script: None,
                 request_batch: None,
                 check_and_increment_lock: AsyncMutex::new(()),
-            },
+            }),
             usage,
             post_call_batch: None,
             token_increment_script: None,

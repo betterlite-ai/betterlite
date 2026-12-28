@@ -16,11 +16,10 @@ use secrecy::ExposeSecret as _;
 use super::INTERNAL_JOBS_SERVICE_ACCOUNT;
 use super::ROTATION_JOB_NAME;
 use super::ports::{
-    DueKeys, ExpiredDeprecatedRows, KeyRegenerator, RotatedHook, RotationClock, RotationLock,
+    DueKeys, ExpiredDeprecatedRows, KeyRegenerator, RotationClock, RotationLock,
     RotationScheduleWrites, RotationStoreError,
 };
 use crate::key_create_caller::CreateCaller;
-use crate::key_events::types::RotatedEvent;
 use crate::key_policy_fields::{ClockError, KeyClock, shifted_by};
 use crate::key_regenerate::ports::Regenerated;
 
@@ -31,7 +30,6 @@ pub struct KeyRotationManager<'run> {
     pub schedule: &'run dyn RotationScheduleWrites,
     pub lock: Option<&'run dyn RotationLock>,
     pub regenerator: &'run dyn KeyRegenerator,
-    pub hook: &'run dyn RotatedHook,
     pub clock: &'run dyn RotationClock,
     pub settings: &'run Settings,
     pub reset: &'run BudgetResetSettings,
@@ -113,7 +111,7 @@ impl KeyRotationManager<'_> {
         }
     }
 
-    // _rotate_key: one regenerate call, the new token's schedule, then the hook, which only a typed response reaches
+    // _rotate_key: one regenerate call, then the new token's schedule, which only a typed response reaches
     async fn rotate_key(&self, key: &LiteLLMVerificationToken) -> Result<(), RotationKeyError> {
         let request = self.regenerate_request(key)?;
         // UserAPIKeyAuth.get_litellm_internal_jobs_user_api_key_auth, read as B800's caller fields
@@ -131,18 +129,7 @@ impl KeyRotationManager<'_> {
         let Regenerated::Typed(typed) = response else {
             return Ok(());
         };
-        self.record_schedule(key, &typed).await?;
-        let event = RotatedEvent {
-            data: Some(request),
-            row: key.clone(),
-            response: *typed,
-        };
-        self.hook
-            .rotated(event, &caller, INTERNAL_JOBS_SERVICE_ACCOUNT)
-            .await
-            .map_err(|error| RotationKeyError::Hook {
-                message: error.message(),
-            })
+        self.record_schedule(key, &typed).await
     }
 
     fn regenerate_request(
@@ -242,8 +229,6 @@ pub enum RotationKeyError {
     Clock(#[source] ClockError),
     #[error("the rotation schedule could not be recorded")]
     Schedule(#[source] RotationStoreError),
-    #[error("the rotation hook failed: {message}")]
-    Hook { message: String },
 }
 
 #[derive(Debug, thiserror::Error)]

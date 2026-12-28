@@ -1,0 +1,164 @@
+id: B10573
+title: A production DynamicMetadataSource asks Ollama's /api/show and Lemonade's /models/{name} over the server's outbound client
+description: >-
+  LiteLLM's _get_model_info_helper asks a provider config that defines get_model_info before it reads the static cost
+  map (utils.py L5966-L5990). For Ollama that is OllamaModelInfo.get_model_info: nothing when the model is already a key
+  of the live litellm.model_cost, otherwise a POST of {"name": <model without ollama/ or ollama_chat/>} to the server
+  base's /api/show (ollama/common_utils.py L142-L234). For Lemonade it is LemonadeChatConfig.get_model_info, a GET of
+  {base}/models/{quoted name} (lemonade/chat/transformation.py L161-L222). betterlite ported both answers (B2223's
+  OllamaModelInfo in crates/betterlite-models/src/ollama_model_metadata.rs, B2224's
+  lemonade_model_metadata::get_model_info) and the seam they plug into (model_metadata_resolution/dynamic.rs
+  DynamicMetadataSource, picked through DynamicModelInfo), but no production type implements the seam, so every caller
+  passes NoDynamicMetadata. This task builds that type. B10574 gives it to the router and B10575 to /utils/model_info.
+
+
+  Transport. ProxiedClient already implements lemonade_model_metadata::ModelInfoClient, the metadata GET trait, in
+  crates/betterlite-http/src/proxy/model_info.rs (B9966), so the Lemonade GET goes through it. The Ollama POST is new:
+  add a POST beside that GET in proxy/model_info.rs over the same request_headers, with the JSON body and
+  `content-type: application/json` as httpx's json= sends it, and implement ollama_model_metadata::OllamaTransport for
+  ProxiedClient with it. crates/betterlite-server/src/state/auth_model_lists/endpoint.rs carries a second copy of that
+  GET for the listing: ServerHttp's fetch, header_map, fetch_response, TransportFailure and its ModelInfoClient impl
+  (L148-L259). Delete the copy: the Lemonade listing passes the ProxiedClient itself, and the TagsTransport impl,
+  betterlite-provider's trait that betterlite-http cannot implement, stays in endpoint.rs as a thin wrapper that sends
+  its GET through ProxiedClient's ModelInfoClient::get. Both lookups run under litellm.request_timeout's default, 6000 s,
+  the deadline endpoint.rs's LEMONADE_TIMEOUT already uses.
+
+
+  The module. New crates/betterlite-http/src/proxy/self_hosted_metadata.rs, declared by this task as `pub mod
+  self_hosted_metadata;` in proxy.rs, with its tests in proxy/self_hosted_metadata/tests.rs. It holds
+  `SelfHostedCredentials::from_config(&Config)`, which builds the OllamaSettings, LiteLlmGlobals and LemonadeCredentials
+  that ProviderEndpointListing::new builds today: config.sections.self_hosted_dispatch for the Ollama base and key,
+  litellm.api_key and the two Lemonade keys, and LEMONADE_API_BASE from config.sections.lemonade_model_metadata.api_base,
+  the same variable endpoint.rs reads from Shared's environment now (its tests feed one map to both).
+  ProviderEndpointListing::new calls it instead of building its own. openai_key stays None: B10234 keeps the OpenAI key
+  away from an Ollama server on /api/tags, and /api/show gets the same rule (deviation below).
+
+
+  The source. `SelfHostedMetadata<'call>` in the same module borrows a ProxiedClient, a SelfHostedCredentials and the
+  cost map the call reads, and implements DynamicMetadataSource: DynamicModelInfo::Ollama runs
+  OllamaModelInfo::get_model_info, DynamicModelInfo::Lemonade runs lemonade_model_metadata::get_model_info, and the
+  answer is serialized to the RawValue the seam returns, None for a static Ollama model. A decode failure becomes a
+  SelfHostedMetadataError, which dynamic_model_info already logs before it falls back to the cost map, as LiteLLM's
+  warning does. The static check reads the live map: LiteLLM's _is_static_ollama_model looks at litellm.model_cost,
+  which holds every registered deployment, while OllamaModelInfo reads the bundled ModelCatalog. Replace its `catalog`
+  field with `known: &dyn KnownModelNames`, a trait `KnownModelNames: Sync` in ollama_model_metadata.rs with
+  `fn contains_ignoring_case(&self, name: &str) -> bool`, implemented for ModelCatalog (its lookup keys, so B2223's tests
+  and oracle adapter keep their fixtures), for model_registration's JsonObject (the registry's model_cost a registration
+  reads) and for `IndexMap<String, Box<RawValue>>` (ModelCostMap.entries).
+
+
+  Ready on the first poll. The router reads model info with now_or_never (proxy_router/construction.rs L172 while it
+  builds, proxy_router/model_info.rs L88 afterwards), so a future that waits on the network answers None there.
+  SelfHostedMetadata finishes the HTTP call inside the poll, with block_in_place over Handle::current().block_on as
+  endpoint.rs's TagsTransport does, and only for an Ollama or Lemonade model, so no other model's read touches the
+  runtime. That needs the multi-thread runtime the server runs on, and tokio's rt and rt-multi-thread features in
+  betterlite-http's Cargo.toml, which lists only time today.
+
+
+  Tests in proxy/self_hosted_metadata/tests.rs, on #[tokio::test(flavor = "multi_thread")] against a local TCP server as
+  state/auth_model_lists/tests.rs runs one, names starting `dynamic_`: an Ollama model POSTs /api/show with content-type
+  application/json and {"name":"test-runtime"}, and its answer carries the context length in all three limits; with
+  OLLAMA_API_KEY set and no base passed it sends Bearer with that key, and with only openai_key configured it sends no
+  Authorization; a model the known map holds, in any letter case, returns None and the server sees no request; a
+  Lemonade model GETs LEMONADE_API_BASE's /models/team%2Ftest-runtime with no Authorization for the sentinel key
+  lemonade; a non-2xx answer returns LiteLLM's default record with null limits; an openai model sends nothing.
+  betterlite-models tests: KnownModelNames matches a JsonObject key and a ModelCostMap entry ignoring case, and B2223's
+  tests pass over the ModelCatalog impl. Roughly 400 changed lines.
+scope:
+  paths:
+  - crates/betterlite-models/src/ollama_model_metadata.rs
+  - crates/betterlite-models/src/ollama_model_metadata/tests.rs
+  - crates/betterlite-http/src/proxy.rs
+  - crates/betterlite-http/src/proxy/model_info.rs
+  - crates/betterlite-http/src/proxy/model_info/tests.rs
+  - crates/betterlite-http/src/proxy/self_hosted_metadata.rs
+  - crates/betterlite-http/src/proxy/self_hosted_metadata/**
+  - crates/betterlite-http/Cargo.toml
+  - crates/betterlite-server/src/state/auth_model_lists/endpoint.rs
+  - crates/betterlite-server/src/state/auth_model_lists/tests.rs
+  - tools/oracle/src/helpers/models/ollama_model_metadata.rs
+  - docs/deviations/B10573.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5966-L5990
+  why: _get_model_info_helper asks the provider config's get_model_info first and falls back with a warning.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L55-L70
+  why: get_api_key's chain, including litellm.openai_key, which this task leaves out.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L142-L234
+  why: The static check over litellm.model_cost, the /api/show POST and the runtime record.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/lemonade/chat/transformation.py#L161-L222
+  why: Lemonade's default record, its GET of /models/{quoted name} and its base and key choice.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9317-L9329
+  why: ProviderConfigManager.get_provider_model_info picks OllamaModelInfo and LemonadeChatConfig.
+dod:
+- text: >-
+    ProxiedClient sends Ollama's /api/show POST and Lemonade's model GET with LiteLLM's paths, bodies, headers and
+    timeout, and endpoint.rs's listing uses it and SelfHostedCredentials instead of its own copies.
+  proof: [source-tests, one-transport]
+- text: >-
+    SelfHostedMetadata answers DynamicMetadataSource for Ollama and Lemonade within one poll, answers nothing for an
+    Ollama model the given cost map already holds, and sends no request for any other provider.
+  proof: [source-tests]
+- text: OllamaModelInfo's static check reads a KnownModelNames view, and B2223's helper cases still match LiteLLM.
+  proof: [known-names, oracle]
+- text: The provider endpoint listing and the existing metadata GET keep working over the shared transport.
+  proof: [regressions]
+- text: >-
+    docs/deviations/B10573.yaml has one row: /api/show never sends litellm.openai_key as its bearer, where LiteLLM's
+    get_api_key falls back to it, linking the second reference.
+  proof: [deviation-row]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy::self_hosted_metadata::tests::/) | test(/^ollama_model_metadata::/) | test(/^lemonade_model_metadata::/) | test(/^proxy::model_info::/) | test(/^state::auth_model_lists::/)'
+  commands:
+  - id: source-tests
+    why: the source or its POST is missing, or a request differs from LiteLLM's
+    run: cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::self_hosted_metadata::tests::dynamic_/)'
+  - id: one-transport
+    why: endpoint.rs still carries its own copy of the GET or of the credential setup
+    run: >-
+      test -z "$(grep -n -E 'fn (header_map|fetch_response)' crates/betterlite-server/src/state/auth_model_lists/endpoint.rs)"
+      && grep -q 'SelfHostedCredentials::from_config' crates/betterlite-server/src/state/auth_model_lists/endpoint.rs
+  - id: known-names
+    why: the static check still reads only the bundled catalog, or the Ollama and Lemonade metadata tests fail
+    run: >-
+      grep -q 'trait KnownModelNames' crates/betterlite-models/src/ollama_model_metadata.rs
+      && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^ollama_model_metadata::/) | test(/^lemonade_model_metadata::/)'
+  - id: regressions
+    why: the shared transport broke the provider endpoint listing or the existing metadata GET
+    run: >-
+      grep -q 'DynamicMetadataSource for SelfHostedMetadata' crates/betterlite-http/src/proxy/self_hosted_metadata.rs
+      && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::model_info::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_model_lists::/)'
+  - id: deviation-row
+    why: the openai_key exclusion has no deviation row
+    run: grep -q 'openai_key' docs/deviations/B10573.yaml
+oracle_cases:
+- tools/oracle/cases/helpers/providers/ollama-model-metadata/configured-origin-auth.yaml
+- tools/oracle/cases/helpers/providers/ollama-model-metadata/static-catalog-first.yaml
+- tools/oracle/cases/helpers/providers/ollama-model-metadata/runtime-model-query.yaml
+- tools/oracle/cases/helpers/providers/ollama-model-metadata/runtime-model-fields.yaml
+deviations:
+- what: >-
+    The Ollama /api/show lookup never sends litellm_settings.openai_key as its bearer. LiteLLM's get_api_key falls back
+    to litellm.openai_key after OLLAMA_API_KEY and litellm.api_key.
+  why: >-
+    A proxy that configured only an OpenAI key would send it to whatever OLLAMA_API_BASE or local server the lookup
+    reaches; B10234 made the same choice for /api/tags.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L55-L70
+out_of_scope:
+- "Handing the source to the router's registration and reads, and the /model/info cases: B10574."
+- "/utils/model_info: B10575."
+- "The Ollama and Lemonade record shapes, the reply decoders and their fuzz targets: B2223 and B2224, built."
+- "The /api/tags listing and LemonadeChatConfig.get_models: B10234 and B8157, built; only their transport changes here."
+- "The Hugging Face config GET over the same ModelInfoClient impl: B9966, built; it must keep passing proxy::model_info's tests."
+pitfalls:
+- "OllamaTransport::post_show is synchronous and ModelInfoClient::get is async; both go through the one ProxiedClient, so bridge inside the source and the TagsTransport wrapper, never with a second client."
+- "show_request drops Authorization when a base is passed and the key is empty; the router passes no base, so the ambient OLLAMA_API_KEY is sent, and a test must cover both."
+- "resolve_origin already settles Lemonade's key against a passed base; do not re-derive the sentinel key lemonade in the source."
+- "block_in_place panics on a current_thread runtime, so call it only after the adapter is Ollama or Lemonade; a test router with an openai deployment must not enter it."
+- "B10410 and B10412 also edit endpoint.rs (the catalog the listing reads); change only the transport and credential lines there."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

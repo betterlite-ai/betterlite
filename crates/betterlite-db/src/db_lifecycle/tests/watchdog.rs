@@ -5,8 +5,9 @@ use tokio::task::yield_now;
 use tokio::time::advance;
 
 use super::support::{
-    FakeFailure, RECONNECT_TIMEOUT, Reply, WATCHDOG_INTERVAL, capture_logs, reconnect_call,
-    recreate_call, watchdog_harness, watchdog_harness_with, watchdog_settings,
+    COOLDOWN, FakeFailure, RECONNECT_TIMEOUT, Reply, WATCHDOG_INTERVAL, capture_logs,
+    clocked_watchdog_harness, fake_clock, reconnect_call, recreate_call, watchdog_harness,
+    watchdog_harness_with, watchdog_settings,
 };
 use crate::db_lifecycle::read_only::RecreateState;
 use crate::db_lifecycle::watchdog::{
@@ -295,4 +296,28 @@ async fn stop_without_start_is_silent() {
         "{:?}",
         logs.lines()
     );
+}
+
+#[tokio::test]
+async fn watchdog_read_only_backoff_follows_the_injected_clock() {
+    let clock = fake_clock();
+    let harness = clocked_watchdog_harness(clock.clone(), watchdog_settings());
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.state.script_writer_probe(Reply::Value(Ok(true)));
+    harness.watchdog.turn().await;
+    assert_eq!(harness.reconnect.called().len(), 1);
+    harness.watchdog.turn().await;
+    assert_eq!(harness.reconnect.called().len(), 1);
+    let almost_backoff = COOLDOWN
+        .saturating_mul(2)
+        .saturating_sub(Duration::from_millis(1));
+    clock.advance(almost_backoff);
+    harness.watchdog.turn().await;
+    assert_eq!(harness.reconnect.called().len(), 1);
+    clock.advance(Duration::from_millis(2));
+    harness.watchdog.turn().await;
+    assert_eq!(harness.reconnect.called().len(), 2);
+    assert_eq!(harness.read_only.state.lock().unwrap().streak, 2);
 }

@@ -1,0 +1,20 @@
+[
+  "src/app/(dashboard)/hooks/teams/useTeams.test.ts",
+  "src/app/(dashboard)/hooks/teams/useTeamMetadataSchema.test.ts",
+  "src/components/Teams.test.tsx",
+  "src/components/TeamsPage/TeamsTable.test.tsx",
+  "src/components/TeamsPage/teamsCsvExport.test.ts",
+  "src/components/TeamSSOSettings.test.tsx",
+  "src/components/team/TeamInfo.test.tsx",
+  "src/components/team/TeamInfo.integration.test.tsx",
+  "src/components/team/TeamMemberTab.test.tsx",
+  "src/components/team/EditMembership.integration.test.tsx",
+  "src/components/team/MyUserTab.test.tsx",
+  "src/components/team/AvailableTeamsPanel.test.tsx",
+  "src/components/team/member_permissions.test.tsx",
+  "src/components/team/tabVisibilityUtils.test.ts",
+  "src/components/team/teamAdminEditAccess.test.ts",
+  "src/components/team/teamModelAccess.test.ts",
+  "src/components/team/LoggingSettings.test.tsx",
+  "src/components/DeletedTeamsPage/DeletedTeamsPage.test.tsx"
+]

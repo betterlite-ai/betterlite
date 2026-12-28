@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-bedrock-seed
+call: {b10542: {calls: [{model: converse/anthropic.claude-3-5-sonnet-20240620-v1:0, custom_llm_provider: bedrock, base_model: null}, {model: invoke/anthropic.claude-3-5-sonnet-20240620-v1:0, custom_llm_provider: bedrock, base_model: null}]}}
+env: {}
+compare: {ignore: []}

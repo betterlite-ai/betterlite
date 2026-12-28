@@ -5,6 +5,7 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::{DeletedVerificationToken, LiteLLMVerificationToken};
+use betterlite_db::key_repository::decode::decode_mapping;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use betterlite_server_base::team_access::error::TeamAccessError;
@@ -13,6 +14,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 
 use crate::key_query_plan::status::{KeyStatus, KeyStatusSource, StatusError, derive_key_status};
+use crate::key_update::record;
 
 use super::access::can_user_query_key_info;
 use super::deleted::find_deleted_key_info;
@@ -72,21 +74,24 @@ pub struct KeyInfoContext<'lookup> {
 }
 
 enum StoredKey {
-    Live(Box<LiteLLMVerificationToken>),
+    Live {
+        token: Box<LiteLLMVerificationToken>,
+        policies: Vec<JsonData>,
+    },
     Archived(Box<DeletedVerificationToken>),
 }
 
 impl StoredKey {
     fn token(&self) -> &LiteLLMVerificationToken {
         match self {
-            Self::Live(token) => token.as_ref(),
+            Self::Live { token, .. } => token.as_ref(),
             Self::Archived(deleted) => &deleted.token,
         }
     }
 
     fn as_json(&self) -> Result<JsonData, KeyInfoError> {
         let text = match self {
-            Self::Live(token) => serde_json::to_string(token.as_ref()),
+            Self::Live { token, .. } => serde_json::to_string(token.as_ref()),
             Self::Archived(deleted) => serde_json::to_string(deleted),
         }
         .map_err(KeyInfoError::Row)?;
@@ -134,6 +139,9 @@ where
     )
     .await?;
     source.attach_object_permission(&mut info).await?;
+    if let StoredKey::Live { policies, .. } = stored {
+        info = record::prisma_record(info, policies);
+    }
     Ok(KeyInfoResponse {
         key: selected.map_or(JsonData::Null, JsonData::String),
         info: JsonData::Object(info),
@@ -165,7 +173,13 @@ where
     if let Some(hash) = hashed_key.as_deref()
         && let Some(row) = source.find_live(hash).await?
     {
-        return Ok(StoredKey::Live(Box::new(decode_live(row)?)));
+        // The authorization model maps organization_id to org_id and omits the policies column.
+        let policies = record::policies(Some(&row));
+        let token = decode_mapping(row).map_err(KeyInfoSourceError::Token)?;
+        return Ok(StoredKey::Live {
+            token: Box::new(token),
+            policies,
+        });
     }
     let deleted = find_deleted_key_info(source, hashed_key.as_deref())
         .await?

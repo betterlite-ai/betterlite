@@ -70,6 +70,40 @@ fn window_budget_coercion(#[case] window_text: &str, #[case] expected: Option<De
 }
 
 #[tokio::test]
+async fn usage_keeps_float_numbers() {
+    let source = FakeSource::default();
+    *source.live.lock().unwrap() = Some(row(
+        r#"{"token":"hash-model","model_max_budget":{"gpt-4o":{"budget_limit":10,"time_period":"1h"}},"budget_limits":[{"budget_duration":"1h","max_budget":10}]}"#,
+    ));
+    let spend = FakeSpend::default();
+    spend.model.lock().unwrap().insert(
+        String::from("gpt-4o"),
+        FakeSpend::model_usage(Decimal::ZERO),
+    );
+    let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        Some("hash-model"),
+        &context(&no_teams(), now(), &Hours),
+    )
+    .await
+    .unwrap();
+    let fields = info_fields(&response);
+    assert_eq!(
+        fields.get("model_max_budget_usage"),
+        Some(&json(
+            r#"{"gpt-4o":{"current_spend":0.0,"budget_limit":10.0,"time_period":"1h"}}"#
+        ))
+    );
+    assert_eq!(
+        fields.get("budget_limits_usage"),
+        Some(&json(r#"{"1h":{"current_spend":0.0}}"#))
+    );
+}
+
+#[tokio::test]
 async fn window_counter_arguments() {
     let spend = FakeSpend::default();
     spend.windows.lock().unwrap().insert(

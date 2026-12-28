@@ -1,0 +1,13 @@
+id: B10296
+milestone: M8 platform
+title: Startup response cache, router build and guardrail runtime boot
+status: done
+depends_on: [B10286, B8666, B8611, B10248, B8378, B8384, B8612, B4299, B3682, B3683, B8665, B1606, B8377]
+file: tasks/B10296-router-cache-guardrail-boot.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4105

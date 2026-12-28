@@ -1,0 +1,5 @@
+task: B10309
+deviations:
+  - {what: "A streamed response with a tool_permission or presidio guardrail listed as a streaming iterator override ends with one guardrail error naming the guardrail, where LiteLLM runs that guardrail's own async_post_call_streaming_iterator_hook over the chunks.", why: "Their streaming bridges arrive with B10333; until then failing closed keeps a configured guardrail from being skipped on streams.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/tool_permission.py#L892"}
+  - {what: "When the stream's request data cannot take the model-level guardrails (its metadata is not an object), the stream logs the error and runs with the request data unchanged, where LiteLLM raises an AttributeError out of the streaming generator.", why: "The wrapper's merge step answers nothing, and the proxy always builds metadata as an object before a stream starts, so this input does not reach it from a request.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8041-L8043"}
+kept_bugs: []

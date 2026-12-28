@@ -98,7 +98,7 @@ async fn the_override_copies_only_the_keys_the_body_lacks() {
             JsonValue::Object(expected.clone()),
         ),
     ]);
-    steps.call(data, false).await.unwrap();
+    steps.call(data, false, None).await.unwrap();
     let sent = routing.router_calls.lock().unwrap()[0].0.clone();
     assert_sent(&sent, &expected);
 }
@@ -118,7 +118,7 @@ async fn the_body_values_keep_the_override_from_writing_them() {
         "router_settings_override".to_owned(),
         JsonValue::Object(values("override", 2, 5, 1, true)),
     );
-    steps.call(body, false).await.unwrap();
+    steps.call(body, false, None).await.unwrap();
     let sent = routing.router_calls.lock().unwrap()[0].0.clone();
     // The shared step pops the body's flag before the override copy, so the override's value wins
     assert_sent(&sent, &values("body", 4, 9, 3, true));
@@ -141,7 +141,7 @@ async fn the_team_map_is_written_into_the_router_call_only_from_the_router_branc
         None,
     );
     let data = object(&[("model", text("public")), ("metadata", team_metadata())]);
-    steps.call(data, false).await.unwrap();
+    steps.call(data, false, None).await.unwrap();
     let sent = routing.router_calls.lock().unwrap()[0].0.clone();
     assert_eq!(sent.get("model"), Some(&text("internal")));
     let keyed = object(&[
@@ -149,7 +149,7 @@ async fn the_team_map_is_written_into_the_router_call_only_from_the_router_branc
         ("api_key", text("k")),
         ("metadata", team_metadata()),
     ]);
-    steps.call(keyed, false).await.unwrap();
+    steps.call(keyed, false, None).await.unwrap();
     let keyed_sent = routing.router_calls.lock().unwrap()[1].0.clone();
     assert_eq!(keyed_sent.get("model"), Some(&text("public")));
     assert_eq!(routing.team_queries.lock().unwrap().len(), 2);
@@ -175,7 +175,7 @@ async fn the_override_branch_does_not_ask_the_team_map() {
         ),
         ("metadata", team_metadata()),
     ]);
-    steps.call(overridden, false).await.unwrap();
+    steps.call(overridden, false, None).await.unwrap();
     let sent = routing.router_calls.lock().unwrap()[0].0.clone();
     assert_eq!(sent.get("model"), Some(&text("public")));
     assert!(routing.team_queries.lock().unwrap().is_empty());

@@ -1,0 +1,12 @@
+name: usage-ai-chat-auth-required
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /usage/ai/chat
+  headers: {content-type: application/json}
+  body: {}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "betterlite writes its own message"}]}

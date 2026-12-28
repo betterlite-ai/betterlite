@@ -1,0 +1,14 @@
+task: B9561
+deviations: []
+kept_bugs:
+  - what: >-
+      A text completion stream that hits the cache is answered with chat.completion.chunk frames
+      (choices[].delta.content), not text_completion chunks. The stream miss stores the chat
+      response assembled from the chat chunks under the text completion key, and the replay sends
+      that response as chat deltas.
+    why: >-
+      LiteLLM's caching handler buffers the chat chunks CustomStreamWrapper yields under
+      TextCompletionStreamWrapper, and its hit returns the replayed CustomStreamWrapper without the
+      text completion wrapper, so a LiteLLM client streaming a cached text completion already gets
+      these frames.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L887-L898

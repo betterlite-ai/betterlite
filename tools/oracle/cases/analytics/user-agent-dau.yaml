@@ -1,0 +1,35 @@
+# /tag/dau counts distinct key owners per tag and date over the seven days ending UTC tomorrow, with both tag filters.
+name: analytics-user-agent-dau
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-agent-analytics-seeded}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: agent-user-a, user_email: agent-a@example.com}
+      - {user_id: agent-user-b, user_email: agent-b@example.com}
+    keys:
+      - {token: sk-agent-a, user_id: agent-user-a, role: internal_user}
+      - {token: sk-agent-b, user_id: agent-user-b, role: internal_user}
+    # each tag has its own row count and request total, and the recent rows share one date, so no ORDER BY meets a tie
+    daily_usage:
+      - {table: tag, id: ua-01, entity_id: "User-Agent:curl/8.4.0", model: gpt-4o, date: "2024-07-01", key_index: 0, spend: 2.5, prompt_tokens: 100, completion_tokens: 50, api_requests: 5, successful_requests: 4, failed_requests: 1}
+      - {table: tag, id: ua-02, entity_id: "User-Agent:curl/8.4.0", model: gpt-4o, date: "2024-07-02", key_index: 1, spend: 1.0, prompt_tokens: 30, completion_tokens: 10, api_requests: 3, successful_requests: 3}
+      - {table: tag, id: ua-03, entity_id: "User-Agent:claude-cli/1.0", model: gpt-4o, date: "2024-07-01", key_index: 0, spend: 0.5, prompt_tokens: 20, api_requests: 2, successful_requests: 2}
+      - {table: tag, id: ua-04, entity_id: "team:red", model: gpt-4o, date: "2024-07-01", key_index: 1, spend: 0.75, api_requests: 3, successful_requests: 2, failed_requests: 1}
+      - {table: tag, id: ua-05, entity_id: batch-jobs, model: gpt-4o, date: "2024-07-03", key_index: 0, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: ua-06, entity_id: "User-Agent:curl/8.4.0", model: gpt-4o, date: "2026-12-18", key_index: 0, spend: 0.5, prompt_tokens: 10, completion_tokens: 5, api_requests: 4, successful_requests: 3, failed_requests: 1}
+      - {table: tag, id: ua-07, entity_id: "User-Agent:curl/8.4.0", model: gpt-4o, date: "2026-12-18", key_index: 1, spend: 0.25, prompt_tokens: 4, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: ua-08, entity_id: batch-jobs, model: gpt-4o, date: "2026-12-18", key_index: 0, spend: 1.25, prompt_tokens: 8, completion_tokens: 2, api_requests: 2, successful_requests: 2}
+steps:
+  # no filter: every tag in the window
+  - request: {method: GET, path: "/tag/dau", headers: {Authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the legacy tag_filter is an ILIKE substring, so the case of the letters does not matter
+  - request: {method: GET, path: "/tag/dau?tag_filter=BATCH", headers: {Authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # tag_filters match exactly and win over tag_filter
+  - request: {method: GET, path: "/tag/dau?tag_filters=User-Agent%3Acurl%2F8.4.0&tag_filter=batch", headers: {Authorization: Bearer oracle-master}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

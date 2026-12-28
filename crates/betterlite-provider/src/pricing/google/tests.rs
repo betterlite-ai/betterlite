@@ -62,6 +62,8 @@ where
 {
     match result.expect_err("the call has no price") {
         PolicyError::UnavailableAdapter(provider) => provider,
+        PolicyError::InvalidPrice(_) => "invalid price".to_owned(),
+        PolicyError::Overflow => "overflow".to_owned(),
     }
 }
 

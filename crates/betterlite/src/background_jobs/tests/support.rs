@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 use std::io::{Error as IoError, Result as IoResult, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,6 +22,7 @@ use betterlite_server_management::jobs::ptu::{
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture as FuturesBoxFuture;
 use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::yield_now;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -28,8 +30,8 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::{
-    BackgroundJobHandles, BackgroundJobInputs, CurrentGeneralSettings, LockedJobFactory,
-    PrometheusBudget,
+    BackgroundJobHandles, BackgroundJobInputs, CurrentAlerting, CurrentGeneralSettings,
+    LockedJobFactory, PrometheusBudget,
 };
 use crate::background_jobs::ports::{
     AuthInvalidation, BackgroundScheduler, CaptureRateJobs, DbObjectReloads, DeploymentSyncSteps,
@@ -38,6 +40,7 @@ use crate::background_jobs::ports::{
     WorkerHeartbeat,
 };
 use crate::background_jobs::register::register_on;
+use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::ports::CleanupScheduler;
 use crate::deployment_sync::ports::{ConfigParamError, ConfigParams, DatabaseHandle};
 use crate::job_scheduler::env::JobDefaults;
@@ -557,11 +560,14 @@ impl LockRegistry {
 pub(super) async fn register(
     harness: &Harness,
     sample: u64,
-) -> (RecordingScheduler, Result<(), BackgroundJobError>) {
+) -> (
+    RecordingScheduler,
+    Result<CleanupScheduleState, BackgroundJobError>,
+) {
     let mut scheduler = recording(harness);
-    let inputs = harness.inputs();
+    let mut inputs = harness.inputs();
     let mut rng = FixedRng(sample);
-    let outcome = register_on(&mut scheduler, &inputs, &mut rng).await;
+    let outcome = register_on(&mut scheduler, &mut inputs, &mut rng).await;
     (scheduler, outcome)
 }
 
@@ -815,8 +821,10 @@ impl Harness {
                 refresh: self.prometheus_refresh.clone(),
             },
             ptu_rollup: ports.ptu_rollup,
-            router: RouterHandle::default(),
-            slack_alerting: self.slack_alerting(),
+            router: Arc::new(RouterHandle::default()),
+            current_environment: Arc::new(AsyncMutex::new(self.environment.clone())),
+            current_alerting: self.slack_alerting(),
+            slack_alerting: None,
             spend_capture_rate: ports.spend_capture_rate,
             spend_exports: ports.spend_exports,
             spend_lock: Arc::clone(&self.lock),
@@ -830,15 +838,17 @@ impl Harness {
     pub(super) fn database() -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
+            reader: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         }
     }
 
     fn live_general_settings(&self) -> CurrentGeneralSettings {
         let live = Arc::clone(&self.live_settings);
-        Arc::new(move || {
-            let settings = live.lock().unwrap_or_else(PoisonError::into_inner);
-            settings.clone()
+        Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+            let settings = live.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Box::pin(ready(settings))
         })
     }
 
@@ -858,14 +868,14 @@ impl Harness {
         )
     }
 
-    fn slack_alerting(&self) -> Option<SlackAlerting> {
-        if !self.slack_enabled {
-            return None;
-        }
+    fn slack_alerting(&self) -> CurrentAlerting {
+        let enabled = self.slack_enabled;
         let spawner: Arc<dyn SpendReportSpawner> = Arc::<FakeSpawner>::clone(&self.spawner);
-        Some(SlackAlerting {
-            args: SlackAlertingArgs::default(),
-            spawner,
+        Arc::new(move || {
+            enabled.then(|| SlackAlerting {
+                args: SlackAlertingArgs::default(),
+                spawner: Arc::clone(&spawner),
+            })
         })
     }
 
@@ -885,8 +895,6 @@ impl Harness {
             spend_logs_monitor: self.monitor(),
             periodic_reload: self.tick("periodic_reload"),
             fallback_stats: self.factory("fallback_stats"),
-            key_rotation: self.factory("key_rotation"),
-            ui_session_cleanup: self.factory("ui_session_cleanup"),
             cleanup: self.tick("cleanup"),
         }
     }
@@ -909,4 +917,76 @@ impl Harness {
             Box::pin(async {})
         })
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn capture_and_cleanup_use_settings_changed_during_the_first_fallback_request() {
+    let mut setup = harness_with(&[(
+        "spend_capture_rate_check",
+        serde_json::from_str(r#"{"threshold":2}"#).unwrap(),
+    )]);
+    setup.slack_enabled = true;
+    let mut inputs = setup.inputs();
+    inputs.current_environment.lock().await.insert(
+        "PROMETHEUS_URL".to_owned(),
+        "http://prometheus.example".to_owned(),
+    );
+    let settings = Arc::clone(&setup.live_settings);
+    let report: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
+        let live = Arc::clone(&settings);
+        Box::pin(async move {
+            yield_now().await;
+            *live.lock().unwrap() = store(&[(
+                "maximum_spend_logs_retention_period",
+                JsonValue::String("7d".to_owned()),
+            )]);
+        })
+    });
+    inputs.handles.fallback_stats = Arc::new(move |_lock| Arc::clone(&report));
+    let mut scheduler = recording(&setup);
+    register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
+        .await
+        .unwrap();
+    assert!(
+        scheduler
+            .inner
+            .get_job("spend_capture_rate_check_job")
+            .is_some()
+    );
+    assert!(scheduler.inner.get_job("spend_log_cleanup_job").is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn capture_and_cleanup_refresh_after_async_setup() {
+    let setup = harness();
+    let mut inputs = setup.inputs();
+    let events = setup.events.clone();
+    inputs.current_general_settings = Arc::new(move || {
+        let current = if events.position("ptu:registration").is_some() {
+            store(&[(
+                "maximum_spend_logs_retention_period",
+                JsonValue::String("2d".to_owned()),
+            )])
+        } else if events.position("insert:mavvrik_focus_export_job").is_some() {
+            store(&[])
+        } else {
+            store(&[(
+                "spend_capture_rate_check",
+                serde_json::from_str(r#"{"threshold":2}"#).unwrap(),
+            )])
+        };
+        Box::pin(ready(current))
+    });
+    let mut scheduler = recording(&setup);
+    register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
+        .await
+        .unwrap();
+    let capture = "insert:spend_capture_rate_check_job";
+    assert_before(&setup.events, "insert:mavvrik_focus_export_job", capture);
+    assert_before(&setup.events, capture, "ptu:registration");
+    assert_before(
+        &setup.events,
+        "ptu:registration",
+        "insert:spend_log_cleanup_job",
+    );
 }

@@ -6,10 +6,16 @@ use betterlite_logging::callback_logger::CallbackLogger;
 
 use crate::proxy_logging::state::ProxyLogging;
 
+// the db failure alerts keep the settings they were built with, so update_values asks install's handle to build them again
+pub trait FailureAlertsRefill: Send + Sync {
+    fn refill(&self);
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct AlertLoggers {
     pub metrics: Option<Arc<dyn CallbackLogger>>,
     pub latency: Option<Arc<dyn CallbackLogger>>,
+    pub refill: Option<Arc<dyn FailureAlertsRefill>>,
 }
 
 pub fn install_alert_loggers(
@@ -17,15 +23,48 @@ pub fn install_alert_loggers(
     metrics: Arc<dyn CallbackLogger>,
     latency: Arc<dyn CallbackLogger>,
 ) {
-    let handles = AlertLoggers {
-        metrics: Some(metrics),
-        latency: Some(latency),
-    };
-    *logging
+    let mut stored = logging
         .alert_logger_handles
         .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(handles);
+        .unwrap_or_else(PoisonError::into_inner);
+    let refill = stored.as_ref().and_then(|handles| handles.refill.clone());
+    *stored = Some(AlertLoggers {
+        metrics: Some(metrics),
+        latency: Some(latency),
+        refill,
+    });
+    drop(stored);
     register_alert_loggers(logging);
+}
+
+// the first handle stays, so a second install over the same ProxyLogging adds nothing
+pub fn install_failure_refill(
+    logging: &ProxyLogging,
+    refill: Arc<dyn FailureAlertsRefill>,
+) -> bool {
+    let mut stored = logging
+        .alert_logger_handles
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let handles = stored.get_or_insert_with(AlertLoggers::default);
+    let first = handles.refill.is_none();
+    if first {
+        handles.refill = Some(refill);
+    }
+    drop(stored);
+    first
+}
+
+pub fn refill_failure_alerts(logging: &ProxyLogging) {
+    let refill = logging
+        .alert_logger_handles
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|handles| handles.refill.clone());
+    if let Some(handle) = refill {
+        handle.refill();
+    }
 }
 
 // LiteLLM adds these to the callback lists and never removes them, so a reload keeps the first handle

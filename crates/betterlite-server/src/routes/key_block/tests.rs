@@ -28,6 +28,15 @@ async fn block_route_evicts_through_the_slot_invalidation() {
     assert!(Arc::ptr_eq(invalidation, &shared));
 }
 
+#[test]
+fn block_route_audits_through_the_shared_pipeline() {
+    let state = state_for(&shared_config());
+    let built = super::deps::build(&state);
+    let parts = &state.audit_sink.parts;
+    assert!(Arc::ptr_eq(&built.audit.settings, &parts.settings));
+    assert!(Arc::ptr_eq(&built.audit.scheduler, &parts.scheduler));
+}
+
 fn row(fields: &str) -> LiteLLMVerificationToken {
     serde_json::from_str(fields).expect("a token row")
 }

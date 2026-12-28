@@ -83,19 +83,19 @@ async fn monthly_report_labels_every_thirty_day_period() {
         reply.text(),
         concat!(
             r#"{"results":[{"tag":"User-Agent:alpha","active_users":1,"date":"Month 1 (Jun)","#,
-            r#""period_start":"2025-06-16","period_end":"2025-07-15"},"#,
+            r#""period_start":"2025-06-16 00:00:00","period_end":"2025-07-15 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 2 (Jul)","#,
-            r#""period_start":"2025-07-16","period_end":"2025-08-14"},"#,
+            r#""period_start":"2025-07-16 00:00:00","period_end":"2025-08-14 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 3 (Aug)","#,
-            r#""period_start":"2025-08-15","period_end":"2025-09-13"},"#,
+            r#""period_start":"2025-08-15 00:00:00","period_end":"2025-09-13 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 4 (Sep)","#,
-            r#""period_start":"2025-09-14","period_end":"2025-10-13"},"#,
+            r#""period_start":"2025-09-14 00:00:00","period_end":"2025-10-13 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 5 (Oct)","#,
-            r#""period_start":"2025-10-14","period_end":"2025-11-12"},"#,
+            r#""period_start":"2025-10-14 00:00:00","period_end":"2025-11-12 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 6 (Nov)","#,
-            r#""period_start":"2025-11-13","period_end":"2025-12-12"},"#,
+            r#""period_start":"2025-11-13 00:00:00","period_end":"2025-12-12 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 7 (Dec)","#,
-            r#""period_start":"2025-12-13","period_end":"2026-01-11"}]}"#
+            r#""period_start":"2025-12-13 00:00:00","period_end":"2026-01-11 00:00:00"}]}"#
         )
     );
 }
@@ -164,13 +164,13 @@ async fn monthly_report_buckets_and_filters_rows() {
         reply.text(),
         concat!(
             r#"{"results":[{"tag":"User-Agent:alpha","active_users":2,"date":"Month 1 (Jun)","#,
-            r#""period_start":"2025-06-16","period_end":"2025-07-15"},"#,
+            r#""period_start":"2025-06-16 00:00:00","period_end":"2025-07-15 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 6 (Nov)","#,
-            r#""period_start":"2025-11-13","period_end":"2025-12-12"},"#,
+            r#""period_start":"2025-11-13 00:00:00","period_end":"2025-12-12 00:00:00"},"#,
             r#"{"tag":"User-Agent:beta","active_users":2,"date":"Month 7 (Dec)","#,
-            r#""period_start":"2025-12-13","period_end":"2026-01-11"},"#,
+            r#""period_start":"2025-12-13 00:00:00","period_end":"2026-01-11 00:00:00"},"#,
             r#"{"tag":"User-Agent:alpha","active_users":1,"date":"Month 7 (Dec)","#,
-            r#""period_start":"2025-12-13","period_end":"2026-01-11"}]}"#
+            r#""period_start":"2025-12-13 00:00:00","period_end":"2026-01-11 00:00:00"}]}"#
         )
     );
     let exact = "/tag/mau?tag_filters=User-Agent%3Aalpha";

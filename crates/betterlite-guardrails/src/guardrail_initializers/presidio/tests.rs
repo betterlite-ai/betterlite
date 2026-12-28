@@ -9,7 +9,7 @@ use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mod
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use rstest::rstest;
 
-use super::{PresidioArgs, PresidioRole, initialize_presidio};
+use super::{PresidioArgs, PresidioRole, initialize_presidio, legacy_presidio_args};
 use crate::guardrail_initializers::error::InitializerError;
 
 fn params(json: &str) -> LitellmParams {
@@ -307,6 +307,102 @@ fn negative_chunk_size_reads_as_absent_and_zero_is_kept() {
 #[case::bad_mock(r#", "mock_redacted_text": ["masked"]"#, "mock_redacted_text")]
 fn bad_presidio_extras_name_the_field(#[case] extras: &str, #[case] field: &str) {
     let error = build(r#""pre_call""#, extras).unwrap_err();
+    assert!(
+        matches!(&error, InitializerError::InvalidParam(name) if name.as_str() == field),
+        "unexpected error {error}"
+    );
+}
+
+const LEGACY_KEYS: &str = r#"{
+    "guardrail": "presidio",
+    "mode": "pre_call",
+    "presidio_analyzer_api_base": "https://analyzer",
+    "presidio_anonymizer_api_base": "https://anonymizer",
+    "output_parse_pii": true,
+    "apply_to_output": true,
+    "presidio_ad_hoc_recognizers": "/tmp/recognizers.json",
+    "pii_entities_config": {"PHONE_NUMBER": "MASK"},
+    "presidio_language": "de",
+    "presidio_score_thresholds": {"PERSON": 0.4},
+    "presidio_entities_deny_list": ["US_DRIVER_LICENSE"],
+    "presidio_analyze_chunk_size_bytes": 1000,
+    "mock_redacted_text": {"text": "masked", "items": []}
+}"#;
+
+#[test]
+fn legacy_presidio_args_read_every_callback_key() {
+    let built = legacy_presidio_args(&params(LEGACY_KEYS)).unwrap();
+    assert_eq!(built.role, PresidioRole::Scan);
+    assert!(built.name.is_empty());
+    assert_eq!(
+        built.presidio_analyzer_api_base.as_deref(),
+        Some("https://analyzer")
+    );
+    assert_eq!(
+        built.presidio_anonymizer_api_base.as_deref(),
+        Some("https://anonymizer")
+    );
+    assert_eq!(built.output_parse_pii, Some(true));
+    assert!(built.apply_to_output);
+    assert!(!built.mask_response_content);
+    assert_eq!(
+        built.presidio_ad_hoc_recognizers.as_deref(),
+        Some("/tmp/recognizers.json")
+    );
+    assert_eq!(
+        built.pii_entities_config,
+        Some(BTreeMap::from([(
+            "PHONE_NUMBER".to_owned(),
+            PiiAction::Mask
+        )]))
+    );
+    assert_eq!(built.presidio_language.as_deref(), Some("de"));
+    assert_eq!(
+        built.presidio_score_thresholds,
+        Some(BTreeMap::from([("PERSON".to_owned(), 0.4_f64)]))
+    );
+    assert_eq!(
+        built.presidio_entities_deny_list.as_deref(),
+        Some(["US_DRIVER_LICENSE".to_owned()].as_slice())
+    );
+    assert_eq!(built.analyze_chunk_size_bytes, Some(1000));
+    assert_eq!(
+        built.mock_redacted_text.as_ref().unwrap().get("text"),
+        Some(&GuardrailValue::Text("masked".to_owned()))
+    );
+}
+
+#[rstest]
+#[case::absent("")]
+#[case::null(r#", "apply_to_output": null"#)]
+#[case::disabled(r#", "apply_to_output": false"#)]
+fn legacy_presidio_args_leave_apply_to_output_off(#[case] extras: &str) {
+    let body = format!(r#"{{"guardrail": "presidio", "mode": "pre_call"{extras}}}"#);
+    let built = legacy_presidio_args(&params(&body)).unwrap();
+    assert_eq!(built.role, PresidioRole::Scan);
+    assert!(!built.apply_to_output);
+    assert_eq!(built.output_parse_pii, None);
+    assert_eq!(built.presidio_language.as_deref(), Some("en"));
+}
+
+#[test]
+fn legacy_presidio_args_ignore_keys_the_constructor_does_not_name() {
+    let built = legacy_presidio_args(&params(
+        r#"{"guardrail": "presidio", "mode": "pre_call", "logging_only": true, "language": "en", "score": 0.5}"#,
+    ))
+    .unwrap();
+    assert_eq!(built.role, PresidioRole::Scan);
+    assert!(!built.apply_to_output);
+    assert_eq!(built.presidio_analyzer_api_base, None);
+}
+
+#[rstest]
+#[case::apply_to_output(r#", "apply_to_output": "yes""#, "apply_to_output")]
+#[case::output_parse_pii(r#", "output_parse_pii": "yes""#, "output_parse_pii")]
+#[case::pii_entities_config(r#", "pii_entities_config": ["PHONE_NUMBER"]"#, "pii_entities_config")]
+fn legacy_presidio_args_name_a_bad_field(#[case] extras: &str, #[case] field: &str) {
+    let body = format!(r#"{{"guardrail": "presidio", "mode": "pre_call"{extras}}}"#);
+    let error = legacy_presidio_args(&params(&body)).unwrap_err();
     assert!(
         matches!(&error, InitializerError::InvalidParam(name) if name.as_str() == field),
         "unexpected error {error}"

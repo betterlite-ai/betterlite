@@ -1,0 +1,91 @@
+name: b8662-tags-all-tags-comma-whitespace-and-rounding
+config: |
+  general_settings:
+    master_key: oracle-b8662-tags-ui
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys:
+      - {token: sk-b8662-tags-ui-u1, user_id: u1}
+    dashboard:
+      logs:
+        - {request_id: tag-1, call_type: acompletion, start_time: "2026-07-20 01:00:00", end_time: "2026-07-20 01:00:01", key_index: 0, user: u1, spend: 0.1, request_tags: [alpha, beta]}
+        - {request_id: tag-2, call_type: acompletion, start_time: "2026-07-21 01:00:00", end_time: "2026-07-21 01:00:01", key_index: 0, user: u1, spend: 0.2, request_tags: [alpha]}
+        - {request_id: tag-3, call_type: acompletion, start_time: "2026-07-21 02:00:00", end_time: "2026-07-21 02:00:01", key_index: 0, user: u1, spend: 1.25, request_tags: [beta]}
+        - {request_id: tag-4, call_type: acompletion, start_time: "2026-07-21 03:00:00", end_time: "2026-07-21 03:00:01", key_index: 0, user: u1, spend: 0.123456, request_tags: [" gamma"]}
+        - {request_id: tag-5, call_type: acompletion, start_time: "2026-07-21 04:00:00", end_time: "2026-07-21 04:00:01", key_index: 0, user: u1, spend: 0.6, request_tags: [epsilon]}
+        - {request_id: tag-6, call_type: acompletion, start_time: "2026-07-22 00:00:00", end_time: "2026-07-22 00:00:01", key_index: 0, user: u1, spend: 2.5, request_tags: [delta, alpha]}
+        - {request_id: tag-7, call_type: acompletion, start_time: "2026-07-21 05:00:00", end_time: "2026-07-21 05:00:01", key_index: 0, user: u1, spend: 9}
+steps:
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-20&end_date=2026-07-21
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-20&end_date=2026-07-21&tags=all-tags
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-20&end_date=2026-07-21&tags=alpha,all-tags
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-20&end_date=2026-07-21&tags=alpha,%20gamma
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-20&end_date=2026-07-21&tags=alpha,%20beta
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-20&end_date=2026-07-21&tags=
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /global/spend/tags?start_date=2026-07-21&end_date=2026-07-22&tags=alpha,delta
+      headers: {authorization: Bearer oracle-b8662-tags-ui}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

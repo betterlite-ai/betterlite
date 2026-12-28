@@ -1,0 +1,16 @@
+name: policies-versions-delete-all-no-database-500
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: policies-no-database}
+upstream: []
+request:
+  method: DELETE
+  path: /policies/name/safety/all-versions
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

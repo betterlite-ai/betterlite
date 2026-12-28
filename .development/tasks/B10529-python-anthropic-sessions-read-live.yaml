@@ -1,0 +1,112 @@
+id: B10529
+title: The Python package's skills and messages sessions read the Anthropic key, token and base per call through the session's secret reader
+description: >-
+  LiteLLM's skills and messages calls read the Anthropic credentials through get_secret_str on every call, and only
+  as far as each `or` chain reaches: get_api_key is `api_key or get_secret_str("ANTHROPIC_API_KEY")`, the auth token
+  is read only when that key is unset, and get_api_base falls back to ANTHROPIC_API_BASE then ANTHROPIC_BASE_URL
+  (anthropic/common_utils.py L1122-L1170). Skills reach those reads only on the Anthropic path, after the
+  litellm_proxy branch and the provider config (skills/main.py L186-L225, skills/transformation.py L36-L88); the
+  messages call reads its base and credential the same way (pass_through/messages/transformation.py L232-L283). With
+  a user-set secret_manager_client those reads go to the user's manager. betterlite's skills and messages sessions
+  copy ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and the base from the anthropic_credentials section when they are
+  built (crates/betterlite-python/src/skill_calls/session.rs, messages/session.rs), so neither the manager nor a value
+  set after the session was built reaches them, and a key the call itself carries does not stop the copy. This task
+  moves both sessions onto B10519's reader and B10473's per-call Anthropic reads. Paths without a crate are under
+  crates/betterlite-python/src/.
+
+
+  The sessions. SkillCore::build and MessagesCore::build take the SecretLookup as a parameter, their native.rs
+  constructors pass B10519's `session_lookup()`, and each core keeps `secrets: LiveSecrets` over that lookup and the
+  session map (B10519's `session_secrets` shape). The AnthropicSettings they copied from anthropic_credentials go;
+  use_bearer_for_custom_base stays read from that section. A skills call builds the AnthropicSettings its services
+  take per call through B10473's `anthropic_settings(secrets, reads)`, asking for the key only when the call's
+  api_key is None or empty and for the base only when the call's api_base is None or empty, which is
+  validate_environment's get_auth_header and get_api_base; a litellm_proxy call, or a provider with no skills config,
+  asks for nothing. The messages port sends through B10473's LiveAnthropicTarget (betterlite-provider
+  api/messages_native_prepare/anthropic_send/live_target.rs) over the session's LiveSecrets and
+  use_bearer_for_custom_base, in place of an AnthropicTarget over copied settings, so a Python messages call reads
+  the Anthropic chain exactly as the gateway's Anthropic arm does. A lookup error answers the call's existing
+  failure path with the variable named and no value.
+
+
+  Tests. skill_calls/tests.rs, names starting `manager_`, over a betterlite_http_fixture upstream and a lookup from
+  B10519's manager_state over a recording vault object: a get with no api_key sends x-api-key with the manager's
+  value, and a changed answer reaches the next session; a call api_key records no key read, and api_key "" still
+  reads ANTHROPIC_API_KEY; a call api_base records no base name; ANTHROPIC_AUTH_TOKEN is asked only when
+  ANTHROPIC_API_KEY answers None and goes out as Bearer; a litellm_proxy call records nothing. In
+  tests/test_secret_manager_client.py (B10519's file and its attribute fixture), add `test_skill_reads_manager_key`
+  and `test_messages_reads_manager_key`, each run on betterlite and on `importlib.import_module("litellm")`: get_skill
+  with api_base on the file's server and no key sends the same x-api-key from a vault-like object on both, and the
+  Anthropic messages call with no key against messages_server answers 200 on both when only the manager holds
+  GOOD_KEY; each asserts the reference side's object recorded the read.
+scope:
+  paths:
+    - crates/betterlite-python/src/skill_calls/session.rs
+    - crates/betterlite-python/src/skill_calls/session/**
+    - crates/betterlite-python/src/skill_calls/native.rs
+    - crates/betterlite-python/src/skill_calls/tests.rs
+    - crates/betterlite-python/src/messages/session.rs
+    - crates/betterlite-python/src/messages/port.rs
+    - crates/betterlite-python/src/messages/native.rs
+    - crates/betterlite-python/tests/test_secret_manager_client.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/skills/main.py#L186-L225
+    why: Skills route litellm_proxy before any read, then validate the environment and read the base per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/skills/transformation.py#L36-L88
+    why: The skills config's key, token and base reads through AnthropicModelInfo.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/common_utils.py#L1122-L1170
+    why: get_api_base, get_api_key, get_auth_token and get_auth_header, each a get_secret_str read behind an `or`.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/transformation.py#L232-L283
+    why: The messages call's base and credential reads, which LiveAnthropicTarget follows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L139-L150
+    why: get_secret_str keeps an empty text and drops a bool, the answer shape anthropic_settings mirrors.
+dod:
+  - text: >-
+      The skills and messages sessions read ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_BASE and
+      ANTHROPIC_BASE_URL per call through the session's LiveSecrets, only where LiteLLM's chain reaches them, so a
+      user-set manager answers them and a call's own key or base stops the read.
+    proof: [skills-tests, python-sessions]
+  - text: The messages port sends through LiveAnthropicTarget, and neither session keeps AnthropicSettings copied at build.
+    proof: [python-sessions, regressions]
+  - text: The package's skills and messages tests still pass, and the Python tests pass ruff and basedpyright.
+    proof: [regressions, python-lint]
+checks:
+  optional: []
+  commands:
+    - id: skills-tests
+      why: the skills session still copies the section's key, or reads a name the call's own key or base makes unreachable
+      run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^skill_calls::tests::manager_/)'
+    - id: python-sessions
+      why: a Python skills or messages call still reads the copied settings where LiteLLM reads the user's manager
+      run: >-
+        grep -q 'LiveAnthropicTarget' crates/betterlite-python/src/messages/port.rs
+        && uv build --wheel --out-dir target/python-wheel crates/betterlite-python
+        && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_secret_manager_client.py -k 'test_skill_reads_manager_key or test_messages_reads_manager_key'
+    - id: regressions
+      why: the session parameter or the per-call reads broke the package's skills or messages calls
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^skill_calls::/) | test(/^messages::/)'
+        && uv build --wheel --out-dir target/python-wheel crates/betterlite-python
+        && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_skills.py crates/betterlite-python/tests/test_anthropic_messages.py
+    - id: python-lint
+      why: the new Python tests fail ruff or basedpyright
+      run: >-
+        uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/tests
+        && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "session_lookup, session_secrets, manager_state and the attribute fixture in test_secret_manager_client.py: B10519. anthropic_settings and LiveAnthropicTarget: B10473."
+  - "The server's shadow eval judge, which reads anthropic_credentials at load: unowned. The server's Anthropic and OpenAI token counters read os.getenv, never the manager."
+  - "Python sessions that read get_secret names straight from their environment map with no lookup (B10519's out_of_scope): unowned."
+pitfalls:
+  - "get_api_key is `api_key or get_secret_str(...)`, so a skills call with api_key \"\" still reads ANTHROPIC_API_KEY; test the empty key, not only a missing one."
+  - "The skills read comes after the litellm_proxy branch and the provider config: a litellm_proxy call, or a provider with no skills config, reads no Anthropic name."
+  - "LiveAnthropicTarget lives in betterlite-provider (B10473) and anthropic_settings in betterlite-core; import both and never write a second reader of these names."
+  - "Await the reads inside py.detach as the calls do today; awaiting with the GIL held deadlocks B10519's blocking reader thread."
+  - "Never put a key, a token or a manager answer into a failure message or a log line; name the variable only."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

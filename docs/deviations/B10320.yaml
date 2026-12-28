@@ -1,0 +1,11 @@
+task: B10320
+deviations:
+  - what: --max_tokens sets max_tokens on every request the pre-call step rewrites; LiteLLM never applies it.
+    why: LiteLLM's initialize declares the global user_user_max_tokens instead of user_max_tokens, so the flag only reaches dynamic_config and the rewrite in base_process_llm_request never runs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9160-L9172
+  - what: --alias maps the alias to the CLI model through the pre-call model alias map; LiteLLM never applies it.
+    why: LiteLLM only writes the alias into dynamic_config, which nothing reads, while the flag's help promises a friendly model name.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9264-L9265
+  - what: --headers (a JSON object) goes out on every rewritten upstream call through extra_headers, a CLI header replacing a client header of the same name in any case; LiteLLM never sends it.
+    why: LiteLLM stores the headers in user_headers and dynamic_config and reads neither.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9248-L9250

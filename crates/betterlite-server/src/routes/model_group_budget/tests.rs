@@ -11,7 +11,7 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -32,8 +32,7 @@ const INTERNAL_ERROR: &str =
 
 fn route_state(store: Option<PostgresStore>) -> Arc<BudgetRouteState> {
     Arc::new(BudgetRouteState {
-        store: store.map(Arc::new),
-        availability: Availability::default(),
+        stores: store.map(|writer| RoutedStores::writer_only(Arc::new(writer))),
         settings: BudgetResetSettings::default(),
         timezones: TimeZoneDatabase::from_env(),
     })

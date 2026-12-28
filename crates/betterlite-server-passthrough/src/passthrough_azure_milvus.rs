@@ -12,11 +12,12 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_core::api::request_body::{ErrorFacts, JsonObject};
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
+use betterlite_error::envelope::DetailBody;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Serialize;
 
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::helpers::{MISSING_AUTHENTICATION, internal_error};
 use crate::passthrough_openai_routes::ports::PassThroughRoutePort;
 
@@ -141,7 +142,7 @@ pub struct AzureMilvusDeps {
     pub access: Arc<dyn VectorAccessPort>,
     pub provider: Arc<dyn VectorProviderPort>,
     pub body: Arc<dyn RequestBodyPort>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     pub ping_interval_seconds: Option<PingSetting>,
 }
 
@@ -177,11 +178,6 @@ async fn proxy(
     } else {
         azure::azure_proxy_route(&endpoint, request, response, &key, &deps).await
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody<'body> {
-    detail: &'body str,
 }
 
 #[derive(Serialize)]
@@ -221,7 +217,7 @@ fn access_response(error: &AccessError) -> Response {
     (
         status,
         Json(DetailBody {
-            detail: &error.detail,
+            detail: error.detail.as_str(),
         }),
     )
         .into_response()

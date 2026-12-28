@@ -11,8 +11,7 @@ use std::time::Duration;
 use betterlite_config::sections::guardrail_identity::config_models::GuardrailConfigModelIdentity as _;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_config::sections::vigil_runtime::Settings as EnvironmentDefaults;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::generic_guardrail_contracts::{GuardrailInputType, UnreachableFallback};
 use crate::guardrail_base::GuardrailBase;
@@ -30,6 +29,8 @@ use error::VigilRuntimeError;
 pub const SUPPORTED_EVENT_HOOKS: [GuardrailEventHooks; 2] =
     [GuardrailEventHooks::PreCall, GuardrailEventHooks::PostCall];
 pub const DEFAULT_CONNECT_SECONDS: f64 = 5.0;
+pub const URL_VARIABLE: &str = "VIGIL_GUARD_URL";
+pub const API_KEY_VARIABLE: &str = "VIGIL_GUARD_API_KEY";
 
 // The class defines apply_guardrail and sets none of CustomGuardrail's native-hook class variables
 const VIGIL_SWITCHES: GuardrailSwitches = GuardrailSwitches {
@@ -40,9 +41,16 @@ const VIGIL_SWITCHES: GuardrailSwitches = GuardrailSwitches {
     deny_text_on_error: false,
 };
 
+// VIGIL_GUARD_URL and VIGIL_GUARD_API_KEY as get_secret_str read them, for args that leave them unset
+#[derive(Debug, Clone, Default)]
+pub struct VigilDefaults {
+    pub api_base: Option<String>,
+    pub api_key: Option<SecretString>,
+}
+
 pub struct VigilGuardParams {
     pub args: VigilGuardArgs,
-    pub defaults: EnvironmentDefaults,
+    pub defaults: VigilDefaults,
     pub supported_event_hooks: Option<Vec<GuardrailEventHooks>>,
     pub strict_modes: bool,
     pub handler: Arc<dyn AsyncPostHandler + Send + Sync>,
@@ -101,7 +109,7 @@ fn base_for(params: &VigilGuardParams) -> Result<GuardrailBase, VigilRuntimeErro
 
 fn resolved_settings(
     args: &VigilGuardArgs,
-    defaults: &EnvironmentDefaults,
+    defaults: &VigilDefaults,
 ) -> Result<VigilGuardSettings, VigilRuntimeError> {
     let api_base = args
         .api_base

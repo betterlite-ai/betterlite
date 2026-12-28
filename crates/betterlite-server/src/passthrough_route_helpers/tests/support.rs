@@ -19,10 +19,13 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::provider_info::{ProviderInfo, ProviderInfoLookup, UnknownProvider};
 use super::super::relay::UpstreamResponse;
@@ -31,6 +34,7 @@ use super::super::router_relay::{
 };
 use super::super::routes::PassThroughRoutes;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::{SseByteStream, SseKeepalive};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 
@@ -96,19 +100,22 @@ pub(super) fn bytes(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
-pub(super) fn credentials(pairs: &[(&str, &str)]) -> PassthroughEndpointRouter {
+pub(super) fn credentials(pairs: &[(&str, &str)]) -> SharedEndpointRouter {
     let environment: BTreeMap<String, String> = pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    PassthroughEndpointRouter {
+    SharedEndpointRouter::from(PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model, _provider| None),
         credentials: CredentialSnapshot::new(Vec::new()),
-        environment: Arc::new(environment),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(environment)),
+        },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
-    }
+    })
 }
 
 pub(super) struct FakeInfo {

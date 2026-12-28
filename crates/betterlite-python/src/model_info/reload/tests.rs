@@ -5,6 +5,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use betterlite_core::model_catalog_fetch::FetchError;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::client::{CatalogClient, CatalogRequest};
@@ -18,7 +19,6 @@ use serde_json::value::RawValue;
 
 use super::{reload_async, reload_async_with, reload_blocking, reload_blocking_with};
 use crate::model_info::convert::ReloadQuery;
-use crate::model_info::fetch::FetchError;
 use crate::model_info::state::Runtime;
 use crate::native_api::bundled_model_cost_json;
 

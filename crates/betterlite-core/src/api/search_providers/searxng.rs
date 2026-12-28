@@ -15,7 +15,7 @@ use encoding::encode_params;
 
 const KEY_VARIABLE: &str = "SEARXNG_API_KEY";
 const BASE_VARIABLE: &str = "SEARXNG_API_BASE";
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[KEY_VARIABLE],
     base_var: Some(BASE_VARIABLE),
     default_base: None,

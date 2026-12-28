@@ -1,0 +1,34 @@
+kind: http_scenario
+name: response-cache-chat-no-store
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cache-no-store
+      litellm_params: {model: openai/cache-up, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+steps:
+  - name: no-store-leaves-the-cache-empty
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-no-store, messages: [{role: user, content: Say hello.}], cache: {no-store: true}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: chatcmpl-oracle-cache, object: chat.completion, created: 1700000000, model: cache-up, choices: [{index: 0, message: {role: assistant, content: Cached hello.}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+    compare: {headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - name: next-call-still-misses
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: cache-no-store, messages: [{role: user, content: Say hello.}]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: chatcmpl-oracle-cache, object: chat.completion, created: 1700000000, model: cache-up, choices: [{index: 0, message: {role: assistant, content: Cached hello.}, finish_reason: stop}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}
+    compare: {headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

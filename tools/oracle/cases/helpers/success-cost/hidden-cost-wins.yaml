@@ -1,0 +1,14 @@
+kind: helper
+name: success-cost-hidden-cost-wins
+call:
+  b10453:
+    kind: chat
+    hidden_params:
+      response_cost: 0.42
+    cache_hit: null
+    existing_cost: 0.25
+    response_headers: null
+    metadata: null
+    calculator_cost: 0.5
+env: {}
+compare: {ignore: []}

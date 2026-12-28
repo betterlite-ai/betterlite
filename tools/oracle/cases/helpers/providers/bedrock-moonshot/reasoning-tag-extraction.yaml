@@ -1,0 +1,16 @@
+kind: helper
+name: reasoning-tag-extraction
+call:
+  bedrock_moonshot:
+    function: reply
+    body: |
+      {"model":"kimi","id":"r","created":101,"system_fingerprint":"fp","choices":[
+        {"index":0,"message":{"role":"assistant","content":" <reasoning>a</reasoning> b"},"finish_reason":"stop"},
+        {"index":1,"message":{"role":"assistant","content":"<reasoning> </reasoning>x","reasoning_content":"kept"},"finish_reason":"stop"},
+        {"index":2,"message":{"role":"assistant","content":"<reasoning> a\nb </reasoning>  answer\n</reasoning> ","reasoning_content":"old"},"finish_reason":"length"},
+        {"index":3,"message":{"role":"assistant","content":"<reasoning>second</reasoning>"},"finish_reason":"stop"},
+        {"index":4,"message":{"role":"assistant","content":"<reasoning>unfinished"},"finish_reason":"stop"},
+        {"index":5,"message":{"role":"assistant","content":null},"finish_reason":"stop"}
+      ],"usage":{"prompt_tokens":12,"completion_tokens":9,"total_tokens":21}}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}

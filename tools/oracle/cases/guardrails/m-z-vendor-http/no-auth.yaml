@@ -1,0 +1,25 @@
+# a request without an Authorization header gets the 401 before the default_on Pangea guardrail or the model is called
+name: guardrails-m-z-vendor-http-no-auth
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: pangea-default
+      litellm_params: {guardrail: pangea, mode: pre_call, default_on: true, api_base: "{{upstream}}", api_key: oracle-pangea-key, pangea_input_recipe: oracle_input_recipe}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json}
+  body:
+    model: chat
+    messages: [{role: user, content: Summarize the incident report.}]
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

@@ -22,7 +22,7 @@ pub const SAML_LOGIN_PATH: &str = "/sso/saml/login";
 pub const SAML_METADATA_PATH: &str = "/sso/saml/metadata";
 const SAML_CALLBACK_ROUTE: &str = "sso/saml/callback";
 const SAML_METADATA_ROUTE: &str = "sso/saml/metadata";
-const AUTHN_COOKIE: &str = "litellm_saml_authn";
+pub(crate) const AUTHN_COOKIE: &str = "litellm_saml_authn";
 const AUTHN_COOKIE_TTL_SECONDS: i64 = 600;
 
 pub fn routes(state: SamlEntrypointsState) -> Router {
@@ -59,7 +59,7 @@ async fn metadata(State(state): State<SamlEntrypointsState>, request: Request) -
 }
 
 // SAMLAuthHandler._base_url, _acs_url and _metadata_url through get_custom_url
-fn provider_urls(custom_urls: &CustomUrls, request: &Request) -> (ProviderUrls, String) {
+pub(crate) fn provider_urls(custom_urls: &CustomUrls, request: &Request) -> (ProviderUrls, String) {
     let root_path = get_request_root_path(request.extensions(), "");
     let base_url = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
     let resolved = custom_urls.custom_url(&base_url, &root_path);
@@ -105,7 +105,7 @@ fn secure_request(state: &SamlEntrypointsState, request: &Request) -> bool {
 }
 
 // LiteLLM's str_to_bool: only a trimmed "true" disables the UI, and every other value leaves it on
-fn disable_admin_ui(environment: &BTreeMap<String, String>) -> bool {
+pub(crate) fn disable_admin_ui(environment: &BTreeMap<String, String>) -> bool {
     environment.get("DISABLE_ADMIN_UI").is_some_and(|value| {
         // ast-grep-ignore: no-python-habits - str_to_bool takes only true, while betterlite_env::flag also takes 1, yes and on
         value.trim().eq_ignore_ascii_case("true")

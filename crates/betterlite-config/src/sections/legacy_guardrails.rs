@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde_with::{As, DefaultOnNull};
 
 use super::Section;
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -20,6 +21,8 @@ pub struct Raw {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawSettings {
+    #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
+    pub add_function_to_prompt: bool,
     #[serde(default)]
     pub guardrails: Vec<IndexMap<String, RawSpec>>,
 }
@@ -41,6 +44,7 @@ pub struct RawSpec {
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
+    pub add_function_to_prompt: bool,
     pub items: Vec<GuardrailItem>,
     pub by_name: BTreeMap<String, GuardrailItem>,
 }
@@ -52,7 +56,11 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let mut settings = Settings::default();
+        let mut settings = Settings {
+            add_function_to_prompt: self.litellm_settings.add_function_to_prompt,
+            items: Vec::new(),
+            by_name: BTreeMap::new(),
+        };
         for entry in self.litellm_settings.guardrails {
             for (guardrail_name, spec) in entry {
                 let item = GuardrailItem {

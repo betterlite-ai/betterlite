@@ -1,0 +1,22 @@
+kind: probe
+name: call-invalid-verdict-keeps-cost
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: classify
+        config:
+          efficient_profile: fast
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+        efficient_model: probe-fast
+        capable_model: probe-strong
+        task:
+          prompt: explain routing
+          cost: "0.0012"
+        reply:
+          kind: text
+          content: '{}'
+compare: {ignore: []}

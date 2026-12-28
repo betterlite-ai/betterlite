@@ -102,10 +102,9 @@ fn assert_multipart_head(head: &str) {
     assert!(head.contains("content-type: multipart/form-data; boundary="));
 }
 
-// httpx names a plain value's part upload, and the form names the model field model, not model_id
 fn assert_multipart_body(body: &str) {
-    assert!(body.contains("name=\"file\"; filename=\"upload\""));
-    assert!(body.contains("Content-Type: application/octet-stream"));
+    assert!(body.contains("name=\"file\"; filename=\"clip.wav\""));
+    assert!(body.contains("Content-Type: audio/wav"));
     assert!(body.contains(AUDIO));
     assert!(body.contains("name=\"model\""));
     assert!(body.contains(MODEL));

@@ -4,12 +4,15 @@ use std::io::Error as IoError;
 
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use indexmap::IndexMap;
 use reqwest::header::{InvalidHeaderName, InvalidHeaderValue};
 use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::proxy::limits::{ReadError, TransportLimits};
 use crate::tls::TlsError;
+
+pub mod access;
 
 pub mod clients;
 
@@ -75,6 +78,18 @@ impl Logging {
             headers: arguments.headers.clone(),
         });
     }
+
+    // LiteLLM's Logging.post_call: the raw response text and the arguments the caller attaches
+    pub fn record_post_call(&mut self, original_response: &str, additional_args: Params) {
+        self.model_call_details.insert(
+            "original_response".to_owned(),
+            JsonValue::Text(original_response.to_owned()),
+        );
+        self.model_call_details.insert(
+            "additional_args".to_owned(),
+            JsonValue::Object(IndexMap::from_iter(additional_args)),
+        );
+    }
 }
 
 // LiteLLM reads api_base with `or ""`, so an absent, null or empty value means no base at all
@@ -86,6 +101,24 @@ pub(crate) fn api_base(litellm_params: &Params) -> Result<&str, ClientError> {
             field: "api_base",
             expected: "a string",
         }),
+    }
+}
+
+// LiteLLM keeps the key as plain text in litellm_params; betterlite lifts it into a SecretString so no Params a provider sees holds it
+pub fn take_api_key(litellm_params: &mut Params) -> Result<Option<SecretString>, ClientError> {
+    let entry = litellm_params.remove("api_key");
+    let Some(value) = entry else {
+        return Ok(None);
+    };
+    match value {
+        JsonValue::Null => Ok(None),
+        JsonValue::Text(text) => Ok(Some(SecretString::from(text))),
+        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            Err(ClientError::FieldType {
+                field: "api_key",
+                expected: "a string",
+            })
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -118,34 +118,19 @@ impl From<ThemeDecodeError> for ThemeError {
     }
 }
 
-#[derive(Serialize)]
-struct TextDetail<'detail> {
-    detail: &'detail str,
-}
-
 struct TextResponse(StatusCode, &'static str);
 
 impl IntoResponse for TextResponse {
     fn into_response(self) -> Response {
         let Self(status, detail) = self;
-        let body = TextDetail { detail };
+        let body = DetailBody { detail };
         (status, Json(body)).into_response()
     }
 }
 
 #[derive(Serialize)]
-struct ObjectDetail {
-    detail: ErrorDetail,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<ValidationItem>,
 }
 
 #[derive(Serialize)]
@@ -209,7 +194,7 @@ impl IntoResponse for ThemeError {
 }
 
 fn error_detail(status: StatusCode, error: String) -> Response {
-    let body = ObjectDetail {
+    let body = DetailBody {
         detail: ErrorDetail { error },
     };
     (status, Json(body)).into_response()
@@ -219,7 +204,7 @@ fn error_detail(status: StatusCode, error: String) -> Response {
 fn validation_detail(field: Option<&str>, kind: &'static str, message: &'static str) -> Response {
     let mut loc = vec!["body".to_owned()];
     loc.extend(field.map(str::to_owned));
-    let body = ValidationBody {
+    let body = DetailBody {
         detail: vec![ValidationItem {
             kind,
             loc,

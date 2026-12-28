@@ -136,7 +136,7 @@ out_of_scope:
   - "get_supported_event_hooks: the per-kind list in B3682. Building the three callbacks: B3681 and B3682. Resolving the two API bases through B8500 and building one PresidioGuard per callback: B8666."
   - "update_in_memory_litellm_params, _has_block_action, _close_http_session, __del__ and print_verbose: no caller at the pin (the registry never calls update_in_memory_litellm_params, and the other four are called only from tests or not at all)."
   - "The legacy `presidio` arm of initialize_callbacks_on_proxy (callback_utils.py L182-L199), which would pass logging_only: B106 leaves the other arms to B189's inventory."
-  - "Calling a held guardrail's logging hooks for logging_only mode from the logging pipeline has no owner yet; see the B108 report notes."
+  - "Calling a held guardrail's logging hooks for logging_only mode from the logging pipeline: B10332."
   - "The booted-proxy cases: B9464."
 pitfalls:
   - "Every callback B3681 builds has role scan or restore, so the post_call widening in the constructor only ever runs for a roleless callback such as the legacy one."

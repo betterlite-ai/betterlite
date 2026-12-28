@@ -4,6 +4,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_analytics::canonical_date::{PublicError, ScopeDenied};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::daily_activity_repository::DailyActivityRepositoryError;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::management_guards::error::ManagementGuardError;
 use betterlite_server_base::proxy_helpers::checks::ProxyCheckError;
 use betterlite_server_management::organization_activity::error::OrganizationActivityError;
@@ -12,11 +13,14 @@ use serde::Serialize;
 
 use crate::daily_activity_common::DailyActivityScopeError;
 use crate::daily_activity_entities::EntityScopeError;
+use crate::daily_activity_entities::agent::AgentReportError;
 use crate::daily_activity_scopes::build::ScopesError;
 
 // The route raises an HTTPException the way LiteLLM's handlers do: an already-HTTP failure passes through its status, and any other failure becomes the 500 "Failed to fetch analytics" detail
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RouteError {
+    #[error(transparent)]
+    Agent(AgentReportError),
     #[error("{error}")]
     Http { status: u16, error: String },
     #[error("Failed to fetch analytics: {message}")]
@@ -63,7 +67,7 @@ impl From<ProxyCheckError> for RouteError {
     }
 }
 
-// The scope denials the entity resolvers raise pass through with their status; a tag, customer or unbuilt-entity read is a plain exception LiteLLM turns into the 500
+// The scope denials the entity resolvers raise pass through with their status; a tag or customer read is a plain exception LiteLLM turns into the 500
 impl From<EntityScopeError> for RouteError {
     fn from(error: EntityScopeError) -> Self {
         match error {
@@ -75,9 +79,10 @@ impl From<EntityScopeError> for RouteError {
                 ScopesError::Team(team) => Self::from(team),
                 ScopesError::Scope(scope) => route_failure(None, scope.to_string()),
             },
-            failed @ (EntityScopeError::Tag(_)
-            | EntityScopeError::Customer(_)
-            | EntityScopeError::NotBuilt { .. }) => route_failure(None, failed.to_string()),
+            EntityScopeError::Agent(agent) => Self::Agent(agent),
+            failed @ (EntityScopeError::Tag(_) | EntityScopeError::Customer(_)) => {
+                route_failure(None, failed.to_string())
+            }
         }
     }
 }
@@ -125,9 +130,10 @@ impl From<RouteCallerError> for RouteError {
 }
 
 impl RouteError {
-    pub(super) const fn status_code(&self) -> u16 {
+    pub(super) fn status_code(&self) -> u16 {
         match self {
             Self::Http { status, .. } => *status,
+            Self::Agent(agent) => agent.status_code().as_u16(),
             Self::Analytics { .. } => 500,
         }
     }
@@ -135,6 +141,7 @@ impl RouteError {
     // the repository and resolver failures log the route's own line, and only the HTTP errors stay quiet
     pub(super) fn into_response(self, line: FailureLine) -> Response {
         match self {
+            Self::Agent(agent) => agent.response(),
             Self::Http { status, error } => http_response(status, error),
             Self::Analytics { message } => {
                 line.log(&message);
@@ -170,7 +177,7 @@ impl FailureLine {
 // The dependency failures FastAPI answers before the handler runs, and the route's own internal failures, share the {"detail": {"error": ...}} envelope
 pub(super) fn http_response(status: u16, error: String) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = RouteErrorBody {
+    let body = DetailBody {
         detail: RouteErrorText { error },
     };
     (code, Json(body)).into_response()
@@ -183,11 +190,6 @@ pub(crate) enum RouteCallerError {
     Identity(#[from] serde_json::Error),
     #[error(transparent)]
     Construct(#[from] AuthError),
-}
-
-#[derive(Serialize)]
-pub(super) struct RouteErrorBody {
-    pub(super) detail: RouteErrorText,
 }
 
 #[derive(Serialize)]

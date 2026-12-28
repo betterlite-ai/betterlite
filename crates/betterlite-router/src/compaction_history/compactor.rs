@@ -19,7 +19,7 @@ pub trait CompactionCounter: Send + Sync {
     async fn count(&self, request: &SummaryRequest) -> Result<i64, CompactionError>;
 }
 
-pub trait ResponsesPrefix {
+pub trait ResponsesPrefix: Send + Sync {
     fn messages(&self, items: &[Json], request: &Json)
     -> Result<Vec<ChatMessage>, CompactionError>;
 

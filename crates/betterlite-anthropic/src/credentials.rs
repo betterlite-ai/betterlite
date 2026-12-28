@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use betterlite_config::sections::anthropic_credentials::DEFAULT_API_BASE;
+use betterlite_config::sections::anthropic_credentials::{DEFAULT_API_BASE, Settings};
 use betterlite_http::proxy::transport_error::TransportError;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -33,6 +33,18 @@ impl Default for AnthropicSettings {
             auth_token: None,
             api_base: DEFAULT_API_BASE.to_owned(),
             use_bearer_for_custom_base: false,
+            anthropic_version: ANTHROPIC_VERSION.to_owned(),
+        }
+    }
+}
+
+impl From<&Settings> for AnthropicSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            api_key: settings.api_key.clone(),
+            auth_token: settings.auth_token.clone(),
+            api_base: settings.api_base.clone(),
+            use_bearer_for_custom_base: settings.use_bearer_for_custom_base,
             anthropic_version: ANTHROPIC_VERSION.to_owned(),
         }
     }

@@ -1,0 +1,6 @@
+task: B10342
+deviations:
+  - what: A streaming guardrail whose CustomGuardrail settings cannot be found, or whose caller key does not read, ends the stream with one guardrail error, where LiteLLM always has the guardrail object at hand and scans.
+    why: Letting the stream through unscanned would skip a configured guardrail, so the stream stops and the error names the guardrail.
+    link: ""
+kept_bugs: []

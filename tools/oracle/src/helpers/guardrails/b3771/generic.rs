@@ -72,6 +72,7 @@ fn run_call(request: &serde_json::Value) -> HelperResult {
     let guardrail = GenericGuardrailAPI {
         api_key: None,
         api_base: base,
+        headers: BTreeMap::new(),
         settings,
         provider_params: BTreeMap::new(),
         client: reqwest::Client::default(),

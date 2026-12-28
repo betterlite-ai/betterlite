@@ -1,0 +1,39 @@
+{
+  "targets": [
+    {
+      "path": "ui/litellm-dashboard/eslint-suppressions.json",
+      "preimage": "90039d9cb50daef8deb24886d83d79b61611568f20b963b3de9ac813e6f85867",
+      "postimage": "016e69a2f945c4e1139d9f5a24095177793944e2768f2e0f426df093c3bdd902"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.test.tsx",
+      "preimage": "55ee89ff4da4da8e7834821049b315473663fe1a29524b51aa53be8d8aa4d9c9",
+      "postimage": "cdcc080914c5e1ae9bb4beb76593132205b3ca134a9ef03f4f512055d0268280"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/DeletedTeamsPage/DeletedTeamsPage.tsx",
+      "preimage": "2aed22685bfd84e88aedbc3c1d0943655e851ecf53da220041d42fa63e52eb10",
+      "postimage": "11f7f53a42e6aee5318056eb79391dff3360843dfd33b1ee35d7417e175bf9fb"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/Teams.test.tsx",
+      "preimage": "f227205595155e5aa056473f8c4b6ea5a3cd4eae17c4b6d42cf7fad0b7b5af07",
+      "postimage": "172e6c6b38642ddcde4b7f3cd21211a6fb9c850a9e8f20256d474bdadb93313a"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/Teams.tsx",
+      "preimage": "abbc15f68ad9262afba9a3ec1fa2cc95ab4e66c3bb562a2fe39bc3eaabb6fefc",
+      "postimage": "879ed8d4ea4f94c9c9fc1999afb194e884084bbc7b23b720123053a7cba1968b"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/team/TeamInfo.test.tsx",
+      "preimage": "2f7730e6b7f8400e23355de456e4a88caa71d07fb4f2df474131fa5271e60c65",
+      "postimage": "acf1606a5686bc76706899b50e3ee3f967e582f9603e8654d4ad1952249affd8"
+    },
+    {
+      "path": "ui/litellm-dashboard/src/components/team/TeamInfo.tsx",
+      "preimage": "bfccb7e41680d94b2c6fd5f284c7561da5aa4ddcf6be45c29fd9d7a3fdf580f3",
+      "postimage": "271216d3205ed35cc5ed19729ffb5f9a24ca5d4f5d0d602ce36c1fb71065dfcf"
+    }
+  ]
+}

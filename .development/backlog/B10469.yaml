@@ -1,0 +1,13 @@
+id: B10469
+milestone: M8 platform
+title: Success logs price through CostRecorder in production, assembled streams included
+status: todo
+depends_on: [B10453, B10452, B10468, B10411, B10435, B9946]
+file: tasks/B10469-success-log-production-cost.yaml
+covers: []
+parent: null
+split_from: B10453
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

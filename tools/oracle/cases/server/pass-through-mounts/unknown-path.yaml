@@ -1,0 +1,21 @@
+name: pass-through-mounts-unknown-path
+# A path that no route and no configured pass-through endpoint serves still answers FastAPI's 404 Not Found body, with a configured endpoint beside it.
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /mounts-configured
+        target: "{{upstream}}/configured"
+env: {}
+request:
+  method: GET
+  path: /mounts-no-such-route
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

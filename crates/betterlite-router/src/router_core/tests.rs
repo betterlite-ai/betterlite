@@ -2,6 +2,8 @@
 
 mod behaviors;
 mod boundaries;
+mod budgets;
+mod encrypted_affinity;
 pub(crate) mod support;
 
 use std::future::{Future, Ready, ready};
@@ -13,7 +15,7 @@ use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
 
 use self::support::{
-    Fixture, RequestSetup, deployment, picked, run_route, seeded, text, with_info,
+    Fixture, NoServices, RequestSetup, deployment, picked, run_route, seeded, text, with_info,
 };
 use crate::affinity_claims::identity::AffinityFlag;
 use crate::context::RouteStage;
@@ -28,6 +30,7 @@ use crate::prompt_affinity::tests::support::{
     service as prompt_service,
 };
 use crate::router_core::services::RouteServices;
+use crate::static_eligibility::rpm::{RpmCounts, RpmUsage};
 use crate::strategy_dispatch::strategy::RoutingStrategy;
 
 // A synchronous case, as the completed future the case table awaits.
@@ -190,6 +193,22 @@ fn caller_arguments() -> Object {
 #[case::healthy_pool(behaviors::healthy_pool())]
 #[case::healthy_single(behaviors::healthy_single())]
 #[case::healthy_blocked_pool(behaviors::healthy_blocked_pool())]
+#[case::region_empties_pool(behaviors::region_empties_pool())]
+#[case::region_skips_when_pre_call_disabled(behaviors::region_skips_when_pre_call_disabled())]
+#[case::region_skips_when_uncountable(behaviors::region_skips_when_uncountable())]
+#[case::rpm_drops_deployments_at_their_limit(behaviors::rpm_drops_deployments_at_their_limit())]
+#[case::rpm_skips_without_pre_call_checks_or_input(
+    behaviors::rpm_skips_without_pre_call_checks_or_input()
+)]
+#[case::rpm_runs_during_compaction(behaviors::rpm_runs_during_compaction())]
+#[case::rpm_skipped_by_the_strategy(behaviors::rpm_skipped_by_the_strategy())]
+#[case::rpm_reads_the_resolved_group(behaviors::rpm_reads_the_resolved_group())]
+#[case::rpm_error_comes_before_the_context_window_error(
+    behaviors::rpm_error_comes_before_the_context_window_error()
+)]
+#[case::rpm_without_a_limit_keeps_the_context_window_error(
+    behaviors::rpm_without_a_limit_keeps_the_context_window_error()
+)]
 #[case::order_lowest_wins(behaviors::order_lowest_wins())]
 #[case::order_after_blocked(behaviors::order_after_blocked())]
 #[case::headers_attach_to_object(settled(behaviors::headers_attach_to_object))]
@@ -200,6 +219,7 @@ fn caller_arguments() -> Object {
 #[case::override_pre_call_absent(behaviors::override_pre_call_absent())]
 #[case::least_busy_picks_lowest_count(behaviors::least_busy_picks_lowest_count())]
 #[case::each_strategy_counts_its_attempt(behaviors::each_strategy_counts_its_attempt())]
+#[case::rpm_default_answers_no_usage(settled(route_services_default_answers_no_usage))]
 #[tokio::test]
 async fn router_core_behaviors<Fut>(#[case] case: Fut)
 where
@@ -211,16 +231,8 @@ where
 #[rstest]
 #[case::stage_cooldown_policy(boundaries::stage_skips(RouteStage::CooldownPolicy))]
 #[case::stage_chat_stream_fallback(boundaries::stage_skips(RouteStage::ChatStreamFallback))]
-#[case::model_rate_limit_rejects_the_pick(boundaries::model_rate_limit_rejects_the_pick())]
-#[case::model_rate_limit_counts_the_pick(boundaries::model_rate_limit_counts_the_pick())]
-#[case::model_rate_limit_rejects_the_named_deployment(
-    boundaries::model_rate_limit_rejects_the_named_deployment()
-)]
-#[case::model_rate_limit_unconfigured_keeps_the_pick(
-    boundaries::model_rate_limit_unconfigured_keeps_the_pick()
-)]
-#[case::model_rate_limit_unreadable_limit_keeps_the_pick(
-    boundaries::model_rate_limit_unreadable_limit_keeps_the_pick()
+#[case::model_rate_limit_left_to_pre_call_checks(
+    boundaries::model_rate_limit_left_to_pre_call_checks()
 )]
 #[case::routing_group_priority_reaches_the_pick(
     boundaries::routing_group_priority_reaches_the_pick()
@@ -280,4 +292,12 @@ where
     Fut: Future<Output = ()>,
 {
     case.await;
+}
+
+// RouteServices::rpm_counts' default answers no usage for a router that overrides nothing
+fn route_services_default_answers_no_usage() {
+    assert_eq!(
+        NoServices.rpm_counts("dep-1", "g"),
+        RpmUsage::Counted(RpmCounts::default())
+    );
 }

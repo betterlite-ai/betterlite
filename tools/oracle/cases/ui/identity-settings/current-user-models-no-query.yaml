@@ -1,0 +1,93 @@
+# TeamSSOSettings mounts ModelSelect, whose useCurrentUser hook sends GET /v2/user/info with no user_id
+# query. The handler falls back to the caller's own user row, and the selector reads the top-level models
+# array. An admin, a viewer and an internal user each read their own row with their session key; the
+# expanded /models selector request is B9735's case.
+name: ui-identity-settings-current-user-models-no-query
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+    - model_name: other-model
+      litellm_params: {model: openai/other-model-upstream}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-current-user-models-no-query}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com, models: [seeded-model]}
+      - {user_id: viewer, user_email: viewer@example.com}
+      - {user_id: member, user_email: member@example.com, models: [seeded-model, other-model]}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+      - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+      - {token: sk-member, user_id: member, role: internal_user}
+steps:
+  - request:
+      method: GET
+      path: /v2/user/info
+      headers: {authorization: Bearer sk-admin}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: &clocks
+        - pointer: /created_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+        - pointer: /updated_at
+          why: the two gateways seed separate databases, so the row timestamps are the only differing fields
+      expected_difference:
+        - pointer: /user_id
+          reference: admin-user
+          rust: admin-user
+          why: without a user_id query the lookup defaults to the session key's own user
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1118-L1120
+        - pointer: /models
+          reference: [seeded-model]
+          rust: [seeded-model]
+          why: ModelSelect reads the current user's top-level models array
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/users/useCurrentUser.ts#L8-L17
+  - request:
+      method: GET
+      path: /v2/user/info
+      headers: {authorization: Bearer sk-viewer}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *clocks
+      expected_difference:
+        - pointer: /user_id
+          reference: viewer
+          rust: viewer
+          why: without a user_id query the lookup defaults to the session key's own user
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1118-L1120
+        - pointer: /models
+          reference: []
+          rust: []
+          why: a user row without models answers an empty array, not null
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1151
+  - request:
+      method: GET
+      path: /v2/user/info
+      headers: {authorization: Bearer sk-member}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: *clocks
+      expected_difference:
+        - pointer: /user_id
+          reference: member
+          rust: member
+          why: an internal user may read only its own row, which the bare path selects
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1041-L1043
+        - pointer: /models
+          reference: [seeded-model, other-model]
+          rust: [seeded-model, other-model]
+          why: ModelSelect reads the current user's top-level models array in stored order
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/users/useCurrentUser.ts#L8-L17

@@ -3,6 +3,7 @@ use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::{NativeMessagesCall, NativeMessagesPort};
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::send::AnthropicTarget;
 
 use super::session::MessagesCore;
 
@@ -14,7 +15,10 @@ impl NativeMessagesPort<()> for MessagesCore {
         &self,
         call: NativeMessagesCall<()>,
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-        let answer = self.host.send(call).await;
+        let target = AnthropicTarget {
+            settings: &self.settings,
+        };
+        let answer = self.host.send_to(call, &target).await;
         answer.map_err(MessagesFailure::into_native)
     }
 }

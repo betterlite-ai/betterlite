@@ -1,12 +1,9 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use axum::Router;
 use axum::http::{Method, StatusCode};
 
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
-use crate::routes::router as application;
+use crate::routes::tests::router as application;
 use crate::routes::tests::state_for;
 
 fn normal_reply() -> DispatchReply {
@@ -100,12 +97,7 @@ async fn query_parameters_are_not_read() {
 #[tokio::test]
 async fn messages_is_not_an_alias() {
     let state = state_for(&auth_config());
-    let router = application(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = application(state, Router::new(), Router::new());
     let answer = send(
         &router,
         request(Method::POST, "/messages", Some(&messages_body(None)), false),
@@ -113,4 +105,19 @@ async fn messages_is_not_an_alias() {
     .await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert_eq!(answer.json()["detail"], "Not Found");
+}
+
+// the call gets the pre-call step's own state, the one _complete_xai's failure post lands on
+#[tokio::test]
+async fn messages_route_hands_its_state_to_the_dispatch() {
+    let harness = harness(normal_reply());
+    let router = harness.router();
+    let body = messages_body(None);
+    let answer = send(
+        &router,
+        request(Method::POST, MESSAGES_PATH, Some(&body), true),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(harness.dispatch.states(), vec![Some(CALL_ID.to_owned())]);
 }

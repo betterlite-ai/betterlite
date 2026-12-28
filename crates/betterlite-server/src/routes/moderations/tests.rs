@@ -1,10 +1,11 @@
 #![cfg(test)]
 
+mod handler_hooks;
+
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::str::from_utf8;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -14,6 +15,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -28,6 +30,7 @@ use tower::ServiceExt as _;
 use crate::routes::tests::state_for;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 
 use super::routes;
@@ -393,8 +396,8 @@ async fn moderations_moderation_tests_behavior(#[case] scenario: Scenario) {
         Scenario::RequestSuppliedDestination => request_supplied_destination().await,
         Scenario::CallIdInErrorBody => call_id_body_case(true).await,
         Scenario::CallIdLeftOutOfErrorBody => call_id_body_case(false).await,
-        Scenario::AuthRequired => auth_required().await,
-        Scenario::BodyLimit => body_limit().await,
+        Scenario::AuthRequired => Box::pin(auth_required()).await,
+        Scenario::BodyLimit => Box::pin(body_limit()).await,
         Scenario::DeploymentTimeout => deployment_timeout().await,
     }
 }
@@ -813,14 +816,11 @@ async fn application_for(
     let executor =
         chat_executor(&config, environment, StdRng::seed_from_u64(1)).expect("chat executor");
     let deployments = executor.deployments.clone();
-    let app = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .await
-    .expect("application");
+    let shared =
+        shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).expect("shared");
+    let (app, _state) = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .expect("application");
     (app, deployments)
 }
 

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::str;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -10,7 +9,7 @@ use betterlite_config::loader::ConfigLoader;
 use tower::ServiceExt as _;
 
 use crate::release_info::routes;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -46,12 +45,7 @@ async fn the_application_router_serves_the_configured_source() {
 
 #[tokio::test]
 async fn the_application_router_mounts_the_route_behind_auth() {
-    let application = router(
-        configured_state(),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(configured_state(), Router::new(), Router::new());
     let keyless = application
         .clone()
         .oneshot(

@@ -84,11 +84,13 @@ fn prepared_body(slug: &str, options: &str) -> IndexMap<String, JsonValue> {
     serde_json::from_slice(&chat.http.body).unwrap()
 }
 
+mod accept;
 mod bindings;
 mod bytez;
 mod dispatch;
-mod fim;
 mod fim_transport;
+pub(crate) mod live_credentials;
+mod no_environment;
 mod replies;
 
 #[rstest]
@@ -154,11 +156,6 @@ fn compatible_from_slug_binds_native_and_json_descriptors(
 ) {
     let selected = Compatible::from_slug(slug);
     assert_eq!(selected.is_some(), supported);
-}
-
-// B039 can add this inherent constant from its own provider module.
-impl Compatible {
-    pub(super) const EXTENDED_SLUGS: &'static [&'static str] = &["moonshot"];
 }
 
 #[test]

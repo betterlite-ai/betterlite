@@ -1,0 +1,41 @@
+# With ui_access_mode restricted_sso_group, a browser login whose groups claim lacks the group is refused after the userinfo call.
+name: sso-oauth-callback-restricted-group-denial
+config: |
+  general_settings:
+    master_key: sk-b8770-restricted-group
+    ui_access_mode:
+      type: restricted_sso_group
+      restricted_sso_group: gateway-admins
+      sso_group_jwt_field: groups
+env:
+  PROXY_BASE_URL: https://proxy.example
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+database:
+  seed: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: restricted-access, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {sub: erin, preferred_username: erin, email: erin@example.org, groups: [developers]}
+steps:
+  - request: {method: GET, path: /sso/key/generate, headers: {}, body: null}
+    captures:
+      - {name: state, secret: true, source: {location_query: {name: state}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/sso/callback?state={{capture:state:query}}&code=restricted"
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: LiteLLM's message embeds the Python repr of the userinfo response}

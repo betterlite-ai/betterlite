@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde::de::{Error as DeserializeError, IgnoredAny};
 use thiserror::Error;
 
-mod resolve;
+pub mod resolve;
 mod timeout;
 
 use super::Section;

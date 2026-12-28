@@ -1,0 +1,103 @@
+# The tool detail page reads the policy options, the encoded tool's detail and its first log page with the page's space-separated 90-day dates, changes the global input and output policies apart, then adds, rereads and removes a team block and a key block one at a time, and an ordinary user can neither change nor remove the team block.
+name: ui-mcp-tools-detail-log-dates-and-overrides
+config: |
+  general_settings:
+    master_key: oracle-b9762-detail
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: owner1, user_email: owner@example.com}
+      - {user_id: user1, user_email: user@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Team A}
+    keys:
+      - {token: sk-gov-tools-owner, user_id: owner1, team_id: team-a}
+      - {token: sk-gov-tools-user, user_id: user1, role: internal_user}
+    finops:
+      key_metadata:
+        - {token: sk-gov-tools-owner, key_alias: ops-key}
+    dashboard:
+      logs:
+        - request_id: tool-log-recent
+          call_type: acompletion
+          start_time: "2026-03-10T09:00:00"
+          end_time: "2026-03-10T09:00:02"
+          key_index: 0
+          model: gpt-4o-mini
+          spend: 0.5
+          total_tokens: 30
+          prompt_tokens: 20
+          completion_tokens: 10
+          messages:
+            - {role: user, content: "find open issues about the login page"}
+        - request_id: tool-log-february
+          call_type: acompletion
+          start_time: "2026-02-01T09:00:00"
+          end_time: "2026-02-01T09:00:01"
+          key_index: 0
+          model: gpt-4o
+          spend: 1.25
+          total_tokens: 80
+          proxy_server_request:
+            messages:
+              - {role: user, content: "search issues labeled bug"}
+        - request_id: tool-log-last-year
+          call_type: acompletion
+          start_time: "2025-06-01T09:00:00"
+          end_time: "2025-06-01T09:00:01"
+          key_index: 0
+          model: gpt-4o
+          spend: 0.75
+          total_tokens: 40
+          messages:
+            - {role: user, content: "list last year's issues"}
+    dashboard_governance:
+      tool_index:
+        - {request_id: tool-log-recent, tool_name: github/search_issues, start_time: "2026-03-10T09:00:00"}
+        - {request_id: tool-log-february, tool_name: github/search_issues, start_time: "2026-02-01T09:00:00"}
+        - {request_id: tool-log-last-year, tool_name: github/search_issues, start_time: "2025-06-01T09:00:00"}
+      tools:
+        - {tool_id: tool-gh, tool_name: github/search_issues, origin: mcp, call_count: 3, key_index: 0, team_id: team-a, key_alias: ops-key, user_agent: claude-code/1.0, last_used_at: "2026-03-10T09:00:00.000"}
+steps:
+  - request: {method: GET, path: /v1/tool/policy/options, headers: &admin {authorization: Bearer oracle-b9762-detail, content-type: application/json}, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/tool/github%2Fsearch_issues/detail, headers: *admin, body: null}
+    compare: *plain
+  # the page formats both ends as YYYY-MM-DD HH:mm:ss and URLSearchParams encodes them; the log route expects YYYY-MM-DD
+  - request: {method: GET, path: "/v1/tool/github%2Fsearch_issues/logs?page=1&page_size=50&start_date=2025-12-10+09%3A30%3A00&end_date=2026-03-10+09%3A30%3A00", headers: *admin, body: null}
+    compare: *plain
+  - request: {method: POST, path: /v1/tool/policy, headers: *admin, body: {tool_name: github/search_issues, input_policy: blocked}}
+    compare: *plain
+  - request: {method: POST, path: /v1/tool/policy, headers: *admin, body: {tool_name: github/search_issues, output_policy: trusted}}
+    compare: *plain
+  - request: {method: POST, path: /v1/tool/policy, headers: *admin, body: {tool_name: github/search_issues, input_policy: blocked, team_id: team-a}}
+    compare: *plain
+  - request: {method: GET, path: /v1/tool/github%2Fsearch_issues/detail, headers: *admin, body: null}
+    compare: &blocked {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /tool/updated_at, why: the global writes stamp the row with each gateway's own clock.},
+      {pointer: /overrides/0/override_id, why: each gateway creates its own object permission row for the block.}]}
+  - request: {method: POST, path: /v1/tool/policy, headers: {authorization: Bearer sk-gov-tools-user, content-type: application/json}, body: {tool_name: github/search_issues, input_policy: trusted, team_id: team-a}}
+    compare: &denied {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}
+  - request: {method: DELETE, path: "/v1/tool/github%2Fsearch_issues/overrides?team_id=team-a", headers: {authorization: Bearer sk-gov-tools-user}, body: null}
+    compare: *denied
+  - request: {method: GET, path: /v1/tool/github%2Fsearch_issues/detail, headers: *admin, body: null}
+    compare: *blocked
+  - request: {method: DELETE, path: "/v1/tool/github%2Fsearch_issues/overrides?team_id=team-a", headers: {authorization: Bearer oracle-b9762-detail}, body: null}
+    compare: *plain
+  # the key picker hands the stored hash of sk-gov-tools-owner and its alias to the block form
+  - request: {method: POST, path: /v1/tool/policy, headers: *admin, body: {tool_name: github/search_issues, input_policy: blocked, key_hash: f56e0b391b446e8910df6cea90bb67b24a312aec1eca1c1c1ee837849cf7e01a, key_alias: ops-key}}
+    compare: *plain
+  - request: {method: GET, path: /v1/tool/github%2Fsearch_issues/detail, headers: *admin, body: null}
+    compare: *blocked
+  - request: {method: DELETE, path: "/v1/tool/github%2Fsearch_issues/overrides?key_hash=f56e0b391b446e8910df6cea90bb67b24a312aec1eca1c1c1ee837849cf7e01a", headers: {authorization: Bearer oracle-b9762-detail}, body: null}
+    compare: *plain
+  - request: {method: GET, path: /v1/tool/github%2Fsearch_issues/detail, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tool/updated_at
+          why: the global writes stamp the row with each gateway's own clock.

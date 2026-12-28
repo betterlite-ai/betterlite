@@ -1,0 +1,36 @@
+name: b8662-last-user-controls-access
+config: |
+  general_settings:
+    master_key: oracle-b8662-last-user-controls-access
+env: {}
+native_feature_eligibility: true
+upstream: []
+database:
+  seed:
+    users: [{user_id: u1}]
+    keys:
+      - {token: sk-b8662-last-user-controls-access, user_id: u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: activity, call_type: acompletion, start_time: "2026-07-20 23:59:59", end_time: "2026-07-21 00:00:00", key_index: 0, user: u1, model: gpt-a, model_group: group-a, spend: 0.5, prompt_tokens: 10, completion_tokens: 5, total_tokens: 15}
+steps:
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-20&end_date=2026-07-20&internal_user_id=u2&internal_user_id=u1
+      headers: {authorization: Bearer sk-b8662-last-user-controls-access}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /user/spend/report?start_date=2026-07-20&end_date=2026-07-20&internal_user_id=u1&internal_user_id=u2
+      headers: {authorization: Bearer sk-b8662-last-user-controls-access}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

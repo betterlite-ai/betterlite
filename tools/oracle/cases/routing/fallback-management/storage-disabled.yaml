@@ -1,0 +1,66 @@
+name: fallback-management-storage-disabled
+config: |
+  general_settings:
+    master_key: sk-oracle-master
+  model_list:
+    - model_name: a
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: b
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: c
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}", api_key: oracle-key}
+  router_settings:
+    fallbacks: [{a: [c]}]
+env: {}
+upstream:
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+scenario:
+  steps:
+    - http:
+        request:
+          method: POST
+          path: /fallback
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: {model: a, fallback_models: [b]}
+    - http:
+        request:
+          method: GET
+          path: /fallback/a
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: null
+    - http:
+        request:
+          method: DELETE
+          path: /fallback/a
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: null
+    - http:
+        request:
+          method: GET
+          path: /fallback/a?fallback_type=other
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: null
+    - http:
+        request:
+          method: POST
+          path: /fallback
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: {model: a, fallback_models: []}
+    - http:
+        request:
+          method: POST
+          path: /fallback
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: {model: a, fallback_models: [b, b]}
+    - http:
+        request:
+          method: POST
+          path: /fallback
+          headers: {content-type: application/json, authorization: Bearer sk-oracle-master}
+          body: {model: " ", fallback_models: [b]}

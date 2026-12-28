@@ -1,0 +1,13 @@
+id: B10316
+milestone: M8 platform
+title: The v3 parallel request limiter built over the internal usage cache and its Redis
+status: done
+depends_on: [B3031, B3032, B3033, B3034, B3035, B3036, B3037, B3046, B3055, B5660, B8399]
+file: tasks/B10316-v3-limiter-runtime.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4089

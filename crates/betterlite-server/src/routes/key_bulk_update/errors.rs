@@ -4,6 +4,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::error_body::denial_response;
 use betterlite_server_base::key_fields::error::DecodeError;
 use betterlite_server_base::team_access::error::TeamAccessError;
@@ -42,10 +43,6 @@ pub(super) fn response(error: &BulkError) -> Response {
 }
 
 #[derive(Serialize)]
-struct Validation {
-    detail: Vec<Issue>,
-}
-#[derive(Serialize)]
 struct Issue {
     #[serde(rename = "type")]
     kind: &'static str,
@@ -67,7 +64,7 @@ pub(super) fn validation(error: &DecodeError) -> Response {
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(Validation {
+        Json(DetailBody {
             detail: vec![issue],
         }),
     )

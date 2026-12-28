@@ -1,0 +1,198 @@
+use std::collections::BTreeMap;
+
+use betterlite_auth::auth_limit_inputs::account::account_limits;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::session_token_codec::record::SessionRecord;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_principal_metadata::PrincipalFacts;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::callback_logger::event::SuccessCall;
+use betterlite_logging::fields::payload::records::StandardLoggingMetadata;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
+use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
+    CompletionResponse, ResponseUsage,
+};
+use betterlite_rate_limit::legacy_completion_accounting::success_event::{
+    SuccessMetadata, UserApiKeyField,
+};
+use betterlite_router::model_recognition::kwargs::{CallbackKwargs, model_group_from_kwargs};
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
+use serde_json::Number;
+
+use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
+use crate::spend::log_payload::metadata::row_json;
+
+#[must_use]
+pub(super) fn whole_i64(number: &Number) -> Option<i64> {
+    if let Some(value) = number.as_i64() {
+        return Some(value);
+    }
+    if let Some(value) = number.as_u64() {
+        return i64::try_from(value).ok();
+    }
+    let decimal = Decimal::from_f64_retain(number.as_f64()?)?;
+    if decimal.fract().is_zero() {
+        return decimal.to_i64();
+    }
+    None
+}
+
+#[must_use]
+pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
+    let account = account_limits(auth);
+    let record = SessionRecord::from_auth(auth);
+    PrincipalFacts {
+        api_key_hash: account.hashed_api_key.map(str::to_owned),
+        is_session_token: record.is_session_token,
+        key_alias: record.key_alias,
+        spend: Decimal::ZERO,
+        max_budget: record.max_budget,
+        user_spend: None,
+        user_max_budget: None,
+        team_spend: None,
+        team_max_budget: None,
+        end_user_max_budget: None,
+        budget_reset_at: None,
+        team_id: account.team_id.map(str::to_owned),
+        team_alias: record.team_alias,
+        project_id: account.project_id.map(str::to_owned),
+        project_alias: None,
+        org_id: account.org_id.map(str::to_owned),
+        organization_alias: None,
+        user_id: record.user_id,
+        user_email: None,
+        end_user_id: None,
+        request_route: None,
+        agent_id: None,
+        invoked_agent_id: None,
+        managed_agent_context: None,
+        budget_reservation: None,
+        matched_model_access_groups: Vec::new(),
+        metadata: IndexMap::new(),
+        team_metadata: None,
+        project_metadata: None,
+        organization_metadata: None,
+    }
+}
+
+#[must_use]
+pub(super) fn success_metadata(metadata: &IndexMap<String, Json>) -> SuccessMetadata {
+    let global_cap = optional_count(metadata.get("global_max_parallel_requests"));
+    let key_field = user_api_key_field(metadata.get("user_api_key"));
+    let user_id = json_text(metadata.get("user_api_key_user_id")).map(str::to_owned);
+    let team_id = json_text(metadata.get("user_api_key_team_id")).map(str::to_owned);
+    let model_budget = metadata_map(metadata.get("user_api_key_model_max_budget"));
+    let key_metadata = metadata_map(metadata.get("user_api_key_metadata")).unwrap_or_default();
+    let team_metadata = metadata_map(metadata.get("user_api_key_team_metadata"));
+    SuccessMetadata {
+        global_max_parallel_requests: global_cap,
+        user_api_key: key_field,
+        user_api_key_user_id: user_id,
+        user_api_key_team_id: team_id,
+        user_api_key_model_max_budget: model_budget,
+        user_api_key_metadata: key_metadata,
+        user_api_key_team_metadata: team_metadata,
+    }
+}
+
+#[must_use]
+pub(super) fn failure_metadata<'payload>(
+    payload: &'payload StandardLoggingMetadata,
+    metadata: &IndexMap<String, Json>,
+) -> (Option<&'payload str>, Option<i64>) {
+    (
+        payload.user_api_key_hash.as_deref(),
+        optional_count(metadata.get("global_max_parallel_requests")),
+    )
+}
+
+#[must_use]
+pub(super) fn model_group(call: &SuccessCall) -> Option<String> {
+    let encoded = serde_json::to_value(&call.call_details).ok()?;
+    let kwargs: CallbackKwargs = serde_json::from_value(encoded).ok()?;
+    model_group_from_kwargs(&kwargs).map(str::to_owned)
+}
+
+#[must_use]
+pub(super) fn completion_response(response: &Json) -> CompletionResponse {
+    let Json::Object(fields) = response else {
+        return CompletionResponse::Other;
+    };
+    let Some(Json::Text(kind)) = fields.get("object") else {
+        return CompletionResponse::Other;
+    };
+    let usage = response_usage(fields);
+    match kind.as_str() {
+        "chat.completion" => CompletionResponse::Chat(usage),
+        "text_completion" => CompletionResponse::TextCompletion(usage),
+        "list" => CompletionResponse::Embedding(usage),
+        _ => CompletionResponse::Other,
+    }
+}
+
+#[must_use]
+pub(super) fn hidden_headers(response: &JsonValue) -> Option<AdditionalHeaders> {
+    let JsonValue::Object(fields) = response else {
+        return None;
+    };
+    let Some(JsonValue::Object(hidden)) = fields.get("_hidden_params") else {
+        return None;
+    };
+    let additional = hidden.get("additional_headers");
+    let existing = additional.and_then(JsonValue::as_object);
+    Some(
+        existing
+            .and_then(|headers| object_from_map(headers).ok())
+            .unwrap_or_default(),
+    )
+}
+
+fn response_usage(fields: &IndexMap<String, Json>) -> Option<ResponseUsage> {
+    let Some(Json::Object(usage)) = fields.get("usage") else {
+        return None;
+    };
+    let Json::Number(number) = usage.get("total_tokens")? else {
+        return None;
+    };
+    whole_i64(number).map(|total_tokens| ResponseUsage { total_tokens })
+}
+
+fn optional_count(value: Option<&Json>) -> Option<i64> {
+    let Json::Number(number) = value? else {
+        return None;
+    };
+    whole_i64(number)
+}
+
+fn user_api_key_field(value: Option<&Json>) -> UserApiKeyField {
+    match value {
+        Some(Json::Null) => UserApiKeyField::Null,
+        Some(Json::Text(key)) => UserApiKeyField::Key(key.clone()),
+        None | Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            UserApiKeyField::Missing
+        }
+    }
+}
+
+#[must_use]
+pub(super) fn json_text(value: Option<&Json>) -> Option<&str> {
+    let Json::Text(text) = value? else {
+        return None;
+    };
+    Some(text.as_str())
+}
+
+fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
+    let Some(Json::Object(fields)) = value else {
+        return None;
+    };
+    Some(
+        fields
+            .iter()
+            .map(|(name, item)| (name.clone(), row_json(item.clone())))
+            .collect(),
+    )
+}

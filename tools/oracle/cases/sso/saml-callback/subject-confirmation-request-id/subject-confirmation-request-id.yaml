@@ -1,0 +1,27 @@
+# An IdP that stamps InResponseTo only on the bearer SubjectConfirmationData still answers this browser's request, so the login is bound and succeeds.
+name: sso-saml-callback-subject-confirmation-request-id
+config: |
+  general_settings:
+    master_key: sk-b1626-subject-confirmation
+env:
+  PROXY_BASE_URL: https://proxy.example
+  SAML_IDP_METADATA_XML: "{{saml_idp_metadata}}"
+database:
+  seed: {}
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/saml/login, headers: {}, body: null}
+    captures:
+      - {name: request, source: {location_query: {name: SAMLRequest}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /sso/saml/callback, headers: {}, body: null}
+    saml_assertion:
+      subject: erin@example.org
+      attributes:
+        email: [erin@example.org]
+      audience: https://proxy.example/sso/saml/metadata
+      destination: https://proxy.example/sso/saml/callback
+      request_id_capture: request
+      assertion_id: _b1626_subject_confirmation
+      mutation: subject_confirmation_only
+    compare: {headers: [location], headers_present: [set-cookie], upstream_headers: [], ignore: []}

@@ -1,0 +1,87 @@
+id: B10465
+title: An optional_pre_call_checks update naming router_budget_limiting creates the router budget limiter when none exists
+description: >-
+  When set_optional_pre_call_checks adds router_budget_limiting (router.py L2392-L2400), LiteLLM skips it when the router
+  already has a budget limiter (_get_router_deployment_budget_limiter, L10222-L10240) and otherwise builds
+  RouterBudgetLimiting over the router cache, the router's provider_budget_config and its current model_list
+  (budget_limiter.py L106-L127): the provider, deployment and tag budgets are read at that moment, its periodic Redis
+  sync starts, and it joins litellm.callbacks, so its success hook counts spend from then on and its filter runs in
+  the callback filters. The check is not runtime-toggleable (L445-L451), so a later list without it keeps it.
+  Router.__init__ only appends router_budget_limiting when a provider or deployment budget exists (L1185-L1193), so
+  the runtime add matters for a router that booted without budgets and gained a budgeted deployment from the
+  database. In betterlite, B020's routing_budgets::install builds the runtime once at startup, B10416 keeps it in
+  `state.routing_budgets` (a `OnceCell<Option<Arc<Installed>>>`, set once to Some or None) and registers its
+  BudgetLogger at startup, and B10417's `with_routing_budgets` hands RouterServices what the slot held. B10464 makes
+  the applied list live for the other checks but leaves this one. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Slot. routing/routing_budgets.rs's Slot becomes a `OnceCell<Arc<Installed>>` left empty when startup installs
+  nothing, so a later install can fill it once; every reader that matched Some or None reads get() instead
+  (B10416's view and logger, B10417's accessor).
+
+
+  Runtime install. When B10464's OptionalChecks reconciles an applied list that names router_budget_limiting and the
+  slot is empty, it runs the startup install's builder once (routing_budgets::install's body, moved into a function
+  both call, never a copy) over the router's current deployments, config.sections's provider and tag budget settings
+  and the same wall clock, fills the slot, spawns the runtime's periodic sync on the server's TaskTracker as startup
+  does, and registers one BudgetLogger in CallbackList::Callbacks of the live registry B10376's fill_registry filled
+  (reach it the way the database callback sync, crates/betterlite/src/deployment_sync/callbacks.rs, does after start).
+  RouterServices reads the slot on every call, so the budget filter runs from the next selection, at the position
+  B10417's routing_budgets section rule gives for the applied list (before prompt_caching only when the list names it
+  first). A slot already filled skips the add, as LiteLLM's existing limiter does.
+
+
+  Tests. routing::routing_budgets tests named `runtime_install_`: over a ServerState that booted with no budgets and a
+  router that later holds a deployment with max_budget 0.0 and budget_duration 1d, an applied list naming
+  router_budget_limiting installs the runtime once, registers one BudgetLogger, and the next selection drops that
+  deployment; a second reconcile changes nothing; a list without the name keeps the runtime; a ServerState that
+  booted with budgets never builds a second runtime.
+scope:
+  paths:
+    - crates/betterlite-server/src/routing/routing_budgets.rs
+    - crates/betterlite-server/src/routing/routing_budgets/**
+    - crates/betterlite-server/src/state/audit_sink.rs
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2392-L2400
+    why: The runtime add builds RouterBudgetLimiting only when the router has no budget limiter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10222-L10240
+    why: _get_router_deployment_budget_limiter, the existing-limiter check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L106-L127
+    why: The limiter reads the budgets at construction, starts its sync and joins litellm.callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1185-L1193
+    why: Startup appends the check only when a budget exists.
+dod:
+  - text: >-
+      An applied list naming router_budget_limiting installs the budget runtime once when startup installed none,
+      registers its BudgetLogger, and the next selection runs the budget filter; an installed runtime is never built
+      twice and no later list removes it.
+    proof: [runtime-install-tests]
+  - text: The routing budgets, router core and router completion tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: runtime-install-tests
+      why: a runtime add never installs the limiter, installs it twice, or the selection keeps skipping the filter
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::/) & test(/runtime_install_/)'
+    - id: regressions
+      why: the slot change or the shared install broke a budget, routing or completion test
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::/) | test(/^routing::router_core::/) | test(/^app::inference::router_completion::/) | test(/^state::audit_sink::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The budget runtime, its logger and its filter: B020, B10416 and B10417. The applied list and OptionalChecks: B10438 and B10464."
+  - "Creating the limiter when add_deployment registers the first budgeted deployment (router.py L10203-L10265): B10416 lists it with no owner; this task only covers the router_settings path."
+pitfalls:
+  - "Read the deployments from the router at the moment of the add, as RouterBudgetLimiting reads model_list in its constructor; a deployment added afterwards needs register_deployment_budget, which this task does not build."
+  - "Fill the slot and register the logger once even when two requests reconcile the same list at the same time."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,24 +1,24 @@
 #![cfg(test)]
 
 use crate::server::application;
-use axum::http::StatusCode;
+use crate::server::shared_state::shared_from_process;
+use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use std::sync::atomic::AtomicBool;
 use tokio::task::JoinSet;
 
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::error::details::ApiDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::provider_error::rendered;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -26,14 +26,13 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use self::upstream::provider;
+
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"upstream-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-const LIMITS: &str = "x-ratelimit-remaining-requests: 9\r\nx-ratelimit-reset-requests: 1s\r\n";
 const NO_DELAY: Duration = Duration::ZERO;
 
 struct Exchange {
@@ -68,28 +67,6 @@ struct RouterFields {
     error: String,
 }
 
-async fn provider(listener: TcpListener, reply: (u16, &str), delay: Duration) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(1), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        received.push(stream.read_u8().await.unwrap());
-    }
-    let mut body = vec![0_u8; 4096];
-    let read = stream.read(&mut body).await.unwrap();
-    sleep(delay).await;
-    let (status, answer) = reply;
-    let head = format!(
-        "HTTP/1.1 {status} X\r\n{LIMITS}content-length: {}\r\n\r\n",
-        answer.len()
-    );
-    let _written = stream.write_all(format!("{head}{answer}").as_bytes()).await;
-    body.truncate(read);
-    received.extend(body);
-    String::from_utf8(received).unwrap()
-}
-
 async fn exchange(
     path: &str,
     request: &str,
@@ -112,7 +89,7 @@ async fn exchange(
     }
     let call = booted(&source, &environment)
         .oneshot(builder.body(Body::from(request.to_owned())).unwrap());
-    let upstream = Box::pin(provider(listener, reply, delay));
+    let upstream = Box::pin(provider(listener, reply, delay, Duration::from_secs(1)));
     let (sent, answered) = tokio::join!(upstream, Box::pin(call));
     let response = answered.unwrap();
     let status = response.status().as_u16();
@@ -137,7 +114,7 @@ fn booted(source: &str, environment: &BTreeMap<String, String>) -> Router {
     };
     let config = loader.load(source).unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, environment);
     chat_routes_with_call_id(Arc::new(calls), false).unwrap()
 }
 
@@ -215,7 +192,7 @@ async fn mock_calls_behavior_tests_behavior() {
     .load(&source)
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-    let calls = anthropic::calls(&config, executor);
+    let calls = anthropic::calls(&config, executor, &BTreeMap::new());
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("x-litellm-call-id", "mock-call")
@@ -256,7 +233,7 @@ async fn mock_reply(source: &str, path: &str, body: &str) -> (StatusCode, Vec<u8
         .load(source)
         .unwrap();
         let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
-        anthropic::calls(&config, executor)
+        anthropic::calls(&config, executor, &BTreeMap::new())
     };
     let request = Request::post(path)
         .header("content-type", "application/json")
@@ -665,12 +642,21 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod call_hooks;
+mod controls;
+mod failure_log;
+mod parking;
+mod pre_call;
 mod regional;
 mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod stream_state;
 mod subscription;
+mod success_log;
 mod unknown_model_cases;
+mod upstream;
+mod xai_failure_logging;
 
 #[tokio::test]
 async fn stream_error_preserves_param() {
@@ -897,14 +883,11 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     );
-    let application = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .await
-    .unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let application = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+        .0;
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();
     });

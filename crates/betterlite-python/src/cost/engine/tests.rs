@@ -1,22 +1,20 @@
 #![cfg(test)]
 
 use std::str::FromStr as _;
-use std::time::SystemTime;
 
 use betterlite_config::cost_adjustments::CostAdjustmentMap;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::prepare::error::PrepareError;
 use indexmap::IndexMap;
-use pyo3_async_runtimes::tokio::get_runtime;
 use rust_decimal::Decimal;
 
 use betterlite_models::decisions::Json;
 
 use crate::cost::billing::{CallRequest, CompletionRequest};
-use crate::cost::breakdown::Capture;
 use crate::cost::convert::{UsageRequest, parse};
 use crate::cost::engine::{Engine, usage_object};
 use crate::cost::error::EngineError;
+use crate::cost::native::charged;
 use crate::cost::settings::{Settings, SettingsWire};
 
 const CATALOG: &str = r#"{
@@ -109,11 +107,7 @@ fn cost_charge_prices_a_chat_response_from_its_usage() {
                          "usage": {"prompt_tokens": 10, "completion_tokens": 5,
                                    "total_tokens": 15}}}"#,
     );
-    let mut clock = SystemTime::now;
-    let mut capture = Capture::default();
-    let cost = get_runtime()
-        .block_on(engine().charge(&request, &mut clock, Some(&mut capture)))
-        .expect("the response is priced");
+    let (cost, capture) = charged(&engine(), &request).expect("the response is priced");
     assert_eq!(cost, dec("0.02"));
     let breakdown = capture.breakdown.expect("the breakdown is recorded");
     assert_eq!(breakdown.input_cost, Some(dec("0.01")));
@@ -128,11 +122,7 @@ fn cost_charge_prices_a_chat_response_from_its_usage() {
 #[test]
 fn cost_charge_prices_an_empty_call_at_zero() {
     let request = completion(r#"{"model": "gpt-test", "custom_llm_provider": "openai"}"#);
-    let mut clock = SystemTime::now;
-    let mut capture = Capture::default();
-    let cost = get_runtime()
-        .block_on(engine().charge(&request, &mut clock, Some(&mut capture)))
-        .expect("the empty call is priced");
+    let (cost, _capture) = charged(&engine(), &request).expect("the empty call is priced");
     assert_eq!(cost, Decimal::ZERO);
 }
 
@@ -141,11 +131,7 @@ fn cost_charge_refuses_text_it_would_have_to_tokenize() {
     let request = completion(
         r#"{"model": "gpt-test", "custom_llm_provider": "openai", "prompt": "hello world"}"#,
     );
-    let mut clock = SystemTime::now;
-    let mut capture = Capture::default();
-    let error = get_runtime()
-        .block_on(engine().charge(&request, &mut clock, Some(&mut capture)))
-        .expect_err("the uncounted text fails");
+    let error = charged(&engine(), &request).expect_err("the uncounted text fails");
     assert!(matches!(
         error,
         EngineError::Completion(CompletionCostError::Prepare(PrepareError::Counting(_)))
@@ -158,11 +144,7 @@ fn cost_charge_refuses_messages_it_would_have_to_tokenize() {
         r#"{"model": "gpt-test", "custom_llm_provider": "openai",
             "messages": [{"role": "user", "content": "hello world"}]}"#,
     );
-    let mut clock = SystemTime::now;
-    let mut capture = Capture::default();
-    let error = get_runtime()
-        .block_on(engine().charge(&request, &mut clock, Some(&mut capture)))
-        .expect_err("the uncounted messages fail");
+    let error = charged(&engine(), &request).expect_err("the uncounted messages fail");
     assert!(matches!(
         error,
         EngineError::Completion(CompletionCostError::Prepare(PrepareError::Counting(_)))
@@ -176,11 +158,7 @@ fn cost_charge_prices_the_model_the_response_names_when_the_argument_has_none() 
             "response": {"kind": "chat", "model": "gpt-test",
                          "usage": {"prompt_tokens": 10, "completion_tokens": 5}}}"#,
     );
-    let mut clock = SystemTime::now;
-    let mut capture = Capture::default();
-    let cost = get_runtime()
-        .block_on(engine().charge(&request, &mut clock, Some(&mut capture)))
-        .expect("the response is priced");
+    let (cost, _capture) = charged(&engine(), &request).expect("the response is priced");
     assert_eq!(cost, dec("0.02"));
 }
 

@@ -20,6 +20,7 @@ description: 'Finish router settings compatibility with typed scoped weights and
   path).'
 scope:
   paths:
+  - "tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs"
   - crates/betterlite-server-inference/src/router_weights.rs
   - crates/betterlite-server-inference/src/router_weights/**
   - crates/betterlite-server/src/routes.rs
@@ -49,6 +50,7 @@ scope:
   - tools/oracle/helpers/b023/**
   - tools/oracle/src/helpers/server/b023.rs
   - tools/oracle/src/helpers/server/b023/**
+    - tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_weights.py#L67-L129
@@ -109,6 +111,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/^sections::router_weights::tests::/) | test(/^request::tests::/) | test(/^router_weights::tests::/) | test(/^routing::router_weights::tests::/) | test(/^routes::chat::tests::/) | test(/^routes::completions::tests::/) | test(/^routes::embeddings::tests::/) | test(/^routes::moderations::tests::/) | test(/^routes::anthropic_messages::gateway::tests::/) | test(/^routes::key_regenerate::tests::/) | test(/^routes::key_update::tests::/) | test(/^routes::team_create::tests::/) | test(/^routes::team_update::tests::/) | test(/^state::auth_key_lookup::tests::/)'
   optional:
   - mutants
   commands:

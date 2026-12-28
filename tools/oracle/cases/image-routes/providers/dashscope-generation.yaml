@@ -1,0 +1,37 @@
+kind: http_scenario
+name: dashscope-generation
+config: |-
+  model_list:
+    - model_name: dashscope-image
+      litellm_params:
+        model: dashscope/qwen-image-plus
+        api_base: "{{upstream}}/api/v1/services/aigc/multimodal-generation/generation"
+        api_key: sk-dashscope
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: multimodal-body-with-bearer-key
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: dashscope-image, prompt: a lighthouse, n: 1, size: "1024x1024"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          output:
+            choices:
+              - message:
+                  role: assistant
+                  content: [{image: "https://images.example/lighthouse.png"}]
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each proxy stamps the image reply from its own clock}

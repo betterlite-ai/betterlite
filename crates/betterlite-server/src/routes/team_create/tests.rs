@@ -11,6 +11,7 @@ use axum::extract::{Extension, State};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum::routing::post;
+use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
@@ -50,6 +51,19 @@ use crate::state::auth_key_lookup::tests::shared_config;
 
 use super::budget::{TeamBudgetSelection, TeamBudgetWrites, budget_write_error};
 use super::{actor_name, new_team, respond, routes};
+
+#[test]
+fn create_route_audits_through_the_shared_pipeline() {
+    let state = state_for(&shared_config());
+    let engine = super::engine::build(&state);
+    let audit = engine
+        .audit
+        .as_ref()
+        .expect("a writer store makes the route audit");
+    let parts = &state.audit_sink.parts;
+    assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
+    assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
+}
 
 async fn call(body: Bytes, token: Option<UserAPIKeyAuth>) -> Response {
     let state = state_for(&empty_config());
@@ -187,6 +201,22 @@ async fn malformed_json_is_unprocessable() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let text = text_of(response).await;
     assert!(text.contains("detail"), "got {text}");
+}
+
+#[tokio::test]
+async fn oversized_router_settings_are_rejected_before_decode() {
+    let token = constructed_identity(None, Some(UserRole::InternalUser), None).unwrap();
+    let oversized = format!(
+        r#"{{"team_id":"team-a","router_settings":{{"weights":{{"public":{{"dep":1}}}},"pad":"{}"}}}}"#,
+        "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
+    );
+    let response = call(Bytes::from(oversized.into_bytes()), Some(token)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = text_of(response).await;
+    assert!(
+        text.contains("router settings exceed one MiB"),
+        "got {text}"
+    );
 }
 
 fn key_caller(user_id: Option<&str>) -> UserAPIKeyAuth {

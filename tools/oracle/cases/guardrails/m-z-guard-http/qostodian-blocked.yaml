@@ -1,0 +1,40 @@
+name: guardrails-m-z-guard-http-qostodian-blocked
+config: |
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: nexus-guard
+      litellm_params:
+        guardrail: qostodian_nexus
+        mode: pre_call
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-qostodian-blocked
+    x-litellm-trace-id: oracle-trace-qostodian-blocked
+  body:
+    model: chat
+    guardrails: [nexus-guard]
+    messages:
+      - {role: user, content: My social security number is 123-45-6789.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: pii found}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [authorization, x-api-key, content-type]
+  ignore:
+    - pointer: /upstream/0/body
+      why: the generic guardrail API body carries request_headers with the inbound Host header, which names each gateway's own port, plus litellm_version and the call and trace ids; the scan's path and content-type stay compared

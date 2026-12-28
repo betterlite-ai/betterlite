@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"a\",\"fallback_models\":[\"b\"],\"fallback_type\":\"other\"}",
+  [
+    {
+      "type": "literal_error",
+      "loc": [
+        "body",
+        "fallback_type"
+      ],
+      "msg": "Input should be 'general', 'context_window' or 'content_policy'"
+    }
+  ]
+]

@@ -15,7 +15,7 @@ use crate::rate_limit_window_store::{CounterScript, WindowStore};
 const MAX_EXACT_TOKEN_AMOUNT: u64 = 0x0020_0000_0000_0000;
 
 pub struct TokenAdjustments {
-    pub windows: WindowStore,
+    pub windows: Arc<WindowStore>,
     pub usage: Arc<dyn UsageIncrements>,
     pub post_call_batch: Option<Arc<dyn PostCallScriptBatch>>,
     pub token_increment_script: Option<Arc<dyn CounterScript>>,

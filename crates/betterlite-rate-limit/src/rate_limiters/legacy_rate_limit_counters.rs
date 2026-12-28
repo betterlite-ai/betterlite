@@ -41,7 +41,29 @@ pub struct LegacyRateLimitHandler {
     pub(crate) router: Option<Arc<dyn DeploymentSnapshot>>,
 }
 
+// clippy.toml stops a function at five arguments, so the constructor takes all six fields at once
+pub struct LegacyHandlerFields {
+    pub internal_usage_cache: Arc<dyn LegacyUsageCache>,
+    pub clock: Arc<dyn LegacyClock>,
+    pub verbose: Arc<dyn VerboseConsole>,
+    pub set_verbose: bool,
+    pub native: Arc<dyn ProviderResolution>,
+    pub router: Option<Arc<dyn DeploymentSnapshot>>,
+}
+
 impl LegacyRateLimitHandler {
+    #[must_use]
+    pub fn new(fields: LegacyHandlerFields) -> Self {
+        Self {
+            internal_usage_cache: fields.internal_usage_cache,
+            clock: fields.clock,
+            verbose: fields.verbose,
+            set_verbose: fields.set_verbose,
+            native: fields.native,
+            router: fields.router,
+        }
+    }
+
     pub fn print_verbose(&self, statement: &str) {
         tracing::debug!("{statement}");
         if self.set_verbose && !self.verbose.print_line(statement) {

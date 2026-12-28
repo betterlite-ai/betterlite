@@ -1,3 +1,4 @@
+use crate::compatible_providers_m_z;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
 use crate::prepared::deployment::Deployment;
@@ -12,6 +13,7 @@ pub mod auxiliary;
 pub mod bytez;
 mod bytez_reply;
 mod chat;
+pub(crate) mod credentials;
 pub mod dispatch;
 pub mod error;
 mod execution;
@@ -20,7 +22,7 @@ mod gdc;
 mod parameters;
 mod reply;
 mod selection;
-mod tests;
+pub(crate) mod tests;
 mod wire;
 
 use self::execution::cometapi_embedding;
@@ -96,6 +98,12 @@ impl Adapter for Compatible {
         deployment: &Deployment,
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
+        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider))
+            && let Some(prepared) =
+                compatible_providers_m_z::prepare(self.provider, request, deployment, catalog)?
+        {
+            return Ok(prepared);
+        }
         let effective = execution::effective_deployment(*self, deployment)?;
         let mut inner = match request.kind() {
             RequestKind::Embedding(embedding) if self.provider == ProviderId::Cometapi => {
@@ -130,12 +138,26 @@ impl Adapter for Compatible {
         }))
     }
 
+    // GDC, Bytez, CometAPI, Compactifai and the m_z hosts with their own main.py arm read their provider variables here; with no gateway runtime nothing is read
+    async fn credentials<'call>(
+        &'call self,
+        request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        credentials::stage(self.provider, request, deployment).await
+    }
+
     async fn execute(
         &self,
         client: &ProxiedClient,
         prepared: &PreparedRequest,
         deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
+        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider))
+            && compatible_providers_m_z::owns(prepared)
+        {
+            return OpenAi.execute(client, prepared, deployment).await;
+        }
         let inner = compatible_prepared(prepared, self.provider)?;
         OpenAi.execute(client, inner, deployment).await
     }
@@ -145,6 +167,11 @@ impl Adapter for Compatible {
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
+        if Self::EXTENDED_SLUGS.contains(&<&'static str>::from(self.provider))
+            && compatible_providers_m_z::owns(prepared)
+        {
+            return OpenAi.decode(prepared, upstream);
+        }
         let inner = compatible_prepared(prepared, self.provider)?;
         reply::decode(self.provider, inner, upstream)
     }

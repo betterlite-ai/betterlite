@@ -11,7 +11,6 @@ use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use chrono::{DateTime, Utc};
 
 use crate::key_create_caller::CreateCaller;
-use crate::key_events::types::RotatedEvent;
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::ports::Regenerated;
 
@@ -93,17 +92,6 @@ pub trait KeyRegenerator: Send + Sync {
         caller: &CreateCaller,
         changed_by: &str,
     ) -> Result<Regenerated, CaughtFailure>;
-}
-
-// KeyManagementEventHooks.async_key_rotated_hook, after the schedule write and only for a typed response
-#[async_trait]
-pub trait RotatedHook: Send + Sync {
-    async fn rotated(
-        &self,
-        event: RotatedEvent,
-        caller: &CreateCaller,
-        changed_by: &str,
-    ) -> Result<(), CaughtFailure>;
 }
 
 pub trait RotationClock: Send + Sync {

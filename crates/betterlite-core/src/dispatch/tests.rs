@@ -15,12 +15,13 @@ use tracing::subscriber::with_default;
 
 use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::{CallLog as _, CallOutcome, CallRecord, TracingCallLog};
+use crate::dispatch::video_content::tests::request;
 use crate::dispatch::{Dispatch, Entry, NoRules};
+use crate::operation::Operation;
 use crate::operation::call_types;
-use crate::operation::{Operation, video_list::VideoListRequest};
 use crate::routes::CallType;
 
-use support::context;
+use support::{Trace, context};
 
 #[derive(Clone, Copy, Debug)]
 enum Scenario {
@@ -35,7 +36,7 @@ enum Scenario {
 async fn call_dispatch_tests_behavior(#[case] scenario: Scenario) {
     let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
     let context = context(None, SystemTime::UNIX_EPOCH);
-    let operation = Operation::VideoList(VideoListRequest);
+    let operation = Operation::VideoList(request(&Trace::default(), None));
     let call = match scenario {
         Scenario::Unknown => {
             dispatch
@@ -113,7 +114,7 @@ fn every_entry_has_a_distinct_name() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), Entry::ALL.len());
-    assert_eq!(Entry::ALL.len(), 19);
+    assert_eq!(Entry::ALL.len(), 20);
 }
 
 #[rstest]

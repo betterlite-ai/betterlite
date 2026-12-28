@@ -71,10 +71,11 @@ async fn buffered_content_dispatch_forwards_headers_and_body_without_a_timeout()
 async fn buffered_content_dispatch_azure() {
     let env = Env::default();
     let resolution = env.resolution();
-    let mut settings = default_settings();
-    settings.azure_api_key = Some(SecretString::from("sk-azure"));
-    settings.azure_api_version = Some(String::from("2024-06-01"));
-    let read = service(&resolution, settings, &[]);
+    let environment = environment_only(&[
+        ("AZURE_API_KEY", "sk-azure"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+    ]);
+    let read = service_with(&resolution, default_settings(), &[], environment);
     let kwargs = ContentKwargs {
         api_key: None,
         api_base: Some(String::from("https://azure.example")),

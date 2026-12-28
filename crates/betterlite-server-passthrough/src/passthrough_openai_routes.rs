@@ -26,8 +26,8 @@ use self::helpers::{
     openai_base_target_url,
 };
 use self::ports::{PassThroughRoutePort, RouteCall, RouteParams};
-use self::socket::{ModelAllowlistPort, RouteSocket};
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use self::socket::{AllowlistError, ModelAllowlistPort, RouteSocket};
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 
 pub const ALL_ACCESS_MODELS: [&str; 3] = ["all-proxy-models", "all-team-models", "*"];
 
@@ -152,13 +152,16 @@ pub struct OpenAiProxyRouteArgs<'args> {
     pub response: Response,
     pub key: &'args UserAPIKeyAuth,
     pub handler: Arc<dyn PassThroughRoutePort>,
-    pub credentials: &'args PassthroughEndpointRouter,
+    pub credentials: &'args SharedEndpointRouter,
 }
 
 pub async fn openai_proxy_route(args: OpenAiProxyRouteArgs<'_>) -> Response {
-    let base_target_url = openai_base_target_url(args.credentials);
-    let Some(api_key) = args.credentials.get_credentials("openai", None) else {
-        return internal_error(MISSING_OPENAI_KEY);
+    let environment = args.credentials.secrets.environment.lock().await.clone();
+    let base_target_url = openai_base_target_url(&environment);
+    let api_key = match args.credentials.get_credentials("openai", None).await {
+        Ok(Some(api_key)) => api_key,
+        Ok(None) => return internal_error(MISSING_OPENAI_KEY),
+        Err(error) => return internal_error(&error.to_string()),
     };
     openai_pass_through(OpenAiPassThroughArgs {
         endpoint: args.endpoint,
@@ -178,16 +181,16 @@ pub async fn openai_ws_refusal(
     settings: &Settings,
     key: &UserAPIKeyAuth,
     allowlists: &dyn ModelAllowlistPort,
-) -> Option<OpenAiWsRefusal> {
+) -> Result<Option<OpenAiWsRefusal>, AllowlistError> {
     if !settings.enable_websocket_passthrough {
-        return Some(DISABLED_REFUSAL);
+        return Ok(Some(DISABLED_REFUSAL));
     }
-    let lists = allowlists.model_allowlists(key).await;
+    let lists = allowlists.model_allowlists(key).await?;
     let restricted = lists
         .iter()
         .flat_map(|list| list.iter())
         .any(|model| !ALL_ACCESS_MODELS.contains(&model.as_str()));
-    restricted.then_some(RESTRICTED_REFUSAL)
+    Ok(restricted.then_some(RESTRICTED_REFUSAL))
 }
 
 #[must_use]

@@ -68,7 +68,7 @@ blake2 = "0.10.6"
 chrono = { version = "0.4.45", default-features = false, features = ["now", "serde"] }
 deadpool-postgres = "0.14.2"
 hex = "0.4.3"
-hyper-util = "0.1.21"
+hyper-util = "0.1.22"
 percent-encoding = "2.3.2"
 phf = { version = "0.13.1", features = ["macros"] }
 quick-xml = "0.41.0"
@@ -149,6 +149,7 @@ module_name_repetitions = "allow" # contradicts error_impl_error, which asks for
 missing_assert_message = "allow" # the test name and the compared values already say what failed
 cargo_common_metadata = "allow" # nothing is published to crates.io
 multiple_crate_versions = "allow" # cargo deny reports duplicate versions where they can be acted on
+significant_drop_tightening = "allow" # follows struct fields through Arc into every ServerState binding; the baseline queue's permits are long-lived capacity, not scoped guards
 
 [profile.release]
 panic = "unwind" # a panic that slips through ends one request's task, not every request in flight
@@ -159,6 +160,9 @@ debug = false # nobody reads debug info here; dropping it cut a full CI test bui
 [profile.dev.package]
 # with serde_core, serde_json and sha1 also at 3, a test parses the 3 MB bundled model catalog in 0.2 s instead of 0.73 s, and betterlite-models builds in 43 s instead of 12
 betterlite-models = { opt-level = 3 }
+# The server test build hit the 180-minute limit with 9 GB of swap in run 51982091114.
+# Keep LLVM units small even with CI's incremental builds off. The oracle and tests share this profile.
+betterlite-server = { codegen-units = 256 }
 granit-parser = { opt-level = 3 } # with serde-saphyr and serde_ignored, the 352-file config corpus loads in 19.7 s instead of 37.6 s
 kitoken = { opt-level = 3 } # a tiktoken vocabulary builds twice as fast
 lopdf = { opt-level = 3 } # with nom, a 33 MiB PDF text stream parses in 1.0 s instead of 20 s

@@ -10,7 +10,7 @@ use self::assembly::AssemblyCallRegistry;
 use self::rates::{CatalogSpeechRates, SharedPrices};
 use self::streams::LoggingObjects;
 use crate::cost_service::CostService;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::provider_dispatch::dispatcher::ProviderLogDispatcher;
 use crate::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
@@ -41,7 +41,7 @@ use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_logging::passthrough_stream_logging::types::ProviderChunkHandlers;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::LoggingWorker;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -57,7 +57,8 @@ pub struct RuntimeInputs {
     pub billing_counter: Arc<dyn BillingTokenCounter>,
     pub relay_counter: Arc<dyn RelayTokenCounter>,
     pub prices: Arc<SharedPrices>,
-    pub catalog: Arc<ModelCatalog>,
+    // Shared.model_cost: every logger the runtime builds loads the live map per call
+    pub model_cost: Arc<CatalogStore>,
     pub payload_builder: Arc<dyn StandardPayloadBuilder>,
     pub success: Arc<OwnedSuccessHandler>,
     pub stream_assembler: Arc<dyn StreamAssembler>,
@@ -65,7 +66,7 @@ pub struct RuntimeInputs {
     pub tasks: TaskTracker,
     pub http: ProxiedClient,
     pub clock: Arc<dyn SuccessClock>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     pub router_views: Arc<RouterViews>,
     pub aws: Arc<AwsCredentialChain>,
     pub aws_sts: Arc<StsClientKwargs>,

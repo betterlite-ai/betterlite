@@ -1,0 +1,5 @@
+kind: helper
+name: response-metadata-timing-seed
+call: {b10435: {window: {start: "2026-01-01T00:00:00.500000+00:00", end: "2026-01-01T00:00:02+00:00", received_at: "2026-01-01T00:00:00+00:00", windows: [[1767225600.2, 1767225601.0], [1767225600.5, 1767225601.4]], llm_api_duration_ms: 900.0, cache: null}, stamp: null}}
+env: {}
+compare: {ignore: []}

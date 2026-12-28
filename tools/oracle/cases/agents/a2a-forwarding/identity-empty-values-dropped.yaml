@@ -1,0 +1,11 @@
+kind: helper
+name: a2a-forwarding-identity-empty-values-dropped
+call:
+  b4788:
+    operation: caller_identity_headers
+    agent_caller: null
+    user_id: ""
+    team_id: team-key
+env: {}
+compare:
+  ignore: []

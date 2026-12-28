@@ -7,6 +7,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::batch::logger::BatchQueue;
 use crate::callback_logger::event::LoggerEvent;
+use crate::callback_logger::payload_reader::RequestPayloadReader;
 use crate::callback_logger::{CallbackLogger, error::LoggerError};
 use crate::datadog::apm::NullTracer;
 use crate::datadog::payloads::types::DatadogPayload;
@@ -89,6 +90,11 @@ impl CallbackLogger for DatadogLogger {
 
     fn message_logging(&self) -> bool {
         self.settings.options.message_logging
+    }
+
+    // DataDogLogger is an AdditionalLoggingUtils whose payload read is a pass, so its reader answers nothing
+    fn payload_reader(&self) -> Option<&dyn RequestPayloadReader> {
+        Some(self)
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {

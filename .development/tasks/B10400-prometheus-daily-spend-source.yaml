@@ -1,0 +1,88 @@
+id: B10400
+title: /global/spend/logs reads daily spend from Prometheus when PROMETHEUS_URL is set
+description: >-
+  LiteLLM's /global/spend/logs answers an admin from Prometheus when the proxy has PROMETHEUS_URL:
+  is_prometheus_connected() is true when the module-level PROMETHEUS_URL is not None (prometheus_api.py L20,
+  L100-L103), and the route then returns get_daily_spend_from_prometheus(api_key), a query_range over
+  `sum(delta(litellm_spend_metric_total[1d]))` for the last 30 days, filtered by hashed_api_key when one is given
+  (L122-L175). Only without it does the route read the MonthlyGlobalSpend views (spend_management_endpoints.py
+  L3840-L3920). betterlite has the route (crates/betterlite-server/src/spend/totals/handlers.rs `logs`), which asks
+  `TotalsState.prometheus` first, and the source type, `PrometheusDailySpendSource<Fetch, Time>`
+  (spend/totals/prometheus.rs), but no production value: B10382 builds the HTTP transport (`HttpPrometheusTransport {
+  client }` in betterlite-logging prometheus_query/http_transport.rs) and names this reader in its out_of_scope, and
+  B8662's mount (crates/betterlite-server/src/app/spend.rs) fills the TotalsState from the shared values without one.
+  So a proxy with PROMETHEUS_URL answers from the database views. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Source. In spend/totals/prometheus.rs write `pub type ProductionDailySpend =
+  PrometheusDailySpendSource<HttpPrometheusTransport, SystemClock>;` (SystemClock is betterlite-logging
+  prometheus_query::clock's) and `pub fn daily_spend_source(environment: &BTreeMap<String, String>, client:
+  &ProxiedClient) -> Option<Arc<ProductionDailySpend>>`. It reads `PrometheusSettings::from_lookup(environment)` (the
+  same PROMETHEUS_URL and PROMETHEUS_SELECTED_INSTANCE reader B10382's fallback job uses, so the two never disagree)
+  and answers None when `settings.url` is None, which is LiteLLM's not-connected branch; otherwise one source whose
+  query holds those settings, `HttpPrometheusTransport { client: client.clone() }` with the field values B10382's
+  struct declares, and `SystemClock`. Do not write a second transport or a second settings reader.
+
+
+  Mount. In app/spend.rs, where B8662 builds `TotalsState` for spend_routes, set `prometheus:
+  daily_spend_source(&state.shared.environment, &state.shared.http)`, so `S` is ProductionDailySpend. The source is
+  built once per mount, as LiteLLM reads PROMETHEUS_URL once at import.
+
+
+  Tests. In spend/totals/tests/prometheus.rs (names start with `daily_spend_source_`):
+  `daily_spend_source_needs_prometheus_url` (an environment without PROMETHEUS_URL, and one with it empty, answer
+  None), and `daily_spend_source_queries_the_configured_server` (PROMETHEUS_URL pointing at a tokio TcpListener that
+  answers one query_range body with two daily points: the source returns both rows, and the request the listener saw
+  is a GET to /api/v1/query_range whose query param is `sum(delta(litellm_spend_metric_total[1d]))`, with the
+  hashed_api_key filter when an api_key is passed). In spend/totals/tests/routes.rs,
+  `global_spend_logs_reads_the_production_prometheus_source`: GET /global/spend/logs as a proxy admin through
+  totals::routes over a TotalsState with a store and the production source pointed at that listener answers the
+  Prometheus rows, not the store's. No HTTP oracle case: the booted proxy has no Prometheus server to point at, and
+  B8662's booted cases cover the route without PROMETHEUS_URL.
+scope:
+  paths:
+    - crates/betterlite-server/src/spend/totals/prometheus.rs
+    - crates/betterlite-server/src/spend/totals/tests/prometheus.rs
+    - crates/betterlite-server/src/spend/totals/tests/routes.rs
+    - crates/betterlite-server/src/spend/totals/tests/support.rs
+    - crates/betterlite-server/src/app/spend.rs
+  lint_tables: false
+references:
+  - why: The route answers from Prometheus when it is connected, and from the database views otherwise.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L3840-L3920
+  - why: PROMETHEUS_URL is read once at import, and connected means it is not None.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus_helpers/prometheus_api.py#L20-L21
+  - why: is_prometheus_connected.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus_helpers/prometheus_api.py#L100-L103
+  - why: The daily spend query, its 30 day window, the api_key filter and the row shape.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus_helpers/prometheus_api.py#L122-L175
+dod:
+  - text: daily_spend_source answers None without PROMETHEUS_URL and otherwise one source over B10382's transport and the shared settings reader.
+    proof: [source]
+  - text: The spend mount hands that source to the totals routes, so /global/spend/logs answers Prometheus rows when PROMETHEUS_URL is set.
+    proof: [route]
+checks:
+  optional: []
+  commands:
+    - id: source
+      why: the production source is missing, ignores PROMETHEUS_URL, or sends another query
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::totals::tests::prometheus::daily_spend_source_/)'
+    - id: route
+      why: the mount passes no source or the route ignores it
+      run: >-
+        grep -q 'daily_spend_source(' crates/betterlite-server/src/app/spend.rs &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::totals::tests::routes::global_spend_logs_reads_the_production_prometheus_source$/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::totals::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Mounting the spend routes and the rest of TotalsState: B8662. The HTTP transport and PrometheusSettings::from_lookup: B10382 and B3888."
+  - "PROMETHEUS_URL through a secret manager reference: LiteLLM reads it with get_secret, and betterlite's from_lookup reads the resolved environment (B10382's note)."
+pitfalls:
+  - "from_lookup already drops an empty PROMETHEUS_URL; read `settings.url`, do not look the variable up again."
+  - "The internal user branch never reaches Prometheus (handlers.rs answers it from the store first), so the route test must call as a proxy admin."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

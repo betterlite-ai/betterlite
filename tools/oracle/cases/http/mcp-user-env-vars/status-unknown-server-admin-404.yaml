@@ -1,0 +1,20 @@
+# B4724 through B8700's mount: the master key carries a user id and the admin view, so an id that is neither a database row nor a registry server is the 404 "MCP Server oracle-missing not found"
+name: mcp-user-env-vars-status-unknown-server-admin-404
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+env: {}
+database: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-missing/user-env-vars
+      headers: {authorization: Bearer sk-user-env-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

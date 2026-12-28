@@ -1,0 +1,34 @@
+task: B10336
+deviations:
+  - what: With a database, the callback list has no AutoRouterBaselineCache until B342 lands.
+    why: B342 waits on B8633 and B8633 depends on B8742, and the hook acts only on requests carrying _autorouter_baseline_route, a key no crate writes yet.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/autorouter_baseline_cache.py#L104-L135
+  - what: >-
+      A LITELLM_MAX_ITERATIONS_TTL that is not a non-negative integer logs a warning and uses the 3600 second default
+      instead of failing when the hook is built.
+    why: >-
+      LiteLLM's int(os.getenv(...)) raises at registration for a non-number and accepts a negative TTL, which Redis
+      EXPIRE uses to delete the counter. The hook is built through an infallible constructor, so the value is read with
+      the shared parser and an unusable one keeps LiteLLM's default; the config loader still reports an invalid value
+      through its own section.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_iterations_limiter.py#L71-L81
+  - what: >-
+      A max_iterations in key metadata or agent litellm_params that does not parse as an integer, or a 429 whose
+      rate-limit headers cannot be built, answers a typed HTTP 500 error naming the invalid field where LiteLLM raises
+      an unhandled Python ValueError or TypeError.
+    why: >-
+      docs/compatibility.md makes a value of the wrong type an error that names the field, and the hook maps the typed
+      session iteration error to a ProxyHookError instead of letting an exception escape through the ASGI stack.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_iterations_limiter.py#L151-L171
+  - what: >-
+      The ResponsesIDSecurity hook registers under LiteLLM's name but its pre-call hook leaves the request unchanged,
+      without authorizing, decrypting or encrypting response ids.
+    why: >-
+      The responses routes already run B929's inline policy before the callback walk, and a second pass would
+      re-encrypt an already encrypted id; the entry keeps the callback list and proxy_hook_mapping name LiteLLM
+      exposes while B929 owns the policy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/responses_id_security.py#L107-L143
+kept_bugs:
+  - what: A Redis failure during the increment falls back to the in-process counter, so while Redis is unhealthy a session's counts land only in memory, and once Redis answers again its older count decides, which lets a session exceed its limit by the calls made during the outage.
+    why: the fallback keeps agentic loops running through a Redis outage, and a working setup that pairs betterlite with LiteLLM instances on the same Redis relies on both sides counting the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_iterations_limiter.py#L183-L204

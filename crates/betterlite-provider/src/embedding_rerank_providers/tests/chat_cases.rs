@@ -101,7 +101,10 @@ fn the_chat_key_falls_through_the_globals_in_order() {
 fn caller_headers_win_over_the_globals_and_extra_headers_overlay() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.setup.settings.headers = headers(&[("x-global", "global"), ("x-shared", "global")]);
-    fixture.setup.headers = Some(headers(&[("x-call", "call"), ("x-shared", "call")]));
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-call":"call","x-shared":"call"}}"#,
+    )
+    .unwrap();
     fixture.setup.extra = headers(&[("x-extra", "extra"), ("x-shared", "extra")]);
     let prepared = fixture.prepared();
     assert_eq!(header_of(&prepared, "x-call").as_deref(), Some("call"));
@@ -114,7 +117,9 @@ fn caller_headers_win_over_the_globals_and_extra_headers_overlay() {
 fn an_empty_caller_headers_map_falls_back_to_the_globals_and_extra_headers() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.setup.settings.headers = headers(&[("x-global", "global")]);
-    fixture.setup.headers = Some(Headers::new());
+    fixture.request =
+        ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"headers":{}}"#)
+            .unwrap();
     fixture.setup.extra = headers(&[("x-extra", "extra")]);
     let prepared = fixture.prepared();
     assert_eq!(header_of(&prepared, "x-global").as_deref(), Some("global"));
@@ -135,10 +140,10 @@ fn extra_headers_are_merged_over_the_globals_when_no_caller_headers_arrive() {
 #[test]
 fn cohere_chat_overwrites_the_framing_headers() {
     let mut fixture = ChatFixture::new("command-r");
-    fixture.setup.headers.replace(headers(&[
-        ("Request-Source", "caller"),
-        ("accept", "text/plain"),
-    ]));
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"Request-Source":"caller","accept":"text/plain"}}"#,
+    )
+    .unwrap();
     let prepared = fixture.prepared();
     assert_eq!(
         header_of(&prepared, "request-source").as_deref(),
@@ -148,6 +153,89 @@ fn cohere_chat_overwrites_the_framing_headers() {
         header_of(&prepared, "accept").as_deref(),
         Some("application/json")
     );
+}
+
+#[test]
+fn cohere_chat_sends_the_supplied_headers() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.setup.settings.headers = headers(&[("x-global", "global")]);
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+    )
+    .unwrap();
+    let prepared = fixture.prepared();
+    assert_eq!(header_of(&prepared, "x-body").as_deref(), Some("one"));
+    assert_eq!(header_of(&prepared, "x-shared").as_deref(), Some("extra"));
+    assert_eq!(header_of(&prepared, "x-extra").as_deref(), Some("two"));
+    assert!(header_of(&prepared, "x-global").is_none());
+    let body = body_of(&prepared);
+    assert!(body.get("headers").is_none());
+    assert!(body.get("extra_headers").is_none());
+}
+
+#[rstest]
+#[case::upper_first("X-Trace", "x-trace")]
+#[case::lower_first("x-trace", "X-Trace")]
+fn cohere_chat_keeps_both_spellings_of_a_differently_cased_header(
+    #[case] first: &str,
+    #[case] second: &str,
+) {
+    let mut fixture = ChatFixture::new("command-r");
+    let body = format!(
+        r#"{{"messages":[{{"role":"user","content":"hi"}}],"headers":{{"{first}":"body"}},"extra_headers":{{"{second}":"extra"}}}}"#
+    );
+    fixture.request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let prepared = fixture.prepared();
+    let values: Vec<&str> = prepared
+        .0
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["body", "extra"]);
+}
+
+#[test]
+fn cohere_chat_redacts_caller_api_keys_and_mixed_case_authorization() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-api-key":"cohere-api-sentinel","aUtHoRiZaTiOn":"Bearer mixed-sentinel"}}"#,
+    )
+    .unwrap();
+    let prepared = fixture.prepared();
+    assert_eq!(
+        header_of(&prepared, "x-api-key").as_deref(),
+        Some("cohere-api-sentinel")
+    );
+    assert!(
+        prepared
+            .0
+            .headers
+            .get("authorization")
+            .unwrap()
+            .is_sensitive()
+    );
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("cohere-api-sentinel"), "{printed}");
+    assert!(!printed.contains("mixed-sentinel"), "{printed}");
+}
+
+#[test]
+fn cohere_chat_uses_common_headers_when_the_request_has_none() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.setup.headers = Some(headers(&[
+        ("x-common", "from-common"),
+        ("x-shared", "common"),
+    ]));
+    fixture.setup.extra = headers(&[("x-extra", "extra"), ("x-shared", "extra")]);
+    let prepared = fixture.prepared();
+    assert_eq!(
+        header_of(&prepared, "x-common").as_deref(),
+        Some("from-common")
+    );
+    assert_eq!(header_of(&prepared, "x-extra").as_deref(), Some("extra"));
+    assert_eq!(header_of(&prepared, "x-shared").as_deref(), Some("extra"));
 }
 
 #[test]

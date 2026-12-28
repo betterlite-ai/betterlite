@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderValue};
+use reqwest::header::{
+    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
@@ -10,6 +12,7 @@ use crate::generic_guardrail_contracts::{
     GenericGuardrailAPIMetadata, GenericGuardrailAPIRequest, GenericGuardrailAPIResponse,
     GenericGuardrailAPISettings, GuardrailExtraValue, UnreachableFallback,
 };
+pub mod contract;
 mod response;
 use response::{enforce_response, passthrough_response};
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,6 +26,8 @@ pub enum GenericGuardrailAPIError {
     Request { source: reqwest::Error },
     #[error("the generic guardrail API key is not a valid header")]
     InvalidHeader { source: InvalidHeaderValue },
+    #[error("a generic guardrail API header name is not valid")]
+    InvalidHeaderName { source: InvalidHeaderName },
     #[error("the generic guardrail API returned status {status}")]
     HttpStatus { status: StatusCode },
     #[error("the generic guardrail API response is larger than {limit} bytes")]
@@ -40,6 +45,7 @@ impl GenericGuardrailAPIError {
             | Self::Timeout { .. }
             | Self::Request { .. }
             | Self::InvalidHeader { .. }
+            | Self::InvalidHeaderName { .. }
             | Self::HttpStatus { .. }
             | Self::ResponseTooLarge { .. }
             | Self::ResponseJson { .. } => StatusCode::BAD_REQUEST,
@@ -56,6 +62,7 @@ impl GenericGuardrailAPIError {
             ),
             Self::Blocked { .. }
             | Self::InvalidHeader { .. }
+            | Self::InvalidHeaderName { .. }
             | Self::ResponseTooLarge { .. }
             | Self::ResponseJson { .. } => false,
         }
@@ -65,6 +72,7 @@ impl GenericGuardrailAPIError {
 pub struct GenericGuardrailAPI {
     pub api_key: Option<SecretString>,
     pub api_base: String,
+    pub headers: BTreeMap<String, SecretString>,
     pub settings: GenericGuardrailAPISettings,
     pub provider_params: BTreeMap<String, GuardrailExtraValue>,
     pub client: reqwest::Client,
@@ -74,6 +82,14 @@ impl GenericGuardrailAPI {
     pub fn prepare_headers(&self) -> Result<HeaderMap, GenericGuardrailAPIError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        for (name, secret) in &self.headers {
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|source| GenericGuardrailAPIError::InvalidHeaderName { source })?;
+            let mut value = HeaderValue::from_str(secret.expose_secret())
+                .map_err(|source| GenericGuardrailAPIError::InvalidHeader { source })?;
+            value.set_sensitive(true);
+            headers.insert(header_name, value);
+        }
         if let Some(api_key) = &self.api_key {
             let mut value = HeaderValue::from_str(api_key.expose_secret())
                 .map_err(|source| GenericGuardrailAPIError::InvalidHeader { source })?;

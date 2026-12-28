@@ -14,18 +14,18 @@ use betterlite_auth::master_database_auth::ports::MasterKeyCacheSink;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_db::combined_key_read::grace::DeprecatedKeyCache;
 use betterlite_db::database_failures::gate::LoopBoundSemaphore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
 use super::error::InstallError;
-use super::failure_hook::AlertsKeyFailureHook;
+use super::failure_hook::DbFailureAlerts;
 use super::master_sink::CachedMasterKey;
-use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 use crate::state::central_auth_checks::build;
 use crate::state::central_auth_checks::build::stores::{invalidation_writer, permission_store};
 use crate::state::end_user_identity::production_cache;
+use crate::state::shared::routed_stores;
 
 // The one composition the slot hands out: the authenticator a request reads through and the cache and invalidation the management routes evict.
 pub(crate) struct Composed {
@@ -39,12 +39,12 @@ pub(super) fn compose(
     state: &Arc<ServerState>,
     tasks: &TaskTracker,
 ) -> Result<Composed, InstallError> {
-    let store = cli_writer_store(state).ok_or(InstallError::NoDatabase)?;
+    let stores = routed_stores(state).ok_or(InstallError::NoDatabase)?;
     let cache = production_cache(&state.config.sections.auth_cache).ok_or(InstallError::Cache)?;
     let invalidation = invalidation_writer(state, &cache).ok_or(InstallError::Invalidation)?;
     let writer: Arc<dyn KeyCacheWriter> = Arc::<AuthInvalidation>::clone(&invalidation);
-    let permissions = permission_source(state, &store, &cache, tasks);
-    let reader = Arc::new(key_reader(state, &store, tasks)?);
+    let permissions = permission_source(state, &stores, &cache, tasks);
+    let reader = Arc::new(key_reader(state, stores, tasks)?);
     let key_cache: Arc<dyn KeyCache> = Arc::<build::GatewayCache>::clone(&cache);
     install_identity_ports(state, &reader, &key_cache, &permissions, &writer)?;
     install_master_cache(state, &writer, tasks);
@@ -65,30 +65,32 @@ pub(super) fn compose(
 
 fn permission_source(
     state: &Arc<ServerState>,
-    store: &Arc<PostgresStore>,
+    stores: &RoutedStores,
     cache: &Arc<build::GatewayCache>,
     tasks: &TaskTracker,
 ) -> Arc<dyn KeyPermissionLookup> {
     let settings = &state.end_user_identity.validation.settings;
-    let normal: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(store, settings, tasks));
-    let routed: Arc<dyn ObjectPermissionStore> = Arc::new(permission_store(store, settings, tasks));
+    let normal: Arc<dyn ObjectPermissionStore> =
+        Arc::new(permission_store(stores, settings, tasks, false));
+    let pinned: Arc<dyn ObjectPermissionStore> =
+        Arc::new(permission_store(stores, settings, tasks, true));
     let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<build::GatewayCache>::clone(cache);
     Arc::new(PermissionSource {
         cache: permission_cache,
         normal,
-        writer: routed,
+        writer: pinned,
     })
 }
 
 fn key_reader(
     state: &Arc<ServerState>,
-    store: &Arc<PostgresStore>,
+    stores: RoutedStores,
     tasks: &TaskTracker,
 ) -> Result<KeyReader, InstallError> {
     Ok(KeyReader {
         source: Arc::new(DatabaseKeySource {
-            store: store.as_ref().clone(),
-            hook: Arc::new(AlertsKeyFailureHook {
+            stores,
+            hook: Arc::new(DbFailureAlerts {
                 alerts: Arc::clone(&state.virtual_key_auth.central_ports.alerts),
             }),
             jitter: SystemJitter::try_new()?,

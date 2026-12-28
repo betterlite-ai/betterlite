@@ -24,7 +24,7 @@ const LITELLM_CALL_ID_HEADER: &str = "x-litellm-call-id";
 const INTERNAL_SERVER_ERROR: &str = "internal_server_error";
 const STATUS_SERVER_ERROR: u16 = 500;
 const STRINGIFIED_NONE: &str = "None";
-const CREDENTIAL_FIELDS: [&str; 6] = [
+pub(crate) const CREDENTIAL_FIELDS: [&str; 6] = [
     "api_key",
     "client_secret",
     "vertex_credentials",
@@ -103,6 +103,7 @@ pub trait DisconnectRelease: Send + Sync {
     fn release_on_disconnect(
         &self,
         principal: &UserAPIKeyAuth,
+        call_id: Option<&str>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send;
 }
 
@@ -234,6 +235,7 @@ pub fn is_known_model(
 pub async fn release_parallel_slot<Hooks>(
     hooks: &Hooks,
     principal: &UserAPIKeyAuth,
+    call_id: Option<&str>,
 ) -> Result<(), <Hooks::Handler as DisconnectRelease>::Failure>
 where
     Hooks: ParallelLimiterHooks,
@@ -241,7 +243,7 @@ where
     let Some(ParallelLimiterHook::V3(limiter)) = hooks.parallel_request_limiter() else {
         return Ok(());
     };
-    limiter.release_on_disconnect(principal).await
+    limiter.release_on_disconnect(principal, call_id).await
 }
 
 // remove_sensitive_info_from_deployment: the credentials leave before the masker sees the rest

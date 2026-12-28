@@ -1,0 +1,12 @@
+kind: helper
+name: stream-log-assembly-interaction-completed-event-without-interaction
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: create
+    result:
+      event_type: interaction.completed
+env: {}
+compare:
+  ignore: []

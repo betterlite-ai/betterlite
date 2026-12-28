@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::io;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rstest::rstest;
 use secrecy::SecretString;
@@ -408,4 +408,55 @@ async fn full_model_metadata_cases(#[case] case: Case) {
         Case::InvalidationGeneration => cases::test_invalidation_generation_case().await,
         Case::CachedRecordMutation => cases::test_cached_record_mutation_case().await,
     }
+}
+
+#[tokio::test]
+async fn find_reads_a_cached_entry() {
+    let fixture = Fixture::new(OPENAI_MODELS);
+    let mut state = State::new(64, ScriptedDynamic::default());
+    let query = HelperQuery {
+        model: "gpt-4o",
+        custom_llm_provider: Some("openai"),
+        api_base: Some("https://example.test"),
+    };
+    let original = helper_call(&fixture.harness(), &mut state, &query)
+        .await
+        .unwrap();
+    let cache = &state.caches.helper;
+    let found = cache
+        .find(query.model, query.custom_llm_provider, query.api_base)
+        .unwrap();
+    assert!(Arc::ptr_eq(&original, &found));
+    assert!(
+        cache
+            .find("gpt-4", query.custom_llm_provider, query.api_base)
+            .is_none()
+    );
+    assert!(cache.find(query.model, None, query.api_base).is_none());
+    assert!(
+        cache
+            .find(query.model, query.custom_llm_provider, None)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn find_skips_a_disabled_cache() {
+    let fixture = Fixture::new(OPENAI_MODELS);
+    let mut state = State::new(0, ScriptedDynamic::default());
+    let query = HelperQuery {
+        model: "gpt-4o",
+        custom_llm_provider: Some("openai"),
+        api_base: None,
+    };
+    let _handle = helper_call(&fixture.harness(), &mut state, &query)
+        .await
+        .unwrap();
+    assert!(
+        state
+            .caches
+            .helper
+            .find(query.model, query.custom_llm_provider, None)
+            .is_none()
+    );
 }

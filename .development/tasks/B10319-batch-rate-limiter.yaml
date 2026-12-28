@@ -1,0 +1,64 @@
+id: B10319
+title: The batch rate limiter behind the v3 limiter's batch call type
+description: >-
+  B3055's gate answers MissingBatchLimiter for a batch call type when the assembly has no batch limiter
+  (betterlite-server-ops hooks/rate_limit_pre_call.rs), and nothing calls `RateLimiterAssembly::set_batch_limiter`, whose comment says boot
+  wires it. Once B10298 installs B10316's limiter, every batch create would fail there. LiteLLM's handler builds
+  `_PROXY_BatchRateLimiter` over the same usage cache, itself and its clock (parallel_request_limiter_v3.py
+  L839-L854) and hands it acreate_batch (L3338-L3343). B1044 (BatchLimitDescriptors), B1045 (BatchLimitCounters) and
+  B1046 (BatchInputAccounting) hold its parts in betterlite-core; this task composes them into the CallTypeRateLimiter
+  LiteLLM's async_pre_call_hook is (batch_rate_limiter.py L1180-L1279). Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  In proxy_logging/v3_limiter/batch.rs: `BatchRateLimiter` implements betterlite-rate-limit's CallTypeRateLimiter by
+  running B1047's `BatchPrecall::run` (betterlite-core api/batch_precall.rs). That run already joins the four stages
+  through BatchPrecallStages: B1044's skip decision, B1046's file accounting and B1045's reservation or counter
+  charge. This task writes the production ports, in proxy_logging/v3_limiter/batch/ports.rs, each as its doc in
+  batch_precall/ports.rs and batch_limit_counters/ports.rs describes: BatchPrecallStages over BatchLimitDescriptors,
+  BatchInputAccounting and BatchLimitCounters, whose own ports are BatchLimiterSource and BatchCounterLimiter over the
+  v3 RateLimitPreCallHook (the `parallel_request_limiter=self` argument), BatchWindowCache over the usage dual cache,
+  BatchCounterStash over the request's RequestStashSlot the hook receives, BatchFileSource and BatchModelAccess over
+  the managed-file and file-content reads the file routes use (api/file_content_route; neither port has a
+  production impl yet), and CredentialSource over the router's deployments as api/batch_list_route/credentials.rs
+  does; then BatchPrecallStash over the same slot, BatchTokenApplier over the v3 TokenAdjustments, and the refund,
+  memory and remote ports over the stores their docs name. v3_limiter (proxy_logging/v3_limiter.rs) builds it once
+  after the hook and calls set_batch_limiter, so the limiter and its batch limiter share one clock and one cache.
+
+
+  Tests in proxy_logging/v3_limiter/batch/tests.rs (names start with `batch_limiter_`) over a v3 limiter on fake caches and a fake file source:
+  a batch whose input file stays under the key's TPM limit is admitted and its tokens are reserved in the batch token
+  store; one over the limit answers the 429; a skipped file reserves nothing; and v3_limiter leaves
+  `assembly.batch_limiter()` Some.
+scope:
+  paths:
+    - "crates/betterlite-server/src/proxy_logging/v3_limiter/tests/support.rs"
+    - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/batch.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L839-L854
+    why: The v3 handler builds the batch limiter over its own cache, itself and its clock.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/batch_rate_limiter.py#L1180-L1279
+    why: The batch limiter's pre-call hook that this task composes.
+dod:
+  - text: v3_limiter sets one batch limiter that counts the input file and checks and reserves batch tokens through the v3 limiter's counters.
+    proof: [batch-tests]
+checks:
+  optional: []
+  commands:
+    - id: batch-tests
+      why: batch creates still answer MissingBatchLimiter, or the batch limiter counts on a second cache
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::batch::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The batch descriptors, counters, input accounting and precall composition: B1044, B1045, B1046 and B1047. The v3 limiter and its caches: B10316. The batch HTTP cases: B072."
+pitfalls:
+  - "Build the batch limiter over the same RateLimitPreCallHook and usage cache, never a second limiter; LiteLLM passes self."
+  - "The batch counters write the request's stash; take the slot the hook is given, never one from B10317's map."
+review_level: standard
+budget:
+  max_changed_lines: 1700
+  max_new_expects: 0

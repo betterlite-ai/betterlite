@@ -6,9 +6,8 @@ use axum::extract::{Extension, State};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_auth::auth_identity::roles::Role;
-use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::model::ModelRepository;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -27,14 +26,14 @@ use betterlite_server_management::model_block::service::{
 use betterlite_server_management::model_block::store::RepositoryStore;
 use chrono::Utc;
 
-use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
+use crate::state::shared::routed_stores;
 
 #[derive(Clone)]
 struct ModelBlockState {
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     store_model_in_db: bool,
     config_model_ids: Arc<[String]>,
     environment: Option<String>,
@@ -45,7 +44,7 @@ struct ModelBlockState {
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let route_state = ModelBlockState {
-        database: cli_writer_store(state),
+        database: routed_stores(state),
         store_model_in_db: state
             .shared
             .environment
@@ -90,17 +89,11 @@ async fn block_or_unblock(
     let Some(Extension(context)) = auth else {
         return unauthenticated();
     };
-    let Some(store) = state.database.as_deref() else {
+    let Some(stores) = state.database.as_ref() else {
         return failure(BlockFailure::DatabaseNotConnected);
     };
-    let availability = Availability::default();
-    let client = PrismaClient {
-        writer: store,
-        reader: store,
-        availability: &availability,
-    };
     let repository = ModelRepository::new(
-        Some(client),
+        Some(stores.client()),
         redis_config_change_publisher::<TableError>(None),
         None,
         cipher(&state.cipher),

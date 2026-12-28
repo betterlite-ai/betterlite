@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -16,7 +18,7 @@ use crate::spend::estimates::counter::TokenizerCounter;
 // LiteLLM's _estimate_usage_from_text over the router's tokenizer: the request input as messages, then the streamed text.
 pub(super) struct StreamTokenization {
     pub(super) counter: TokenizerCounter,
-    pub(super) cache: DualLocalCache,
+    pub(super) cache: Arc<DualLocalCache>,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -155,9 +155,9 @@ impl BulkUsers for Backend {
     ) -> Result<Vec<UserDeleteResult>, Failure<Self::Error>> {
         self.reject_configured_audit()?;
         let invalidation = self.invalidation().await?;
-        let audits = build(self, call.tasks);
+        let audits = build(&self.server);
         let jwt = DatabaseJwtMappings {
-            reader: self.store.as_ref().clone(),
+            stores: self.stores.clone(),
             default_deadline_seconds: self
                 .server
                 .config

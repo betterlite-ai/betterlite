@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
@@ -147,4 +148,10 @@ pub struct GuardrailRecordContext<'context> {
 
 pub trait GuardrailSpanSink {
     fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError>;
+}
+
+impl<S: GuardrailSpanSink + ?Sized> GuardrailSpanSink for Arc<S> {
+    fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
+        S::emit(self, record)
+    }
 }

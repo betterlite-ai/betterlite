@@ -231,6 +231,7 @@ impl ChatBridge<()> for NoBridge {
     ) -> Result<Created<()>, BridgeError> {
         Err(BridgeError {
             message: String::from("a chat-to-responses case does not bridge"),
+            class: None,
         })
     }
 }

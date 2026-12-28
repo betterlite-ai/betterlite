@@ -1,0 +1,20 @@
+name: debugging-cache-counts-master-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /memory-usage-in-mem-cache
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /num_items_in_user_api_key_cache, why: Each proxy caches its own authentication records during startup and requests.}
+    - {pointer: /num_items_in_llm_router_cache, why: Router cache contents depend on each process's startup activity.}
+    - {pointer: /num_items_in_proxy_logging_obj_cache, why: Each proxy records its own usage during readiness checks.}

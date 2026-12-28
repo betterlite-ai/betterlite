@@ -1,0 +1,19 @@
+name: prompts-convert-versioned
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params: {model: openai/gpt-4o-mini, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /utils/dotprompt_json_converter
+  headers: {"authorization": "Bearer oracle-master"}
+  body_kind: multipart
+  body: {"parts": [{"name": "file", "filename": "greeting.v3.prompt", "content_type": "application/octet-stream", "text": "---\nmodel: gpt-4o-mini\nstream: false\nmax_tokens: 7\n---\n  Hi {{name}}  \n"}]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

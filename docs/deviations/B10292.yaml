@@ -1,0 +1,5 @@
+task: B10292
+deviations:
+  - what: The password migration updates a row only while its stored password still equals the value it read, and only counts rewrites that changed a row.
+    why: LiteLLM updates by user_id alone, so a password reset committed after startup read the plaintext would be overwritten with a hash of the old password, restoring a credential the user replaced. Matching the original password preserves the concurrent reset and reports the real number of migrated rows.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7180-L7185

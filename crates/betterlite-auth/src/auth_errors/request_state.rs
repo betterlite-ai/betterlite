@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use async_trait::async_trait;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
@@ -81,10 +82,27 @@ pub trait BodySource: Send {
     fn populate_path_params(&self, body: JsonObject) -> Result<JsonObject, PathParamsError>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeferredBody {
     pub body: JsonObject,
     pub parse_failure: Option<ProxyException>,
+}
+
+pub struct JsonKeys<'body>(pub &'body JsonObject);
+
+impl fmt::Debug for JsonKeys<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
+impl fmt::Debug for DeferredBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeferredBody")
+            .field("body", &JsonKeys(&self.body))
+            .field("parse_failure", &self.parse_failure)
+            .finish()
+    }
 }
 
 // _ensure_litellm_received_at_on_request_state

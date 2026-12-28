@@ -1,0 +1,173 @@
+id: B10592
+title: A bridged /v1/responses call with previous_response_id replays the stored session before its own input
+description: >-
+  LiteLLM's proxy calls litellm.aresponses, and for a chat-only model its bridge awaits async_response_api_handler
+  (responses/litellm_completion_transformation/handler.py L97-L118). With a previous_response_id that runs
+  async_responses_api_session_handler (transformation.py L535-L600): it reads the previous turn's whole session from
+  LiteLLM_SpendLogs, puts those messages before the new ones, repairs tool results against TOOL_CALLS_CACHE, sets
+  litellm_trace_id to the session id, and raises BadRequestError when no message is left. betterlite's server bridge,
+  ChatBridge::respond for Provider in crates/betterlite-server/src/api/responses_routes/chat.rs, always calls the sync
+  response_handler, whose comment says no history lookup happens on that path. So a chat-only deployment gets only the
+  new input, and the conversation before it is lost. BridgeCall.is_async is true on this route, because aresponses
+  stamps "aresponses": true (betterlite-core responses_create_call/prepare.rs L55).
+
+
+  The branch. In respond, when call.is_async is true, run B915's async_response_handler with a SessionHistory; when it
+  is false, keep response_handler. The history lives in a new chat/history.rs (declare `mod history;` in chat.rs). It
+  builds its parts as locals for the call and writes the SessionHistory literal there, with no builder function:
+  repository is B10594's `PostgresSessionLogs { store: PostgresStore::clone(db) }` over `state.shared.db`, None without
+  a database (LiteLLM answers no rows when prisma_client is None). cold_storage is B1729's ColdStorageHandler with
+  `injected: None`, `selected` from config.sections.spend_storage.cold_storage_custom_logger and `loggers:
+  Arc::new(RegistryLoggers { registry: Arc::clone(&state.shared.callbacks) })` (B10591), handed in as Some only when
+  that setting is Some, as B915's field comment says. sleeper is betterlite-core's TokioSleeper (api/bfl/poll.rs),
+  lookup is B10594's config.sections.responses_session_lookup, and disable_spend_logs is
+  `config.sections.spend_storage.disable_spend_logs == Some(true)`, LiteLLM's proxy_server.disable_spend_logs, False
+  unless general_settings sets it. limits is the ApiLimits the call's ResponseChatCall uses. input_cache and tool_calls
+  are both B10570's `Provider.tool_calls`, the caller's view of the one tool-call cache and the Arc ResponseChatCall's
+  cache already holds, tool_calls through B10594's ToolCallCache impl: LiteLLM reads its one TOOL_CALLS_CACHE in both
+  places.
+
+
+  The 400. SessionHistoryError::NoMessages carries LiteLLM's BadRequestError class, and LiteLLM's exception_type
+  returns a LiteLLM exception unchanged (exception_mapping_utils.py L2358-L2367), so the client gets 400. BridgeError
+  (betterlite-core responses_create/error.rs) holds only a message, and CreateError::error_class dispatches that text
+  as a raw exception, which answers 500. BridgeError gains `class: Option<ErrorClass>`, and error_class answers a clone
+  of it, before the raw dispatch, for a Bridge error that has one, as DispatchInput::Mapped does. history.rs maps
+  AsyncCallError::Session(SessionHistoryError::NoMessages(class)) to a BridgeError with that class and every other
+  error to one with None and its message, as respond does today. Every other BridgeError literal sets `class: None`:
+  the ones in chat.rs, betterlite-python responses/bridge.rs's bridge_error, betterlite-core
+  responses_create/tests/support.rs and the four oracle files in scope.
+
+
+  B10349 and B10282 also change chat.rs. If either is on main first, keep its change and add only the branch, the
+  literals' new field and the module line.
+
+
+  Tests, betterlite-core, in responses_create/tests/bridge_error_class.rs (declare it in responses_create/tests.rs):
+  `bridge_error_class_passes_through` (a BadRequest class gives status 400 from error_class and sdk_failure) and
+  `bridge_error_without_class_dispatches_its_text`. betterlite-server, in responses_routes/tests/session_history.rs
+  (declare it in responses_routes/tests.rs), with a Postgres fixture provisioned as
+  spend/visibility/tests/support.rs does and a recording upstream as create_route_aliases.rs's
+  chat_bridge_reaches_the_provider uses, the request made with the master key: `session_history_replays_the_stored_turn`
+  (the upstream body holds the stored user and assistant messages before the new input),
+  `session_history_reads_a_truncated_turn_from_cold_storage` (a stored request holding litellm_truncated, metadata
+  naming a cold storage key, cold_storage_custom_logger s3_v2 and a fake logger named s3_v2 registered in
+  Shared.callbacks whose cold read answers the full request: the replay uses that request),
+  `session_history_without_a_database_answers_400` (input [] and an unknown previous_response_id give 400 with
+  BadRequestError's type and no upstream call), and `session_history_never_replays_another_callers_cached_call` (a stored
+  turn whose input is a function_call_output: with the call cached in the master key's view the upstream body has the
+  assistant tool call, with it cached only in another key's view from B10570's caller_tool_calls it does not).
+
+
+  HTTP cases, in tools/oracle/cases/api/responses-session-history/, over the claude-bridge deployment B10395's
+  tool-output-replays-the-cached-call.yaml uses (anthropic/claude-3-haiku-20240307 at {{upstream}}) and master key
+  oracle-master, each request made with the master key. `no-history-and-no-input-is-a-400.yaml`: no database, one POST
+  /v1/responses with input [], previous_response_id resp_missing and max_output_tokens 16, and `upstream: []`; LiteLLM
+  raises the BadRequestError before any provider call, so status, error type, param and code and the provider request
+  count are compared, with /error/message ignored. The other two seed LiteLLM_SpendLogs through the database fixture's
+  dashboard seed (tools/postgres-fixture/src/dashboard.rs SpendLogSeed, as cases/management/tool-reports/snippet-fallback-unicode.yaml
+  seeds rows): `database.seed.keys` holds one key the rows' key_index names, and `database.seed.dashboard.logs` the
+  turns. `stored-turn-goes-before-the-new-input.yaml`: one row (request_id resp_turn_1, call_type aresponses,
+  session_id sess-1, proxy_server_request {model: claude-bridge, input: "What is 2+2?"} and a chat completion response
+  whose one choice says "4"); the request sends input "And 3+3?" with previous_response_id resp_turn_1, and the
+  compared provider request holds the three messages in order. `session-turns-replay-in-end-time-order.yaml`: two
+  sess-1 rows listed with the later end_time first and one sess-2 row between them in time; previous_response_id names
+  the later sess-1 turn, and the provider request holds both sess-1 turns oldest first and nothing from sess-2.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/responses_routes/chat.rs
+    - crates/betterlite-server/src/api/responses_routes/chat/history.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/session_history.rs
+    - crates/betterlite-core/src/api/responses_create/error.rs
+    - crates/betterlite-core/src/api/responses_create/tests.rs
+    - crates/betterlite-core/src/api/responses_create/tests/support.rs
+    - crates/betterlite-core/src/api/responses_create/tests/bridge_error_class.rs
+    - crates/betterlite-python/src/responses/bridge.rs
+    - tools/oracle/src/sdk_http/responses_async_create/fixtures/support.rs
+    - tools/oracle/src/sdk_http/responses_create/ports.rs
+    - tools/oracle/src/sdk_http/response_chat_dispatch/fixtures/support.rs
+    - tools/oracle/src/helpers/core_ops/responses_ws_managed/fixtures/ports.rs
+    - tools/oracle/cases/api/responses-session-history/**
+    - docs/deviations/B10592.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/handler.py#L97-L118
+    why: The async bridge runs the session hook whenever previous_response_id is set.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L535-L600
+    why: History goes before the new messages, the repair reads the tool-call cache, the trace id is the session id, and nothing left is a BadRequestError.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/session_handler.py#L44-L88
+    why: The session's rows replay in order and the first row's session id is the trace id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/session_handler.py#L243-L320
+    why: Cold storage is read only when the setting is set, and the lookup is one query when spend logs are off.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2358-L2367
+    why: A LiteLLM exception such as the session's BadRequestError passes exception_type unchanged.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L470-L491
+    why: A cold storage name no active callback has raises ValueError in LiteLLM (deviation 1).
+dod:
+  - text: >-
+      An async bridged create with previous_response_id replays the session's stored turns, cold storage included,
+      before its own input through a SessionHistory over the database, the cold storage handler, the lookup section and
+      the caller's tool-call view.
+    proof: [session-route, new-cases, oracle]
+  - text: >-
+      The session's BadRequestError reaches the client as a 400 through BridgeError's class, and a BridgeError without
+      a class still dispatches its text.
+    proof: [bridge-class, session-route, oracle]
+  - text: >-
+      A replayed turn never picks up a tool call cached in another caller's view.
+    proof: [session-route]
+  - text: >-
+      docs/deviations/B10592.yaml has the row below, and the Responses route, create and Python responses tests still
+      pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: bridge-class
+      why: BridgeError drops the session's error class, or a classless one no longer dispatches its text
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_create::tests::bridge_error_class::/)'
+    - id: session-route
+      why: the bridge still skips the session, reads the wrong cache or storage, or loses the 400
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::session_history::/)'
+    - id: new-cases
+      why: no booted case replays a session on this branch
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/responses-session-history)"
+    - id: regressions
+      why: the new field or the branch broke a Responses route, create or Python responses test, or the deviation row is missing
+      run: >-
+        grep -q 'cold_storage_custom_logger' docs/deviations/B10592.yaml &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_create::/) | test(/^api::responses_chat_call::/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/)' &&
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^responses::/)'
+oracle_cases:
+  - tools/oracle/cases/api/responses-session-history/no-history-and-no-input-is-a-400.yaml
+  - tools/oracle/cases/api/responses-session-history/stored-turn-goes-before-the-new-input.yaml
+  - tools/oracle/cases/api/responses-session-history/session-turns-replay-in-end-time-order.yaml
+deviations:
+  - what: >-
+      When litellm_settings.cold_storage_custom_logger names a logger that no callbacks, success_callback or
+      failure_callback entry holds, a stored turn whose request is truncated replays as stored and the handler logs a
+      warning. LiteLLM's get_active_custom_logger_for_callback_name raises ValueError there, and the create call fails.
+    why: >-
+      B1729's ColdStorageHandler answers nothing for an inactive logger so the spend log detail route falls back as
+      LiteLLM's try block does, and the session reads through that one handler. A setup whose named logger is not
+      active fails every truncated replay in LiteLLM, so no working setup relies on the error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L470-L491
+out_of_scope:
+  - "The readers: B10594 (spend logs, lookup section, tool-call cache impl, the handler's trait) and B10591 (the active loggers)."
+  - "The SDK package's async bridge: B10595."
+  - "Authorizing previous_response_id: the create route's ResponsesCall::Create check (B929) runs before execute, as LiteLLM's ResponsesIDSecurity pre-call hook does."
+  - "Where the recovered litellm_trace_id lands in the call's logging: the bridged call's logging state is B10349's; merged_fields already puts it in the completion arguments, as LiteLLM does."
+  - "Classes for the bridge's other errors (an upstream error through the chat call still reaches error_class as text): not this task; the plan report names the gap."
+  - "A booted case for a truncated turn read from S3: both proxies would sign their own GET against one mock; session_history_reads_a_truncated_turn_from_cold_storage covers it."
+pitfalls:
+  - "Never hand the SessionHistory Shared's root cache or a fresh one: after B10570 Provider.tool_calls is the only view scoped to the caller, and anything else reopens the cross-tenant read B10570 closes."
+  - "cold_storage is Some only when cold_storage_custom_logger is set; B915's stored_request checks the field, not the setting, for LiteLLM's _should_check_cold_storage_for_full_payload gate."
+  - "A dashboard log row needs start_time, end_time, call_type and a key_index that names a seeded key; the api_key column it writes is that key's hash, which the session lookup never reads."
+  - "The empty-input case lists no upstream answer on purpose: LiteLLM raises before the provider call, and a listed answer would hide a bridge that still calls upstream."
+  - "ErrorClass boxes its details, but check clippy's result_large_err on the functions returning BridgeError after the new field."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,11 @@
+# the team resolver serves the same key page.
+name: daily-activity-keys-key-page-team-prefix
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: daily-activity-keys-seeded}
+request: {method: GET, path: "/team/daily/activity/aggregated/keys?start_date=2024-01-01&end_date=2024-01-02", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+database:
+  seed: {users: [{user_id: admin-user}, {user_id: ordinary-user}], keys: [{token: sk-ordinary-token, user_id: ordinary-user, role: internal_user}], teams: [{team_id: team-red, team_alias: Red Team}]}
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

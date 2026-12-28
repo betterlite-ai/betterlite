@@ -1,0 +1,33 @@
+# B4725's toolset_post_duplicate_409: a second toolset under a taken name is the unique-name 409
+name: mcp-toolset-post-duplicate-name-409
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test-master
+env: {ORACLE_CASE_GROUP: mcp-toolset-post-duplicate-name-409}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: shared-name, tools: [{server_id: search-server, tool_name: search}]}
+    captures:
+      - {name: first_id, source: {body: {pointer: /toolset_id}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /toolset_id, why: each proxy generates its own toolset UUID}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+  - request:
+      method: POST
+      path: /v1/mcp/toolset
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {toolset_name: shared-name, tools: []}
+    captures:
+      - {name: error_detail, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

@@ -13,7 +13,7 @@ use self::connection::Connection;
 use self::kwargs::{Presence, RawKwargs, kwargs, parse_i64};
 
 pub mod connection;
-mod environment;
+pub mod environment;
 mod kwargs;
 
 const DEFAULT_SOCKET_TIMEOUT: f64 = 5.0;
@@ -94,7 +94,7 @@ impl Section for Raw {
             socket_timeout,
             pool_timeout_seconds: number::<u32, _>(lookup, "REDIS_CONNECTION_POOL_TIMEOUT")?
                 .unwrap_or(DEFAULT_POOL_TIMEOUT),
-            redis_environment: environment::collect(lookup),
+            redis_environment: environment::collect_environment(lookup),
         })
     }
 }

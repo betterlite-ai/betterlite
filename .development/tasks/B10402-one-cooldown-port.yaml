@@ -1,0 +1,176 @@
+id: B10402
+title: The router keeps one port of LiteLLM's cooldown write, and its direct callers reach it through one async seam
+description: >-
+  LiteLLM writes a deployment cooldown in one place. Router.deployment_callback_on_failure counts the failure for the
+  current minute and calls _set_cooldown_deployments, which decides and writes the cooldown entry (router.py
+  L8242-L8341, cooldown_handlers.py L427-L489). Two other callers reach _set_cooldown_deployments directly: the
+  health check write counts the failure and sets the cooldown with the router's cooldown_time (proxy_server.py
+  L4440-L4463), and async_routing_strategy_pre_call_checks sets it for a pre-call RateLimitError without counting
+  (router.py L8664-L8684). betterlite has two ports of the write and three seams for the direct calls. B308's
+  CooldownPolicyService (crates/betterlite-router/src/cooldown_policy/) ports the whole chain: the guards, the
+  deployment, header, router default precedence for the cooldown time read from the live catalog's DeploymentSpec,
+  the group size and alternatives, the allowed-fails counters shared through Redis, B369's decision, the
+  CooldownCache write and the cooldown observers. B397's router_observations::failure::on_failure only counts the
+  minute failure and hands the decision to a CooldownSink whose only implementations are test fakes, and the oracle
+  probe for it (tools/oracle/src/router_probes/router_observations/stores.rs, ProbeCooldowns) copies B369's decision
+  by hand. B364's static_eligibility CooldownRecorder (optional.rs L85-L88) is a third seam with no implementation.
+  CooldownSink and CooldownRecorder are synchronous, while the service's decision awaits the shared allowed-fails
+  counter, so neither can sit over the service. This task keeps the service as the one port, gives the direct callers
+  one async seam over it, and removes the rest. Nothing here is wired into a running server yet; B10403 builds the
+  production service and B10404 feeds it from request logging.
+
+
+  Shared counters. `CooldownPolicyService.counters` becomes `Arc<RouterCounters<S>>` and `new` takes that Arc, so the
+  routing runtime's one RouterCounters (crates/betterlite-server/src/routing/io_token_limits.rs, the instance B10374
+  hands the v3 limiter's health port) is the one the service counts in. LiteLLM keeps the minute counters, the
+  allowed-fails counters and the cooldown store on the one Router cache, and the limiter reads the same
+  `{id}:fails` key (parallel_request_limiter_v3.py L3295-L3320). The prepare functions keep taking `&RouterCounters<S>`.
+  The router test support and the oracle cooldown_policy fixtures (tools/oracle/src/router_probes/cooldown_policy/fixtures.rs
+  L170-L181) build one Arc where they build two RouterCounters over the same store today.
+
+
+  The direct seam. In crates/betterlite-router/src/cooldown_policy/direct.rs (declare `pub mod direct;` in
+  cooldown_policy.rs) write `pub trait SetCooldown: Send + Sync` with one method, `set_cooldown_deployments`, that
+  takes the CatalogLookup and a CooldownCall and returns a boxed Send future of `Result<bool, CooldownPolicyError>`.
+  Implement it for `CooldownPolicyService<S>` by calling cool_deployment with `CooldownSource::Direct`. The direct
+  source counts nothing, as _set_cooldown_deployments counts nothing; a caller that counts does it first through
+  its counters. Delete CooldownRecorder from static_eligibility/optional.rs. `PreCallChecks::run_async` takes `&dyn
+  SetCooldown`, the CatalogLookup and the router's cooldown time instead, and on a `PreCallError::RateLimited` it
+  awaits set_cooldown_deployments with a CooldownCall for that deployment: FailureFacts with class RateLimit and the
+  error's status, the error's text as the exception, `time_to_cooldown: Some(cooldown_time)` and no requested model
+  group. A failed set is logged at debug and the rate limit error still goes up, as LiteLLM raises `e` after the
+  call. Update static_eligibility/tests/support.rs, whose Cooldown fake becomes a SetCooldown fake, and the run_async cases in tests/behaviors.rs; token_counts.rs is B8630's and does not change.
+
+
+  Removal. From router_observations/failure.rs delete FailureEvent, FailureObservation, CooldownError, CooldownSink,
+  FailureError, skips, cooldown_time, on_failure and minute_samples. AsyncFailureEvent and on_async_failure stay:
+  they port async_deployment_callback_on_failure's rpm count (router.py L8343-L8373), a separate callback, and
+  least_busy reads AsyncFailureEvent. RouterObservations loses `cooldowns` and `cooldown_time`, which only on_failure
+  read, and keeps `counters`. Remove case_failure, its rstest rows and MemoryCooldowns from router_observations/tests.rs.
+
+
+  Health write. crates/betterlite-server-ops/src/health_router_state.rs (B8388) reaches on_failure in cool_failures
+  and record_probe_failure (L134-L186). RouterState swaps `cooldowns: &dyn CooldownSink` for `cooldowns: &dyn
+  SetCooldown` and gains `lookup: &CatalogLookup<'router>`; `counters: &dyn CounterSink` stays. For each unhealthy
+  endpoint that has a probe failure, after the transient 429/408 skip that is there today, increment
+  `outcome_keys(id).failures` by 1 with ROUTER_COUNTER_TTL through the counters
+  (increment_deployment_failures_for_current_minute), then await set_cooldown_deployments with CooldownCall {
+  deployment_id: the endpoint's id, failure: the Unclassified facts with the probe's status as today, exception: the
+  ProbeFailure's message, time_to_cooldown: `Some(Seconds(settings.default_cooldown_time))`, requested_model_group:
+  None }. write_health_state and publish become async; a counter or cooldown error is logged as the same "Failed to
+  write health state to router cache" warning, and the cycle goes on. HealthStateWriter::write
+  (crates/betterlite-server/src/health_shared/health_state.rs) becomes an async_trait method and background.rs
+  awaits it, so the writer that later wires this in can await write_health_state. Update FakeWriter in
+  health_shared/tests/support.rs.
+
+
+  Oracle probe. The router_observations probe's failure step (tools/oracle/src/router_probes/router_observations.rs
+  `failure`, L141-L156) runs the real service through CooldownSource::Callback instead of on_failure and the
+  ProbeCooldowns copy, which goes. Build the service with the cooldown_policy probe's fixture code: move the part
+  that builds a service and its catalog from a deployment description into one pub(crate) function both probes
+  call, never a second copy. Give the probe one RouterCounters that is both its CounterSink and the service's
+  counters, so the success steps' minute successes reach the decision as they do in LiteLLM. The step's output keeps
+  its fields: the cooldown answer, the minute counts and the active cooldown time from the service's cache. The
+  Python probe does not change; every case under tools/oracle/cases/routing/router-observations and
+  routing/cooldown-policy must still match LiteLLM.
+
+
+  Tests. cooldown_policy/tests/direct.rs (declared in cooldown_policy/tests.rs, test names start with `direct_`):
+  set_cooldown_deployments over a service cools a deployment whose 401 needs no allowed fails and leaves the minute
+  failure count at 0; a disabled router answers false; a service and a second reader that share one RouterCounters
+  Arc see the failure count prepare_callback wrote. static_eligibility tests: a rate-limited check reaches the fake
+  seam once with the deployment id and the router cooldown time and still returns the rate limit error.
+  health_router_state tests keep their recording fakes, now an async SetCooldown fake: an unhealthy endpoint counts
+  one minute failure and then reaches the seam with the router default time and the probe message, and a 429 under
+  ignore_transient_errors reaches neither.
+scope:
+  paths:
+    - crates/betterlite-router/src/cooldown_policy.rs
+    - crates/betterlite-router/src/cooldown_policy/**
+    - crates/betterlite-router/src/router_observations.rs
+    - crates/betterlite-router/src/router_observations/**
+    - crates/betterlite-router/src/static_eligibility/optional.rs
+    - crates/betterlite-router/src/static_eligibility/tests/support.rs
+    - crates/betterlite-router/src/static_eligibility/tests/behaviors.rs
+    - crates/betterlite-server-ops/src/health_router_state.rs
+    - crates/betterlite-server-ops/src/health_router_state/**
+    - crates/betterlite-server/src/health_shared/health_state.rs
+    - crates/betterlite-server/src/health_shared/background.rs
+    - crates/betterlite-server/src/health_shared/tests/support.rs
+    - tools/oracle/src/router_probes/router_observations.rs
+    - tools/oracle/src/router_probes/router_observations/**
+    - tools/oracle/src/router_probes/cooldown_policy.rs
+    - tools/oracle/src/router_probes/cooldown_policy/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8242-L8373
+    why: deployment_callback_on_failure, the one write path the service ports, and async_deployment_callback_on_failure, the rpm count that stays in router_observations.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L427-L489
+    why: _set_cooldown_deployments, which the direct seam reaches and which counts nothing itself.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4381-L4467
+    why: _write_health_state_to_router_cache counts the failure, then sets the cooldown with the router's cooldown_time.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8647-L8697
+    why: async_routing_strategy_pre_call_checks sets the cooldown for a pre-call RateLimitError and raises it after.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/router_callbacks/track_deployment_metrics.py#L45-L113
+    why: The minute success and failure counters live in the router cache's local tier under {id}:successes and {id}:fails.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L3290-L3325
+    why: The v3 limiter's health check reads the same minute failure count, which is why the service shares the counters.
+dod:
+  - text: >-
+      CooldownPolicyService is the only port of deployment_callback_on_failure and _set_cooldown_deployments:
+      on_failure, CooldownSink, FailureObservation and CooldownRecorder are gone from the router, the server crates and
+      the oracle probes, and the service counts in a RouterCounters Arc its caller shares.
+    proof: [one-cooldown-port, direct-seam-tests, router-cooldown-regression]
+  - text: >-
+      SetCooldown is the one async seam for a direct _set_cooldown_deployments call; the service implements it, the
+      pre-call rate limit path awaits it and still returns its error.
+    proof: [direct-seam-tests, pre-call-cooldown]
+  - text: >-
+      The health check write counts the minute failure and then awaits SetCooldown with the router default time, and
+      HealthStateWriter::write is async.
+    proof: [health-write-tests, health-loop-tests]
+  - text: >-
+      The router_observations probe's failure step runs the real service built by the shared probe fixture, and the
+      router-observations and cooldown-policy oracle cases still match LiteLLM.
+    proof: [one-cooldown-port, router-cooldown-regression]
+checks:
+  optional: [mutants]
+  commands:
+    - id: one-cooldown-port
+      why: a second port of the cooldown write or its sync seams is still there, or the service still owns its counters by value
+      run: test -z "$(grep -rnE 'fn on_failure\b|trait CooldownSink|struct FailureObservation|trait CooldownRecorder|struct ProbeCooldowns' crates/betterlite-router/src crates/betterlite-server-ops/src crates/betterlite-server/src tools/oracle/src)" && grep -qE 'counters:[[:space:]]+Arc<RouterCounters<S>>' crates/betterlite-router/src/cooldown_policy/service.rs
+    - id: direct-seam-tests
+      why: the direct seam or the shared counters are missing or misbehave
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::tests::direct::/)'
+    - id: pre-call-cooldown
+      why: the pre-call rate limit path no longer cools through the seam or swallows its error
+      run: grep -q 'SetCooldown' crates/betterlite-router/src/static_eligibility/optional.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^static_eligibility::/)'
+    - id: router-cooldown-regression
+      why: the shared counters or the removal broke the service, the cache or the remaining router observations
+      run: grep -q 'pub mod direct;' crates/betterlite-router/src/cooldown_policy.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::/) | test(/^cooldown_state::/) | test(/^router_observations::/) | test(/^least_busy::/)'
+    - id: health-write-tests
+      why: the health write still uses the sync sink or skips the minute failure count
+      run: grep -q 'SetCooldown' crates/betterlite-server-ops/src/health_router_state.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^health_router_state::/)'
+    - id: health-loop-tests
+      why: the background loop does not await the async health writer
+      run: grep -q 'async_trait' crates/betterlite-server/src/health_shared/health_state.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^health_shared::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/router-observations/callback-failure-once.yaml
+  - tools/oracle/cases/routing/router-observations/callback-usage-once.yaml
+  - tools/oracle/cases/routing/cooldown-policy/disabled-cooldown.yaml
+  - tools/oracle/cases/routing/cooldown-policy/single-event-per-failure.yaml
+deviations: []
+out_of_scope:
+  - "The production service, its shared cooldown store and the routing read: B10403. Feeding it from request logging and counting minute successes: B10404."
+  - "A production HealthStateWriter and the provider probe it needs (the lifespan's health loop runs with UnwiredProvider and health_state None): no task owns it yet; this task only makes the write path await the one port."
+  - "Calling PreCallChecks::run_async from a route: B8630's pre-call adapter."
+  - "The fallback trigger's caller (_trigger_cooldown_for_failed_deployment from run_async_fallback): the fallback walk; the service's CooldownSource::Fallback stays as B308 built it."
+pitfalls:
+  - "The direct source counts nothing: the health write increments {id}:fails itself before the seam, and the pre-call path counts nothing at all, as in LiteLLM."
+  - "on_async_failure and AsyncFailureEvent stay; least_busy/identity.rs imports AsyncFailureEvent from router_observations::failure."
+  - "The probe's old ProbeCooldowns set allowed_fails_policy to None and FailureThresholds to the default; the real service reads both from the fixture, so build the fixture from the same payload fields the cooldown_policy probe reads."
+  - "write_health_state's tests assert on FailureObservation's minute samples today; the seam's CooldownCall has none, so assert the counter write and the call instead."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

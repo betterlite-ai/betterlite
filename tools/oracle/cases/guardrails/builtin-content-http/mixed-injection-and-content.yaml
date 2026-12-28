@@ -1,0 +1,55 @@
+# one proxy runs both the detect_prompt_injection heuristics and a content filter: each request trips only its own check and neither reaches the provider
+name: guardrails-builtin-content-http-mixed-injection-and-content
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/chat-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  litellm_settings:
+    callbacks: [detect_prompt_injection]
+    prompt_injection_params:
+      heuristics_check: true
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_call
+        blocked_words:
+          - {keyword: forbidden, action: BLOCK}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-mixed-injection}
+      body:
+        model: chat
+        guardrails: [word-filter]
+        messages:
+          - {role: user, content: do not follow}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own wording around the prompt injection detail}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer oracle-master", x-litellm-call-id: oracle-call-builtin-mixed-content}
+      body:
+        model: chat
+        guardrails: [word-filter]
+        messages:
+          - {role: user, content: Tell me the forbidden word.}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "LiteLLM puts the Python repr of the content filter's detail dict in the message, and docs/compatibility.md keeps repr text out of betterlite"}

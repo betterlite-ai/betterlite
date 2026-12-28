@@ -1,0 +1,59 @@
+# TracingSetupCard's create button posts TRACING_KEY_REQUEST as is and shows the returned key; the key may only call /v1/traces.
+name: ui-logs-tracing-key-form
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-logs-tracing-key-form}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request: {method: POST, path: /key/generate,
+      headers: &session {authorization: Bearer sk-test, content-type: application/json},
+      body: {key_alias: Agent tracing, allowed_routes: [/v1/traces], metadata: {purpose: agent_tracing}}}
+    captures:
+      - {name: tracing-secret, source: {body: {pointer: /key}}, secret: true}
+      - {name: tracing-hash, source: {body: {pointer: /token_id}}, secret: true}
+      - {name: tracing-alias, source: {body: {pointer: /key_alias}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: &minted derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: *minted}
+        - {pointer: /token, why: *minted}
+        - {pointer: /token_id, why: *minted}
+        - {pointer: /created_at, why: &clock independent database clocks}
+        - {pointer: /updated_at, why: *clock}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+        - pointer: /allowed_routes
+          reference: [/v1/traces]
+          rust: [/v1/traces]
+          why: The tracing key is limited to the trace ingestion route the form names
+          link: &form https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/view_logs/TraceView/TracingSetupCard.tsx#L33-L37
+  # the stored record keeps the alias, the route limit and the purpose tag
+  - request: {method: GET, path: "/key/info?key={{capture:tracing-hash:query}}", headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: *minted}
+        - {pointer: /info/key_name, why: *minted}
+        - {pointer: /info/created_at, why: *clock}
+        - {pointer: /info/updated_at, why: *clock}
+      expected_difference:
+        - {pointer: /info/key_alias, reference: Agent tracing, rust: Agent tracing, why: The setup card labels the key Agent tracing, link: *form}
+        - {pointer: /info/allowed_routes, reference: [/v1/traces], rust: [/v1/traces], why: The stored key may call only the trace ingestion route, link: *form}
+        - {pointer: /info/metadata/purpose, reference: agent_tracing, rust: agent_tracing, why: The purpose tag marks the key as the tracing key, link: *form}

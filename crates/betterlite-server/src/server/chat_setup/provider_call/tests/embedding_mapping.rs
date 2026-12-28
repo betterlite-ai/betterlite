@@ -36,6 +36,10 @@ fn bad_json() -> serde_json::Error {
     OperationError::UnavailableAdapter { provider: String::from("azure") },
     |error| matches!(error, CallError::Route(EmbeddingError::UnsupportedProvider { model }) if model == "azure")
 )]
+#[case::unknown_provider(
+    OperationError::UnknownProvider { provider: String::from("my-llm") },
+    |error| matches!(error, CallError::Route(EmbeddingError::UnknownProvider { provider }) if provider == "my-llm")
+)]
 #[case::unsupported_operation(
     OperationError::UnsupportedOperation { provider: String::from("openai"), operation: String::from("rerank") },
     |error| matches!(error, CallError::Route(EmbeddingError::UnsupportedProvider { model }) if model == "openai")

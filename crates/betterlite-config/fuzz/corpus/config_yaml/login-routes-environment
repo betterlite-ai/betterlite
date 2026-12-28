@@ -1,0 +1,2 @@
+general_settings:
+  control_plane_url: os.environ/CONTROL_PLANE_URL

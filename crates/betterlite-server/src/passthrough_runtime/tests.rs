@@ -1,11 +1,12 @@
 #![cfg(test)]
 
 mod cost_ports;
+mod model_cost;
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -43,14 +44,16 @@ use betterlite_logging::passthrough_stream_logging::router::AnthropicFrameProbe 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::source::CatalogStore;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::{
     VertexAiLiveInput, VertexAiLiveLogger,
 };
@@ -63,6 +66,8 @@ use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, Method, StatusCode};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
@@ -71,11 +76,12 @@ use super::assembly::LITELLM_CALL_ID;
 use super::rates::SharedPrices;
 use super::streams::MessageProbe;
 use super::{PassThroughRuntime, RuntimeInputs};
-use crate::config_override_support::environment::EnvironmentSnapshot;
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
+use crate::pass_through_logging::provider_dispatch::dispatcher::NormalizedPassthroughPayload;
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
@@ -83,6 +89,7 @@ use crate::pass_through_logging::provider_dispatch::input::{
 use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
+use crate::pass_through_logging::tinyfish::fetch::RunCredentials as _;
 use crate::pass_through_logging::transcribe_logging::{
     TRANSCRIBE_PRICED_MODEL, TranscribeRates as _,
 };
@@ -310,7 +317,10 @@ fn credential_router() -> PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
         credentials: CredentialSnapshot::default(),
-        environment: Arc::new(EnvironmentSnapshot::default()),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }
@@ -359,7 +369,7 @@ fn run_settings() -> RunSettings {
 struct Fixtures {
     client: ProxiedClient,
     aws: AwsCredentialChain,
-    catalog: Arc<ModelCatalog>,
+    model_cost: Arc<CatalogStore>,
     cost_service: CostService<ProviderFormulas>,
     engine: Engine,
     collected: CollectedCounter,
@@ -377,8 +387,7 @@ fn fixtures() -> Fixtures {
         Arc::new(SecretLookup::environment_only()),
     )
     .expect("the credential chain builds");
-    let mut bundled = BundledCatalog::default();
-    let catalog: Arc<ModelCatalog> = bundled.get();
+    let model_cost = Arc::new(CatalogStore::bundled());
     let asset = (BundledCatalog::default().asset)().expect("the bundled catalog asset loads");
     let cost_service = service_from(&asset).expect("the cost service builds");
     let collected = CollectedCounter::bundled().expect("the bundled tokenizer loads");
@@ -387,20 +396,21 @@ fn fixtures() -> Fixtures {
         Arc::new(FixedPayload(AtomicUsize::new(0)));
     let assembler: Arc<dyn StreamAssembler> = Arc::new(FixedAssembler(AtomicUsize::new(0)));
     let success = Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(64)),
+        registry: Arc::new(RwLock::new(CallbackRegistry::new(64))),
         payload_builder: Arc::clone(&payload_builder),
         stream_assembler: Arc::clone(&assembler),
         clock: Arc::new(FixedClock),
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
-        privacy: PrivacySettings::default(),
+        privacy: Arc::new(PrivacySettings::default()),
+        cost: None,
     });
     let worker =
         LoggingWorker::start(WorkerSettings::default()).expect("the logging worker starts");
     Fixtures {
         client,
         aws,
-        catalog,
+        model_cost,
         cost_service,
         engine,
         collected,
@@ -418,7 +428,7 @@ fn base() -> RuntimeInputs {
         cost_service: Arc::new(fixtures.cost_service),
         billing_counter: Arc::new(CountingBilling(AtomicUsize::new(0))),
         relay_counter: Arc::new(CountingRelay(AtomicUsize::new(0))),
-        catalog: fixtures.catalog,
+        model_cost: fixtures.model_cost,
         payload_builder: Arc::clone(&fixtures.payload_builder),
         success: fixtures.success,
         stream_assembler: Arc::clone(&fixtures.assembler),
@@ -426,7 +436,7 @@ fn base() -> RuntimeInputs {
         tasks: TaskTracker::new(),
         http: fixtures.client,
         clock: Arc::new(FixedClock),
-        credentials: Arc::new(credential_router()),
+        credentials: Arc::new(SharedEndpointRouter::from(credential_router())),
         router_views: Arc::new(RouterViews {
             handle: Arc::new(RouterHandle::new(None)),
         }),
@@ -499,25 +509,25 @@ fn branch_route(branch: ProviderBranch) -> (&'static str, Option<&'static str>) 
     }
 }
 
-// One representative response through the runtime's own handler table, so a fake branch cannot pass.
-async fn dispatch_once(
+// One response through the runtime's own handler table, so a fake branch cannot pass; the text is both bodies.
+async fn dispatch(
     runtime: &PassThroughRuntime,
-    branch: ProviderBranch,
-) -> Result<(), ProviderLogError> {
-    let (url_route, provider) = branch_route(branch);
+    (url_route, provider): (&str, Option<&str>),
+    text: &str,
+) -> Result<NormalizedPassthroughPayload, ProviderLogError> {
     let object = logging_object();
     let mut call_log = empty_logging_state();
     let headers = HeaderMap::new();
     let request_url = Url::parse("https://example.invalid/").expect("a valid request URL");
-    let body: JsonMap = serde_json::from_str("{\"model\":\"gpt-4o\"}").expect("a JSON object");
-    let outcome = runtime
+    let body: JsonMap = serde_json::from_str(text).expect("a JSON object");
+    runtime
         .dispatcher
         .normalize_llm_passthrough_logging_payload(ProviderLogInput {
             logging_obj: object.as_ref(),
             response: UpstreamResponseView {
                 status_code: StatusCode::OK,
                 response_headers: &headers,
-                body: UpstreamBodyText::Read("{\"model\":\"gpt-4o\"}".to_owned()),
+                body: UpstreamBodyText::Read(text.to_owned()),
             },
             request_method: "POST",
             request_url: &request_url,
@@ -533,8 +543,7 @@ async fn dispatch_once(
             custom_llm_provider: provider,
             kwargs: PassThroughLoggingKwargs::default(),
         })
-        .await;
-    outcome.map(|_payload| ())
+        .await
 }
 
 fn check_tinyfish_marker(runtime: &PassThroughRuntime) {
@@ -637,7 +646,7 @@ async fn runtime_provider_graph(#[case] branch: ProviderBranch, #[case] name: &s
     ));
     let binder: Arc<dyn ReservationBinder> = runtime.binder(None);
     assert_eq!(Arc::strong_count(&binder), 1);
-    let outcome = dispatch_once(&runtime, branch).await;
+    let outcome = dispatch(&runtime, branch_route(branch), "{\"model\":\"gpt-4o\"}").await;
     assert!(
         !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
         "the {name} branch reaches its production handler"
@@ -896,4 +905,47 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
         1,
         "only the fresh call waits for its own delayed log"
     );
+}
+
+#[tokio::test]
+async fn tinyfish_credentials_read_the_live_router_key() {
+    let router = Arc::new(SharedEndpointRouter::from(credential_router()));
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("TINYFISH_API_KEY".to_owned(), "first-key".to_owned());
+    let credentials = super::media::TinyfishCredentials {
+        router: Arc::clone(&router),
+    };
+    assert_eq!(
+        credentials
+            .api_key()
+            .await
+            .expect("the first key")
+            .expose_secret(),
+        "first-key"
+    );
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("TINYFISH_API_KEY".to_owned(), "second-key".to_owned());
+    assert_eq!(
+        credentials
+            .api_key()
+            .await
+            .expect("the rotated key")
+            .expose_secret(),
+        "second-key"
+    );
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .remove("TINYFISH_API_KEY");
+    assert!(credentials.api_key().await.is_none());
 }

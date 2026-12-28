@@ -20,7 +20,7 @@ use super::super::tests::{
     FakeStore, UserAnswer, detail, fixed_now, session_codec, subjects, user_row,
 };
 use super::super::{SharedNonces, SubjectReadError, UserRowSource};
-use crate::cli_team_grants::records::CliSsoTeamDetail;
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
 
 const DAY_SECONDS: u64 = 86_400;
 

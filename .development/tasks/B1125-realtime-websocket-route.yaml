@@ -23,7 +23,7 @@ description: >-
 
   Call common_processing_pre_call_logic, B8801's PreCall step (keep `Arc<dyn PreCall<UserAPIKeyAuth>>` in the route state, built with B8802's `app::inference::pre_call_step(state)` in routes(state); this task builds the production step directly and does not use B8804's adapters for other route families; never build `PreCallStep::standalone`), with route_type=_arealtime and the existing configured
   user_model/user_temperature/user_request_timeout/user_max_tokens/user_api_base values; B004 owns their
-  defaults and precedence. B014 route_request selects B1011's realtime connection, and B10213's run_realtime_session runs it over B10211's dialer, B10214's ProviderRealtimeConfigs and the server's Vertex CredentialCache as B10214's token source. B10215 supplies the logging object, queue and failure dispatch over one LoggingLifecycle the route state builds from production parts, and the finally step reads both logged keys through the object's detail. B187 supplies
+  defaults and precedence. B014 route_request selects B1011's realtime connection, and B10213's run_realtime_session runs it over B10211's dialer, B10214's ProviderRealtimeConfigs and the server's Vertex CredentialCache as B10214's token source. B10215 supplies the logging object, queue and failure dispatch over one LoggingLifecycle the route state builds from production parts, and the finally step reads both logged keys through the object's detail. That LoggingLifecycleConfig gains B10404's `deployment_listeners`: pass the RouterFailures listener B10404 hands every production FailureDeps (an empty list with no routing Runtime), since a failed realtime session dispatches its failure handlers (realtime_streaming.py L1152) and LiteLLM's router failure callback cools the picked deployment from there. B187 supplies
   redaction, B3003 owns release_or_invalidate_budget_reservation, and B2400 owns the ProxyLogging disconnect
   adapter to the limiter release that B3046 owns. B8389 owns _log_model_access_denial (log_model_access_denial), called only for the caught model denial.
   The query-template cache holds1000 model/intent pairs and returns a fresh dict to each connection;
@@ -54,7 +54,12 @@ description: >-
   Provider Live configs. B10214 builds the Gemini, Vertex Live, Chirp and Meta configs as ProviderRealtimeConfigs, and the route passes it to B10213's dispatch and run_realtime_session. Prove the Vertex and Gemini configs through this route with tools/oracle/cases/api/vertex-media/live-tool-turn.yaml and live-disconnect.yaml (a Live tool turn, and a disconnect that releases the relay) and tools/oracle/cases/api/studio/live-deferred-setup.yaml and live-key-order.yaml (deferred setup and tool completion with both JSON key orders). The dashboard realtime tab's handshake, the subprotocols realtime and openai-insecure-api-key.<key>, is tools/oracle/cases/harness/websocket-oracle/auth-subprotocol.yaml, already on main; keep it passing.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/tests.rs"
+  - "crates/betterlite-server/src/app/inference/route_ports/tests.rs"
+  - "tools/oracle/src/websocket_oracle.rs"
+  - "tools/oracle/src/runner/websocket.rs"
   - crates/betterlite-server/Cargo.toml
+  - crates/betterlite-server/src/server/connections.rs
   - crates/betterlite-server/src/api/realtime_websocket_route.rs
   - crates/betterlite-server/src/api/realtime_websocket_route/**
   - crates/betterlite-server/src/routes/realtime_websocket.rs

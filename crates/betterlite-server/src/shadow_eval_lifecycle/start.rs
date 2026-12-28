@@ -3,7 +3,6 @@ use betterlite_models::resolution::ResolutionContext;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
-use crate::judge_targets::sdk::JudgeSdk;
 use crate::shadow_eval_job_loading::jobs::ShadowEvalDirection as JobDirection;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
 use crate::shadow_eval_lifecycle::response::{apply_target_labels, job_from_legs};
@@ -24,7 +23,6 @@ use crate::shadow_result_aggregation::targets::target_type_name;
 // everything B345's validate_start reads, passed down from the server state
 pub struct StartDeps<'deps> {
     pub router: Option<ShadowEvalRouter<'deps>>,
-    pub sdk: &'deps dyn JudgeSdk,
     pub cache: &'deps ProviderCache,
     pub resolution: &'deps ResolutionContext<'deps>,
     pub credentials: AnthropicCredentials<'deps>,
@@ -108,7 +106,6 @@ fn validate_against(
         .collect();
     let context = StartContext {
         router: deps.router,
-        sdk: deps.sdk,
         cache: deps.cache,
         resolution: deps.resolution,
         credentials: deps.credentials,

@@ -1,0 +1,18 @@
+kind: helper
+name: stream-log-assembly-logged-anthropic-chat-unchanged
+call:
+  b9840:
+    step: logged_result
+    stream: false
+    call_type: anthropic_messages
+    result:
+      id: chatcmpl-fixed
+      created: 1700000000
+      object: chat.completion
+      model: served
+      system_fingerprint: null
+      choices: []
+    result_kind: chat
+env: {}
+compare:
+  ignore: []

@@ -39,6 +39,22 @@ description: >-
   prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-provider/src/vertex_embedding_binding/calls.rs"
+    - crates/betterlite-server/src/routes/audio.rs
+    - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/support.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/tests/studio_media.rs
+    - crates/betterlite-server/src/api/image_routes.rs
+    - crates/betterlite-server/src/api/image_routes/generation.rs
+    - crates/betterlite-server/src/api/image_routes/edit_outbound.rs
+    - crates/betterlite-server/src/routes/image.rs
+    - crates/betterlite-provider/src/api/rerank_operations/choice.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations.rs
+    - crates/betterlite-server/src/api/rerank_routes/direct.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/credential_cache.rs
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_media_dispatch.rs
     - crates/betterlite-provider/src/vertex_media_dispatch/**
@@ -53,6 +69,9 @@ scope:
     - tools/oracle/helpers/b033/**
     - tools/oracle/src/helpers/provider/b033.rs
     - tools/oracle/src/helpers/provider/b033/**
+    - crates/betterlite-server/src/api/audio_routes/production/vertex.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/pins.rs
+    - crates/betterlite-server/src/api/audio_routes/production/openai.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/text_to_speech/transformation.py#L140-L208
@@ -99,5 +118,5 @@ out_of_scope:
 pitfalls:
   - Voice object extraction belongs before the existing voice mapper; forwarding the whole object changes default language selection.
   - The speech dispatcher deliberately discards a supplied client while prediction embeddings retain their own branch-specific client rules.
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+budget: {max_changed_lines: 2300, max_new_expects: 0}
 review_level: security

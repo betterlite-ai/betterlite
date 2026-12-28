@@ -24,6 +24,7 @@ class Entry(Strict):
     model_name: str
     model: str
     id: str
+    region_name: str | None = None
     base_model: str | None = None
     max_input_tokens: int | None = None
     blocked: bool | None = None
@@ -34,6 +35,7 @@ class Entry(Strict):
 
 class Lookup(Strict):
     model: str
+    allowed_model_region: str | None = None
     specific_deployment: bool = False
     messages: list[dict[str, str]] | None = None
     input: str | list[JsonValue] | None = None
@@ -88,6 +90,8 @@ def model_list_entry(entry: Entry) -> dict[str, object]:
         }
     )
     params: dict[str, object] = {"model": entry.model, "api_key": API_KEY}
+    if entry.region_name is not None:
+        params["region_name"] = entry.region_name
     if entry.order is not None:
         params["order"] = entry.order
     return {"model_name": entry.model_name, "litellm_params": params, "model_info": info}
@@ -95,6 +99,8 @@ def model_list_entry(entry: Entry) -> dict[str, object]:
 
 def request_kwargs(lookup: Lookup) -> dict[str, object]:
     kwargs: dict[str, object] = {}
+    if lookup.allowed_model_region is not None:
+        kwargs["allowed_model_region"] = lookup.allowed_model_region
     if lookup.response_format:
         kwargs["response_format"] = {"type": "json_object"}
     if lookup.tools:

@@ -11,10 +11,11 @@ use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_list::error::http_exception;
-use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
+use betterlite_server_management::key_list::query::QueryIssue;
 use indexmap::IndexMap;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
@@ -43,7 +44,7 @@ pub(super) struct RouteRequest<'request> {
 pub(super) fn validation_response(detail: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail }),
+        Json(DetailBody { detail }),
     )
         .into_response()
 }

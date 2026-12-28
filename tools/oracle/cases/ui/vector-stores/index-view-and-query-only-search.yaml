@@ -1,0 +1,68 @@
+# The Indexes tab lists indexes with a bare GET, and the Test tab searches the picked store with a query-only body.
+name: ui-vector-stores-index-view-and-query-only-search
+config: |
+  general_settings: {master_key: oracle-master}
+  vector_store_registry:
+    - vector_store_name: docs
+      litellm_params:
+        vector_store_id: vs_docs
+        custom_llm_provider: openai
+        vector_store_description: Product documentation
+        api_base: "{{upstream}}/v1"
+        api_key: sk-vector-server
+env: {}
+database:
+  seed:
+    dashboard: {logs: []}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: vector_store.search_results.page
+      search_query: refund policy
+      data:
+        - file_id: file-refunds
+          filename: refunds.md
+          score: 0.92
+          attributes: {team: support, version: 3}
+          content: [{type: text, text: Refunds are issued within 14 days of delivery.}]
+        - file_id: file-shipping
+          filename: shipping.md
+          score: 0.41
+          attributes: {}
+          content: [{type: text, text: Orders ship within two business days.}]
+      has_more: false
+      next_page: null
+steps:
+  # setup: an admin registers two indexes over the docs store; the page itself never creates one
+  - request:
+      method: POST
+      path: /v1/indexes
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        index_name: docs-index
+        litellm_params: {vector_store_index: docs-real-index, vector_store_name: docs}
+        index_info: {description: Product documentation, embedding_dimensions: 1536}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /id, why: &id each peer generates its own index id},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own clock},
+      {pointer: /updated_at, why: *clock}]}
+  - request:
+      method: POST
+      path: /v1/indexes
+      headers: *admin
+      body: {index_name: faq-index, litellm_params: {vector_store_index: faq-real-index, vector_store_name: docs}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /id, why: *id}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}]}
+  # indexesListCall: GET /v1/indexes with no query and no body, newest first
+  - request: {method: GET, path: /v1/indexes, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /data/0/id, why: *id}, {pointer: /data/0/created_at, why: *clock}, {pointer: /data/0/updated_at, why: *clock},
+      {pointer: /data/1/id, why: *id}, {pointer: /data/1/created_at, why: *clock}, {pointer: /data/1/updated_at, why: *clock}]}
+  # vectorStoreSearchCall sends only the query: no max_num_results, no filters
+  - request:
+      method: POST
+      path: /v1/vector_stores/vs_docs/search
+      headers: *admin
+      body: {query: refund policy}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type, openai-beta], ignore: []}

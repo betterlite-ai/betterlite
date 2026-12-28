@@ -1,0 +1,23 @@
+name: b8608-azure-foreign-deployment-400
+config: |
+  general_settings:
+    master_key: oracle-b8608-azure
+  model_list:
+    - model_name: oracle-group
+      litellm_params:
+        model: azure/oracle-azure-dep
+        api_base: "{{upstream}}"
+        api_key: oracle-b8608-deployment-key
+        api_version: "2024-10-21"
+env: {}
+request:
+  method: POST
+  path: /azure/oracle-group/openai/deployments/foreign-dep/chat/completions?api-version=2024-10-21
+  headers:
+    authorization: Bearer oracle-b8608-azure
+    content-type: application/json
+  body:
+    messages:
+      - {role: user, content: Say hello.}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

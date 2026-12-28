@@ -1,0 +1,66 @@
+kind: http_scenario
+name: interception-code-interpreter-disabled-untouched
+# A disabled interceptor leaves the client's code_interpreter tool as sent.
+config: |-
+  model_list:
+    - model_name: gpt-code
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  litellm_settings:
+    callbacks: ["code_interpreter_interception"]
+    code_interpreter_interception_params:
+      enabled: false
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: native-tool-reaches-the-provider-as-sent
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: gpt-code
+        input: What is 1 + 1?
+        tools:
+          - type: code_interpreter
+            container:
+              type: auto
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: resp_code_disabled
+          object: response
+          created_at: 1741476542
+          status: completed
+          model: gpt-4o-mini
+          output:
+            - type: message
+              id: msg_code_disabled
+              status: completed
+              role: assistant
+              content:
+                - type: output_text
+                  text: 1 + 1 is 2.
+                  annotations: []
+          parallel_tool_calls: true
+          tools: []
+          tool_choice: auto
+          usage:
+            input_tokens: 12
+            output_tokens: 6
+            total_tokens: 18
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - pointer: /id
+          why: both gateways encode the advertised response id with a fresh nonce

@@ -6,4 +6,9 @@ call:
     models: [null, "", m, 'a"b', "a\nb"]
     payloads: ["{}", "[]", "null", "0", "true", '"text"', "123456789012345678901234567890"]
 env: {}
-compare: {ignore: []}
+compare:
+  ignore:
+    - pointer: /value/bodies/3
+      why: "deviation: betterlite writes the model as an escaped JSON string while LiteLLM pastes it between quotes"
+    - pointer: /value/bodies/4
+      why: "deviation: betterlite writes the model as an escaped JSON string while LiteLLM pastes it between quotes"

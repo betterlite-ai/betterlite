@@ -1,0 +1,13 @@
+id: B10432
+milestone: M8 platform
+title: The chat route answers a comma-separated model through the router's batch calls
+status: todo
+depends_on: [B10418, B9946]
+file: tasks/B10432-chat-route-batch-models.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

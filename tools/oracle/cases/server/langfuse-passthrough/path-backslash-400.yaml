@@ -1,0 +1,13 @@
+name: langfuse-passthrough-path-backslash-400
+# a decoded backslash is refused
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /langfuse/api%5Cpublic
+  headers:
+    authorization: Basic cGstbGYtY2xpZW50Om9yYWNsZS1tYXN0ZXI=
+  body: null
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

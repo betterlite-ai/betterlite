@@ -473,7 +473,7 @@ fn fixture_cipher() -> DbCipher {
 // The fixture secret lookup: no manager and fixed inputs, so decryption only reaches the OIDC fake.
 fn fixture_secrets(oidc_http: Arc<dyn OidcHttp>) -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http,
         azure_tokens: Arc::new(NoAzureTokens),
         clock: Arc::new(FixedClock),

@@ -1,8 +1,7 @@
+use betterlite_error::envelope::DetailBody;
 use rstest::rstest;
 
-use super::super::query::{
-    SessionExpansionQuery, SessionQueryIssue, SessionQueryIssues, decode_session_query,
-};
+use super::super::query::{SessionExpansionQuery, SessionQueryIssue, decode_session_query};
 
 fn expansion(session_id: &str, page: i64, page_size: i64) -> SessionExpansionQuery {
     SessionExpansionQuery {
@@ -150,7 +149,7 @@ fn an_invalid_page_falls_back_to_the_default() {
     let issues = decode_session_query(None).unwrap_err();
     assert_eq!(
         issues,
-        SessionQueryIssues {
+        DetailBody {
             detail: vec![SessionQueryIssue {
                 kind: "missing",
                 loc: ["query", "session_id"],

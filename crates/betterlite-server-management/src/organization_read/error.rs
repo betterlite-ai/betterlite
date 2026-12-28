@@ -6,7 +6,7 @@ use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
 use betterlite_db::database_availability::projection::service_unavailable_error;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::postgres_store::errors::DbError;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -46,16 +46,6 @@ struct DetailError {
 }
 
 #[derive(Serialize)]
-struct ErrorDetailBody {
-    detail: DetailError,
-}
-
-#[derive(Serialize)]
-struct DetailTextBody {
-    detail: &'static str,
-}
-
-#[derive(Serialize)]
 struct InternalMessage {
     message: &'static str,
     #[serde(rename = "type")]
@@ -68,7 +58,7 @@ struct InternalBody {
 }
 
 fn detail(status: StatusCode, error: &'static str) -> Response {
-    let body = ErrorDetailBody {
+    let body = DetailBody {
         detail: DetailError { error },
     };
     (status, AxumJson(body)).into_response()
@@ -127,7 +117,7 @@ impl IntoResponse for OrganizationReadError {
                 detail(StatusCode::INTERNAL_SERVER_ERROR, NO_DATABASE_DETAIL)
             }
             Self::AccessDenied => {
-                let body = DetailTextBody {
+                let body = DetailBody {
                     detail: NO_ACCESS_DETAIL,
                 };
                 (StatusCode::FORBIDDEN, AxumJson(body)).into_response()

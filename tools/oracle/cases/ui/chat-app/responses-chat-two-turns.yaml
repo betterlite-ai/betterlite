@@ -1,0 +1,94 @@
+kind: http_scenario
+name: ui-chat-app-responses-chat-two-turns
+# The chat page as an internal_user: the model picker's /model_group/info read, then two streamed Responses turns. The page passes no trace id, tags or tools when no MCP app is picked, and the second turn sends only the new message with the id from the first turn's response.completed event as previous_response_id.
+config: |-
+  model_list:
+    - model_name: chat-gpt
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup:
+  users:
+    - user_id: chat-user
+  keys:
+    - token: sk-chat-session
+      user_id: chat-user
+      role: internal_user
+steps:
+  - name: model-picker-reads-the-groups
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-chat-session
+    compare:
+      headers: [content-type]
+      body: whole
+  - name: first-turn-streams-and-names-the-response
+    request:
+      method: POST
+      path: /responses
+      headers:
+        authorization: Bearer sk-chat-session
+        content-type: application/json
+      body:
+        model: chat-gpt
+        input:
+          - {role: user, content: Name a prime number., type: message}
+        stream: true
+    capture:
+      - name: first_response
+        pointer: /body/3/response/id
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_turn_one\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"in_progress\",\"model\":\"gpt-4o\",\"output\":[],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}"
+          - "{\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_turn_one\",\"output_index\":0,\"content_index\":0,\"delta\":\"Sev\"}"
+          - "{\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"item_id\":\"msg_turn_one\",\"output_index\":0,\"content_index\":0,\"delta\":\"en.\"}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_turn_one\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_turn_one\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Seven.\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":6,\"output_tokens\":2,\"total_tokens\":8}}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /3/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /1/item_id, why: Item IDs may be encrypted with a fresh random nonce.}
+        - {pointer: /2/item_id, why: Item IDs may be encrypted with a fresh random nonce.}
+  - name: second-turn-sends-only-the-new-message
+    request:
+      method: POST
+      path: /responses
+      headers:
+        authorization: Bearer sk-chat-session
+        content-type: application/json
+      body:
+        model: chat-gpt
+        input:
+          - {role: user, content: "And the next one?", type: message}
+        previous_response_id: ${capture.first_response}
+        stream: true
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_turn_two\",\"object\":\"response\",\"created_at\":1741476550,\"status\":\"in_progress\",\"model\":\"gpt-4o\",\"output\":[],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}"
+          - "{\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_turn_two\",\"output_index\":0,\"content_index\":0,\"delta\":\"Eleven.\"}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_turn_two\",\"object\":\"response\",\"created_at\":1741476550,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_turn_two\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Eleven.\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":12,\"output_tokens\":2,\"total_tokens\":14}}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /2/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /1/item_id, why: Item IDs may be encrypted with a fresh random nonce.}

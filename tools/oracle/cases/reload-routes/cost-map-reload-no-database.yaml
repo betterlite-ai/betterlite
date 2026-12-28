@@ -1,0 +1,17 @@
+# Without a database the cost map reload answers its own 500, since it re-raises an HTTPException unwrapped.
+name: reload-routes-cost-map-reload-no-database
+config: |
+  model_list: []
+env: {}
+request:
+  method: POST
+  path: /reload/model_cost_map
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -28,7 +28,6 @@ class Logging:
 
     def get_proxy_hook(self, name: str) -> None:
         self.hook_reads.append(name)
-        return None
 
 
 class Proxy(ModuleType):

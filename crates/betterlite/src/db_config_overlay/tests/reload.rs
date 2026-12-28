@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use betterlite_config::sections::includes::{IncludeError, MAX_CONFIG_BYTES};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use rstest::rstest;
@@ -54,10 +56,47 @@ async fn reload_returns_the_file_config_as_its_own_baseline() {
         json!({"model_list": [{"model_name": "gpt"}], "general_settings": {"master_key": "sk-file"}})
     );
     assert_eq!(reloaded.baseline, Some(reloaded.values.clone()));
-    assert_eq!(overlay.config.snapshot(), reloaded.values);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.snapshot(), reloaded.values);
     assert_eq!(
-        overlay.config.general_settings.get("master_key"),
+        config.general_settings.get("master_key"),
         Some(&json!("sk-file"))
+    );
+    drop(config);
+}
+
+#[tokio::test]
+async fn reload_uses_included_mcp_settings_in_the_baseline() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(
+        directory.path(),
+        "include: [servers.yaml]\nlitellm_settings: {public_mcp_servers: [old]}\n",
+    );
+    fs::write(
+        directory.path().join("servers.yaml"),
+        "general_settings: {store_model_in_db: false}\n\
+         litellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n\
+         mcp_servers: {docs: {url: 'https://docs.example/mcp'}}\n",
+    )
+    .unwrap();
+    let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
+    let result = reload_config(
+        &mut overlay,
+        &file_source(&path),
+        None,
+        &mut BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.baseline.as_ref(), Some(&result.values));
+    assert_eq!(
+        result.values.into_iter().collect::<JsonValue>(),
+        json!({
+            "general_settings": {"store_model_in_db": false},
+            "litellm_settings": {"drop_params": true, "public_mcp_servers": ["docs"]},
+            "mcp_servers": {"docs": {"url": "https://docs.example/mcp"}}
+        })
     );
 }
 
@@ -115,6 +154,44 @@ async fn reload_refuses_an_empty_config_file(#[case] yaml: &str) {
 async fn reload_refuses_a_config_file_that_is_not_a_mapping(#[case] yaml: &str) {
     let error = reload_file(yaml, &mut BTreeMap::new()).await.unwrap_err();
     assert!(matches!(error, OverlayError::ConfigNotMapping { .. }));
+}
+
+#[tokio::test]
+async fn reload_rejects_oversized_yaml_before_parsing() {
+    let padding = "x".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());
+    let error = reload_file(&format!("[{padding}"), &mut BTreeMap::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OverlayError::ReadConfigFile { source, .. }
+        if source.kind() == ErrorKind::FileTooLarge));
+}
+
+#[tokio::test]
+async fn reload_charges_nested_includes_to_the_root_budget() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(directory.path(), "include: [first.yaml]\n");
+    fs::write(
+        directory.path().join("first.yaml"),
+        "include: [last.yaml]\n",
+    )
+    .unwrap();
+    let last = directory.path().join("last.yaml");
+    let mut source = b"model_list: []\n# ".to_vec();
+    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    fs::write(&last, source).unwrap();
+    let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
+    let error = reload_config(
+        &mut overlay,
+        &file_source(&path),
+        None,
+        &mut BTreeMap::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, OverlayError::Includes(IncludeError::Read { path: failed, source: cause })
+        if failed == last && cause.kind() == ErrorKind::FileTooLarge)
+    );
 }
 
 #[tokio::test]
@@ -259,10 +336,10 @@ async fn reload_drops_the_rows_of_the_previous_reload() {
         reloaded.values.into_iter().collect::<JsonValue>(),
         json!({"general_settings": {}})
     );
-    assert_eq!(
-        overlay.config.general_settings.get("max_parallel_requests"),
-        None
-    );
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.general_settings.get("max_parallel_requests"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -359,11 +436,13 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
     let directory = TempDir::new().unwrap();
     let path = write_config(directory.path(), "router_settings: {}\n");
     let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
-    overlay
-        .config
+    let seeded_live = overlay.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config
         .general_settings
         .insert("pass_through_endpoints", json!([{"path": "/served"}]))
         .unwrap();
+    drop(seeded_config);
     let reloaded = reload_config(
         &mut overlay,
         &file_source(&path),
@@ -376,13 +455,13 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
         reloaded.values.into_iter().collect::<JsonValue>(),
         json!({"router_settings": {}, "general_settings": {"pass_through_endpoints": []}})
     );
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay
-            .config
-            .general_settings
-            .get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -466,10 +545,13 @@ async fn reload_stores_the_resolved_values_as_runtime_values() {
     reload_config(&mut overlay, &file_source(&path), None, &mut env)
         .await
         .unwrap();
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay.config.litellm_settings.get("api_base"),
+        config.litellm_settings.get("api_base"),
         Some(&json!("https://base.test"))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -515,7 +597,10 @@ async fn reload_reads_an_uncached_vault_secret_off_the_runtime() {
         "master_key": "sk-vault-secret"
     });
     assert_eq!(reloaded.values["general_settings"], expected);
-    assert_eq!(overlay.config.snapshot()["general_settings"], expected);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.snapshot()["general_settings"], expected);
+    drop(config);
     assert!(
         vault
             .requests()
@@ -592,10 +677,13 @@ async fn db_reference_remote_module_from_environment_variables_row() {
         reloaded.values["general_settings"],
         json!({"custom_auth": null})
     );
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay.config.snapshot()["general_settings"],
+        config.snapshot()["general_settings"],
         json!({"custom_auth": null})
     );
+    drop(config);
     assert!(logs.contents().contains(REFUSED_CUSTOM_AUTH));
 }
 

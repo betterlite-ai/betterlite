@@ -12,10 +12,6 @@ fn arguments(text: &str) -> IndexMap<String, Json> {
     serde_json::from_str(text).unwrap()
 }
 
-fn field(marker: &str, blob: u64) -> String {
-    format!(r#"{{"$file": {{"name": "{marker}", "blob": {blob}}}}}"#)
-}
-
 #[test]
 fn request_skill_arguments_split_named_parameters() {
     let parsed = skill::arguments(arguments(
@@ -210,43 +206,6 @@ fn request_timeout_rejects_a_flag() {
         panic!("a timeout that is a flag is a field error");
     };
     assert_eq!(name, "timeout");
-}
-
-#[test]
-fn request_files_resolve_markers() {
-    let marker = field("a.txt", 0);
-    let named = r#"{"$file": {"name": "b.bin", "blob": 1, "content_type": "application/pdf"}}"#;
-    let items: Vec<Json> = serde_json::from_str(&format!("[{marker}, {named}]")).unwrap();
-    let mut blobs = vec![b"one".to_vec(), b"two".to_vec()];
-    let resolved = files("anthropic", &items, &mut blobs).unwrap();
-    assert_eq!(resolved.len(), 2);
-    assert_eq!(resolved[0].name, "a.txt");
-    assert_eq!(resolved[0].content_type, None);
-    assert_eq!(resolved[0].bytes, b"one");
-    assert_eq!(resolved[1].name, "b.bin");
-    assert_eq!(resolved[1].content_type.as_deref(), Some("application/pdf"));
-    assert_eq!(resolved[1].bytes, b"two");
-    assert!(blobs[0].is_empty());
-}
-
-#[test]
-fn request_files_reject_plain_values() {
-    let items: Vec<Json> = serde_json::from_str(r#"[{"name": "a.txt"}, "b.txt"]"#).unwrap();
-    let mut blobs = Vec::new();
-    let Err(RequestError::FieldType { name, .. }) = files("anthropic", &items, &mut blobs) else {
-        panic!("a file that is not a $file marker is a field error");
-    };
-    assert_eq!(name, "files");
-}
-
-#[test]
-fn request_files_reject_objects_without_a_marker() {
-    let items: Vec<Json> = serde_json::from_str(r#"[{"name": "a.txt"}]"#).unwrap();
-    let mut blobs = Vec::new();
-    let Err(RequestError::FieldType { name, .. }) = files("anthropic", &items, &mut blobs) else {
-        panic!("an object without $file is a field error, not an ignored entry");
-    };
-    assert_eq!(name, "files");
 }
 
 #[test]

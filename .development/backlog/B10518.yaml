@@ -1,0 +1,13 @@
+id: B10518
+milestone: M8 platform
+title: PointFive and the Humanloop prompt manager read their keys through LiveSecrets, and the server builds pointfive
+status: todo
+depends_on: [B10475, B10470, B8742, B8747, B8540]
+file: tasks/B10518-pointfive-humanloop-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

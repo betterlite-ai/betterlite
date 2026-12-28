@@ -1,7 +1,7 @@
 pub mod entry;
 pub mod error;
 pub mod fake_stream;
-mod followup;
+pub(crate) mod followup;
 pub mod safety;
 pub mod settings;
 

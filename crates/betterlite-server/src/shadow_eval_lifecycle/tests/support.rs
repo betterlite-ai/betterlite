@@ -22,9 +22,6 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::error::JudgeDispatchError;
-use crate::judge_targets::sdk::JudgeSdk;
 use crate::shadow_eval_job_loading::jobs::ShadowEvalDirection;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -449,17 +446,6 @@ impl ShadowLifecycleStore for FakeStore {
     }
 }
 
-struct NoSdk;
-
-#[async_trait]
-impl JudgeSdk for NoSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "the lifecycle tests never dispatch a judge call".to_owned(),
-        })
-    }
-}
-
 fn unconsulted() -> SecretManagerReadState<'static> {
     SecretManagerReadState {
         client_exists: false,
@@ -553,7 +539,6 @@ pub(super) async fn start(
             routing_groups: &router_groups,
             inferred_provider: &provider,
         }),
-        sdk: &NoSdk,
         cache: &cache,
         resolution: &resolution,
         credentials,

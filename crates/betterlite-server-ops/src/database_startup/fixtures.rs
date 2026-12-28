@@ -1,18 +1,14 @@
 #![cfg(test)]
 
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::database_startup::job::{BuildFuture, IndexBuild};
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::{
-    HeartbeatDatabase, HeartbeatFuture, HostnameError, ProxyWorkerHeartbeat, WorkerIdentity,
-};
 use tokio::sync::Notify;
 
-use super::refresh::{CredentialRefresh, RefreshFuture};
+use super::refresh::{CredentialRefresh, RecreateFuture, RefreshFuture};
 use super::serving::{StartupDatabase, StartupFuture};
 
 // The two error classes the startup policy distinguishes, produced without a live database.
@@ -142,6 +138,7 @@ impl IndexBuild for JobBuild {
 pub(crate) struct ScriptedRefresh {
     pub(crate) started: AtomicBool,
     pub(crate) stopped: AtomicBool,
+    pub(crate) recreated: AtomicBool,
 }
 
 impl CredentialRefresh for ScriptedRefresh {
@@ -153,72 +150,9 @@ impl CredentialRefresh for ScriptedRefresh {
         self.stopped.store(true, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeartbeatCall {
-    Upsert,
-    Prune,
-    Deregister,
-}
-
-#[derive(Default)]
-pub(crate) struct ScriptedHeartbeat {
-    pub(crate) calls: Mutex<Vec<HeartbeatCall>>,
-}
-
-impl ScriptedHeartbeat {
-    fn record(&self, call: HeartbeatCall) -> HeartbeatFuture<'_, (), Infallible> {
-        self.calls.lock().expect("calls").push(call);
+    fn recreate(&self) -> RecreateFuture<'_> {
+        self.recreated.store(true, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
-}
-
-impl HeartbeatDatabase for ScriptedHeartbeat {
-    type Error = Infallible;
-
-    fn upsert<'database>(
-        &'database self,
-        _worker_id: &'database str,
-        _hostname: &'database str,
-    ) -> HeartbeatFuture<'database, (), Self::Error> {
-        self.record(HeartbeatCall::Upsert)
-    }
-
-    fn prune(&self, _retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
-        self.record(HeartbeatCall::Prune)
-    }
-
-    fn deregister<'database>(
-        &'database self,
-        _worker_id: &'database str,
-    ) -> HeartbeatFuture<'database, (), Self::Error> {
-        self.record(HeartbeatCall::Deregister)
-    }
-
-    fn count_live_workers(
-        &self,
-        _window_seconds: f64,
-    ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-}
-
-struct FixedIdentity {
-    hostname: &'static str,
-}
-
-impl WorkerIdentity for FixedIdentity {
-    fn hostname(&self) -> Result<String, HostnameError> {
-        Ok(self.hostname.to_owned())
-    }
-
-    fn generate_worker_id(&self) -> String {
-        "generated-worker".to_owned()
-    }
-}
-
-pub(crate) fn heartbeat(worker_id: &str) -> ProxyWorkerHeartbeat {
-    ProxyWorkerHeartbeat::new(Some(worker_id), &FixedIdentity { hostname: "host-a" })
-        .expect("the fixed identity provides a hostname")
 }

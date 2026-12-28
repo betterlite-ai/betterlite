@@ -17,41 +17,38 @@ use betterlite_config::sections::database_startup::startup::{
     StartupSettings, StartupSwitch, build_request_log_indexes, setup_database,
 };
 use betterlite_config::types::Config;
-use betterlite_db::database_refresh::endpoint::DatabaseUrlSlot;
-use betterlite_db::database_refresh::generation::GenerationOptions;
+use betterlite_db::database_refresh::handle::PoolProvider as _;
 use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_refresh_loop::clock::SystemClock;
 use betterlite_db::database_refresh_loop::endpoint::WriterEndpoint;
-use betterlite_db::database_refresh_loop::lifecycle::{DatabaseRefreshLoop, RefreshLoopConfig};
-use betterlite_db::database_refresh_loop::minting::TokenMinter;
-use betterlite_db::database_tokens::endpoint::IAMEndpoint;
+use betterlite_db::database_refresh_loop::lifecycle::RefreshLoopConfig;
+use betterlite_db::database_refresh_loop::minting::NoTokenMinter;
+use betterlite_db::database_refresh_loop::serving::{ServingLoop, ServingSettings};
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_tokens::expiry::TokenAuthKind;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::HostnameError;
 use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::NamedTempFile;
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::{advance, timeout};
+use tokio::time::timeout;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use self::postgres::{
     NoJitter, SchemaDatabase, catalog_request_log_indexes, ledger_rows, migration,
     present_request_log_indexes, row_count, scalar, table_exists, with_schema,
 };
-use super::fixtures::{
-    BuildAnswer, HeartbeatCall, JobBuild, MigrationAnswer, ScriptedHeartbeat, ScriptedRefresh,
-    ScriptedStartup, heartbeat,
-};
-use super::heartbeat::HeartbeatTask;
-use super::native::{NativeDatabase, NativeStartup, Running};
+use super::fixtures::{BuildAnswer, JobBuild, MigrationAnswer, ScriptedRefresh, ScriptedStartup};
+use super::native::{NativeDatabase, NativeStartup, PoolInputs, Running};
 use super::refresh::CredentialRefresh;
 use super::serving::{ServingStartup, Startup, StartupError, StartupOutcome};
 use super::state::{DatabaseState, DatabaseStatus};
 
+mod pools;
 mod postgres;
+mod tokens;
 
 // A URL no connection can use: the disabled-update check reports Unavailable without a network round trip.
 const UNUSABLE_URL: &str = "not a postgres connection string";
@@ -93,6 +90,14 @@ where
     let result = action();
     drop(guard);
     (result, fs::read_to_string(log.path()).unwrap())
+}
+
+fn writer_only() -> PoolInputs {
+    PoolInputs {
+        credentials: None,
+        reader_url: None,
+        availability: Arc::new(Availability::default()),
+    }
 }
 
 fn fallback_warnings(log: &str) -> usize {
@@ -384,9 +389,7 @@ async fn startup_migration_failure() {
                 "the raised migration error is carried: {source:?}"
             );
         }
-        other @ (StartupError::SetupFailed
-        | StartupError::Pool { .. }
-        | StartupError::Heartbeat { .. }) => {
+        other @ (StartupError::SetupFailed | StartupError::Pool { .. }) => {
             panic!("expected an unrecoverable migration failure, got {other:?}");
         }
     }
@@ -412,11 +415,6 @@ async fn migration_exit_codes() {
         "Database setup failed after multiple retries. The proxy cannot start safely. \
          Please check your database connection and migration status."
     );
-
-    let heartbeat = StartupError::Heartbeat {
-        source: HostnameError::Provider,
-    };
-    assert_eq!(heartbeat.exit_code(), 1);
 }
 
 #[tokio::test]
@@ -469,33 +467,6 @@ fn state_configured_reports_probe_status() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn heartbeat_beats_immediately_and_deregisters_on_stop() {
-    let fake = Arc::new(ScriptedHeartbeat::default());
-    let task = HeartbeatTask::start(Arc::new(heartbeat("worker-a")), Arc::clone(&fake)).await;
-    yield_now().await;
-    assert_eq!(
-        *fake.calls.lock().expect("calls"),
-        vec![HeartbeatCall::Upsert, HeartbeatCall::Prune]
-    );
-    advance(Duration::from_secs(60)).await;
-    yield_now().await;
-    assert_eq!(
-        *fake.calls.lock().expect("calls"),
-        vec![
-            HeartbeatCall::Upsert,
-            HeartbeatCall::Prune,
-            HeartbeatCall::Upsert,
-            HeartbeatCall::Prune
-        ]
-    );
-    task.stop().await.expect("the heartbeat task stops");
-    assert_eq!(
-        fake.calls.lock().expect("calls").last(),
-        Some(&HeartbeatCall::Deregister)
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn shutdown_drains() {
     let (scripted, started, finished) = waiting_startup().await;
     assert_eq!(
@@ -507,14 +478,9 @@ async fn shutdown_drains() {
     let refresh = Arc::new(ScriptedRefresh::default());
     let cloned_refresh = Arc::clone(&refresh);
     let erased_refresh: Arc<dyn CredentialRefresh> = cloned_refresh;
-    let fake_heartbeat = Arc::new(ScriptedHeartbeat::default());
-    let heartbeat_task =
-        HeartbeatTask::start(Arc::new(heartbeat("worker-a")), Arc::clone(&fake_heartbeat)).await;
-    yield_now().await;
     let running = Running {
         state: DatabaseState { configured: true },
         startup: Some(started),
-        heartbeat: Some(heartbeat_task),
         refresh: Some(erased_refresh),
         pool: None,
     };
@@ -533,10 +499,6 @@ async fn shutdown_drains() {
         "the aborted build task released its database handle"
     );
     assert!(refresh.stopped.load(Ordering::SeqCst));
-    assert_eq!(
-        fake_heartbeat.calls.lock().expect("calls").last(),
-        Some(&HeartbeatCall::Deregister)
-    );
 }
 
 async fn waiting_startup() -> (Arc<ScriptedStartup>, Startup, Arc<AtomicBool>) {
@@ -565,8 +527,11 @@ async fn native_database_reports_no_database_without_a_url(#[case] direct_url: O
         ..pinned()
     };
     let scripted = Arc::new(ScriptedStartup::new());
-    let database =
-        NativeDatabase::<ScriptedStartup>::with_startup(Arc::clone(&scripted), settings, None);
+    let database = NativeDatabase::<ScriptedStartup>::with_startup(
+        Arc::clone(&scripted),
+        settings,
+        writer_only(),
+    );
     let running = database.start().await.expect("a database-less startup");
     assert!(!running.state.configured);
     assert_eq!(
@@ -581,8 +546,11 @@ async fn native_database_reports_no_database_without_a_url(#[case] direct_url: O
 #[tokio::test]
 async fn native_database_with_a_url_is_configured() {
     let scripted = Arc::new(ScriptedStartup::new());
-    let database =
-        NativeDatabase::<ScriptedStartup>::with_startup(Arc::clone(&scripted), pinned(), None);
+    let database = NativeDatabase::<ScriptedStartup>::with_startup(
+        Arc::clone(&scripted),
+        pinned(),
+        writer_only(),
+    );
     let Err(error) = database.start().await else {
         panic!("an unusable DATABASE_URL cannot open the pool");
     };
@@ -917,32 +885,21 @@ async fn native_betterlite_db_admin_migrate_replaces_python_migrations_run_py_an
     .await;
 }
 
-// The refresh task only mints when the loop serves a token-authenticated pool; nothing here reaches a database.
-struct NoMint;
-
-impl TokenMinter for NoMint {
-    type Error = Infallible;
-
-    fn token(&self, _endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Infallible> {
-        Ok(None)
-    }
-}
-
+// A token pool's refresh task only mints once its interval passes, so nothing here reaches a database.
 #[tokio::test]
 async fn credential_refresh_starts_and_stops_the_token_refresh_task() {
-    let options = GenerationOptions {
-        iam_token_db_auth: false,
-        token_auth: Some(TokenAuthKind::Rds),
-        db_url_env_var: "DATABASE_URL".to_owned(),
-        url: DatabaseUrlSlot::default(),
-        iam_endpoint: None,
-        recreate_uses_datasource: false,
-        log_prefix: "[test]".to_owned(),
-    };
-    let refresh = DatabaseRefreshLoop::<NativePoolProvider, NoMint, Infallible>::new(
-        Arc::new(NativePoolProvider),
-        options,
-        None,
+    let url = SecretString::from("postgresql://betterlite:secret@unreachable.example:1/betterlite");
+    let pool = NativePoolProvider
+        .build(&url, None)
+        .expect("the native pool builds without connecting");
+    let refresh = ServingLoop::<NoTokenMinter, Infallible>::serving(
+        Arc::new(pool),
+        ServingSettings {
+            log_prefix: "[test]".to_owned(),
+            token_auth: Some(TokenAuthKind::Rds),
+            url,
+            iam_endpoint: None,
+        },
         RefreshLoopConfig {
             writer_endpoint: WriterEndpoint {
                 host: None,
@@ -951,12 +908,10 @@ async fn credential_refresh_starts_and_stops_the_token_refresh_task() {
                 name: None,
                 schema: None,
             },
-            minter: NoMint,
+            minter: NoTokenMinter,
             clock: Arc::new(SystemClock),
         },
-        None,
-    )
-    .expect("the refresh loop builds");
+    );
     CredentialRefresh::start(&refresh);
     assert!(refresh.has_task(), "start spawns the token refresh task");
     CredentialRefresh::stop(&refresh)

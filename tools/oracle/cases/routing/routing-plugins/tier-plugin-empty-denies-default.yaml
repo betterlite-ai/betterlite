@@ -1,0 +1,35 @@
+kind: probe
+name: routing-plugins-tier-plugin-empty-denies-default
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: tier
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        default_model_fallback: true
+        default_model: m-c2
+        plugins:
+          - {keep: [], signal: policy}
+        messages:
+          - {role: user, content: hello}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0]
+    operation:
+      routing_plugins:
+        stage: tier
+        tiers:
+          SIMPLE: [m-s]
+          MEDIUM: [m-m]
+          COMPLEX: [m-c1, m-c2]
+          REASONING: [m-r]
+        default_model_fallback: true
+        default_model: m-c2
+        plugins:
+          - {keep: [m-c1], signal: policy}
+        messages:
+          - {role: user, content: hello}

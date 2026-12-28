@@ -30,7 +30,7 @@ description: >-
 
   byok.rs. B4678's ByokOauthRoutes: codes is B4677's AuthCodeStore (the same instance routes/mcp_byok_consent writes;
   read how B4677's slot exposes it and share it), credentials is a ByokCredentialSink that calls B4713's
-  store_user_credential and then drops the cached credential (B5121's cache removal, then B878's peer publish), the
+  store_user_credential and then drops the cached credential (B5121's cache removal on `shared.mcp_registry.byok_credentials`, B10392's one BYOK credential cache, then B878's peer publish), the
   master key, a RequestBaseUrl over B4654's get_request_base_url with McpCore's PROXY_BASE_URL and B743's trusted-proxy
   decision, root_prefixes from B4200's get_server_root_paths, and the same well-known suffix.
 

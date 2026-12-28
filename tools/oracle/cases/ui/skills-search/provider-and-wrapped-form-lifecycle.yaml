@@ -1,0 +1,86 @@
+# The Search Tools page as an admin. CreateSearchTool loads the provider picker from
+# GET /search_tools/ui/available_providers, and createSearchTool and updateSearchTool wrap the form in
+# search_tool, with litellm_params holding only search_provider and api_key. An empty description leaves
+# search_tool_info out of the body. The edit form starts from the listed row, so an edit that keeps the key
+# sends back the masked value the list showed, while the other edit retypes it. Each write reloads the list.
+name: ui-skills-search-provider-and-wrapped-form-lifecycle
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-skills-search-provider-and-wrapped-form-lifecycle}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # fetchAvailableSearchProviders and the apiClient calls below send the JSON content type even with no body
+  - request: {method: GET, path: /search_tools/ui/available_providers,
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # a create with a description; the answer echoes the form with the key unmasked
+  - request:
+      method: POST
+      path: /search_tools
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: web-research
+          litellm_params: {search_provider: tavily, api_key: tvly-research-secret-0001}
+          search_tool_info: {description: Web search for the research team}
+    captures: [{name: research-id, source: {body: {pointer: /search_tool_id}}}]
+    compare: &written {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /search_tool_id, why: &id each peer generates its own search tool id},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own clock},
+      {pointer: /updated_at, why: *clock}]}
+  # the description was left empty, so the body has no search_tool_info key
+  - request:
+      method: POST
+      path: /search_tools
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: news-feed
+          litellm_params: {search_provider: perplexity, api_key: pplx-news-secret-0002}
+    captures: [{name: news-id, source: {body: {pointer: /search_tool_id}}}]
+    compare: *written
+  # the table reload: newest first, every key masked, both rows from the database
+  - request: {method: GET, path: /search_tools/list, headers: *admin, body: null}
+    captures: [{name: news-listed-key, source: {body: {pointer: /search_tools/0/litellm_params/api_key}}}]
+    compare: &listed {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /search_tools/0/search_tool_id, why: *id},
+      {pointer: /search_tools/0/created_at, why: *clock},
+      {pointer: /search_tools/0/updated_at, why: *clock},
+      {pointer: /search_tools/1/search_tool_id, why: *id},
+      {pointer: /search_tools/1/created_at, why: *clock},
+      {pointer: /search_tools/1/updated_at, why: *clock}]}
+  # news-feed gets a description and nothing else, so the key field still holds the masked list value
+  - request:
+      method: PUT
+      path: "/search_tools/{{capture:news-id:query}}"
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: news-feed
+          litellm_params: {search_provider: perplexity, api_key: "{{capture:news-listed-key:raw}}"}
+          search_tool_info: {description: Morning headlines}
+    compare: *written
+  # web-research gets a retyped key and a cleared description, so search_tool_info is left out again
+  - request:
+      method: PUT
+      path: "/search_tools/{{capture:research-id:query}}"
+      headers: *admin
+      body:
+        search_tool:
+          search_tool_name: web-research
+          litellm_params: {search_provider: tavily, api_key: tvly-research-secret-0003}
+    compare: *written
+  - request: {method: GET, path: /search_tools/list, headers: *admin, body: null}
+    compare: *listed
+  # deletion sends no body; the answer names the deleted tool
+  - request: {method: DELETE, path: "/search_tools/{{capture:news-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /message, why: the message names the tool id each peer generated}]}
+  - request: {method: GET, path: /search_tools/list, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /search_tools/0/search_tool_id, why: *id},
+      {pointer: /search_tools/0/created_at, why: *clock},
+      {pointer: /search_tools/0/updated_at, why: *clock}]}

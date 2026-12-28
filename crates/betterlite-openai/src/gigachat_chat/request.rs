@@ -29,8 +29,6 @@ pub struct CompletionInput<'request> {
     pub api_base: Option<&'request str>,
     pub env_base: Option<&'request str>,
     pub api_key: Option<&'request SecretString>,
-    pub credentials: Option<&'request SecretString>,
-    pub fallback_key: Option<&'request SecretString>,
     pub caller_headers: &'request Headers,
     pub optional_params: &'request Object,
 }
@@ -67,8 +65,6 @@ pub async fn completion_request(
     let headers = validate_environment(
         &HeaderInput {
             api_key: input.api_key,
-            credentials: input.credentials,
-            fallback_key: input.fallback_key,
             caller_headers: input.caller_headers,
         },
         config.bearer,

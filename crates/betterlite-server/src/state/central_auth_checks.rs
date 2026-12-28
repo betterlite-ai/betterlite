@@ -7,9 +7,10 @@ use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::central_auth_checks::input::{
     CounterBatch, EndUserIdResolution, PreAuthMetadata,
 };
+use betterlite_auth::reservation_request::ports::ReservationCounterSource;
 use betterlite_config::sections::central_auth_checks::Settings;
 use betterlite_config::types::Config;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use tokio_util::task::TaskTracker;
 
 use self::build::build;
@@ -46,6 +47,8 @@ pub struct CentralPorts {
     pub counters: Arc<dyn CounterBatch>,
     // the rule common_checks and the key model check carry, over the member rows source; without a store its memberships stay unset
     pub member_checks: Arc<TeamBudgetRule>,
+    // B3002's counter list over the cache the checks above write, so the reservation reads the rows this request cached
+    pub reservation_counters: Arc<dyn ReservationCounterSource>,
     // every request-independent collaborator common_checks reads, built once over the shared rows and caches
     pub collaborators: Arc<CheckCollaborators>,
 }
@@ -71,7 +74,7 @@ pub(crate) struct PortsInstall {
 }
 
 impl PortsInstall {
-    // the store is resolved only inside the one-time build, since cli_writer_store opens a new pool on every call
+    // the stores are resolved only inside the one-time build, since routed_stores' cli_writer_store fallback opens a new pool on every call
     pub(crate) fn install<Store>(
         &self,
         state: &Arc<ServerState>,
@@ -79,7 +82,7 @@ impl PortsInstall {
         tasks: &TaskTracker,
     ) -> Option<Arc<CentralPorts>>
     where
-        Store: FnOnce() -> Option<Arc<PostgresStore>>,
+        Store: FnOnce() -> Option<RoutedStores>,
     {
         let mut installed = self
             .installed
@@ -94,6 +97,14 @@ impl PortsInstall {
             Installed::Ready(ports) => Some(Arc::clone(ports)),
             Installed::Failed | Installed::Unbuilt => None,
         }
+    }
+
+    // the ProxyAlerts fill_failure_alerts last wrote, so the proxy failure hook shares the one alerting object
+    pub(crate) fn installed_alerts(&self) -> Option<Arc<ProxyAlerts>> {
+        self.alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 

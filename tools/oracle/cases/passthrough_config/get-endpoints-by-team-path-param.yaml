@@ -1,0 +1,32 @@
+name: passthrough-config-get-endpoints-by-team-path-param
+# The team path of the config read route keeps only the endpoints whose path the team's allowed_passthrough_routes metadata lists.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+database:
+  seed:
+    teams:
+      - team_id: config-team-routes
+        team_alias: Config Team Routes
+        metadata: {allowed_passthrough_routes: [/config-team-allowed]}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: &admin {content-type: application/json, authorization: Bearer oracle-master}
+      body: {path: /config-team-allowed, target: https://allowed.example.invalid/v1}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body: {path: /config-team-other, target: https://other.example.invalid/v1}
+    compare: *created
+  - request: {method: GET, path: /config/pass_through_endpoint/team/config-team-routes, headers: *admin, body: null}
+    compare: *created

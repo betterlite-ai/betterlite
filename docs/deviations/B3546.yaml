@@ -1,0 +1,24 @@
+task: B3546
+deviations:
+  - what: Rust carries the two compression decisions in a Context shared by the ports bound to one request. LiteLLM uses two ContextVars.
+    why: Explicit ownership isolates concurrent requests and lets each arming attempt replace the previous decisions, including on retries.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/auto_router_compression.py#L27-L48
+  - what: The proxy filters suppressed callbacks in the pre-call hook. Later guardrail hooks do not consult this filter, while LiteLLM checks suppression in should_run_guardrail for every event.
+    why: The pre-call ports share request state. The remaining hook interfaces do not carry that state, so later events can still run an otherwise suppressed compressor.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L1058-L1067
+  - what: An ambiguous marker lookup reaches the client as an invalid_request_error with code 400 from the paired pre-call hook. LiteLLM raises the error directly during arming.
+    why: CompressionArming returns unit, so the adapter saves the failure in the request's arming result. The hook returns it before dispatching any callbacks. Tag recording and router prefetch can occur between these two steps.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12704-L12712
+  - what: Suppressed compression guardrail names stay in trusted request state and never enter the metadata sent to spend logs.
+    why: A caller who can read logged metadata must not be able to replay it to disable guardrails.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/auto_router_compression.py#L27-L31
+  - what: The model-hop armed flag starts false and only proxy pre-call arming sets it for an active model compressor.
+    why: SDK calls skip proxy arming. A router must be able to distinguish them from calls where the model guardrail was requested.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/auto_router_compression.py#L39-L48
+  - what: Routing compression takes a fresh copy of the live messages after earlier guardrails have run.
+    why: Sending a pre-guardrail snapshot to a compressor could disclose text that a masking guardrail already removed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/auto_router_compression.py#L207-L220
+  - what: The routing guardrail writes compression metrics into a disposable request-data object containing the messages and model.
+    why: Counting routing savings in the model request would inflate the reported token savings.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/auto_router_compression.py#L245-L258
+kept_bugs: []

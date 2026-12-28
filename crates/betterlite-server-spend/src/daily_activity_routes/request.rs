@@ -7,8 +7,8 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::caller_identity::caller_identity;
@@ -22,7 +22,7 @@ use crate::daily_activity_routes::repository::RepositorySource;
 
 // What the route needs after the dependency step: the caller's key, the user lookup and the repository the read runs through
 pub(super) struct RequestSource {
-    pub(super) database: Option<Arc<PostgresStore>>,
+    pub(super) database: Option<RoutedStores>,
     pub(super) lookup: Arc<UserLookup>,
     pub(super) repository: RepositorySource,
 }
@@ -54,15 +54,8 @@ pub(super) fn prepare(
 
 // get_daily_activity_repository and get_daily_activity_prisma_client: both fail with the db_not_connected text when the writer pool is absent
 fn request_source(state: &DailyActivityRouteState) -> Result<RequestSource, ProxyCheckError> {
-    let store = state
-        .database
-        .as_ref()
-        .map_or(PostgresStore { pool: None }, |database| {
-            database.as_ref().clone()
-        });
     let dependencies = daily_activity_dependencies(
         state.database.as_ref(),
-        store,
         Arc::new(SpendLogHistory::default()),
     )?;
     let Some(lookup) = state.lookup.as_ref() else {

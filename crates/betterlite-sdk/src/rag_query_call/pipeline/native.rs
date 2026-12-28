@@ -61,7 +61,7 @@ pub trait RouterAnswers: Send + Sync {
 #[async_trait]
 impl RouterAnswers for RouterCompletion {
     async fn answer(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        self.acompletion(request).await
+        self.acompletion(request, None, None).await
     }
 }
 
@@ -162,4 +162,5 @@ async fn router_answer(
     }
 }
 
+pub mod pricing;
 mod tests;

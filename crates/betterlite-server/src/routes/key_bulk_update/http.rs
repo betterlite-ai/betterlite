@@ -1,11 +1,11 @@
 use super::{
     errors,
-    events::Diagnostics,
     run::{self, Call, Input},
 };
 use crate::{
     auth::auth_identity::AuthContext,
     error_body::{AuthenticationFailure, authentication_error},
+    routes::key_update::events::configured,
     state::{
         ServerState,
         auth_key_lookup::{SharedCacheEviction, Slot},
@@ -73,7 +73,7 @@ pub(super) async fn handle(
     let installed = hooks.map_or_else(|| Arc::new(KeyHooks::default()), |Extension(found)| found);
     let sink: Arc<dyn UpdatedDelivery> = match delivery {
         Some(Extension(found)) => found,
-        None => Arc::new(Diagnostics),
+        None => Arc::new(configured(&state)),
     };
     let call = Call {
         auth: &auth,

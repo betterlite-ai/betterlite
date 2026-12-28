@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTableFull};
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
+use betterlite_db::team_rows::aliases::ModelAliases;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -55,6 +56,23 @@ INSERT INTO "LiteLLM_AccessGroupTable"
     ('ag-unused', 'Group Unused', ARRAY['gpt-5']::text[], ARRAY[]::text[], ARRAY[]::text[]);
 "#;
 
+// the JSONB columns team creation and member writes store as serialized text
+const ENCODED_JSON_SEED: &str = r#"
+INSERT INTO "LiteLLM_TeamTable"
+    (team_id, metadata, model_spend, model_max_budget, router_settings, budget_limits, members_with_roles) VALUES
+    ('t1', to_jsonb('{"cost_center":"Ops"}'::text), to_jsonb('{"gpt-4":1.5}'::text),
+     to_jsonb('{"gpt-4":{"budget_limit":2.5,"time_period":"7d"}}'::text),
+     to_jsonb('{"num_retries":2}'::text), to_jsonb('[{"budget_duration":"7d","max_budget":10}]'::text),
+     to_jsonb('[{"user_id":"u1","role":"admin"}]'::text));
+"#;
+
+// model aliases are stored as json.dumps text, the shape team_org_move::model_table writes
+const MODEL_ALIAS_SEED: &str = r#"
+INSERT INTO "LiteLLM_ModelTable" (id, aliases, created_by, updated_by) VALUES
+    (7, to_jsonb('{"fast":"gpt-4o"}'::text), 'owner', 'owner');
+INSERT INTO "LiteLLM_TeamTable" (team_id, model_id, members_with_roles) VALUES ('t1', 7, '[]'::jsonb);
+"#;
+
 #[derive(Parser)]
 struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
@@ -64,7 +82,7 @@ struct Environment {
 struct Fixture {
     postgres: PostgresFixture,
     store: PostgresStore,
-    availability: Availability,
+    stores: RoutedStores,
 }
 
 impl Fixture {
@@ -99,8 +117,10 @@ impl Fixture {
             .expect("the seed commits");
         Self {
             postgres,
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore {
+                pool: Some(pool.clone()),
+            })),
             store: PostgresStore { pool: Some(pool) },
-            availability: Availability::default(),
         }
     }
 
@@ -178,8 +198,7 @@ async fn member_hydration_fills_email_and_alias() {
     let fixture = Fixture::start(HYDRATION_SEED).await;
     let recording = RecordingUsers {
         inner: PostgresTeamInfoStore {
-            store: &fixture.store,
-            availability: &fixture.availability,
+            stores: &fixture.stores,
         },
         calls: Mutex::new(Vec::new()),
     };
@@ -218,8 +237,7 @@ async fn member_hydration_reads_every_id_once() {
     let fixture = Fixture::start(HYDRATION_SEED).await;
     let recording = RecordingUsers {
         inner: PostgresTeamInfoStore {
-            store: &fixture.store,
-            availability: &fixture.availability,
+            stores: &fixture.stores,
         },
         calls: Mutex::new(Vec::new()),
     };
@@ -257,8 +275,7 @@ async fn member_hydration_reads_every_id_once() {
 async fn default_budget_missing_row_keeps_the_team() {
     let fixture = Fixture::start(BUDGET_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let caller = auth(super::ADMIN);
     let roles = OrgRolesFake::new(&[]);
@@ -286,8 +303,7 @@ async fn default_budget_missing_row_keeps_the_team() {
 async fn default_budget_found_row_is_attached() {
     let fixture = Fixture::start(BUDGET_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let caller = auth(super::ADMIN);
     let roles = OrgRolesFake::new(&[]);
@@ -319,8 +335,7 @@ async fn default_budget_found_row_is_attached() {
 async fn team_keys_keep_the_stored_rows_and_the_limit() {
     let fixture = Fixture::start(KEY_TEAM_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let limited = store
         .keys("t1", Some(1))
@@ -344,11 +359,82 @@ async fn team_keys_keep_the_stored_rows_and_the_limit() {
 }
 
 #[tokio::test]
+async fn encoded_json_columns_decode_after_team_writes() {
+    let fixture = Fixture::start(ENCODED_JSON_SEED).await;
+    let store = PostgresTeamInfoStore {
+        stores: &fixture.stores,
+    };
+    let caller = auth(super::ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let response = run_store(Some(&store), Some("t1"), None, call, None::<&NoSpendCache>)
+        .await
+        .expect("a team row written with JSON text reads");
+    let info = &response.team_info;
+    assert_eq!(
+        info.base
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("cost_center")),
+        Some(&JsonData::String(String::from("Ops")))
+    );
+    let spend = info.extra.model_spend.0.as_ref();
+    assert!(spend.is_some_and(|models| models.contains_key("gpt-4")));
+    let budgets = info.extra.model_max_budget.0.as_ref();
+    assert!(budgets.is_some_and(|models| models.contains_key("gpt-4")));
+    assert_eq!(info.base.members_with_roles.len(), 1);
+    assert_eq!(
+        info.base.members_with_roles[0].user_id.as_deref(),
+        Some("u1")
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn model_aliases_text_reads_as_the_map() {
+    let fixture = Fixture::start(MODEL_ALIAS_SEED).await;
+    let store = PostgresTeamInfoStore {
+        stores: &fixture.stores,
+    };
+    let caller = auth(super::ADMIN);
+    let roles = OrgRolesFake::new(&[]);
+    let team_access = access(&roles);
+    let general_settings = settings(None);
+    let call = Call {
+        auth: &caller,
+        access: &team_access,
+        settings: &general_settings,
+    };
+    let response = run_store(Some(&store), Some("t1"), None, call, None::<&NoSpendCache>)
+        .await
+        .expect("a team whose aliases were stored as text reads");
+    let table = response
+        .team_info
+        .extra
+        .litellm_model_table
+        .as_ref()
+        .expect("the model table is attached");
+    assert_eq!(
+        table.model_aliases,
+        Some(ModelAliases::Map(BTreeMap::from([(
+            String::from("fast"),
+            JsonData::String(String::from("gpt-4o")),
+        )])))
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn access_groups_resolve_only_the_requested_ids() {
     let fixture = Fixture::start(ACCESS_GROUP_SEED).await;
     let store = PostgresTeamInfoStore {
-        store: &fixture.store,
-        availability: &fixture.availability,
+        stores: &fixture.stores,
     };
     let requested = [
         String::from("ag-two"),

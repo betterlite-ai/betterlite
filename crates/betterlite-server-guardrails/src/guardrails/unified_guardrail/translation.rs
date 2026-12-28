@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -10,6 +11,7 @@ use betterlite_guardrails::guardrail_translation::{
     BaseTranslation, StreamingScanKey, TranslationCall,
 };
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
+use betterlite_guardrails::mistral_ocr_guardrail::OcrHandler;
 
 use super::failures::AdapterFailure;
 use super::other_adapters::RerankTranslation;
@@ -52,6 +54,7 @@ where
     Rerank(RerankTranslation),
     GoogleGenAi(GoogleGenAiTranslation),
     Mcp(McpTranslation),
+    Ocr(OcrHandler),
 }
 
 macro_rules! each_variant {
@@ -72,6 +75,7 @@ macro_rules! each_variant {
             UnifiedTranslation::Rerank($inner) => $body,
             UnifiedTranslation::GoogleGenAi($inner) => $body,
             UnifiedTranslation::Mcp($inner) => $body,
+            UnifiedTranslation::Ocr($inner) => $body,
         }
     };
 }
@@ -179,8 +183,9 @@ where
     fn get_structured_messages(
         &self,
         data: &BTreeMap<String, GuardrailValue>,
+        tool_calls: &DualLocalCache,
     ) -> Option<Vec<GuardrailMessage>> {
-        each_variant!(self, inner => inner.get_structured_messages(data))
+        each_variant!(self, inner => inner.get_structured_messages(data, tool_calls))
     }
 
     fn extract_request_tool_names(&self, data: &BTreeMap<String, GuardrailValue>) -> Vec<String> {

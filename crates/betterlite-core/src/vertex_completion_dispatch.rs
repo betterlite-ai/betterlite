@@ -9,9 +9,11 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use self::aliases::inherit;
+use self::environment::VertexEnvironment;
 use crate::vertex_embedding_dispatch::Pinned;
 
 mod aliases;
+pub mod environment;
 mod tests;
 
 const STREAM: &str = "stream";
@@ -45,6 +47,8 @@ pub struct SelectionRequest<'call> {
     pub optional_params: &'call Extra,
     pub litellm_params: &'call Extra,
     pub pinned: Option<&'call Pinned>,
+    // the get_secret answers this call read; each chain takes them after its litellm tier
+    pub environment: &'call VertexEnvironment,
     pub acompletion: bool,
 }
 
@@ -141,10 +145,15 @@ pub fn select(
     settings: &VertexDispatchSettings,
 ) -> Result<Resolution, VertexCompletionDispatchError> {
     let pinned = request.pinned.cloned().unwrap_or_default();
-    let inherited = inherit(request.optional_params, &pinned, settings)?;
-    let api_base = resolve_api_base(request, &pinned, settings, request.entry);
+    let inherited = inherit(
+        request.optional_params,
+        &pinned,
+        settings,
+        request.environment,
+    )?;
+    let api_base = resolve_api_base(request, &pinned, settings);
     let api_key = match request.entry {
-        Entry::Beta => beta_key(request.api_key, settings),
+        Entry::Beta => beta_key(request.api_key, request.environment, settings),
         Entry::Normal => None,
     };
     let mut litellm_params = request.litellm_params.clone();
@@ -174,35 +183,32 @@ pub fn select(
     })
 }
 
+// api_base or litellm.api_base, then the entry's base name the call read
 fn resolve_api_base(
     request: SelectionRequest<'_>,
     pinned: &Pinned,
     settings: &VertexDispatchSettings,
-    entry: Entry,
 ) -> Option<String> {
-    let written = [
+    [
         request.api_base.map(str::to_owned),
         pinned.api_base.clone(),
         settings.generic_api_base.clone(),
+        request.environment.api_base.clone(),
     ]
     .into_iter()
     .flatten()
-    .find(|base| !base.is_empty());
-    let fallback = match entry {
-        Entry::Normal => settings.vertex_api_base.clone(),
-        Entry::Beta => settings.gemini_api_base.clone(),
-    };
-    written.or_else(|| fallback.filter(|base| !base.is_empty()))
+    .find(|base| !base.is_empty())
 }
 
+// api_key, then the Gemini key names the call read, then litellm.api_key
 fn beta_key(
     explicit: Option<&SecretString>,
+    environment: &VertexEnvironment,
     settings: &VertexDispatchSettings,
 ) -> Option<SecretString> {
     [
         explicit.cloned(),
-        settings.environment_key.clone(),
-        settings.palm_api_key.clone(),
+        environment.api_key.clone(),
         settings.generic_api_key.clone(),
     ]
     .into_iter()

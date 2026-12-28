@@ -1,10 +1,10 @@
 #![cfg(test)]
 
 mod flow;
+mod live_secrets;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -37,7 +37,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::cache_settings_read::route::stored_cipher;
-use crate::routes::router as application_router;
+use crate::routes::tests::router as application_router;
 use crate::routes::tests::{empty_config, state_for};
 
 use super::client_secret;
@@ -98,21 +98,8 @@ fn models() -> Config {
     config(MODELS)
 }
 
-fn environment_config() -> Config {
-    let mut lookup = BTreeMap::<String, String>::new();
-    lookup.insert(String::from("OPENAI_API_KEY"), String::from("env-key"));
-    lookup.insert(
-        String::from("OPENAI_API_BASE"),
-        String::from("http://openai.example"),
-    );
-    lookup.insert(
-        String::from("AZURE_API_BASE"),
-        String::from("http://azure.example"),
-    );
-    lookup.insert(
-        String::from("AZURE_API_VERSION"),
-        String::from("2024-10-01"),
-    );
+fn globals_config() -> Config {
+    let lookup = BTreeMap::<String, String>::new();
     let mut config = ConfigLoader { lookup }
         .load(
             "litellm_settings:
@@ -525,29 +512,19 @@ async fn transcription_token_wrapping() {
     assert_eq!(at(&secretless, &["client_secret"]), &Json::Null);
 }
 
-// The configured globals, the environment bases and keys, and the empty values left unset
+// The configured globals and the empty values left unset; the provider names are read per call
 #[tokio::test]
 async fn http_settings_keep_only_non_empty_values() {
-    let server = state_for(&environment_config());
+    let server = state_for(&globals_config());
     let route_state = RouteState::new(&server, Arc::new(PassThroughHooks));
     let http = &route_state.http;
     assert_eq!(http.api_base.as_deref(), Some("http://global.example"));
     let configured_key = http.api_key.as_ref().unwrap();
     assert_eq!(configured_key.expose_secret(), "configured-key");
     assert!(http.openai_key.is_none());
-    assert_eq!(
-        http.openai_api_base.as_deref(),
-        Some("http://openai.example")
-    );
-    let environment_key = http.openai_api_key.as_ref().unwrap();
-    assert_eq!(environment_key.expose_secret(), "env-key");
-    assert_eq!(http.azure_api_base.as_deref(), Some("http://azure.example"));
-    assert_eq!(http.azure_api_version.as_deref(), Some("2024-10-01"));
-    assert!(http.azure_api_key.is_none());
     let bare = RouteState::new(&state_for(&empty_config()), Arc::new(PassThroughHooks));
     assert!(bare.http.api_base.is_none());
     assert!(bare.http.api_key.is_none());
-    assert!(bare.http.openai_api_base.is_none());
 }
 
 // The application's router mounts every alias through its routes module
@@ -561,12 +538,7 @@ async fn http_settings_keep_only_non_empty_values() {
 #[tokio::test]
 async fn secret_paths_are_mounted_in_the_application(#[case] path: &str) {
     let server = state_for(&empty_config());
-    let application = application_router(
-        Arc::clone(&server),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = application_router(Arc::clone(&server), Router::new(), Router::new());
     let response = application
         .oneshot(Request::post(path).body(Body::empty()).unwrap())
         .await

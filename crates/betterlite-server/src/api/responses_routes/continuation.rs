@@ -1,4 +1,5 @@
-use super::{dispatch, provider::Provider};
+use super::chat::BridgedReply;
+use super::{dispatch::Dispatched, provider::Provider};
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_agentic_execution::executor::{
@@ -58,8 +59,11 @@ impl ContinuationExecutor for Continuation {
         request.api_base = Some(self.provider.deployment.api_base.clone());
         request.api_key = self.provider.deployment.api_key.clone();
         request.timeout = Some(self.provider.deployment.timeout_seconds);
-        let answer =
-            dispatch::execute(self.provider.clone(), request, self.logging(&call.model)?).await?;
+        // the nested call has a bridge slot of its own, so its chat answer never stands in for the request's
+        let mut nested = self.provider.clone();
+        nested.bridged = BridgedReply::default();
+        let dispatched = Dispatched::new(nested, self.logging(&call.model)?);
+        let answer = dispatched.execute(request).await?;
         match answer {
             Created::Responses(stamped) => Ok(transcode(&stamped.response)?),
             Created::Raw(raw) => Ok(raw),

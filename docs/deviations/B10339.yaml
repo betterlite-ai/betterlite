@@ -1,0 +1,18 @@
+task: B10339
+deviations:
+  - what: LegacyRateLimitHandler::new takes one LegacyHandlerFields value holding the six fields in their order, where the task text asks for six positional arguments.
+    why: clippy.toml sets too-many-arguments-threshold to 5 and the workspace denies clippy::too_many_arguments while this task has max_new_expects 0, so the grouped fields name each dependency at the call site without an expect.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L54-L58
+  - what: The failure logger reads the limit text from the logging payload's error_str, or from error_information.error_message when error_str is excluded. When standard_logging_payload_excluded_fields removes both error_str and error_information, the logger cannot see the text and releases the slot on every failure, the handler's own 429 included.
+    why: LiteLLM checks str(kwargs["exception"]), which payload exclusions never touch. betterlite's failure logger gets only the standard logging payload, so an operator who hides both error fields also hides the limit text from the limiter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L708-L710
+  - what: With set_verbose enabled, SystemVerboseConsole writes through a bounded server-owned TaskTracker mechanism with at most 64 pending blocking writes; lines beyond the bound or after the tracker closes are dropped.
+    why: LiteLLM prints verbose hook lines synchronously to stdout, but betterlite cannot block an async executor thread on a slow or full stdout pipe. Offloading each write with spawn_blocking on the server TaskTracker keeps the work bounded and drained at shutdown, and the bounded queue drops lines rather than growing without limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L59-L65
+kept_bugs:
+  - what: A provider failure whose error text holds "Crossed TPM / RPM / Max Parallel Request Limit" keeps its slot, since the failure logger cannot tell it from the handler's own 429.
+    why: LiteLLM tells its own rejections apart by that text alone, and the architect chose to keep that check (task out_of_scope, 12-17) over any request tracking.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L708-L710
+  - what: The global_max_parallel_requests rejection keeps LiteLLM's text "Max parallel request limit reached Hit Global Limit", which lacks "Crossed TPM / RPM / Max Parallel Request Limit", so its failure callback decrements the global counter and the key's current_requests although the refused call never took either slot.
+    why: LiteLLM's failure logger releases on every failure whose text lacks that marker. A setup running at the global cap may rely on the slot that comes back, and there is no way to tell, so betterlite keeps the same counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L287-L294

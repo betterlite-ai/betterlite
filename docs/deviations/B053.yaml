@@ -1,0 +1,6 @@
+task: B053
+deviations:
+  - what: License checks and paid-tier quotas are absent; the MIT behavior is available without a premium_user entitlement.
+    why: README Decisions specifies no paid tier and no user/team cap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2391-L2971
+kept_bugs: []

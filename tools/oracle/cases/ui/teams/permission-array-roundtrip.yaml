@@ -1,0 +1,39 @@
+name: ui-teams-permission-array-roundtrip
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-teams-permissions}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: boss}, {user_id: outsider}]
+    keys:
+      - {token: sk-boss, user_id: boss, team_id: core, role: internal_user}
+      - {token: sk-other, user_id: outsider, role: internal_user}
+    teams: [{team_id: core, team_alias: Core}]
+    scim: {teams: [{team_id: core, members_with_roles: [{user_id: boss, role: admin}]}]}
+steps:
+  - request: &list {method: GET, path: "/team/permissions_list?team_id=core",
+      headers: &boss {authorization: Bearer sk-boss, content-type: application/json}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /team/permissions_update, headers: *boss,
+      body: {team_id: core, team_member_permissions: [/key/health, /key/generate]}}
+    compare: &written {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: Independent fixture clocks}, {pointer: /updated_at, why: Independent update clocks}],
+      expected_difference: [{pointer: /spend, reference: 0.0, rust: 0, why: Exact zero from float and decimal serializers,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"}]}
+  - request: *list
+    captures: [{name: second, source: {body: {pointer: /team_member_permissions/1}}}]
+    compare: *json
+  - request: {method: POST, path: /team/permissions_update, headers: &other {authorization: Bearer sk-other, content-type: application/json},
+      body: &clear {team_id: core, team_member_permissions: []}}
+    compare: *json
+  - request: *list
+    captures: [{name: preserved, source: {body: {pointer: /team_member_permissions/1}}}]
+    compare: *json
+  - request: {method: POST, path: /team/permissions_update, headers: *boss, body: *clear}
+    compare: *written
+  - request: *list
+    compare: *json
+  - request: {method: POST, path: /team/bulk_member_add, headers: *other, body: {team_id: core, all_users: true, max_budget_in_team: 5.5}}
+    compare: *json

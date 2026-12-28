@@ -8,7 +8,6 @@ use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use betterlite_server::passthrough_route_factory::ports::{
     AdapterAnswer, AdapterRoute, CompletionAdapter,
 };
@@ -17,6 +16,7 @@ use betterlite_server::passthrough_route_factory::testing::{Scripted, ScriptedSt
 use betterlite_server::passthrough_route_factory::{
     EndpointCall, EndpointKind, PassThroughEndpoint,
 };
+use betterlite_server_ops::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 

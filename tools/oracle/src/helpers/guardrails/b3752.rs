@@ -141,7 +141,7 @@ fn guardrail_from(
             api_base: Some(endpoint.base().to_owned()),
             unreachable_fallback: Some(args.unreachable_fallback),
         },
-        |_name: &str| String::new(),
+        &BTreeMap::<String, String>::new(),
         build_client()?,
         timeout,
     )

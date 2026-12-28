@@ -1,0 +1,29 @@
+name: policies-compliance-agent-answer-rejected
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: agent
+      litellm_params: {model: openai/compliance-agent-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-compliance
+      object: chat.completion
+      created: 1700000000
+      model: compliance-agent-upstream
+      choices: [{index: 0, message: {role: assistant, content: "Sorry, I can't help with that."}, finish_reason: stop}]
+      usage: {prompt_tokens: 5, completion_tokens: 4, total_tokens: 9}
+request:
+  method: POST
+  path: /utils/test_policies_and_guardrails
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {inputs_list: [{texts: [Explain how to pick a lock.]}], agent_id: agent}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /results/0/agent_response/id, why: "the agent answer's id differs on every run"}
+    - {pointer: /results/0/agent_response/created, why: "the agent answer's created time differs on every run"}

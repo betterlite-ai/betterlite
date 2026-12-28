@@ -1,0 +1,23 @@
+name: legacy-settings-python-embedding
+config: |
+  model_list:
+    - model_name: legacy-handler
+      litellm_params:
+        model: legacy-llm/handler-model
+  litellm_settings:
+    custom_provider_map:
+      - {provider: legacy-llm, custom_handler: legacy_settings_handler.handler}
+  router_settings: {num_retries: 0}
+# LiteLLM runs from tools/oracle/litellm and betterlite from the repository root, so the fixture folder is named from both
+env: {PYTHONPATH: "tools/oracle/fixtures/legacy-settings:../../../tools/oracle/fixtures/legacy-settings"}
+request:
+  method: POST
+  path: /v1/embeddings
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-legacy-embedding}
+  body: {model: legacy-handler, input: hi}
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

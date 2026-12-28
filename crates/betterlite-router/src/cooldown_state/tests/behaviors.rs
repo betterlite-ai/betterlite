@@ -5,23 +5,21 @@ use std::sync::Arc;
 use betterlite_models::decisions::Json;
 
 use super::support::{
-    MemoryCooldowns, MemoryHealth, TestClock, Written, active_at, cache, deployment, flagged,
-    health, healthy, ids, kept, key, pool, read_at, record, settings, snapshot, unhealthy,
-    unhealthy_ids,
+    MemoryCooldowns, TestClock, Written, active_at, cache, deployment, flagged, ids, kept, key,
+    pool, read_at, record, settings, unhealthy_ids,
 };
 use crate::cooldown_state::cooldown::ActiveCooldown;
 use crate::cooldown_state::filter::{
     HealthRouting, all_blocked, fully_blocked_model_names, fully_unhealthy_model_names,
     without_cooling_down, without_unhealthy,
 };
-use crate::cooldown_state::health::HealthSnapshot;
 use crate::cooldown_state::record::CooldownRecord;
 use crate::routing_read_batch::store::ReadWarning;
 
 pub(crate) async fn run(name: &str) {
     match name {
-        "add_masks_the_exception_and_writes_both_tiers" => add_masks_the_exception(),
-        "add_uses_an_explicit_cooldown_time" => add_uses_an_explicit_cooldown_time(),
+        "add_masks_the_exception_and_writes_both_tiers" => add_masks_the_exception().await,
+        "add_uses_an_explicit_cooldown_time" => add_uses_an_explicit_cooldown_time().await,
         "read_answers_from_memory_without_a_shared_read" => {
             read_answers_from_memory().await;
         }
@@ -29,20 +27,13 @@ pub(crate) async fn run(name: &str) {
         "a_warning_from_the_shared_tier_is_not_an_error" => a_warning_is_not_an_error().await,
         "an_expired_cooldown_leaves_the_memory_tier" => an_expired_cooldown_leaves().await,
         "a_promoted_entry_keeps_the_remaining_time" => a_promoted_entry_is_corrected().await,
-        "an_unexpired_local_ttl_survives_a_second_add" => a_second_add_keeps_the_local_ttl(),
-        "a_re_add_after_the_local_ttl_expired_takes_the_new_ttl" => a_second_add_after_expiry(),
-        "local_expiries_report_the_memory_tier_deadlines" => local_expiries_report(),
-        "set_states_keeps_an_unexpired_local_ttl" => set_states_keeps_the_local_ttl(),
+        "an_unexpired_local_ttl_survives_a_second_add" => a_second_add_keeps_the_local_ttl().await,
+        "a_re_add_after_the_local_ttl_expired_takes_the_new_ttl" => {
+            a_second_add_after_expiry().await;
+        }
+        "local_expiries_report_the_memory_tier_deadlines" => local_expiries_report().await,
         "the_minimum_cooldown_is_the_smallest_configured_time" => minimum_cooldown_is_smallest(),
         "the_minimum_cooldown_falls_back_to_the_router_default" => minimum_cooldown_falls_back(),
-        "set_states_merges_and_prunes_the_expired" => set_states_merges(),
-        "set_states_prefers_the_shared_snapshot" => set_states_prefers_shared(),
-        "set_states_falls_back_to_the_local_copy" => set_states_falls_back(),
-        "a_missing_health_snapshot_marks_nothing_unhealthy" => {
-            missing_snapshot_marks_nothing().await;
-        }
-        "an_explicitly_healthy_state_is_not_unhealthy" => a_healthy_state_is_not_unhealthy().await,
-        "the_sync_facade_answers_from_the_shared_snapshot" => the_sync_facade_answers(),
         other => run_pool(other),
     }
 }
@@ -103,12 +94,12 @@ fn run_pool(name: &str) {
     }
 }
 
-fn add_masks_the_exception() {
+async fn add_masks_the_exception() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
     clock.set(100.0);
-    cache.add("a", &"x".repeat(60), 429, None).unwrap();
+    cache.add("a", &"x".repeat(60), 429, None).await.unwrap();
     assert_eq!(
         shared.writes(),
         vec![Written {
@@ -124,12 +115,13 @@ fn add_masks_the_exception() {
     );
 }
 
-fn add_uses_an_explicit_cooldown_time() {
+async fn add_uses_an_explicit_cooldown_time() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
     cache
         .add("a", "rate limited", 500, Some(2.0_f64))
+        .await
         .expect("the cooldown is stored");
     assert_eq!(
         shared.writes(),
@@ -150,7 +142,7 @@ async fn read_answers_from_memory() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, None).unwrap();
+    cache.add("a", "boom", 429, None).await.unwrap();
     let results = read_at(&cache, &clock, 1.0, &["a"]).await;
     assert_eq!(results, vec![Some(record(0.0, 5.0))]);
     assert!(shared.reads().is_empty());
@@ -226,13 +218,16 @@ async fn a_promoted_entry_is_corrected() {
     );
 }
 
-fn a_second_add_keeps_the_local_ttl() {
+async fn a_second_add_keeps_the_local_ttl() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     clock.set(2.0);
-    cache.add("a", "boom again", 500, Some(30.0_f64)).unwrap();
+    cache
+        .add("a", "boom again", 500, Some(30.0_f64))
+        .await
+        .unwrap();
     assert_eq!(
         cache.local_expiries(&ids(&["a"])).unwrap(),
         vec![Some(5.0_f64)]
@@ -249,25 +244,28 @@ fn a_second_add_keeps_the_local_ttl() {
     );
 }
 
-fn a_second_add_after_expiry() {
+async fn a_second_add_after_expiry() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     clock.set(6.0);
-    cache.add("a", "boom again", 429, Some(30.0_f64)).unwrap();
+    cache
+        .add("a", "boom again", 429, Some(30.0_f64))
+        .await
+        .unwrap();
     assert_eq!(
         cache.local_expiries(&ids(&["a"])).unwrap(),
         vec![Some(36.0_f64)]
     );
 }
 
-fn local_expiries_report() {
+async fn local_expiries_report() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
-    cache.add("b", "boom", 429, Some(9.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
+    cache.add("b", "boom", 429, Some(9.0_f64)).await.unwrap();
     clock.set(5.0);
     assert_eq!(
         cache.local_expiries(&ids(&["a", "b", "c"])).unwrap(),
@@ -278,26 +276,6 @@ fn local_expiries_report() {
         cache.local_expiries(&ids(&["a", "b"])).unwrap(),
         vec![None, None]
     );
-}
-
-fn set_states_keeps_the_local_ttl() {
-    let clock = TestClock::new();
-    let shared = Arc::new(MemoryHealth::default());
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    cache
-        .set_states(&snapshot(&[("a", unhealthy(0.0))]))
-        .unwrap();
-    assert_eq!(cache.local_expiry(), Some(15.0_f64));
-    clock.set(1.0);
-    cache
-        .set_states(&snapshot(&[("b", unhealthy(1.0))]))
-        .unwrap();
-    assert_eq!(cache.local_expiry(), Some(15.0_f64));
-    clock.set(16.0);
-    cache
-        .set_states(&snapshot(&[("c", unhealthy(16.0))]))
-        .unwrap();
-    assert_eq!(cache.local_expiry(), Some(31.0_f64));
 }
 
 fn minimum_cooldown_is_smallest() {
@@ -323,98 +301,6 @@ fn minimum_cooldown_falls_back() {
         cache.minimum_cooldown(&[None, None]).to_bits(),
         12.0_f64.to_bits()
     );
-}
-
-fn set_states_merges() {
-    let clock = TestClock::new();
-    let existing = snapshot(&[("a", unhealthy(100.0)), ("b", unhealthy(0.0))]);
-    let shared = Arc::new(MemoryHealth::with(existing));
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    clock.set(100.0);
-    cache
-        .set_states(&snapshot(&[("c", unhealthy(100.0))]))
-        .unwrap();
-    assert_eq!(
-        shared.writes(),
-        vec![(
-            snapshot(&[("a", unhealthy(100.0)), ("c", unhealthy(100.0))]),
-            15
-        )]
-    );
-}
-
-fn set_states_prefers_shared() {
-    let clock = TestClock::new();
-    let shared = Arc::new(MemoryHealth::default());
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    cache
-        .set_states(&snapshot(&[("a", unhealthy(0.0))]))
-        .unwrap();
-    shared.set_raw(snapshot(&[("b", unhealthy(1.0))]));
-    cache
-        .set_states(&snapshot(&[("c", unhealthy(1.0))]))
-        .unwrap();
-    let writes = shared.writes();
-    assert_eq!(writes.len(), 2);
-    let merged = &writes[1].0;
-    assert!(merged.contains_key("b"));
-    assert!(merged.contains_key("c"));
-    assert!(!merged.contains_key("a"));
-}
-
-fn set_states_falls_back() {
-    let clock = TestClock::new();
-    let shared = Arc::new(MemoryHealth::default());
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    cache
-        .set_states(&snapshot(&[("a", unhealthy(0.0))]))
-        .unwrap();
-    shared.clear_raw();
-    clock.set(1.0);
-    cache
-        .set_states(&snapshot(&[("c", unhealthy(1.0))]))
-        .unwrap();
-    assert_eq!(
-        shared
-            .writes()
-            .last()
-            .map(|(merged, ttl_seconds)| (merged.len(), *ttl_seconds)),
-        Some((2, 15))
-    );
-    assert_eq!(shared.writes()[1].0.get("a"), Some(&unhealthy(0.0)));
-}
-
-async fn missing_snapshot_marks_nothing() {
-    let clock = TestClock::new();
-    let shared = Arc::new(MemoryHealth::default());
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    clock.set(50.0);
-    assert!(cache.unhealthy().await.is_empty());
-    assert!(cache.unhealthy_now().is_empty());
-}
-
-async fn a_healthy_state_is_not_unhealthy() {
-    let clock = TestClock::new();
-    let stored = snapshot(&[("a", healthy(1.0)), ("b", unhealthy(1.0))]);
-    let shared = Arc::new(MemoryHealth::with(stored));
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    clock.set(2.0);
-    assert_eq!(cache.unhealthy().await, unhealthy_ids(&["b"]));
-    assert_eq!(cache.unhealthy_now(), unhealthy_ids(&["b"]));
-    assert_eq!(shared.read_count(), 1);
-    // a state written without a verdict is healthy, which is how DeploymentHealthStateValue defaults it
-    let decoded: HealthSnapshot =
-        serde_json::from_str(r#"{"a": {"timestamp": 1.0}}"#).expect("the state decodes");
-    assert_eq!(decoded.get("a").map(|state| state.is_healthy), Some(true));
-}
-
-fn the_sync_facade_answers() {
-    let clock = TestClock::new();
-    let shared = Arc::new(MemoryHealth::with(snapshot(&[("a", unhealthy(1.0))])));
-    let cache = health(&clock, Arc::clone(&shared), 10.0);
-    clock.set(2.0);
-    assert_eq!(cache.unhealthy_now(), unhealthy_ids(&["a"]));
-    assert_eq!(shared.read_count(), 0);
 }
 
 fn cooling_deployments_leave_the_pool() {

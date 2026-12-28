@@ -263,7 +263,7 @@ impl OidcClock for NoPorts {
 
 pub(super) fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoPorts),
         azure_tokens: Arc::new(NoPorts),
         clock: Arc::new(NoPorts),

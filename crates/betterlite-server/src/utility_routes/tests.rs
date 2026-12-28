@@ -11,17 +11,26 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::Config;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::{Config, RouterSettings};
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot};
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::TokenCountRequest;
 use super::TokenCountResponse;
+use super::UtilityRouteError;
 use super::error_response;
 use super::listing::ListingFilters;
 use super::model_info;
@@ -34,10 +43,11 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
     StreamingHooks,
 };
+use crate::proxy_router::router::ProxyRouter;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
-fn request(model: &str) -> TokenCountRequest {
+pub(super) fn request(model: &str) -> TokenCountRequest {
     TokenCountRequest {
         model: model.to_owned(),
         prompt: None,
@@ -48,7 +58,7 @@ fn request(model: &str) -> TokenCountRequest {
     }
 }
 
-fn message(role: &str, content: &str) -> JsonObject {
+pub(super) fn message(role: &str, content: &str) -> JsonObject {
     IndexMap::from([
         (String::from("role"), Json::Text(role.to_owned())),
         (String::from("content"), Json::Text(content.to_owned())),
@@ -81,7 +91,7 @@ fn tool() -> JsonObject {
     ])
 }
 
-fn config(yaml: &str) -> Config {
+pub(super) fn config(yaml: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -253,6 +263,303 @@ async fn model_info_answers_404_for_an_unmapped_model() {
     assert!(body.contains(
         "model=definitely-not-a-real-model-xyz, custom_llm_provider=None is not in the model cost map"
     ));
+}
+
+const OLLAMA_RUNTIME_REPLY: &str = r#"{"model_info":{"llama.context_length":8192}}"#;
+const LEMONADE_RUNTIME_REPLY: &str = r#"{"recipe_options":{"ctx_size":8192}}"#;
+
+fn self_hosted_state(address: SocketAddr) -> Arc<ServerState> {
+    let environment = BTreeMap::from([
+        (String::from("OLLAMA_API_BASE"), format!("http://{address}")),
+        (
+            String::from("LEMONADE_API_BASE"),
+            format!("http://{address}/api/v1"),
+        ),
+    ]);
+    let source = "general_settings:
+  master_key: sk-test
+  background_health_checks: false
+model_list:
+  - model_name: gpt-4o-mini
+    litellm_params:
+      model: openai/gpt-4o-mini
+";
+    let loaded = ConfigLoader {
+        lookup: environment,
+    }
+    .load(source)
+    .expect("the test config parses");
+    state_for(&loaded)
+}
+
+async fn read_http_request(socket: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let byte = socket.read_u8().await.expect("the request head reads");
+        head.push(byte);
+    }
+    let text = String::from_utf8(head).expect("the request head is UTF-8");
+    let length = text
+        .to_ascii_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0_usize);
+    let mut body = vec![0_u8; length];
+    if length > 0 {
+        socket
+            .read_exact(&mut body)
+            .await
+            .expect("the request body reads");
+    }
+    let payload = String::from_utf8(body).expect("the request body is UTF-8");
+    format!("{text}{payload}")
+}
+
+async fn serve_self_hosted_reply(
+    listener: TcpListener,
+    body: &'static str,
+) -> (String, TcpListener) {
+    let (mut socket, _) = listener.accept().await.expect("the lookup request arrives");
+    let request = read_http_request(&mut socket).await;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket
+        .write_all(response.as_bytes())
+        .await
+        .expect("the reply is written");
+    socket.shutdown().await.expect("the reply is closed");
+    (request, listener)
+}
+
+async fn assert_not_in_cost_map(error: UtilityRouteError, model: &str) {
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let expected = format!(
+        r#"{{"detail":{{"error":"model={model}, custom_llm_provider=None is not in the model cost map"}}}}"#
+    );
+    assert_eq!(body_text(response).await, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn self_hosted_ollama_lookup_posts_api_show() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    let mut server = JoinSet::new();
+    server.spawn(serve_self_hosted_reply(listener, OLLAMA_RUNTIME_REPLY));
+    let error = model_info::lookup(&state, "ollama/test-runtime", None)
+        .await
+        .expect_err("the runtime model is not a cost map key");
+    assert_not_in_cost_map(error, "ollama/test-runtime").await;
+    let (captured, returned) = timeout(Duration::from_secs(5), server.join_next())
+        .await
+        .expect("the lookup request arrives within the timeout")
+        .expect("the server task finishes")
+        .expect("the server answers");
+    assert!(
+        captured.starts_with("POST /api/show HTTP/1.1\r\n"),
+        "{captured}"
+    );
+    assert!(
+        captured
+            .to_lowercase()
+            .contains("content-type: application/json"),
+        "{captured}"
+    );
+    assert!(
+        captured.ends_with(r#"{"name":"test-runtime"}"#),
+        "{captured}"
+    );
+    timeout(Duration::from_millis(100), returned.accept())
+        .await
+        .expect_err("the lookup sends one request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn self_hosted_lemonade_lookup_gets_model_info() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    let mut server = JoinSet::new();
+    server.spawn(serve_self_hosted_reply(listener, LEMONADE_RUNTIME_REPLY));
+    let error = model_info::lookup(&state, "lemonade/test-runtime", None)
+        .await
+        .expect_err("the runtime model is not a cost map key");
+    assert_not_in_cost_map(error, "lemonade/test-runtime").await;
+    let (captured, returned) = timeout(Duration::from_secs(5), server.join_next())
+        .await
+        .expect("the lookup request arrives within the timeout")
+        .expect("the server task finishes")
+        .expect("the server answers");
+    assert!(
+        captured.starts_with("GET /api/v1/models/test-runtime HTTP/1.1\r\n"),
+        "{captured}"
+    );
+    timeout(Duration::from_millis(100), returned.accept())
+        .await
+        .expect_err("the lookup sends one request");
+}
+
+#[tokio::test]
+async fn self_hosted_openai_lookup_sends_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    let answer = model_info::lookup(&state, "gpt-4o", Some("openai"))
+        .await
+        .expect("gpt-4o is in the cost map");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert!(fields.contains_key("input_cost_per_token"));
+    assert!(fields.contains_key("max_tokens"));
+    timeout(Duration::from_millis(100), listener.accept())
+        .await
+        .expect_err("the openai lookup sends no self-hosted request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn self_hosted_ollama_cost_map_model_sends_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    let mut server = JoinSet::new();
+    server.spawn(serve_self_hosted_reply(listener, OLLAMA_RUNTIME_REPLY));
+    let answer = model_info::lookup(&state, "ollama/codellama", None)
+        .await
+        .expect("codellama is in the cost map");
+    assert_eq!(answer.model, "ollama/codellama");
+    assert_eq!(answer.custom_llm_provider, "ollama");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("key"),
+        Some(&Json::Text(String::from("ollama/codellama")))
+    );
+    timeout(Duration::from_millis(100), server.join_next())
+        .await
+        .expect_err("the static Ollama model sends no self-hosted request");
+}
+
+fn acme_router() -> ProxyRouter {
+    let litellm_params = IndexMap::from([(
+        String::from("model"),
+        Json::Text(String::from("openai/acme-finetune")),
+    )]);
+    let model_info = IndexMap::from([
+        (String::from("id"), Json::Text(String::from("acme-id"))),
+        (
+            String::from("max_input_tokens"),
+            Json::Number(Number::from(4096_i64)),
+        ),
+        (
+            String::from("max_output_tokens"),
+            Json::Number(Number::from(1024_i64)),
+        ),
+    ]);
+    let entry = ModelEntry {
+        model_name: String::from("acme"),
+        litellm_params,
+        model_info,
+        extra: JsonObject::new(),
+    };
+    ProxyRouter::build(RouterParts {
+        entries: vec![entry],
+        generated_ids: Vec::new(),
+        settings: RouterSettings::default(),
+        model_group_alias: IndexMap::new(),
+        routing_groups: None,
+        search_tools: Vec::new(),
+        cache_responses: false,
+        environment: BTreeMap::new(),
+        construction: RouterConstruction::default(),
+        timezones: TimeZoneDatabase::from_env(),
+    })
+    .expect("the router builds")
+}
+
+#[tokio::test]
+async fn registered_backend_key_answers_its_model_info_limits() {
+    let state = state_for(&empty_config());
+    assert!(state.shared.router.install(acme_router()));
+    let answer = model_info::lookup(&state, "openai/acme-finetune", None)
+        .await
+        .expect("the registration wrote the backend key");
+    assert_eq!(answer.model, "openai/acme-finetune");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("key"),
+        Some(&Json::Text(String::from("openai/acme-finetune")))
+    );
+    assert_eq!(
+        fields.get("max_input_tokens"),
+        Some(&Json::Number(Number::from(4096_i64)))
+    );
+    assert_eq!(
+        fields.get("max_output_tokens"),
+        Some(&Json::Number(Number::from(1024_i64)))
+    );
+}
+
+#[tokio::test]
+async fn registered_backend_key_answers_404_without_a_router() {
+    let state = state_for(&empty_config());
+    let error = model_info::lookup(&state, "openai/acme-finetune", None)
+        .await
+        .expect_err("the bundled map has no registrations");
+    assert_not_in_cost_map(error, "openai/acme-finetune").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registered_router_caches_the_lemonade_record() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = self_hosted_state(address);
+    assert!(state.shared.router.install(acme_router()));
+    let mut server = JoinSet::new();
+    server.spawn(serve_self_hosted_reply(listener, LEMONADE_RUNTIME_REPLY));
+    let first = model_info::lookup(&state, "lemonade/test-runtime", None)
+        .await
+        .expect_err("the runtime model is not a cost map key");
+    assert_not_in_cost_map(first, "lemonade/test-runtime").await;
+    let (captured, returned) = timeout(Duration::from_secs(5), server.join_next())
+        .await
+        .expect("the lookup request arrives within the timeout")
+        .expect("the server task finishes")
+        .expect("the server answers");
+    assert!(
+        captured.starts_with("GET /api/v1/models/test-runtime HTTP/1.1\r\n"),
+        "{captured}"
+    );
+    let second = timeout(
+        Duration::from_secs(5),
+        model_info::lookup(&state, "lemonade/test-runtime", None),
+    )
+    .await
+    .expect("the cached record answers at once")
+    .expect_err("the runtime model is not a cost map key");
+    assert_not_in_cost_map(second, "lemonade/test-runtime").await;
+    timeout(Duration::from_millis(100), returned.accept())
+        .await
+        .expect_err("the second lookup reads the router's cache");
 }
 
 fn transform_body(model: &str) -> transform::TransformRequestBody {
@@ -436,15 +743,18 @@ const PROVIDER_REPLY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: 
 
 const OPENAI_COUNT_REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"input_tokens\": 42}";
 
-async fn serve_once(listener: TcpListener, reply: &'static [u8]) {
+// answers one request with the reply and hands back the request head it read
+pub(super) async fn serve_once(listener: TcpListener, reply: &'static [u8]) -> String {
     let (mut socket, _) = listener.accept().await.expect("the test request arrives");
     let mut buffer = [0_u8; 2048];
-    let _read = socket
+    let read = socket
         .read(&mut buffer)
         .await
         .expect("the request head is read");
     socket.write_all(reply).await.expect("the reply is written");
     socket.shutdown().await.expect("the reply is closed");
+    let head = buffer.get(..read).expect("the read fits the buffer");
+    String::from_utf8(head.to_vec()).expect("the request head is UTF-8")
 }
 
 fn openai_config(address: SocketAddr, disabled: bool) -> Config {
@@ -624,4 +934,49 @@ async fn token_counter_runs_the_anthropic_fallback_for_a_registry_only_provider(
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
     assert!(answer.total_tokens > 0);
     assert!(!answer.error);
+}
+
+const SWAPPED_MODEL: &str = "betterlite-swapped-model";
+const SWAPPED_MAP: &str = r#"{"betterlite-swapped-model":{"litellm_provider":"openai","mode":"chat","max_tokens":77,"input_cost_per_token":0.5,"output_cost_per_token":1.5}}"#;
+
+// a reload's swap: the catalog and its raw map from the same bytes, with a model the bundled map lacks
+fn swap_cost_map(state: &ServerState) {
+    let bytes = SWAPPED_MAP.as_bytes();
+    let snapshot = CatalogSnapshot {
+        catalog: Arc::new(ModelCatalog::parse(bytes, UnknownFields::Warn).expect("the catalog")),
+        cost_map: Arc::new(ModelCostMap::parse(bytes).expect("the raw map")),
+        provenance: CatalogProvenance::default(),
+    };
+    state.executor.model_cost.store(Arc::new(snapshot));
+}
+
+#[tokio::test]
+async fn model_info_follows_a_swapped_cost_map() {
+    let state = state_for(&empty_config());
+    let before = model_info::lookup(&state, SWAPPED_MODEL, Some("openai")).await;
+    before.unwrap_err();
+    swap_cost_map(&state);
+    let answer = model_info::lookup(&state, SWAPPED_MODEL, Some("openai"))
+        .await
+        .expect("the swapped map has the model");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert_eq!(
+        fields.get("max_tokens"),
+        Some(&Json::Number(Number::from(77_u8)))
+    );
+}
+
+#[tokio::test]
+async fn supported_params_follow_a_swapped_cost_map() {
+    let state = state_for(&empty_config());
+    let before = supported_params::lookup(&state, SWAPPED_MODEL);
+    before.unwrap_err();
+    swap_cost_map(&state);
+    let params = supported_params::lookup(&state, SWAPPED_MODEL)
+        .expect("the swapped map resolves the model to openai")
+        .expect("an openai model supports OpenAI parameters");
+    assert!(params.iter().any(|name| name == "temperature"));
 }

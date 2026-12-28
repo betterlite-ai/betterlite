@@ -14,23 +14,14 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::password_policy::Settings as PolicySettings;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{CipherSettings, OsNonces, StoredCipher};
-use betterlite_server_base::audit_events::callbacks::{
-    AuditCallbackDispatcher, AuditCallbackError, AuditCallbackRegistry, AuditLogCallback,
-    AuditTaskSpawner, TrackerSpawner,
-};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
-use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
-use betterlite_server_base::audit_events::sink::{AuditEventSink, SystemAuditClock};
-use betterlite_server_management::audit::repository::PostgresAuditLogRepository;
 use betterlite_server_management::management_effects::eviction::ManagementCacheEviction;
 use betterlite_server_management::password_policy::breach::{
     BreachChecker, HIBP_RANGE_API_BASE, HIBP_TIMEOUT,
@@ -40,12 +31,11 @@ use betterlite_server_management::ui_sessions::ports::{BreachScreening, Password
 use betterlite_server_management::ui_sessions::postgres::PostgresUiSessions;
 use betterlite_server_management::user_update::store::{PostgresUserUpdates, WriteFieldsError};
 use jiff::tz::TimeZoneDatabase;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
-use crate::app::spend::cli_writer_store;
 use crate::key_persistence::writes::{WriteError, user_write};
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const PASSWORD_HASH_WORKERS: usize = 4;
@@ -53,7 +43,7 @@ const PASSWORD_HASH_WORKERS: usize = 4;
 // The collaborators one /user/update request reads, resolved once when the router is built.
 pub(super) struct UserUpdateRouteState {
     pub(super) server: Arc<ServerState>,
-    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) stores: Option<RoutedStores>,
     pub(super) cache: RouteCache,
     pub(super) invalidation: Option<Arc<AuthInvalidation>>,
     pub(super) spend_layers: Option<Arc<DualCache<LocalMemoryOps>>>,
@@ -85,7 +75,7 @@ impl ManagementCacheEviction for RouteCache {
 #[cfg_attr(test, mutants::skip)]
 impl UserUpdateRouteState {
     pub(super) fn build(state: &Arc<ServerState>) -> Self {
-        let store = cli_writer_store(state);
+        let stores = routed_stores(state);
         let (cache, spend_layers, invalidation) = local_cache(state);
         let policy = state.config.sections.password_policy.clone();
         let breach: Arc<dyn BreachScreening> = Arc::new(breach_checker(
@@ -94,14 +84,14 @@ impl UserUpdateRouteState {
         ));
         Self {
             server: Arc::clone(state),
-            sessions: store.as_ref().map(|writer| {
+            sessions: stores.as_ref().map(|routed| {
                 Arc::new(PostgresUiSessions {
-                    store: Arc::clone(writer),
+                    store: Arc::clone(&routed.writer),
                 })
             }),
             cipher: state.config.general_settings.cipher.clone(),
             counters: Arc::clone(&state.virtual_key_auth.counters),
-            store,
+            stores,
             cache,
             invalidation,
             spend_layers,
@@ -122,11 +112,10 @@ pub(super) fn update_effects(
     state: &UserUpdateRouteState,
     auth: &UserAPIKeyAuth,
     caller: CallerIdentity,
-    tasks: TaskTracker,
 ) -> PostgresUserUpdates {
-    let audit_spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner { tasks });
+    let parts = &state.server.audit_sink.parts;
     PostgresUserUpdates {
-        store: state.store.clone(),
+        stores: state.stores.clone(),
         policy: state.policy.clone(),
         hashing: Arc::clone(&state.hashing),
         breach: Arc::clone(&state.breach),
@@ -136,16 +125,11 @@ pub(super) fn update_effects(
             nonces: OsNonces,
             diagnostics: TracingDiagnostics,
         },
-        availability: Availability::default(),
         sessions: state.sessions.clone(),
         caller_auth: auth.clone(),
         changed_by: None,
-        // The audit runs on the server-owned tracker the shutdown closes and waits, not a per-route one.
-        audit: state
-            .store
-            .as_ref()
-            .map(|writer| audit_sink(writer, &state.server, Arc::clone(&audit_spawner))),
-        audit_spawner,
+        audit: state.stores.as_ref().map(|_routed| Arc::clone(&parts.sink)),
+        audit_spawner: Arc::clone(&parts.spawner),
         caller,
         proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME.to_owned()),
         invalidation: state.invalidation.clone(),
@@ -254,41 +238,5 @@ fn breach_checker(environment: &BTreeMap<String, String>, enabled: bool) -> Opti
         base: HIBP_RANGE_API_BASE.to_owned(),
         timeout: HIBP_TIMEOUT,
         enabled,
-    })
-}
-
-struct NoCallbacks;
-
-#[cfg_attr(test, mutants::skip)]
-impl AuditCallbackRegistry for NoCallbacks {
-    fn resolve(&self, _name: &str) -> Option<Arc<dyn AuditLogCallback>> {
-        None
-    }
-
-    fn build_dedicated_s3_logger(
-        &self,
-        _params: &JsonValue,
-    ) -> Result<Arc<dyn AuditLogCallback>, AuditCallbackError> {
-        Err(AuditCallbackError::Failed)
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn audit_sink(
-    store: &Arc<PostgresStore>,
-    state: &Arc<ServerState>,
-    spawner: Arc<dyn AuditTaskSpawner>,
-) -> Arc<AuditEventSink> {
-    Arc::new(AuditEventSink {
-        settings: Arc::new(ConfiguredAuditSettings {
-            config: state.config.sections.audit_events.clone(),
-            callbacks: Vec::new(),
-        }),
-        callbacks: Arc::new(AuditCallbackDispatcher::new(Arc::new(NoCallbacks), spawner)),
-        repository: Arc::new(PostgresAuditLogRepository {
-            store: store.as_ref().clone(),
-        }),
-        clock: Arc::new(SystemAuditClock),
-        new_id: Arc::new(|| Uuid::new_v4().to_string()),
     })
 }

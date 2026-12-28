@@ -1,0 +1,1 @@
+{"kind":"helper","name":"mistral-ocr-reference-return-ignored","call":{"mistral_ocr_translation":{"data":{"model":"ocr","document":{"type":"image_url","image_url":"https://invalid.example/doc"}},"user":null,"response":null,"texts":["unused"]}},"env":{},"compare":{"ignore":[]}}

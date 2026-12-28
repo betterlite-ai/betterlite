@@ -1,0 +1,13 @@
+id: B10483
+milestone: M8 platform
+title: Rerank, search and decisions requests carrying user_config run on a router built from that config
+status: todo
+depends_on: [B10467, B8636, B8634, B10481]
+file: tasks/B10483-user-config-rerank-search.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

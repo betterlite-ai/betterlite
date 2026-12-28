@@ -1,0 +1,13 @@
+id: B10381
+milestone: M8 platform
+title: The Redis and in-memory spend balance passes run over the spend runtime slot with production writers
+status: done
+depends_on: [B1747, B1748, B1745, B1746, B1735, B1738, B070, B10291, B10364, B733, B3009, B10035, B062]
+file: tasks/B10381-production-spend-flush-ports.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4211

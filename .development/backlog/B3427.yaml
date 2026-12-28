@@ -1,14 +1,14 @@
 id: B3427
 milestone: M5 api families
 title: Eval update delete and cancellation routes
-status: todo
+status: done
 depends_on: [B3420, B3422, B3423, B8801, B9372]
 file: tasks/B3427-eval-mutation-routes.yaml
 covers:
   - "litellm/proxy/openai_evals_endpoints/endpoints.py"
 parent: B096
 split_from: B096
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4281

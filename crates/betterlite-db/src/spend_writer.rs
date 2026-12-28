@@ -67,7 +67,7 @@ pub struct SpendWriterQueues<'work> {
     pub tool_usage: Option<&'work UsageQueue<ToolUsageTransaction>>,
     pub model_usage: Option<&'work UsageQueue<ModelUsageTransaction>>,
     pub discovery: Option<&'work ToolDiscoveryQueue>,
-    pub turns: Option<&'work AutorouterQueues<'work>>,
+    pub turns: Option<AutorouterQueues<'work>>,
 }
 
 // DBSpendUpdateWriter's request-time half: prisma_client arrives as the claim attachment, and the queues it owns arrive as borrowed handles.

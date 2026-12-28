@@ -5,8 +5,12 @@ use std::collections::BTreeMap;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::team_rows::membership::{LiteLLMTeamMembership, MembershipBudget};
+use betterlite_server_base::audit_events::record::timestamp_text;
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::ser::Error as _;
+use serde::{Serialize, Serializer};
+
+use crate::customer_create::rows::serialize_budget_table;
 
 use self::table::TeamInfoTeamTable;
 
@@ -44,8 +48,42 @@ pub struct TeamInfoMembership {
     pub spend: Option<Decimal>,
     #[serde(serialize_with = "rust_decimal::serde::float_option::serialize")]
     pub total_spend: Option<Decimal>,
+    #[serde(serialize_with = "serialize_membership_budget")]
     pub litellm_budget_table: Option<MembershipBudget>,
     pub budget_source: MemberBudgetSource,
+}
+
+// pydantic writes a UTC datetime with a trailing Z, where a stored TIMESTAMP column serializes without a zone
+pub fn serialize_membership_budget<S>(
+    budget: &Option<MembershipBudget>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let Some(present) = budget else {
+        return serializer.serialize_none();
+    };
+    match present {
+        MembershipBudget::Full(row) => serialize_budget_table(&Some(row.clone()), serializer),
+        MembershipBudget::Base(row) => {
+            let encoded = serde_json::to_value(row).map_err(S::Error::custom)?;
+            let JsonData::Object(mut fields) =
+                serde_json::from_value::<JsonData>(encoded).map_err(S::Error::custom)?
+            else {
+                return Err(S::Error::custom(
+                    "the membership budget is not a JSON object",
+                ));
+            };
+            fields.insert(
+                "temp_budget_expiry".to_owned(),
+                row.temp_budget_expiry.map_or(JsonData::Null, |time| {
+                    JsonData::String(timestamp_text(time.utc().fixed_offset(), "Z"))
+                }),
+            );
+            JsonData::Object(fields).serialize(serializer)
+        }
+    }
 }
 
 impl TeamInfoMembership {

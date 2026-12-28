@@ -1,0 +1,70 @@
+id: B10622
+title: key_context and the caller_through_key_stage fixture move to betterlite-server-base, so the modules that only test with them can leave betterlite-server
+description: >-
+  This is prep step 1 of .development/decisions/2026-12-07-server-split-reexports.md, still open. betterlite-server's
+  lib test build peaks at 14.6 to 14.7 GB on the 16 GB runner (scheduled run 50750269155, both attempts oom_kill 1), so
+  the next server split move has to take modules out. server-move.pl's stay check blocks credentials, tracing_routes,
+  roi_settings, usage_ai_chat_route, root_routes and invitation_routes on one import each:
+  crate::auth::auth_key_lookup::tests::caller_through_key_stage, and for credentials also
+  crate::auth::auth_key_lookup::master_key_context.
+
+
+  key_context (crates/betterlite-server/src/auth/auth_key_lookup.rs, the fallback projection of a looked-up key into
+  an AuthContext) uses only betterlite-auth and base's AuthContext. It moves to
+  crates/betterlite-server-base/src/auth_context.rs as a public fn with the same body, and auth_key_lookup.rs calls it
+  from there. The caller_through_key_stage fixture and its HASHED_KEY constant move to
+  crates/betterlite-server-base/src/auth_context/testing.rs next to master_caller, and the key_context_fills_the_key_user
+  test moves with them into a new crates/betterlite-server-base/src/auth_context/tests.rs (declare `#[cfg(test)] mod
+  tests;` in auth_context.rs). The server's auth_key_lookup/tests.rs keeps the name for its 84 callers through one
+  column-0 line, `pub(crate) use betterlite_server_base::auth_context::testing::caller_through_key_stage;`, so no
+  caller changes and server-move.pl resolves the path when a module moves. credentials/tests/create.rs calls base's
+  betterlite_server_base::auth_context::master_key_context directly, since the test only reads Ok(Some(context)).
+scope:
+  paths:
+  - crates/betterlite-server-base/src/auth_context.rs
+  - crates/betterlite-server-base/src/auth_context/testing.rs
+  - crates/betterlite-server-base/src/auth_context/tests.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup.rs
+  - crates/betterlite-server/src/auth/auth_key_lookup/tests.rs
+  - crates/betterlite-server/src/credentials/tests/create.rs
+  lint_tables: false
+references:
+- why: The plan this step comes from, with the other prep steps.
+  url: https://github.com/betterlite-ai/betterlite/blob/main/.development/decisions/2026-12-07-server-split-reexports.md
+dod:
+- text: >-
+    key_context is a public fn in betterlite-server-base's auth_context with the body it had, auth_key_lookup.rs calls
+    it there and defines no key_context of its own, and key_context_fills_the_key_user runs in base.
+  proof: [base-key-context]
+- text: >-
+    caller_through_key_stage and HASHED_KEY live in base's auth_context::testing, and the server's
+    auth_key_lookup/tests.rs re-exports caller_through_key_stage with one column-0 pub(crate) use line, so every
+    existing caller compiles unchanged.
+  proof: [server-reexport]
+- text: credentials/tests/create.rs takes master_key_context from betterlite_server_base::auth_context.
+  proof: [credentials-base]
+checks:
+  optional: []
+  commands:
+  - id: base-key-context
+    why: key_context is still in betterlite-server, or its test does not run in base.
+    run: grep -qE '^pub fn key_context\(' crates/betterlite-server-base/src/auth_context.rs && test -z "$(grep -nE '^fn key_context\(' crates/betterlite-server/src/auth/auth_key_lookup.rs)" && cargo nextest run --locked -p betterlite-server-base --features testing --no-tests=fail -E 'test(/^auth_context::tests::key_context_fills_the_key_user$/)'
+  - id: server-reexport
+    why: The fixture still lives in the server, or the server's key lookup tests fail.
+    run: grep -qE '^pub fn caller_through_key_stage\(' crates/betterlite-server-base/src/auth_context/testing.rs && grep -qE '^pub\(crate\) use betterlite_server_base::auth_context::testing::caller_through_key_stage;' crates/betterlite-server/src/auth/auth_key_lookup/tests.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_key_lookup::/) | test(/^credentials::/)'
+  - id: credentials-base
+    why: The credentials test still names the server's master_key_context wrapper.
+    run: grep -q 'betterlite_server_base::auth_context::master_key_context' crates/betterlite-server/src/credentials/tests/create.rs && test -z "$(grep -n 'auth_key_lookup::master_key_context' crates/betterlite-server/src/credentials/tests/create.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_key_lookup::/) | test(/^credentials::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The 84 caller files of caller_through_key_stage; they keep their import through the re-export."
+  - "Moving any module out of betterlite-server; the architect runs server-move.pl after this lands."
+  - "The server's master_key_context wrapper, which maps base's error into StageFailure for the auth stages."
+pitfalls:
+  - "caller_through_key_stage panics on a bad fixture; under the testing feature clippy sees it as non-test code, so give it the same #[expect(..., reason = ...)] form master_caller uses in testing.rs."
+  - "Keep the re-export at column 0 at the top of auth_key_lookup/tests.rs; server-move.pl only reads `pub(crate) use` lines that start the line."
+review_level: standard
+budget:
+  max_changed_lines: 250
+  max_new_expects: 1

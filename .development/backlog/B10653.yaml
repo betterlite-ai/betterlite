@@ -1,0 +1,13 @@
+id: B10653
+milestone: R2 bug fixes
+title: "Two flaky test causes on main: the Lasso cache test sleeps on the wall clock and test databases time out while they are created"
+status: done
+depends_on: []
+file: tasks/B10653-lasso-cache-and-postgres-fixture-flakes.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4804

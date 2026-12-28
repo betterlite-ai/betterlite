@@ -1,0 +1,45 @@
+name: regional-native-minimax-speech-hex
+config: |
+  general_settings:
+    master_key: sk-test
+    disable_budget_reservation: true
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: minimax-voice
+      litellm_params:
+        model: minimax/speech-02-hd
+        # a host without /v1: the provider appends /v1/t2a_v2
+        api_base: "{{upstream}}"
+        api_key: minimax-speech-key
+      model_info: {id: minimax-voice-deployment}
+env: {}
+request:
+  method: POST
+  path: /v1/audio/speech
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: call-minimax-speech-hex
+  body:
+    model: minimax-voice
+    input: The tide turns at noon.
+    # voice_id wins over id and name, then the OpenAI name nova maps to female-yujie
+    voice: {voice_id: Nova, id: echo, name: onyx}
+    # clamped to MiniMax's upper bound of 2.0
+    speed: 2.5
+    response_format: wav
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      # hex of the ASCII bytes "RIFF-wav"
+      data: {audio: "524946462d776176"}
+      extra_info: {audio_length: 120, audio_format: wav}
+      trace_id: minimax-speech-hex-trace
+      # a failing base_resp does not make an error: the source reads only the top-level status
+      base_resp: {status_code: 1004, status_msg: ignored by the pinned decoder}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

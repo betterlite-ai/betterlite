@@ -232,7 +232,7 @@ fn an_empty_plugin_list_keeps_the_pin_machinery() {
     let empty = config("        plugins: []\n");
     assert!(!empty.plugins_configured.0);
     assert!(empty.uses_deployment_pin());
-    let plugins = config("        plugins:\n          - name: p\n");
+    let plugins = config("        plugins: [policy.plugins.budget]\n");
     assert!(plugins.plugins_configured.0);
     assert!(!plugins.uses_deployment_pin());
 }

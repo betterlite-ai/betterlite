@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink};
 
@@ -31,6 +32,14 @@ pub enum AsyncSupport {
 pub struct CacheSource<'cache, L: LoggerSink, C: ConsoleSink> {
     pub cache: &'cache ResponseCache<L, C>,
     pub async_support: AsyncSupport,
+    // a hook that replaced litellm.cache.async_get_cache on this cache object, such as batch_redis_requests
+    pub replaced_read: Option<&'cache dyn ReplacedRead>,
+}
+
+// the replacement takes the preset cache key and the request's s-max-age, and answers None on a miss or any failure
+#[async_trait]
+pub trait ReplacedRead: Send + Sync {
+    async fn read(&self, cache_key: &str, max_age: Option<i64>) -> Option<CacheValue>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +167,15 @@ where
     L: LoggerSink + Send + Sync,
     C: ConsoleSink + Send + Sync,
 {
+    // the replacement serves every async read, the embedding inputs' too, and skips the envelope's use-cache gate
+    if let (Some(replaced), Some(key), AsyncSupport::Supported) = (
+        source.replaced_read,
+        request.cache_key.as_deref(),
+        source.async_support,
+    ) {
+        let max_age = request.control.s_max_age.or(request.control.s_maxage);
+        return replaced.read(key, max_age).await;
+    }
     let envelope = handler
         .dual_cache
         .as_ref()

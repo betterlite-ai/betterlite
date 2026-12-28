@@ -23,7 +23,7 @@ mod deepseek;
 pub mod error;
 pub mod fake;
 pub mod framing;
-mod ids;
+pub mod ids;
 mod openai_compatible;
 
 mod tests;
@@ -49,12 +49,11 @@ pub enum InvokeChunk {
 }
 
 pub struct InvokeStreamDecoder {
-    base: ConverseStreamState,
+    pub(crate) base: ConverseStreamState,
     projection: Projection,
     has_finished_thinking: bool,
     clock: DecoderClock,
 }
-
 enum Projection {
     Base,
     Anthropic(Box<StreamEventConverter<anthropic::ZeroCounter>>),

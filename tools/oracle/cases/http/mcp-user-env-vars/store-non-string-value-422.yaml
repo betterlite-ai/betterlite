@@ -1,0 +1,28 @@
+# B4724 through B8700's mount: values is a map of string to string, so a number is FastAPI's 422 list detail from request validation before the handler and its database check run
+name: mcp-user-env-vars-store-non-string-value-422
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-env-master
+  mcp_servers:
+    oracle_env:
+      server_id: oracle-env
+      url: https://mcp.example.test/env/mcp
+      transport: http
+      allow_all_keys: true
+      static_headers:
+        x-user-token: "${USER_TOKEN}"
+      env_vars:
+        - {name: USER_TOKEN, scope: user, description: Your personal upstream token}
+env: {}
+request:
+  method: POST
+  path: /v1/mcp/server/oracle-env/user-env-vars
+  headers: {authorization: Bearer sk-user-env-master, content-type: application/json}
+  body: {values: {USER_TOKEN: 5}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

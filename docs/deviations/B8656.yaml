@@ -1,0 +1,15 @@
+task: B8656
+deviations:
+  - what: Spend report jobs run on the TaskTracker B10290's SpendReports is given (B8372's registration spawns them) and stop at shutdown, not on APScheduler.
+    why: betterlite has no scheduler; the intervals and first-run offsets are B4029's, so the send times match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11235-L11340
+  - what: An HOURS_IN_A_DAY that is empty, negative or not a whole number is read as the default 24 for the spend report and user spend alert TTLs.
+    why: LiteLLM's int(os.getenv(...)) raises at import and the proxy never starts; the task keeps the gateway up on the default instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L432
+  - what: The outage alert's provider and API base resolve without the process environment, litellm.model_alias_map or the login-free provider auth files, so a provider whose default base comes from one of those shows no API Base line.
+    why: Those are LiteLLM globals the gateway does not read here; the hanging request alert resolves its api base the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/get_api_base.py#L13-L18
+kept_bugs:
+  - what: The outage record is written back without a TTL after each later failure, so it takes the internal usage cache's one second default and an outage only counts failures less than a second apart.
+    why: The detector writes through the same DualCache(default_in_memory_ttl=1) LiteLLM builds; it is not clear whether a working setup relies on the short window, so it is copied.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1036

@@ -1,0 +1,13 @@
+id: B10292
+milestone: M8 platform
+title: Startup database handle, migrations and Redis selection over the real services
+status: done
+depends_on: [B8374, B051, B8377, B5220, B4776, B8381]
+file: tasks/B10292-startup-database-and-redis.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4076

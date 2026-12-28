@@ -1,27 +1,26 @@
-use std::future::Future;
+use std::sync::Mutex;
 
 use axum::Json as AxumJson;
 use axum::extract::{Extension, Request, State};
-use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::detailed_timing::DetailedTiming;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_base::auth_context::AuthContext;
-use betterlite_server_base::error_body::unauthenticated;
+use betterlite_server_base::error_body::{json_error, unauthenticated};
+use betterlite_server_guardrails::failure_hook::ports::RequestStatus;
+use betterlite_server_management::management_effects::wrapper::default_management_auth;
 
 use super::body;
 use super::error::DecisionsRouteError;
+use super::headers::success_headers;
 use super::state::{
     DecisionRoute, DecisionsRouteState, DispatchAnswer, DispatchInput, ExceptionInput,
     PreCallInput, PreparationInput, PreparedDecision, ResponseHeadersInput, SuccessHookInput,
 };
-use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersInput, LoggingHeaderView};
 
 pub(crate) async fn handle(
     State(state): State<DecisionsRouteState>,
@@ -31,41 +30,66 @@ pub(crate) async fn handle(
     let Some(Extension(context)) = caller else {
         return unauthenticated();
     };
+    // the UserAPIKeyAuth user_api_key_auth resolved, which every hook and the exception handler take
+    let key = match default_management_auth(context.principal.source_key.0.as_ref()) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::error!(%error, "the caller's key could not be built");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "internal_server_error",
+                "500",
+            );
+        }
+    };
     let route = if request.uri().path().ends_with("/systemone") {
         DecisionRoute::SystemOne
     } else {
         DecisionRoute::Decisions
     };
-    serve(&state, &context, route, request).await
+    serve(&state, &key, route, request).await
+}
+
+// what every stage reads about the call besides its data
+struct Call<'call> {
+    key: &'call UserAPIKeyAuth,
+    route: DecisionRoute,
+    parts: &'call Parts,
 }
 
 async fn serve(
     state: &DecisionsRouteState,
-    caller: &AuthContext,
+    key: &UserAPIKeyAuth,
     route: DecisionRoute,
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
+    let call = Call {
+        key,
+        route,
+        parts: &parts,
+    };
     let raw = match body::read(body).await {
         Ok(raw) => raw,
         Err(error) => {
             let empty = RequestData::new();
-            return fail(state, caller, &empty, error).await;
+            return fail(state, &call, &empty, None, error).await;
         }
     };
     if let Err(error) = body::validate(route, &raw) {
-        return fail(state, caller, &raw, error).await;
+        return fail(state, &call, &raw, None, error).await;
     }
-    let mut advanced = match advance(state, caller, route, &parts, raw).await {
+    let mut advanced = match advance(state, &call, raw).await {
         Ok(advanced) => advanced,
-        Err(failure) => {
-            let StageFailure { data, error } = *failure;
-            return fail(state, caller, &data, error).await;
-        }
+        Err(answered) => return *answered,
     };
-    match finish(state, caller, &mut advanced, &parts).await {
+    match finish(state, &call, &mut advanced).await {
         Ok(response) => response,
-        Err(error) => fail(state, caller, &advanced.hooked, error).await,
+        Err(error) => {
+            let logging = Some(advanced.prepared.logging.as_ref());
+            fail(state, &call, &advanced.hooked, logging, error).await
+        }
     }
 }
 
@@ -76,62 +100,65 @@ struct Advanced {
     answer: DispatchAnswer,
 }
 
-// the failure carries a copy of the data the failing stage was given, which is what the failure hook reports; boxed to keep the Err variant under result_large_err's 128-byte cap
-struct StageFailure {
-    data: RequestData,
-    error: DecisionsRouteError,
-}
-
+// the exception handler reports the data the failing stage was given and the pre-call logging object once it exists
 async fn fail(
     state: &DecisionsRouteState,
-    caller: &AuthContext,
+    call: &Call<'_>,
     data: &RequestData,
+    logging: Option<&Mutex<LoggingState>>,
     error: DecisionsRouteError,
 ) -> Response {
     state
         .exception_handler
         .answer(ExceptionInput {
-            caller,
+            key: call.key,
             data,
             error,
+            route: call.route,
+            request: call.parts,
+            logging,
         })
         .await
 }
 
+// preparation, the pre-call hook and dispatch; the error is the answer, since dispatch answers its own failures; boxed to keep the Err variant under result_large_err's 128-byte cap
 async fn advance(
     state: &DecisionsRouteState,
-    caller: &AuthContext,
-    route: DecisionRoute,
-    parts: &Parts,
+    call: &Call<'_>,
     raw: RequestData,
-) -> Result<Advanced, Box<StageFailure>> {
-    let prepared = stage(
-        state.preparation.prepare(PreparationInput {
-            caller,
-            data: &raw,
-            request: parts,
-        }),
-        &raw,
-    )
-    .await?;
-    let hooked = stage(
-        state.preparation.pre_call_hook(PreCallInput {
-            caller,
-            data: &prepared.data,
-            route,
-        }),
-        &prepared.data,
-    )
-    .await?;
-    let answer = stage(
-        state.dispatch.dispatch(DispatchInput {
-            caller,
-            data: &hooked,
-            route,
-        }),
-        &hooked,
-    )
-    .await?;
+) -> Result<Advanced, Box<Response>> {
+    let preparing = state.preparation.prepare(PreparationInput {
+        key: call.key,
+        data: &raw,
+        request: call.parts,
+        route: call.route,
+    });
+    let prepared = match preparing.await {
+        Ok(prepared) => prepared,
+        Err(error) => return Err(Box::new(fail(state, call, &raw, None, error).await)),
+    };
+    let hooking = state.preparation.pre_call_hook(PreCallInput {
+        key: call.key,
+        data: &prepared.data,
+        route: call.route,
+    });
+    let mut hooked = match hooking.await {
+        Ok(hooked) => hooked,
+        Err(error) => {
+            let logging = Some(prepared.logging.as_ref());
+            return Err(Box::new(
+                fail(state, call, &prepared.data, logging, error).await,
+            ));
+        }
+    };
+    let dispatching = state.dispatch.dispatch(DispatchInput {
+        key: call.key,
+        data: &mut hooked,
+        route: call.route,
+        request: call.parts,
+        logging: &prepared.logging,
+    });
+    let answer = dispatching.await?;
     Ok(Advanced {
         prepared,
         hooked,
@@ -142,17 +169,16 @@ async fn advance(
 // LiteLLM's non-streaming success tail: the status row, the post-call hook's replacement, get_custom_headers, the stripped hidden params and the response-header hook
 async fn finish(
     state: &DecisionsRouteState,
-    caller: &AuthContext,
+    call: &Call<'_>,
     advanced: &mut Advanced,
-    parts: &Parts,
 ) -> Result<Response, DecisionsRouteError> {
     state
         .hooks
-        .update_request_status(&advanced.prepared.call_id, "success");
+        .update_request_status(&advanced.prepared.call_id, RequestStatus::Success);
     let rewritten = state
         .hooks
         .post_call_success_hook(SuccessHookInput {
-            caller,
+            key: call.key,
             data: &mut advanced.hooked,
             call_id: &advanced.prepared.call_id,
             answer: &advanced.answer,
@@ -169,10 +195,10 @@ async fn finish(
     let callback = state
         .hooks
         .post_call_response_headers_hook(ResponseHeadersInput {
-            caller,
+            key: call.key,
             data: &advanced.hooked,
             response: &body,
-            request_headers: &parts.headers,
+            request_headers: &call.parts.headers,
         })
         .await;
     let mut response = (StatusCode::OK, AxumJson(body)).into_response();
@@ -181,109 +207,9 @@ async fn finish(
     Ok(response)
 }
 
-fn success_headers(
-    timing: DetailedTiming,
-    prepared: &PreparedDecision,
-    data: &RequestData,
-    answer: &DispatchAnswer,
-    rewritten: &DispatchAnswer,
-) -> HeaderMap {
-    let request_data = request_map(data);
-    // the deployment header reads the live logging view the router wrote during dispatch, which the hook's answer carries on
-    let logging = rewritten.logging.as_ref();
-    custom_headers(
-        &header_input(
-            prepared,
-            &request_data,
-            &answer.hidden_params,
-            &rewritten.hidden_params,
-            logging,
-        ),
-        timing,
-    )
-}
-
-// LiteLLM reads the identity headers off the dispatch hidden params, the timing and extra headers off the post-call hook's refreshed ones, and the model name off the logging view dispatch recorded the deployment in
-fn header_input(
-    prepared: &PreparedDecision,
-    request_data: &JsonMap,
-    before: &JsonMap,
-    after: &JsonMap,
-    logging: Option<&LoggingHeaderView>,
-) -> CustomHeadersInput {
-    CustomHeadersInput {
-        key: prepared.key.clone(),
-        call_id: Some(prepared.call_id.clone()),
-        model_id: model_id(before, request_data),
-        cache_key: hidden_text(before, "cache_key"),
-        api_base: hidden_text(before, "api_base"),
-        version: prepared.version.clone(),
-        model_region: prepared.key.allowed_model_region.clone(),
-        response_cost: before.get("response_cost").cloned(),
-        hidden_params: after.clone(),
-        fastest_batch: before
-            .get("fastest_response_batch_completion")
-            .and_then(JsonValue::as_bool),
-        request_data: request_data.clone(),
-        timeout: None,
-        logging: logging.cloned(),
-        read_timing_from_logging: true,
-        extra: additional_headers(after),
-    }
-}
-
-fn hidden_text(hidden: &JsonMap, field: &str) -> Option<String> {
-    hidden
-        .get(field)
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-}
-
-// LiteLLM's _get_model_id_from_response: the hidden params' model id, then litellm_metadata.model_info.id
-fn model_id(hidden: &JsonMap, data: &JsonMap) -> Option<String> {
-    if let Some(model) = hidden.get("model_id").and_then(JsonValue::as_str) {
-        return Some(model.to_owned());
-    }
-    data.get("litellm_metadata")?
-        .get("model_info")?
-        .get("id")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-fn request_map(data: &RequestData) -> JsonMap {
-    let Ok(JsonValue::Object(fields)) = serde_json::to_value(data) else {
-        return JsonMap::new();
-    };
-    fields
-}
-
-fn additional_headers(hidden: &JsonMap) -> Vec<(String, JsonValue)> {
-    let Some(JsonValue::Object(headers)) = hidden.get("additional_headers") else {
-        return Vec::new();
-    };
-    headers
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
-}
-
 fn without_hidden_params(mut body: Json) -> Json {
     if let Json::Object(fields) = &mut body {
         fields.shift_remove("_hidden_params");
     }
     body
-}
-
-async fn stage<Out, Work>(outcome: Work, data: &RequestData) -> Result<Out, Box<StageFailure>>
-where
-    Work: Future<Output = Result<Out, DecisionsRouteError>>,
-{
-    match outcome.await {
-        Ok(next) => Ok(next),
-        Err(error) => Err(Box::new(StageFailure {
-            data: data.clone(),
-            error,
-        })),
-    }
 }

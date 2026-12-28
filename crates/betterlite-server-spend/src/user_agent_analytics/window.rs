@@ -19,6 +19,8 @@ const MONTH_DAYS: u64 = 30;
 const PERIOD_START_DAYS: u64 = 6;
 const PERIOD_LAST_DAYS: u64 = 29;
 pub(super) const DATE_FORMAT: &str = "%Y-%m-%d";
+// LiteLLM's (DATE - interval)::text is a Postgres timestamp, so each period bound carries midnight
+const PERIOD_FORMAT: &str = "%Y-%m-%d 00:00:00";
 const LABEL_DATE_FORMAT: &str = "%b %d";
 const MONTH_LABEL_FORMAT: &str = "%b";
 
@@ -121,8 +123,8 @@ fn bucketed_result(
             bucket.noun,
             period_start.format(bucket.label_format)
         ),
-        period_start: Some(period_start.format(DATE_FORMAT).to_string()),
-        period_end: Some(period_end.format(DATE_FORMAT).to_string()),
+        period_start: Some(period_start.format(PERIOD_FORMAT).to_string()),
+        period_end: Some(period_end.format(PERIOD_FORMAT).to_string()),
     })
 }
 

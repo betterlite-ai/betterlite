@@ -101,7 +101,7 @@ fn mapped_request<Completions, Context>(
     };
     let mut assembly = RequestAssembly {
         limits: deps.limits,
-        cache: deps.cache,
+        cache: deps.cache.as_ref(),
         parameters: deps.parameters,
         probe: deps.probe,
         logging: Some(&mut sink),

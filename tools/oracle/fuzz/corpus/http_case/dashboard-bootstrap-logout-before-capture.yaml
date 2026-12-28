@@ -1,0 +1,20 @@
+name: dashboard-bootstrap-logout-before-capture
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-bootstrap
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /session/logout
+      headers: {authorization: "Bearer {{capture:session:raw}}"}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: [set-cookie]
+      upstream_headers: []
+      ignore: []
+    captures: []
+    form: false

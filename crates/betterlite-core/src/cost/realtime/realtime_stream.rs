@@ -1,9 +1,9 @@
 use betterlite_models::decisions::Json;
-use betterlite_models::usage_sum::Usage;
+use betterlite_models::usage_sum::{Usage, usage_sum};
 
-use super::Event;
 use super::error::RealtimeCostError;
 use super::usage::aggregate_usage;
+use super::{Event, RealtimeBilling};
 
 // Ports collect_usage_from_realtime_stream_results: response.done keeps its required type and response keys.
 pub fn collect_usage(results: &[Event]) -> Result<Vec<Usage>, RealtimeCostError> {
@@ -27,4 +27,14 @@ pub fn collect_usage(results: &[Event]) -> Result<Vec<Usage>, RealtimeCostError>
         usages.push(aggregate_usage(response.get("usage"))?);
     }
     Ok(usages)
+}
+
+// Ports create_logging_realtime_object over the combined usage: a realtime session carries no service tier.
+pub fn billing(results: Vec<Event>) -> Result<RealtimeBilling, RealtimeCostError> {
+    let usage = usage_sum(&collect_usage(&results)?)?;
+    Ok(RealtimeBilling {
+        results,
+        usage,
+        service_tier: None,
+    })
 }

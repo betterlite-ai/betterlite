@@ -1,0 +1,51 @@
+kind: http_scenario
+name: databricks-responses-stream
+config: |-
+  model_list:
+    - model_name: cloud-gpt
+      litellm_params:
+        model: databricks/databricks-gpt-5-nano
+        api_base: "{{upstream}}/serving-endpoints/"
+        api_key: sk-databricks-fixture
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+    DATABRICKS_API_BASE: "{{upstream}}/serving-endpoints/"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: streamed-responses-passthrough
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-cloud-gpt-stream
+      body:
+        model: cloud-gpt
+        input: hello
+        stream: true
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/event-stream
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_databricks\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"cloud-gpt\",\"output\":[{\"type\":\"message\",\"id\":\"msg_databricks\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_databricks\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"cloud-gpt\",\"output\":[{\"type\":\"message\",\"id\":\"msg_databricks\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, accept]
+      ignore:
+        - pointer: /0/response/id
+          why: Response ID encryption uses a fresh random nonce.
+        - pointer: /1/response/id
+          why: Response ID encryption uses a fresh random nonce.
+        - pointer: /1/response/usage/cost
+          why: The B080-owned stream cost difference is documented in docs/deviations/B042.yaml.

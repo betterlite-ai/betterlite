@@ -1,0 +1,31 @@
+kind: helper
+name: response-metadata-stamp-key-order
+call:
+  b10435:
+    window:
+      start: "2026-01-01T00:00:00.500000+00:00"
+      end: "2026-01-01T00:00:02.250000+00:00"
+      received_at: null
+      windows: null
+      llm_api_duration_ms: 900.0
+      cache: null
+    stamp:
+      detailed: false
+      callback_duration_ms: 0.0
+      message_copy_duration_ms: 0.5
+      api_call_start: null
+      call_id: call-order
+      model: null
+      hidden:
+        _response_ms: 900.0
+        custom_llm_provider: openai
+        response_cost: 0.5
+        model_id: m-2
+        additional_headers:
+          x-litellm-model-group: group-1
+          llm_provider-x-request-id: req-2
+          x-ratelimit-remaining-requests: "99"
+      api_base: https://api.openai.com/v1
+      model_id: m-2
+env: {}
+compare: {ignore: []}

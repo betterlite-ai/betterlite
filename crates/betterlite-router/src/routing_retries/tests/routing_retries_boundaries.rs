@@ -16,12 +16,13 @@ use super::{
 use crate::cooldown_decisions::failure::FailureClass;
 use crate::retry_policy::policy::{RetryPolicies, RetryPolicy};
 use crate::router_core::error::RoutingError;
+use crate::routing_retries::attempt::ProviderFailure;
 use crate::routing_retries::error::{RetryError, exhausted};
 use crate::routing_timeouts::error::TimeoutError;
 
 fn provider_error(driven: Driven) -> ErrorClass {
     match driven.retried.outcome {
-        Err(RetryError::Provider(error)) => *error,
+        Err(RetryError::Provider(failure)) => failure.error,
         Ok(answer) => panic!("expected a provider error, got {answer}"),
         Err(other) => panic!("expected a provider error, got {other:?}"),
     }
@@ -68,6 +69,63 @@ async fn exhausted_retries_raise_the_latest_error_with_its_counts() {
     assert_eq!(driven.retried.trail.backoffs, millis(&[500, 1000]));
     assert_eq!(driven.elapsed, Duration::from_millis(1500));
     assert_eq!(provider_error(driven), stamped("three", 2));
+}
+
+fn latest_deployment(driven: Driven) -> Option<String> {
+    match driven.retried.outcome {
+        Err(RetryError::Provider(failure)) => failure.deployment_id,
+        Ok(answer) => panic!("expected a provider error, got {answer}"),
+        Err(other) => panic!("expected a provider error, got {other:?}"),
+    }
+}
+
+fn within(scenario: Scenario, deadline: Duration) -> Scenario {
+    let mut changed = scenario;
+    changed.deadline = deadline;
+    changed
+}
+
+fn mocked(scenario: Scenario) -> Scenario {
+    let mut changed = scenario;
+    changed.request = mock_switch();
+    changed
+}
+
+// LiteLLM raises the latest attempt's exception, so every way out of the loop keeps the deployment that failed last
+#[rstest]
+#[case::first_failure_not_retried(
+    Scenario::new(vec![Step::Fail("a", authentication("key"))], 2),
+    Some("a")
+)]
+#[case::backoff_out_of_time(
+    within(
+        Scenario::new(
+            vec![Step::Fail("a", rate_limit("busy")), Step::Fail("b", rate_limit("busy")), Step::Answer("ok")],
+            2,
+        ),
+        Duration::from_millis(501),
+    ),
+    Some("b")
+)]
+#[case::latest_not_retryable(
+    Scenario::new(vec![Step::Fail("a", rate_limit("busy")), Step::Fail("b", bad_request("bad"))], 2),
+    Some("b")
+)]
+#[case::retries_exhausted(
+    Scenario::new(
+        vec![Step::Fail("a", internal("one")), Step::Fail("b", internal("two")), Step::Fail("c", internal("three"))],
+        2,
+    ),
+    Some("c")
+)]
+#[case::mock_switch_names_no_deployment(mocked(Scenario::new(Vec::new(), 0)), None)]
+#[tokio::test(start_paused = true)]
+async fn provider_errors_keep_the_latest_failed_deployment(
+    #[case] scenario: Scenario,
+    #[case] expected: Option<&str>,
+) {
+    let driven = drive(scenario).await;
+    assert_eq!(latest_deployment(driven).as_deref(), expected);
 }
 
 fn refused(scenario: Scenario, seen: (usize, usize)) -> Scenario {
@@ -311,10 +369,17 @@ fn exhaustion_stamps_only_litellm_exception_types(
     #[case] error: ErrorClass,
     #[case] expected: ErrorClass,
 ) {
-    let RetryError::Provider(stamped_error) = exhausted(error, 3) else {
+    let failure = ProviderFailure {
+        error,
+        deployment_id: Some(String::from("a")),
+        deployment_num_retries: None,
+        retry_after: None,
+    };
+    let RetryError::Provider(stamped_error) = exhausted(failure, 3) else {
         panic!("exhaustion answers the provider error");
     };
-    assert_eq!(*stamped_error, expected);
+    assert_eq!(stamped_error.error, expected);
+    assert_eq!(stamped_error.deployment_id.as_deref(), Some("a"));
 }
 
 #[tokio::test(start_paused = true)]

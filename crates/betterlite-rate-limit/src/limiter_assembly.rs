@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::rate_limiter_settings;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::ProxyRateLimitError;
 
 use crate::atomic_counter::response::ResponseDecodeError;
@@ -42,7 +42,7 @@ pub trait CallTypeRateLimiter: Send + Sync {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &RateLimitCallData,
-        call_type: CallType,
+        call_type: HookCallType,
         stash: &RequestStashSlot,
     ) -> Result<(), CallTypeRateLimitError>;
 }

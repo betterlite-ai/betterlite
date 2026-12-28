@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::iter::repeat_with;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -12,25 +11,23 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
-use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::decisions::Json as JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::CatalogStore;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use chrono::Utc;
-use serde::Serialize;
 use uuid::Uuid;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::cost_estimate_route::deployments::DeploymentSet;
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::error::JudgeDispatchError;
-use crate::judge_targets::sdk::JudgeSdk;
+use crate::error_body::unauthenticated;
+use crate::judge_targets::resolution::JudgeResolution;
 use crate::shadow_eval_lifecycle::access::require_writer;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -42,7 +39,6 @@ use crate::shadow_eval_results::{START_PATH, STOP_PATH};
 use crate::shadow_eval_validation::request::StartShadowEvalRequest;
 use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEvalRouter};
 use crate::state::ServerState;
-use crate::tracing_routes::router::unauthenticated;
 use betterlite_server_base::caller_identity::Identity;
 
 // the database and the configured-deployment view start-time validation reads, resolved once when the router is built
@@ -56,23 +52,8 @@ struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
     globals: GlobalCredentials,
     anthropic: AnthropicSettings,
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-// start-time validation resolves models without dispatching a judge call, so the judge sdk answers only there
-struct UnbuiltJudgeSdk;
-
-#[async_trait]
-impl JudgeSdk for UnbuiltJudgeSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<JsonValue, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "start-time validation never dispatches a judge call".to_owned(),
-        })
-    }
+    // each start resolves its judge models over the map this store holds when the start runs
+    model_cost: Arc<CatalogStore>,
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -110,6 +91,7 @@ fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
             use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
             anthropic_version: AnthropicSettings::default().anthropic_version,
         },
+        model_cost: Arc::clone(&state.shared.model_cost),
     }
 }
 
@@ -216,22 +198,10 @@ async fn start_job(
     request: &StartShadowEvalRequest,
     caller: Option<&str>,
 ) -> Result<ShadowJobResponse, LifecycleError> {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let no_names = BTreeSet::new();
-    let environment = process_environment();
-    let resolution = ResolutionContext {
-        catalog: catalog.as_ref(),
-        known_model_names: &no_names,
-        custom_providers: &no_names,
-        environment: &environment,
-        registry: JSONProviderRegistry::load(),
-        policies: ProviderPolicies::default(),
-        globals: state.globals.clone(),
-    };
+    let resolution = judge_resolution(state);
+    let context = resolution.context();
     let cache = ProviderCache::default();
-    let sdk = UnbuiltJudgeSdk;
-    let deps = start_deps(state, &sdk, &resolution, &cache);
+    let deps = start_deps(state, &context, &cache);
     let mut ids = repeat_with(Uuid::new_v4);
     let mut call = StartCall {
         caller,
@@ -241,13 +211,26 @@ async fn start_job(
     start_shadow_eval(store, deps, request, &mut call).await
 }
 
+// get_llm_provider's inputs for one start, over the map the store holds when it begins
+fn judge_resolution(state: &LifecycleState) -> JudgeResolution {
+    let model_cost = state.model_cost.load();
+    JudgeResolution {
+        catalog: Arc::clone(&model_cost.catalog),
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: process_environment(),
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: state.globals.clone(),
+    }
+}
+
 // the provider inference a wildcard lookup tries after a bare name, which start validation never needs
 static INFERRED_PROVIDER: fn(&str) -> Option<String> = |_model| None;
 
 // the router view start validation reads: the configured deployments, or none when the config could not be indexed
 fn start_deps<'deps>(
     state: &'deps LifecycleState,
-    sdk: &'deps dyn JudgeSdk,
     resolution: &'deps ResolutionContext<'deps>,
     cache: &'deps ProviderCache,
 ) -> StartDeps<'deps> {
@@ -263,7 +246,6 @@ fn start_deps<'deps>(
         });
     StartDeps {
         router,
-        sdk,
         cache,
         resolution,
         credentials: AnthropicCredentials {

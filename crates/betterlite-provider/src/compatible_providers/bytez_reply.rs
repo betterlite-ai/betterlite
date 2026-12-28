@@ -50,6 +50,7 @@ fn response(reply: BytezReply) -> Result<OperationResult, BindingError> {
         annotations: None,
         audio: None,
         refusal: None,
+        reasoning_content: None,
         provider_specific_fields: MessageProviderFields::default(),
     };
     let choice = ChatChoice {

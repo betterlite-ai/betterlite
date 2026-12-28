@@ -23,8 +23,8 @@ use crate::finops::FinOpsSeed;
 use crate::finops::model::OrganizationRow;
 use crate::fixtures::http_scenarios::{ScenarioSetup, apply_setup};
 use crate::seed::{
-    AccessGroupRow, BudgetRow, CallerRole, DatabaseFixture, FixtureSeed, KeyRow, Membership,
-    OrganizationMembershipRow, ProjectRow, TeamRow, UserRow,
+    AccessGroupRow, BudgetRow, CallerRole, DatabaseFixture, FixtureSeed, JwtMappingRow, KeyRow,
+    Membership, OrganizationMembershipRow, ProjectRow, TeamRow, UserRow,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -538,7 +538,10 @@ async fn concurrent_fixture_roles_do_not_leak() {
     first.close_async().await.unwrap();
     second.close_async().await.unwrap();
 }
-async fn configured_fixture(admin_url: &SecretString, seed: &FixtureSeed) -> PostgresFixture {
+pub(crate) async fn configured_fixture(
+    admin_url: &SecretString,
+    seed: &FixtureSeed,
+) -> PostgresFixture {
     PostgresFixture::provision_with_name_generator(Some(admin_url), seed, &mut RandomDatabaseName)
         .resolve()
         .await
@@ -843,4 +846,134 @@ fn budget_rows_write_soft_budget() {
     apply_setup(&setup_fixture.options, &setup).unwrap();
     assert_eq!(budget_rows(&runtime, &setup_fixture), "budget-setup|6|3");
     setup_fixture.close().unwrap();
+}
+
+fn jwt_mapping_row(user_id: &str, subject: &str) -> JwtMappingRow {
+    JwtMappingRow {
+        subject: subject.to_owned(),
+        user_id: user_id.to_owned(),
+        jwt_claim_name: "sub".to_owned(),
+        jwt_issuer: String::new(),
+        is_active: true,
+    }
+}
+
+#[tokio::test]
+async fn jwt_mapping_rows_write_claim_name_and_state() {
+    let mut seed = fixture_seed("mapping-user", "mapping-token");
+    seed.jwt_mappings.push(JwtMappingRow {
+        subject: "user-1".to_owned(),
+        user_id: "mapping-user".to_owned(),
+        jwt_claim_name: "role".to_owned(),
+        jwt_issuer: "https://issuer.example".to_owned(),
+        is_active: false,
+    });
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &seed).await;
+    let row = "SELECT concat_ws('|', \"jwt_issuer\", \"jwt_claim_name\", \"jwt_claim_value\", \"is_active\"::text, \"token\") FROM \"LiteLLM_JWTKeyMapping\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, row).await,
+        format!(
+            "https://issuer.example|role|user-1|false|{}",
+            FixtureSeed::key_hash("mapping-token")
+        )
+    );
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn seeds_without_mappings_keep_the_baseline_schema() {
+    let admin_url = postgres_url();
+    let fixture = configured_fixture(&admin_url, &fixture_seed("plain-user", "plain-token")).await;
+    let table = "SELECT to_regclass('\"LiteLLM_JWTKeyMapping\"') IS NULL";
+    assert!(fixture_scalar::<bool>(&fixture, table).await);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn jwt_mapping_without_an_owner_key_fails() {
+    let mut seed = fixture_seed("key-owner", "owner-token");
+    seed.users.push(UserRow {
+        user_id: "keyless".to_owned(),
+        user_email: None,
+        models: Vec::new(),
+    });
+    seed.jwt_mappings.push(jwt_mapping_row("keyless", "user-1"));
+    let admin_url = postgres_url();
+    let result = PostgresFixture::provision_with_name_generator(
+        Some(&admin_url),
+        &seed,
+        &mut RandomDatabaseName,
+    )
+    .resolve()
+    .await;
+    assert!(matches!(
+        result,
+        Err(FixtureError::MissingReference {
+            relation: "JWT mapping",
+            kind: "key",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn jwt_mappings_are_unique_per_claim_scope() {
+    let mut seed = fixture_seed("mapping-user", "mapping-token");
+    seed.jwt_mappings
+        .push(jwt_mapping_row("mapping-user", "user-1"));
+    seed.validate().unwrap();
+    seed.jwt_mappings
+        .push(jwt_mapping_row("mapping-user", "user-1"));
+    assert!(matches!(
+        seed.validate(),
+        Err(FixtureError::DuplicateIdentity {
+            kind: "JWT mapping",
+            ..
+        })
+    ));
+    let duplicate = seed.jwt_mappings.pop().unwrap();
+    seed.jwt_mappings.push(JwtMappingRow {
+        jwt_issuer: "https://issuer.example".to_owned(),
+        ..duplicate
+    });
+    seed.validate().unwrap();
+    let mut renamed = jwt_mapping_row("mapping-user", "user-1");
+    renamed.jwt_claim_name = "role".to_owned();
+    seed.jwt_mappings.push(renamed);
+    seed.validate().unwrap();
+    let mut other_subject = jwt_mapping_row("mapping-user", "user-2");
+    other_subject.jwt_claim_name = "role".to_owned();
+    seed.jwt_mappings.push(other_subject);
+    seed.validate().unwrap();
+}
+
+#[tokio::test]
+async fn config_overrides_store_a_json_null_value_on_the_pinned_schema() {
+    let parsed: DatabaseFixture = serde_json::from_str(
+        r#"{"seed": {"config_overrides": {"hashicorp_vault": null, "cyberark": {"cyberark_account": "demo"}}}}"#,
+    )
+    .unwrap();
+    let fixture = configured_fixture(&postgres_url(), &parsed.seed).await;
+    let rows = "SELECT string_agg(concat_ws('|', \"config_type\", jsonb_typeof(\"config_value\"), \"config_value\"->>'cyberark_account'), ',' ORDER BY \"config_type\") FROM \"LiteLLM_ConfigOverrides\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, rows).await,
+        "cyberark|object|demo,hashicorp_vault|null"
+    );
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn ui_settings_rows_store_their_json_value_on_the_pinned_schema() {
+    let parsed: DatabaseFixture = serde_json::from_str(
+        r#"{"seed": {"ui_settings": {"user_banner": {"enabled": true, "message": "   "}}}}"#,
+    )
+    .unwrap();
+    let fixture = configured_fixture(&postgres_url(), &parsed.seed).await;
+    let rows = "SELECT string_agg(concat_ws('|', \"id\", jsonb_typeof(\"ui_settings\"), \"ui_settings\"->>'message'), ',') FROM \"LiteLLM_UISettings\"";
+    assert_eq!(
+        fixture_scalar::<String>(&fixture, rows).await,
+        "user_banner|object|   "
+    );
+    fixture.close_async().await.unwrap();
 }

@@ -1,0 +1,184 @@
+id: B10382
+title: Production fallback metric, alert sender, reload rows and daily tag commit ports for the scheduled job bodies
+description: >-
+  B10291 wrote the scheduled job bodies over ports, and `JobBodyInputs` (crates/betterlite/src/background_jobs/bodies/inputs.rs)
+  takes four of them that have no production value yet: `fallback_metric: Arc<dyn FallbackMetricPort>`, `model_alert:
+  Arc<dyn ModelAlertPort>`, `reload_rows: Arc<dyn ReloadRowsPort>` (bodies/ports.rs) and the two DailyTagCommitPort
+  values in `SpendFlushInputs.redis_tags` and `memory_tags`. B10381 builds the spend balance passes, their
+  SpendFlushPassPort impl `RuntimeSpendPass` and `SpendFlushParts` (betterlite-server spend/runtime/parts.rs) beside
+  them. Without these `register_jobs(job_inputs(...))`
+  cannot run in production. This task builds them and
+  the HTTP transport the Prometheus queries need, as values B10387 builds in start; it registers no job. The plan
+  declares `pub mod fallback_stats;`, `pub mod reload_rows;` and `pub mod daily_tags;` in
+  crates/betterlite/src/background_jobs/adapters.rs with empty files, so this task fills those files and leaves
+  adapters.rs as it is.
+
+
+  LiteLLM's fallback statistics job (proxy_server.py L11322-L11344, only when PROMETHEUS_URL is set) calls
+  `send_fallback_stats_from_prometheus` (integrations/SlackAlerting/slack_alerting.py L2025-L2049). That awaits
+  `get_fallback_metric_from_prometheus` (integrations/prometheus_helpers/prometheus_api.py L47-L97), two GETs of
+  `{PROMETHEUS_URL}/api/v1/query` with `query=<metric>[24h]` and `time=<now>`, then `send_alert` at level Low with alert
+  type fallback_reports and empty alerting metadata. B3888 ported the query side in betterlite-logging prometheus_query
+  (`fallback_from_prometheus` in fallback_metric.rs, the request in fetch.rs) and B4030 the message in
+  betterlite-server-management model_alerts/fallback_stats.rs. The only `prometheus_query::transport::Transport` is the
+  test FakeTransport, and nothing adapts the alert runtime to the job's sender port.
+
+
+  Prometheus transport. In crates/betterlite-logging/src/prometheus_query/http_transport.rs (declare `pub mod
+  http_transport;` in prometheus_query.rs) write `pub struct HttpPrometheusTransport { pub client: ProxiedClient }`
+  implementing `Transport`. `get` sends one GET to `request.url` with `request.params` as the query string, through the
+  ProxiedClient's buffered send the way humanloop/http_transport.rs does, with a TransportLimits whose read timeout is
+  `request.timeout` and whose body limit is `request.max_response_bytes`. It returns the body for any status: LiteLLM's
+  AsyncHTTPHandler.get does not raise on a status (llms/custom_httpx/http_handler.py L713-L745), so a Prometheus error
+  body fails where LiteLLM fails, in decoding (fetch.rs). Its error enum names the bad URL, the transport failure and the
+  body limit, each keeping its source. PROMETHEUS_URL stays in `PrometheusSettings::from_lookup` (is_connected.rs); the
+  transport reads no variable.
+
+
+  Fallback ports. In crates/betterlite/src/background_jobs/adapters/fallback_stats.rs write two adapters.
+  `PrometheusFallbackMetric { pub query: PrometheusQuery<HttpPrometheusTransport, SystemClock> }` (prometheus_query's
+  clock) implements FallbackMetricPort by awaiting `fallback_from_prometheus` and turning its QueryError into
+  `JobBodyError::Message` with the error's text, so FallbackStatsAlerts logs "Error sending weekly spend report" as
+  LiteLLM does. B10387 fills `query.settings` with `PrometheusSettings::from_lookup` over the resolved environment and the
+  transport with the chat executor's ProxiedClient. `ProxyAlertSender { pub logging: Arc<ProxyLogging> }` implements
+  ModelAlertPort through `logging.slack_alerting().send_alert(alert)` (betterlite-server proxy_logging/state.rs,
+  alerting/runtime.rs), the one SlackAlerting ProxyLogging owns, so the alerting and alert_types update_values sets reach
+  the next alert. Its AlertRuntimeError becomes `JobBodyError::Message` the same way.
+
+
+  Reload rows. LiteLLM's periodic reload job runs `ProxyConfig.check_periodic_reloads` (L8578-L8586) over two
+  LiteLLM_Config rows, the cost map reload schedule and anthropic_beta_headers_reload_config. B10299's
+  `DatabaseSettingsReloads::reload_beta_headers` (crates/betterlite/src/db_object_sync/settings_reloads.rs L194-L220)
+  already builds those rows for the object sync's beta header check: a TableConfigParamStore over the config table
+  operations, a CacheEvictor over the config cache view, `DatabaseReloadConfigRows` (betterlite-server-ops
+  periodic_reloads/config_rows.rs) and BoundedBetaRows (settings_reloads/beta_headers.rs). Move that recipe into one
+  place, `pub struct ConfigReloadRows<Memory>` in crates/betterlite/src/db_object_sync/settings_reloads/config_rows.rs
+  (declare `pub mod config_rows;` in settings_reloads.rs) with `handle: DatabaseHandle`, the ReloadPorts (clock, pause,
+  failures, table settings), `config_cache: Arc<DualCache<Memory>>` and `config_ttl_seconds: f64`. ConfigReloadRows
+  implements server-ops' `ReloadConfigRows` itself: the rows borrow locals, so one private function in config_rows.rs
+  builds them and runs each method's call over the borrowed BoundedBetaRows (a closure returning a BoxFuture), and its
+  Error is BetaRowError. B10387 builds ConfigReloadRows in start, so ReloadPorts and BetaRowError become `pub(crate)`;
+  BoundedBetaRows stays `pub(super)`. reload_beta_headers then hands `&ConfigReloadRows` to
+  check_beta_headers_reload instead of building the rows itself. crates/betterlite/src/background_jobs/adapters/reload_rows.rs
+  implements ReloadRowsPort for `ConfigReloadRows<LocalMemoryOps>` through those methods, never naming BoundedBetaRows, each method turning its error into `JobBodyError::Message`, so the
+  periodic job and the object sync read and clear the rows one way.
+
+
+  Daily tag commits. LiteLLM's update_daily_tag_spend (proxy/utils.py L7532-L7574) commits the tag queue through the
+  Redis buffer when `_should_commit_spend_updates_to_redis()` holds and straight to the database otherwise, with three
+  retries; bodies/jobs.rs already picks between the two ports with `DailyTagSpendFlush::select`. In
+  crates/betterlite/src/background_jobs/adapters/daily_tags.rs write `RedisDailyTags` and `MemoryDailyTags`, the two
+  DailyTagCommitPort values, beside B10381's spend_flush.rs passes: each holds Started.spend_runtime's slot
+  (`Arc<OnceLock<Arc<SpendRuntime>>>`) and the `Arc<DailyCommitParts<PostgresDailyChunks>>` in B10381's
+  `SpendFlushParts.daily` (never a second), and on each call reads the runtime from the slot. Memory builds
+  betterlite-db's `MemoryTagFlush` over the runtime's `daily.tag` queue, those parts, `runtime.tasks` as the commit
+  tracker and a fresh CancellationToken per call, never `runtime.shutdown_signal`, for the reason B10381's decision 1
+  gives for the memory pass: both shutdown paths cancel that signal before the last flush, and a cancelled token hands
+  every daily commit back as Cancelled. Redis builds `RedisTagFlush` over the runtime's publisher, `redis_buffer`,
+  `leases` (B10379's manager, a SpendPodLease) and the same queue, parts, tracker and a fresh token. RedisTagFlush
+  takes `Arc<RedisSpendPublisher>`, since its interrupted-commit restore runs on a spawned task, while SpendRuntime
+  holds `publisher` by value, and RedisSpendPublisher is not Clone: its SpendStaging keeps the cohorts a full queue
+  refused, so a copy would split them. Make SpendRuntime's `publisher` field an `Arc<RedisSpendPublisher>`, wrapped
+  once inside `SpendRuntime::new` (betterlite-server spend/runtime.rs), so new's signature stays as B10381 keeps it and
+  B10381's Redis pass still passes `&runtime.publisher` where RedisSpendFlush takes a reference. Both turn their
+  TagFlushError into JobBodyError, keeping Cancelled as `JobBodyError::Cancelled` so the job's cancel handling still
+  sees it. With the slot empty no runtime exists, so no tag spend was queued: both answer Ok without a database call
+  and log at debug that no spend runtime is installed.
+
+
+  Tests. In prometheus_query/http_transport/tests.rs (declared from http_transport.rs), against a local HTTP fixture of
+  the kind the humanloop transport tests use: `http_transport_sends_the_query_params` sees one GET on /api/v1/query with
+  the query and time params; `http_transport_returns_an_error_body` answers 400 with a Prometheus error JSON and gets that
+  body back; `http_transport_refuses_a_body_over_the_limit` gets the limit error for a body one byte past
+  max_response_bytes. In background_jobs/adapters/fallback_stats/tests.rs: `fallback_metric_reads_both_series` serves one
+  successful and one failed fallback series and expects the lines B3888 formats; `fallback_metric_without_a_url_is_an_error`
+  builds the settings from an environment without PROMETHEUS_URL and gets a JobBodyError;
+  `alert_sender_reaches_the_alert_runtime` builds a ProxyLogging whose alerting is [webhook] pointed at a local webhook
+  fixture (the setup alerting/runtime tests use) and sees one alert with the message after sending a fallback_reports
+  alert. In background_jobs/adapters/reload_rows/tests.rs, over a test Postgres database:
+  `reload_rows_read_and_clear_the_beta_header_row` stores an anthropic_beta_headers_reload_config row, reads it through
+  the port, writes the cleared value and evicts it, and the next read sees the write; `reload_rows_record_the_cost_map_run`
+  records a run and reads it back through read_schedule. In background_jobs/adapters/daily_tags/tests.rs, over a test
+  Postgres database and a SpendRuntime built the way B10381's spend_flush tests build one:
+  `memory_daily_tags_commit_the_tag_queue` queues one tag spend row, commits through MemoryDailyTags and finds it in
+  LiteLLM_DailyTagSpend; `memory_daily_tags_commit_after_the_runtime_signal_is_cancelled` cancels
+  runtime.shutdown_signal first and still finds the row; `daily_tags_without_a_runtime_commit_nothing` calls both ports
+  with an empty slot and gets Ok with no row written.
+scope:
+  paths:
+    - crates/betterlite-logging/src/prometheus_query.rs
+    - crates/betterlite-logging/src/prometheus_query/http_transport.rs
+    - crates/betterlite-logging/src/prometheus_query/http_transport/**
+    - crates/betterlite/src/background_jobs/adapters/fallback_stats.rs
+    - crates/betterlite/src/background_jobs/adapters/fallback_stats/**
+    - crates/betterlite/src/background_jobs/adapters/reload_rows.rs
+    - crates/betterlite/src/background_jobs/adapters/reload_rows/**
+    - crates/betterlite/src/background_jobs/adapters/daily_tags.rs
+    - crates/betterlite/src/background_jobs/adapters/daily_tags/**
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/config_rows.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/beta_headers.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/**
+    - crates/betterlite-server/src/spend/runtime.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11322-L11344
+    why: The fallback statistics job, scheduled only when PROMETHEUS_URL is set, with its 3600 second lock and one immediate run.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L2025-L2049
+    why: send_fallback_stats_from_prometheus builds the message and sends it through send_alert at Low with fallback_reports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus_helpers/prometheus_api.py#L47-L97
+    why: The two metric queries the transport carries, with their URL and params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L713-L745
+    why: The async GET returns the response for any status; only decoding fails.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10729-L10737
+    why: The periodic reload job, whose body reads the config rows this task serves.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8578-L8586
+    why: check_periodic_reloads runs the cost map and beta header checks over LiteLLM_Config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7532-L7574
+    why: update_daily_tag_spend commits the tag queue through Redis or the database with three retries.
+dod:
+  - text: HttpPrometheusTransport sends the query over the ProxiedClient with the request's params, timeout and body limit, and returns error bodies for decoding.
+    proof: [prometheus-transport]
+  - text: PrometheusFallbackMetric and ProxyAlertSender are the production FallbackMetricPort and ModelAlertPort, over the Prometheus query and ProxyLogging's alert runtime.
+    proof: [fallback-ports]
+  - text: ConfigReloadRows holds the one recipe for the periodic reload rows, the object sync's beta header check uses it, and it is the production ReloadRowsPort.
+    proof: [reload-rows, settings-reloads-regression]
+  - text: RedisDailyTags and MemoryDailyTags commit the runtime's tag queue over B10381's daily commit parts and read the spend runtime slot on every call.
+    proof: [daily-tags]
+checks:
+  optional: []
+  commands:
+    - id: prometheus-transport
+      why: the transport is missing, drops the params, fails on an error status or ignores the body limit
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^prometheus_query::http_transport::/)'
+    - id: fallback-ports
+      why: the fallback metric or the alert sender has no production adapter, or it does not reach Prometheus or the alert runtime
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::fallback_stats::/)'
+    - id: reload-rows
+      why: the periodic reload job has no production rows, or they read and write other rows than the object sync
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::reload_rows::/)'
+    - id: settings-reloads-regression
+      why: moving the rows recipe broke the object sync's settings reloads
+      run: grep -q 'pub struct ConfigReloadRows' crates/betterlite/src/db_object_sync/settings_reloads/config_rows.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::settings_reloads::/)'
+    - id: daily-tags
+      why: the daily tag job has no production ports, builds its own commit parts or reads the runtime only once, or the shared publisher broke the runtime or its spend passes
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::daily_tags::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::spend_flush::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building these values in start and passing them to JobBodyInputs, and making spend_handles read the runtime slot on each tick: B10387."
+  - "The spend balance passes, their SpendFlushPassPort impl RuntimeSpendPass, SpendFlushParts and its daily commit parts: B10381. Building SpendFlushParts in start: B10387. The production SpendLogsPort and installing the SpendRuntime: B10388."
+  - "The fallback statistics registration, its lock and its first run: on main in background_jobs/register/alerting.rs and bodies/jobs/fallback_stats.rs."
+  - "PROMETHEUS_URL and PROMETHEUS_SELECTED_INSTANCE through a secret manager: LiteLLM reads them with get_secret, betterlite's PrometheusSettings::from_lookup reads the resolved environment (B3888)."
+  - "A production DailySpendSource for the spend totals routes over this transport: no task owns it; the transport is public for that reader."
+pitfalls:
+  - "Only ReloadPorts and BetaRowError widen to pub(crate); config_rows.rs sits under settings_reloads, so it reaches BoundedBetaRows as it is."
+  - "A second copy of the rows recipe in the port would let the job and the object sync drift on BoundedBetaRows' single upsert; both call ConfigReloadRows."
+  - "The alert sender calls ProxyLogging's slack_alerting() per alert, never a snapshot, since update_values changes the runtime's settings in place."
+  - "A DailyCommitParts built here would give the tag commits their own failure sink and retry clock; take SpendFlushParts.daily."
+  - "A second RedisSpendPublisher built for the tag flush would stage refused tag cohorts where the update_spend pass never pushes them; share the runtime's one publisher through its Arc."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

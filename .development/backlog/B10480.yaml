@@ -1,0 +1,13 @@
+id: B10480
+milestone: M8 platform
+title: Image generation, image edits and the Responses reads by id run the proxy's post-call, header and status hooks, and the edit and the reads run the during-call hook
+status: todo
+depends_on: [B10449, B10481, B8803, B10353, B10530]
+file: tasks/B10480-image-and-read-routes-run-call-hooks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

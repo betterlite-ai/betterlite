@@ -341,14 +341,14 @@ fn section_unknown_keys_give_no_lines() {
 }
 
 #[test]
-fn section_lines_are_sorted_by_key() {
+fn section_lines_follow_the_file_key_order() {
     let general =
         r#"{"store_model_in_db": true, "allow_cli_sso_verification_uri_complete": false}"#;
     assert_eq!(
         lines("{}", general),
         [
-            "general_settings.allow_cli_sso_verification_uri_complete = false",
             "general_settings.store_model_in_db = true",
+            "general_settings.allow_cli_sso_verification_uri_complete = false",
         ]
     );
 }

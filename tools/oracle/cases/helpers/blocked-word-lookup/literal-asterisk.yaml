@@ -1,0 +1,14 @@
+kind: helper
+name: literal-asterisk
+call:
+  b105:
+    blocked_words:
+      - keyword: "bad*"
+        action: BLOCK
+        description: a wildcard would match the text
+      - keyword: "s*t"
+        action: MASK
+    text: a bad word and s*t
+env: {}
+compare:
+  ignore: []

@@ -598,15 +598,15 @@ fn the_reviewer_on_the_other_vendor_comes_first() {
     };
     assert_eq!(
         order("codex-worker", ReviewLevel::Standard),
-        ["claude-sonnet-5-5", "gpt-6-astra"]
+        ["claude-sonnet-5-5", "gpt-6.3-astra"]
     );
     assert_eq!(
         order("claude-worker", ReviewLevel::Standard),
-        ["gpt-6-astra", "claude-sonnet-5-5"]
+        ["gpt-6.3-astra", "claude-sonnet-5-5"]
     );
     assert_eq!(
         order("claude-worker", ReviewLevel::Security),
-        ["gpt-6-astra", "claude-opus-5-5"]
+        ["gpt-6.3-astra", "claude-opus-5-5"]
     );
 }
 
@@ -630,17 +630,17 @@ fn the_reviewer_of_the_last_round_comes_first() {
             .collect::<Vec<String>>()
     };
     assert_eq!(
-        order("codex-reviewer", "gpt-6-astra"),
-        ["gpt-6-astra", "claude-sonnet-5-5"]
+        order("codex-reviewer", "gpt-6.3-astra"),
+        ["gpt-6.3-astra", "claude-sonnet-5-5"]
     );
     assert_eq!(
         order("claude-reviewer", "claude-sonnet-5-5"),
-        ["claude-sonnet-5-5", "gpt-6-astra"]
+        ["claude-sonnet-5-5", "gpt-6.3-astra"]
     );
     // a pin whose rung left agents.yaml falls back to the usual order
     assert_eq!(
         order("codex-reviewer", "gpt-retired"),
-        ["claude-sonnet-5-5", "gpt-6-astra"]
+        ["claude-sonnet-5-5", "gpt-6.3-astra"]
     );
 }
 
@@ -1273,18 +1273,18 @@ fn the_parity_ladder_ignores_a_standard_pin() {
             .map(|rung| rung.model.clone())
             .collect::<Vec<String>>()
     };
-    assert_eq!(order(None), ["gpt-6-astra", "claude-opus-5-5"]);
+    assert_eq!(order(None), ["gpt-6.3-astra", "claude-opus-5-5"]);
     let standard = ReviewerPin {
         runner: "claude-reviewer".to_owned(),
         model: "claude-opus-5-5".to_owned(),
         panel: Panel::Standard,
     };
-    assert_eq!(order(Some(&standard)), ["gpt-6-astra", "claude-opus-5-5"]);
+    assert_eq!(order(Some(&standard)), ["gpt-6.3-astra", "claude-opus-5-5"]);
     let parity = ReviewerPin {
         panel: Panel::Parity,
         ..standard
     };
-    assert_eq!(order(Some(&parity)), ["claude-opus-5-5", "gpt-6-astra"]);
+    assert_eq!(order(Some(&parity)), ["claude-opus-5-5", "gpt-6.3-astra"]);
 }
 
 #[test]

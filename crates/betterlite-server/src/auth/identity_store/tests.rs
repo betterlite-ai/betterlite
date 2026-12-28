@@ -54,9 +54,8 @@ async fn mark_called(
 }
 
 fn application(state: Arc<ServerState>) -> Router {
-    routes::router(
+    routes::tests::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )

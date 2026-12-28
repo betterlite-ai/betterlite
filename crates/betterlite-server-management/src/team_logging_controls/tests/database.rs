@@ -1,10 +1,14 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
 use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
 use betterlite_server_base::audit_events::record::AuditLogRecord;
+use betterlite_server_base::audit_events::sink::AuditLogRepository as _;
 use chrono::DateTime;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -12,7 +16,6 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use crate::audit::repository::PostgresAuditLogRepository;
-use crate::team_callback_policy::audit::TeamAuditWriter as _;
 use crate::team_logging_controls::store::{PostgresTeamLoggingStore, TeamLoggingStore as _};
 
 const AUDIT_SCHEMA: &str = r#"
@@ -71,9 +74,9 @@ async fn database() -> (PostgresFixture, Pool) {
 
 fn store(pool: &Pool) -> PostgresTeamLoggingStore {
     PostgresTeamLoggingStore {
-        store: PostgresStore {
+        stores: RoutedStores::writer_only(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        },
+        })),
     }
 }
 
@@ -129,14 +132,14 @@ async fn update_metadata_returns_the_written_row() {
 }
 
 #[tokio::test]
-async fn team_audit_writer_inserts_the_row() {
+async fn audit_repository_inserts_the_team_row() {
     let (fixture, pool) = database().await;
-    let writer = PostgresAuditLogRepository {
+    let repository = PostgresAuditLogRepository {
         store: PostgresStore {
             pool: Some(pool.clone()),
         },
     };
-    writer.write(record()).await.unwrap();
+    repository.insert_audit_log(&record()).await.unwrap();
     let count = pool
         .get()
         .await

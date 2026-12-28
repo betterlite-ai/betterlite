@@ -1,0 +1,221 @@
+id: B10394
+title: Every audit row goes through the one AuditService, so audit_log_callbacks fire for the server routes and the settings routes get the service
+description: >-
+  LiteLLM has one audit path. create_audit_log_for_update (proxy/management_helpers/audit_logs.py L207-L244) hands
+  every row to the callbacks in litellm.audit_log_callbacks (_dispatch_audit_log_to_callbacks, L137-L159, with one name
+  cache, L64-L97) and then writes it to LiteLLM_AuditLog. Key, user, team, member, config and settings changes all go
+  through it, so a configured `litellm_settings.audit_log_callbacks` sees every audit row.
+
+
+  betterlite has two paths and only one of them knows the callbacks. B10295's start_audit
+  (crates/betterlite/src/lifespan/config_load/audit.rs) builds the one `AuditService` (betterlite-server-management
+  audit/service.rs) with the configured names, the Python callbacks install_audit_callbacks loads, the LoggerCatalog
+  resolver and the delivery worker; B10373 starts it and drains it at stop. But the server routes write through
+  `AuditEventSink` (betterlite-server-base audit_events/sink.rs), built three times in betterlite-server with no
+  callbacks: state/audit_sink.rs builds the shared sink with `NoCallbacks` and an empty callback list (B10281's one sink
+  for the key, user and team routes, the sink B10314 moves into Shared), management/member_actions/effects.rs builds a
+  private sink with `Unconfigured`, and routes/team_logging_controls.rs writes through
+  `postgres_team_callback_audit` (betterlite-server-management team_logging_controls/audit.rs), a bare row writer. So
+  no request-path audit row reaches a configured audit callback. The other side has the opposite gap: the settings
+  route states B8675 builds take audit ports whose only production impls run on `Arc<AuditService>` (ConfigAudit for
+  allowed_ip_routes, ConfigOverrideAudit for SSO, banner, Vault and CyberArk, ServiceUiSettingsAudit for
+  ui_settings_routes, QueuedCoordinationRedisAudit for coordination_redis_routes), and no task hands that service to
+  the server. ui_theme_routes' ThemeAudit has no production impl at all. This task joins the two paths over the one
+  service and hands it to the server.
+
+
+  Delivery seam (betterlite-server-base audit_events/callbacks.rs and sink.rs). Add `pub trait AuditCallbackDelivery:
+  Send + Sync { fn deliver(&self, settings: &dyn AuditSettings, payload: &AuditLogPayload); }` and implement it for
+  `AuditCallbackDispatcher` by running its existing dispatch over `settings.audit_log_callbacks()` and
+  `settings.s3_audit_callback_params()`. `AuditEventSink.callbacks` becomes `Arc<dyn AuditCallbackDelivery>`, and
+  create_audit_log_for_update calls `self.callbacks.deliver(self.settings.as_ref(), &payload)` where it dispatches
+  today, still before the repository check, since LiteLLM dispatches "regardless of DB availability" (L227-L228).
+  Every test that builds a sink with `callbacks: Arc::new(AuditCallbackDispatcher::new(...))` keeps compiling through
+  the unsized coercion at the struct field; change none of them.
+
+
+  The service as a delivery (betterlite-server-management audit/write.rs and service.rs). write_audit_log's callback
+  half, `selected_loggers` over the entries, the named cache and the s3 params followed by `delivery.dispatch`, moves
+  into one function in write.rs that both write_audit_log and the new impl call, so no second copy of the selection
+  exists. `impl AuditCallbackDelivery for AuditService` reads its entries under the callbacks lock (clone and drop the
+  guard first, as create_audit_log_for_update does), takes the s3 params from `self.settings.config`, and runs that
+  function. It ignores the settings argument: the service owns litellm.audit_log_callbacks and its s3 params, and the
+  sink built over it carries an empty list. The service keeps its own enabled check inside write_audit_log; the sink
+  checks before it delivers.
+
+
+  The hand-off. B10373 keeps the service in StopParts (`started.stop.audit`) and gives Started no field, and started()
+  sits at its 40-line limit, so Started gets no field here either. StartupOutputs (betterlite-server server/inputs.rs,
+  B8610) gains `audit: Arc<OnceLock<Arc<AuditService>>>`, the audit service slot, and Started::outputs()
+  (crates/betterlite/src/lifespan/handoff.rs) fills it with `OnceLock::from(Arc::clone(&self.stop.audit))`.
+  `StartupOutputs::in_memory()` gives an empty slot. A slot and not a plain Arc, because AuditService::start starts
+  two LoggingWorkers and LoggingWorker::start answers NoRuntime outside tokio, while in_memory() is sync and about
+  fifty test files reach it through shared_state::shared from plain #[test] functions; an async test that needs the
+  service sets it into the slot before it builds the state.
+
+
+  The server sink over the service (betterlite-server state/audit_sink.rs). B10314 builds `audit_sink::Parts` once
+  while Shared is built and keeps it as `Shared.audit`. Its build now also takes the outputs' slot and keeps it as
+  `pub(crate) service: Arc<OnceLock<Arc<AuditService>>>` in Parts. A new `ServiceDelivery { service: that slot }` in
+  audit_sink.rs implements AuditCallbackDelivery by calling the service's deliver when the slot holds one; an empty
+  slot happens only in in-memory outputs and delivers nothing. The sink's callbacks are that ServiceDelivery, and its
+  settings become `ConfiguredAuditSettings { config, callbacks: Vec::new() }` where config is the service's
+  `settings.config` when the slot holds one (its store_audit_logs_env comes through the secret manager, as start_audit
+  reads LITELLM_STORE_AUDIT_LOGS) and `config.sections.audit_events` otherwise. NoCallbacks and its B8872 comment go.
+  KeyEventAudit, team_callback_audit and every other reader of Parts keep reading the same Arcs. A sink task that
+  runs after B10373's StopAudit still writes its row through the sink's repository until DisconnectDatabase, and its
+  callback delivery is refused by the stopped worker and logged, as AuditDelivery::dispatch already logs a rejection.
+
+
+
+  The two private paths. management/member_actions/effects.rs builds its Effects from `audit_sink::Slot::parts`
+  over `backend.state`: `sink` is that Arc and `keys` is `parts.key_audit()`, and Unconfigured with its private
+  settings, spawner and repository goes. routes/team_logging_controls.rs builds its TeamCallbackAudit once per route
+  build with routes/team_callbacks/ports.rs' `team_callback_audit(state)` (make it reachable from this module) and
+  keeps it in TeamLoggingState in place of the `(AuditPolicy, PostgresStore)` pair, so disable_team_logging writes
+  through the shared sink as LiteLLM's _emit_team_callback_audit_log does through create_audit_log_for_update
+  (team_callback_endpoints.py L179-L220). Remove `postgres_team_callback_audit` and the `TeamAuditWriter for
+  PostgresAuditLogRepository` impl with their module (team_logging_controls/audit.rs and its `pub mod audit;` line),
+  and change team_logging_controls/tests/database.rs to insert through `AuditLogRepository::insert_audit_log`.
+
+
+  ThemeAudit. In betterlite-server shared_ports/audit.rs, implement ui_theme_routes' `ThemeAudit` for the existing
+  `ConfigAuditLog`: record_theme_update calls config_audit_log with param "ui_theme_config", AuditAction::Updated,
+  AuditTable::Config, the entry's before and after values and its caller, as update_ui_theme_settings schedules
+  create_config_audit_log (proxy_setting_endpoints.py L1449-L1457). B8675 then builds every settings route audit from
+  `shared.audit`: the AuditService ports from the service in the `shared.audit.service` slot, ServiceUiSettingsAudit with
+  `shared.audit.spawner`, and the signup, search and theme ports as ConfigAuditLog over `shared.audit.sink`.
+
+
+  Tests. betterlite-server state/audit_sink/tests.rs, names starting `pipeline_`, each a #[tokio::test]: a helper
+  builds an AuditService with AuditService::start (default settings, a NamedAuditCallbacks whose resolver answers
+  Ok(None) and whose dedicated builder answers an error, a recording repository) and pushes
+  `AuditCallbackEntry::Logger` over a recording CallbackLogger into its pub `callbacks` Mutex.
+  `pipeline_delivers_to_the_service` sets that service into the slot of `StartupOutputs::in_memory()`, builds Shared
+  and the state from those outputs, and asserts that `create_object_audit_log` on `Slot::parts(state).sink` delivers
+  exactly one payload with the row's object_id, action and table to the logger (wait through the service's shutdown,
+  no sleeps); `pipeline_uses_the_started_service` asserts the slot in Parts.service is Arc::ptr_eq with the outputs'
+  slot; `pipeline_skips_when_disabled` builds the service with store_audit_logs false and the logger receives nothing;
+  `pipeline_without_a_service_writes_the_row` leaves the slot empty and the sink's repository still gets the row.
+  management/member_actions/tests/effects.rs: `effects_share_the_audit_sink`, Effects.sink is Arc::ptr_eq with
+  Slot::parts(state).sink. routes/team_logging_controls/tests.rs: `team_logging_audit_reaches_the_service`, a disable
+  through the route with that service in the slot delivers one team-table payload to the logger.
+  shared_ports/tests/audit.rs: `theme_update_writes_a_config_row`, a recording repository gets one row with object_id
+  ui_theme_config and action updated. betterlite-server-management audit/tests/service.rs:
+  `service_delivers_for_a_sink`, an AuditEventSink whose callbacks are the service delivers to a Logger entry and a
+  Named entry the fake resolver builds, in list order, and inserts through the sink's own repository once.
+  crates/betterlite/src/lifespan/tests/lifecycle_cases.rs: `audit_reaches_the_outputs`, start_handoff with PLAIN, then
+  the service in `started.outputs().audit` is Arc::ptr_eq with `started.stop.audit`. No oracle case: LiteLLM
+  dispatches audit callbacks only for a premium user (L216-L217), and B065's deviation already covers that gate.
+
+scope:
+  paths:
+    - crates/betterlite-server-base/src/audit_events/callbacks.rs
+    - crates/betterlite-server-base/src/audit_events/sink.rs
+    - crates/betterlite-server-base/src/audit_events/tests/callbacks.rs
+    - crates/betterlite-server-base/src/audit_events/tests/sink.rs
+    - crates/betterlite-server-management/src/audit/write.rs
+    - crates/betterlite-server-management/src/audit/service.rs
+    - crates/betterlite-server-management/src/audit/tests/service.rs
+    - crates/betterlite-server-management/src/audit/tests/support.rs
+    - crates/betterlite-server-management/src/team_logging_controls.rs
+    - crates/betterlite-server-management/src/team_logging_controls/audit.rs
+    - crates/betterlite-server-management/src/team_logging_controls/tests/database.rs
+    - crates/betterlite-server/src/state/audit_sink.rs
+    - "crates/betterlite-server/src/state/audit_sink/**"
+    - crates/betterlite-server/src/management/member_actions/effects.rs
+    - crates/betterlite-server/src/management/member_actions/tests/effects.rs
+    - crates/betterlite-server/src/routes/team_logging_controls.rs
+    - crates/betterlite-server/src/routes/team_logging_controls/tests.rs
+    - crates/betterlite-server/src/routes/team_callbacks/ports.rs
+    - crates/betterlite-server/src/shared_ports/audit.rs
+    - crates/betterlite-server/src/shared_ports/tests/audit.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/tests/lifecycle_cases.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L207-L244
+    why: create_audit_log_for_update, the one path every audit row takes, callbacks first and then the table.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L137-L159
+    why: _dispatch_audit_log_to_callbacks walks litellm.audit_log_callbacks for every row.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L64-L97
+    why: One name cache for configured callback names, reset on reload.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L179-L220
+    why: The team logging controls write their audit row through create_audit_log_for_update too.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1449-L1457
+    why: The theme update's config audit row, param ui_theme_config.
+dod:
+  - text: >-
+      The server's shared audit sink delivers every row to the configured audit callbacks through the AuditService that
+      start built, and skips them when audit logging is off; NoCallbacks is gone.
+    proof: [server-pipeline, service-delivery]
+  - text: >-
+      StartupOutputs and Shared.audit hold the AuditService that stop drains, Arc::ptr_eq from start to the sink, and an
+      empty slot in in-memory outputs still writes the row.
+    proof: [server-pipeline, lifespan-audit]
+  - text: >-
+      The member action effects and the team logging controls write through the shared sink; no private sink, row
+      writer or Unconfigured registry is left in betterlite-server or the team logging controls.
+    proof: [private-paths]
+  - text: ThemeAudit has a production impl that writes LiteLLM's ui_theme_config config row.
+    proof: [theme-audit]
+  - text: The base, management, ops, MCP and server tests that build or read an AuditEventSink still pass.
+    proof: [sink-regression, server-regression]
+checks:
+  optional: []
+  commands:
+    - id: server-pipeline
+      why: the shared sink still resolves nothing, ignores the started service or delivers while audit logging is off
+      run: >-
+        test -z "$(grep -n 'NoCallbacks' crates/betterlite-server/src/state/audit_sink.rs)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::audit_sink::tests::pipeline_/)'
+    - id: service-delivery
+      why: the service has no delivery impl, or the sink path selects its callbacks with a second copy of the selection
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^audit::tests::service::service_delivers_for_a_sink$/)'
+    - id: lifespan-audit
+      why: the outputs carry another service than the one stop drains
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::lifecycle_cases::audit_reaches_the_outputs$/)'
+    - id: private-paths
+      why: a route still builds its own sink, registry or row writer and its rows miss the callbacks
+      run: >-
+        test -z "$(grep -n 'Unconfigured\|AuditCallbackDispatcher::new\|PostgresAuditLogRepository' crates/betterlite-server/src/management/member_actions/effects.rs)" &&
+        test -z "$(grep -rn 'postgres_team_callback_audit' crates/betterlite-server/src crates/betterlite-server-management/src)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^management::member_actions::tests::effects::effects_share_the_audit_sink$/) | test(/^routes::team_logging_controls::tests::team_logging_audit_reaches_the_service$/)'
+    - id: theme-audit
+      why: the theme port still has no production impl or writes another param
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shared_ports::tests::audit::theme_update_writes_a_config_row$/)'
+    - id: sink-regression
+      why: the field type change broke a test that builds an AuditEventSink with the dispatcher
+      run: >-
+        grep -q 'AuditCallbackDelivery' crates/betterlite-server-base/src/audit_events/sink.rs &&
+        cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^audit_events::/)' &&
+        cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^(audit|key_events|team_callback_policy|team_logging_controls|team_create|team_member_delete|user_bulk_update|user_delete|user_update|ui_sessions)::/)' &&
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^(cache_settings_update|callback_config|config_audit|config_fields|config_update)::/)' &&
+        cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::admin_actions::/)'
+    - id: server-regression
+      why: the hand-off or the route changes broke the server's state, route or lifespan tests
+      run: >-
+        grep -q 'AuditCallbackDelivery' crates/betterlite-server-base/src/audit_events/sink.rs &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::/) | test(/^server::/) | test(/^management::member_actions::/) | test(/^routes::(team_logging_controls|team_callbacks|bulk_user|key_update|key_block|team_update)::/) | test(/^shared_ports::/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Starting and draining the service: B10373. Building it and loading the Python and named callbacks: B10295 and B065."
+  - "Moving audit_sink::Parts into Shared and its repository onto shared.db: B10314."
+  - "Building the settings route states over shared.audit and mounting settings_api: B8675."
+  - "The premium_user gate of create_audit_log_for_update (L216-L217): B065's deviation."
+  - "The team audit helpers in betterlite-server-management (team_member_identity, team_membership_effects, team_org_move) that take Arc<AuditService>: no production caller at main; the team routes write through the shared sink."
+pitfalls:
+  - "Never build an AuditService inside StartupOutputs::in_memory() or shared_state::shared: LoggingWorker::start answers NoRuntime in the plain #[test] functions that reach them."
+  - "Holding the service's callbacks Mutex guard while the delivery enqueues blocks nothing today but would across an await; clone the entries and drop the guard before dispatching, as create_audit_log_for_update does."
+  - "outputs(), in_memory() and the Shared builder sit at clippy's 40-line limit; each gains one line, and a function that crosses 40 moves existing lines into a helper, never an expect."
+  - "Shared.audit is B10314's Parts, not the service; name nothing else `audit` in Shared or StartupOutputs' readers will reach the wrong value."
+  - "The sink must keep calling deliver before the repository availability check: LiteLLM dispatches to the callbacks even with no database."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

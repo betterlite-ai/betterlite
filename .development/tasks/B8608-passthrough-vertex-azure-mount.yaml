@@ -5,7 +5,7 @@ description: >-
   Everything comes from B8640's `PassThroughState`; never read Shared here. When a deps field has no source there, stop and report.
 
   Deps built here:
-  - B3623's `VertexRouteDeps`: B8641's KeyAuthAdapter (VertexKeyAuth), VectorAccessAdapter (VertexStoreAccess), CredentialAdapter (VertexCredentialLookup), PassthroughLookup (VertexDeploymentLookup) and RelayAdapter (VertexRelay).
+  - B3623's `VertexRouteDeps`: B8641's KeyAuthAdapter (VertexKeyAuth), VectorAccessAdapter (VertexStoreAccess), CredentialAdapter (VertexCredentialLookup), PassthroughLookup (VertexDeploymentLookup) and RelayAdapter (VertexRelay). Its `resolution` is a VertexResolution holding `ps.model_cost`, the Shared.model_cost Arc B8640 exposes (B10427 makes VertexResolution keep that store and load it per call), never the bundled snapshot or a Default.
   - B3624's `AzureMilvusDeps`: B3613's HandlerDeps from ps, the router hop for the Azure router-model relay, and B8641's VectorRegistryAdapter, VectorAccessAdapter and VectorProviderAdapter.
 
   `mount(router, ps)` merges, inside the auth layers, B3623's `vertex_routes_router` (`/vertex_ai/discovery/{*endpoint}`, `/vertex_ai/{*endpoint}` and `/vertex-ai/{*endpoint}`, five methods each), a registration of `/vertex_ai/live` where a WebSocket upgrade answers 501 with "no Vertex Live route is installed" and every other request goes to B3623's vertex_aiplatform_route (B3629 replaces the upgrade arm later), and B3624's `azure_milvus_router` (`/azure/{*endpoint}`, `/azure_ai/{*endpoint}` and `/milvus/{*endpoint}`, five methods each). axum lets the static `/vertex_ai/live` and `/vertex_ai/discovery/...` win over `/vertex_ai/{*endpoint}`, as FastAPI's order does in LiteLLM.

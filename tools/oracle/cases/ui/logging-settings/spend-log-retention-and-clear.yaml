@@ -1,0 +1,117 @@
+# LoggingSettings loads GET /config/list?config_type=general_settings and reads each descriptor's field_value and
+# field_description. Save POSTs /config/update with general_settings.store_prompts_in_spend_logs plus every optional
+# control that holds a value: the two durations stay strings, the batch counts go as rounded numbers. When the admin
+# blanks a control that has a stored value, the page first POSTs /config/field/delete with config_type and field_name
+# for it, one field after the other, and then saves without that key; it never sends a null. Every write is read
+# back through the same list the form reloads from.
+name: ui-logging-settings-spend-log-retention-and-clear
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-spend-log-retention-and-clear}
+upstream: []
+database:
+  seed:
+    users: [{user_id: logs-admin, user_email: admin@example.com}]
+    keys: [{token: sk-logs-admin, user_id: logs-admin, role: proxy_admin}]
+steps:
+  # the page's mount read before anything is stored
+  - request: &list
+      method: GET
+      path: /config/list?config_type=general_settings
+      headers: &admin {authorization: Bearer sk-logs-admin, content-type: application/json}
+      body: null
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the first save: prompts stored and every optional control filled
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings:
+          store_prompts_in_spend_logs: true
+          maximum_spend_logs_retention_period: "7d"
+          maximum_spend_logs_cleanup_batch_size: 250
+          maximum_spend_logs_cleanup_max_batches: 40
+          maximum_spend_logs_cleanup_run_budget: "5m"
+          maximum_spend_logs_cleanup_batch_timeout: "30s"
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Config updated successfully
+          rust: Config updated successfully
+          why: the save merges the sent general_settings keys into the stored row and answers the fixed message
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  # the reload shows the five saved values beside the stock descriptors
+  - request: *list
+    compare: *json
+  # the admin blanks the retention period and the batch size: each stored value is cleared in turn
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *admin
+      body: {config_type: general_settings, field_name: maximum_spend_logs_retention_period}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_name
+          reference: general_settings
+          rust: general_settings
+          why: the delete answers the upserted general_settings config row
+          link: &delete "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18728-L18988"
+        - pointer: /param_value/maximum_spend_logs_cleanup_batch_size
+          reference: 250
+          rust: 250
+          why: only the named field leaves the row, so the batch size is still stored until its own delete
+          link: *delete
+  - request:
+      method: POST
+      path: /config/field/delete
+      headers: *admin
+      body: {config_type: general_settings, field_name: maximum_spend_logs_cleanup_batch_size}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /param_value/maximum_spend_logs_cleanup_max_batches
+          reference: 40
+          rust: 40
+          why: the second delete keeps every other stored key
+          link: *delete
+  # then the page saves the rest without the cleared keys, with prompts switched off
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings:
+          store_prompts_in_spend_logs: false
+          maximum_spend_logs_cleanup_max_batches: 40
+          maximum_spend_logs_cleanup_run_budget: "5m"
+          maximum_spend_logs_cleanup_batch_timeout: "30s"
+    compare: *saved
+  # the reload shows the two cleared controls empty and the switch off
+  - request: *list
+    compare: *json
+  # a later save with nothing newly blanked sends no delete: the switch goes back on beside the three filled controls
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings:
+          store_prompts_in_spend_logs: true
+          maximum_spend_logs_cleanup_max_batches: 40
+          maximum_spend_logs_cleanup_run_budget: "5m"
+          maximum_spend_logs_cleanup_batch_timeout: "30s"
+    compare: *saved
+  - request: *list
+    compare: *json

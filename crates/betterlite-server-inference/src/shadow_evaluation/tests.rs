@@ -3,7 +3,7 @@
 // fakes shared by the advisory, arm and pipeline tests; there is no #[test] here, the check filters select the three submodules
 use std::collections::{BTreeSet, VecDeque};
 use std::future::ready;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_budgets::alerts::{BudgetAlert, BudgetAlertSink};
@@ -119,10 +119,11 @@ pub(crate) struct SpendRead {
     pub(crate) max_budget: Option<Decimal>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SpendFake {
     pub(crate) key: SpendScript,
     pub(crate) team: SpendScript,
-    reads: Mutex<Vec<SpendRead>>,
+    reads: Arc<Mutex<Vec<SpendRead>>>,
 }
 
 impl SpendFake {
@@ -130,7 +131,7 @@ impl SpendFake {
         Self {
             key,
             team,
-            reads: Mutex::new(Vec::new()),
+            reads: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -161,22 +162,24 @@ impl SpendReader for SpendFake {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum TeamAnswer {
     Found(Box<LiteLLMTeamTableCachedObj>),
     NotInCache,
     NoDatabase,
 }
 
+#[derive(Clone)]
 pub(crate) struct TeamsFake {
     pub(crate) answer: TeamAnswer,
-    lookups: Mutex<Vec<String>>,
+    lookups: Arc<Mutex<Vec<String>>>,
 }
 
 impl TeamsFake {
     pub(crate) fn new(answer: TeamAnswer) -> Self {
         Self {
             answer,
-            lookups: Mutex::new(Vec::new()),
+            lookups: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -199,10 +202,10 @@ impl CachedTeams for TeamsFake {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Alerts {
-    budget: Mutex<Vec<BudgetAlert>>,
-    team: Mutex<Vec<TeamAlert>>,
+    budget: Arc<Mutex<Vec<BudgetAlert>>>,
+    team: Arc<Mutex<Vec<TeamAlert>>>,
 }
 
 impl Alerts {
@@ -299,14 +302,15 @@ impl SampleFixture {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Attempts {
-    rows: Mutex<Vec<ShadowAttemptRow>>,
+    rows: Arc<Mutex<Vec<ShadowAttemptRow>>>,
 }
 
 impl Attempts {
     pub(crate) fn new() -> Self {
         Self {
-            rows: Mutex::new(Vec::new()),
+            rows: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -352,14 +356,15 @@ impl ShadowTables for Attempts {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct SpendLog {
-    entries: Mutex<Vec<(String, Decimal)>>,
+    entries: Arc<Mutex<Vec<(String, Decimal)>>>,
 }
 
 impl SpendLog {
     pub(crate) fn new() -> Self {
         Self {
-            entries: Mutex::new(Vec::new()),
+            entries: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -384,14 +389,15 @@ impl SpendCounter for SpendLog {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct FunnelLog {
-    events: Mutex<Vec<(String, FunnelStage)>>,
+    events: Arc<Mutex<Vec<(String, FunnelStage)>>>,
 }
 
 impl FunnelLog {
     pub(crate) fn new() -> Self {
         Self {
-            events: Mutex::new(Vec::new()),
+            events: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -419,16 +425,17 @@ pub(crate) struct JobSpendRead {
     pub(crate) max_budget: Decimal,
 }
 
+#[derive(Clone)]
 pub(crate) struct JobSpendFake {
     pub(crate) answer: SpendAnswer,
-    reads: Mutex<Vec<JobSpendRead>>,
+    reads: Arc<Mutex<Vec<JobSpendRead>>>,
 }
 
 impl JobSpendFake {
     pub(crate) fn new(answer: SpendAnswer) -> Self {
         Self {
             answer,
-            reads: Mutex::new(Vec::new()),
+            reads: Arc::new(Mutex::new(Vec::new())),
         }
     }
 

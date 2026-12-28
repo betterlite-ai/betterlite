@@ -1,5 +1,6 @@
 use std::time::TryFromFloatSecsError;
 
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use reqwest::StatusCode;
 use reqwest::header::InvalidHeaderValue;
 use thiserror::Error;
@@ -53,6 +54,8 @@ pub enum QualifireError {
     UnsupportedOnFlagged(String),
     #[error("Violated guardrail policy")]
     Blocked { detail: BlockDetail },
+    #[error("a Qualifire guardrail secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }
 
 impl QualifireError {
@@ -75,7 +78,8 @@ impl QualifireError {
             | Self::Init { .. }
             | Self::InvalidField { .. }
             | Self::InvalidDynamicParam { .. }
-            | Self::UnsupportedOnFlagged(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::UnsupportedOnFlagged(_)
+            | Self::Secret(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }

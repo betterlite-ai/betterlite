@@ -1,4 +1,5 @@
-use betterlite_auth::auth_identity::records::Principal;
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::passthrough_guardrail::wire::parse_request_data;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
@@ -6,7 +7,6 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_translation::merge_user_key_metadata;
 
 use super::error::RewriteError;
-use super::principal::user_key_dict;
 use super::response::{ChatResponse, ContentPart, MessageContent};
 use crate::guardrails::chat_guardrail_translation::extraction::extracted_content::ExtractedContent;
 
@@ -90,14 +90,16 @@ pub fn output_inputs(response: &ChatResponse, extracted: &ExtractedContent) -> G
     }
 }
 
-// A fresh dict holding the response and the key's metadata, as LiteLLM builds it when the caller passes no request data.
-pub fn output_request_data(
+// LiteLLM fills the response into the request data when absent, then merges the key metadata.
+pub fn prepare_output_request_data(
     response: &ChatResponse,
-    principal: &Principal,
-) -> Result<Object, RewriteError> {
-    let wire = parse_request_data(&serde_json::to_string(response)?)?;
-    let mut request_data = Object::new();
-    request_data.insert("response".to_owned(), GuardrailValue::Object(wire));
-    merge_user_key_metadata(&mut request_data, Some(&user_key_dict(principal)));
-    Ok(request_data)
+    user_api_key_dict: Option<&BTreeMap<String, GuardrailValue>>,
+    request_data: &mut Object,
+) -> Result<(), RewriteError> {
+    if !request_data.contains_key("response") {
+        let wire = parse_request_data(&serde_json::to_string(response)?)?;
+        request_data.insert("response".to_owned(), GuardrailValue::Object(wire));
+    }
+    merge_user_key_metadata(request_data, user_api_key_dict);
+    Ok(())
 }

@@ -1,0 +1,13 @@
+id: B10444
+milestone: M8 platform
+title: The shadow eval's shadow and judge calls log on a state of their own, so their spend lands on the shadowed key
+status: todo
+depends_on: [B10406, B9946, B10346, B10353, B8742, B10469]
+file: tasks/B10444-shadow-legs-log-their-calls.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

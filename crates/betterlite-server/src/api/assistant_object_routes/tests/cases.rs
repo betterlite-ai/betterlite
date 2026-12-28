@@ -577,12 +577,7 @@ async fn assert_failure_hook_only() {
 #[tokio::test]
 async fn assistant_object_auth() {
     let server = state_for(&load_config(MASTER_CONFIG));
-    let application = full_router(
-        server,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = full_router(server, Router::new(), Router::new());
     assert_denied(&application, None, MISSING_BODY).await;
     assert_denied(&application, Some("Bearer "), MALFORMED_BODY).await;
     assert_master_reaches_handler(&application).await;
@@ -616,12 +611,7 @@ async fn assert_master_reaches_handler(application: &Router) {
 #[tokio::test]
 async fn assistant_non_object_body_rejected() {
     let server = state_for(&load_config(MASTER_CONFIG));
-    let application = full_router(
-        server,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = full_router(server, Router::new(), Router::new());
     let exchange = Exchange::post("/v1/assistants", "[]").authorized("Bearer sk-test-master");
     let reply = respond(&application, exchange, &Caller::default()).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);

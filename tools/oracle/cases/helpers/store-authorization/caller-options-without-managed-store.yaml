@@ -1,0 +1,15 @@
+kind: helper
+name: rag-store-caller-options-without-managed-store
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store:
+        vector_store_id: native
+        custom_llm_provider: gemini
+        extra: {retain: true}
+        custom_metadata: null
+env: {}
+compare: {ignore: []}

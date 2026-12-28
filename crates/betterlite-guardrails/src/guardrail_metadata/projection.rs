@@ -5,7 +5,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use super::{
     GuardrailMetadataError, MAX_SCAN_METADATA_LENGTH, PILLAR_FLAGGED_KEY,
     PILLAR_RESPONSE_HEADERS_KEY, POLICY_SOURCES_KEY, SCAN_METADATA_KEY, SEMANTIC_SIMILARITY_KEY,
-    TRUSTED_PILLAR_HEADERS_KEY, serialize_scan_metadata_header,
+    TRUSTED_PILLAR_HEADERS_KEY, is_pillar_header, serialize_scan_metadata_header,
 };
 
 // serde_json's arbitrary_precision feature hands a JSON decimal to an untagged enum as this one-key map
@@ -205,7 +205,7 @@ pub(super) fn pillar_headers(merged: &Metadata<'_>) -> MetadataResult<Vec<Header
     };
     let mut headers = Vec::new();
     for (name, value) in pillar {
-        if !name.to_lowercase().starts_with("x-pillar-") {
+        if !is_pillar_header(name) {
             continue;
         }
         let GuardrailValue::Text(text) = value else {

@@ -2,11 +2,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
@@ -15,6 +17,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::{CallError, Runtimes};
+use crate::server::chat_setup::legacy_providers::handler;
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
     let route = match error {
@@ -26,6 +29,9 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
         | OperationError::UnsupportedOperation { provider, .. } => {
             EmbeddingError::UnsupportedProvider { model: provider }
         }
+        OperationError::UnknownProvider { provider } => {
+            EmbeddingError::UnknownProvider { provider }
+        }
         OperationError::Timeout => EmbeddingError::Http {
             source: HttpError::Timeout,
         },
@@ -33,7 +39,6 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
             source: HttpError::TooLarge { limit },
         },
         kept @ (OperationError::Http { .. }
-        | OperationError::UnknownProvider { .. }
         | OperationError::InvalidHeader { .. }
         | OperationError::TransformRetry(_)
         | OperationError::Parameters { .. }
@@ -63,6 +68,9 @@ pub(crate) async fn provider_embedding(
             self_hosted: None,
             subscription: None,
             azure,
+            logging: None,
+            legacy: None,
+            system_messages_first: false,
         },
     )
     .await
@@ -74,18 +82,21 @@ pub(crate) async fn provider_embedding_with(
     request: &EmbeddingRequest,
     runtimes: Runtimes<'_>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    let provider =
-        Provider::from_deployment(deployment, runtimes.azure).map_err(embedding_error)?;
-    let mut inputs = Deployment::from_chat(deployment);
-    inputs.regional = runtimes.regional.cloned();
-    inputs.self_hosted = runtimes.self_hosted.cloned();
-    inputs.subscription = runtimes.subscription.cloned();
+    let provider = match Provider::from_deployment(deployment, runtimes.azure) {
+        Ok(provider) => provider,
+        Err(missing) => return handler::embed(runtimes.legacy, missing, deployment, request).await,
+    };
+    let mut inputs = runtimes.inputs(deployment);
+    if matches!(&provider, Provider::Gemini(_)) {
+        studio_embedding_settings(&mut inputs, &executor.vertex_dispatch_settings);
+    }
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),
     }));
     let prepared = provider
-        .prepare(&operation, &inputs, &executor.catalog)
+        .prepare_with_secrets(&operation, &mut inputs, &executor.catalog)
+        .await
         .map_err(embedding_error)?;
     let started = Instant::now();
     let client = executor
@@ -107,3 +118,23 @@ pub(crate) async fn provider_embedding_with(
     };
     Ok((*response, upstream_headers, upstream_time))
 }
+
+// main.py L6814-L6816: the explicit key, then GOOGLE_API_KEY or GEMINI_API_KEY, then litellm_settings.api_key, without PALM_API_KEY
+fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchSettings) {
+    if inputs.api_key.is_none() {
+        inputs.api_key = settings
+            .environment_key
+            .clone()
+            .or_else(|| settings.generic_api_key.clone());
+    }
+    if inputs.api_base.is_empty()
+        && let Some(base) = settings
+            .generic_api_base
+            .as_deref()
+            .or(settings.gemini_api_base.as_deref())
+    {
+        base.clone_into(&mut inputs.api_base);
+    }
+}
+
+mod tests;

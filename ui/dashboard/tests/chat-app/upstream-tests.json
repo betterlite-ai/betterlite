@@ -1,0 +1,6 @@
+[
+  "src/app/chat/layout.test.tsx",
+  "src/app/chat/page.integration.test.tsx",
+  "src/components/chat/ChatShell.test.tsx",
+  "src/components/chat/LogsPanel.test.tsx"
+]

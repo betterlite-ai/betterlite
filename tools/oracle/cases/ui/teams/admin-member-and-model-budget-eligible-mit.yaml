@@ -1,0 +1,32 @@
+name: ui-teams-admin-member-and-model-budget-eligible-mit
+native_feature_eligibility: true
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test, disable_auto_add_proxy_admin_to_teams: true}
+env: {ORACLE_CASE_GROUP: ui-teams-eligible-mit}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: ann, user_email: ann@example.org}]
+steps:
+  - request: {method: POST, path: /team/new, headers: &admin {authorization: Bearer sk-test, content-type: application/json},
+      body: {team_id: research, team_alias: Research, models: [gpt-4o],
+        members_with_roles: [{user_id: ann, user_email: ann@example.org, role: user}],
+        model_max_budget: {gpt-4o: {budget_limit: 2.5, time_period: 7d}}}}
+    captures: [{name: team, source: {body: {pointer: /team_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /created_at, why: &clock Independent database clocks}, {pointer: /updated_at, why: *clock}],
+      expected_difference: [{pointer: /spend, reference: 0.0, rust: 0, why: Exact zero from float and decimal serializers,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"}]}
+  - request: {method: POST, path: /team/member_update, headers: *admin, body: {team_id: "{{capture:team:raw}}", user_id: ann, role: admin}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/team/info?team_id={{capture:team:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /team_info/created_at, why: *clock}, {pointer: /team_info/updated_at, why: *clock}],
+      expected_difference: [
+        {pointer: /team_info/members_with_roles/0/role, reference: admin, rust: admin, why: Promotion is visible after refresh,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4959"},
+        {pointer: /team_info/model_max_budget_usage, reference: {gpt-4o: {current_spend: 0.0, budget_limit: 2.5, time_period: 7d}},
+          rust: {}, why: B812 lacks the limiter cache for current spend but the configured model budget must still compare,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/model_max_budget_limiter.py#L234"}]}

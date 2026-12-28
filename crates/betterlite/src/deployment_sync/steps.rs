@@ -9,9 +9,10 @@ use chrono::Utc;
 
 use super::error::DeploymentSyncError;
 use super::{DeploymentSync, GENERAL_SETTINGS, LOAD_MODELS, PREFETCHED, lock};
-use crate::cleanup_schedule::ports::CleanupScheduler;
 use crate::cleanup_schedule::trigger::ScheduleContext;
-use crate::db_config_overlay::general::{CleanupInputs, EffectPorts, apply_general_settings_row};
+use crate::db_config_overlay::general::{
+    CleanupInputs, CleanupTarget, EffectPorts, apply_general_settings_row,
+};
 
 // sync_ui_settings_to_general_settings: the settings read lands before the lock, so a saved flag reaches the other pods at once
 pub(super) async fn sync_ui_settings(sync: &DeploymentSync, db: Option<PrismaClient<'_>>) {
@@ -20,6 +21,7 @@ pub(super) async fn sync_ui_settings(sync: &DeploymentSync, db: Option<PrismaCli
         .ui_settings
         .sync_ui_settings(db, &mut state)
         .await;
+    drop(state);
 }
 
 // add_deployment_locked's body: the config params warm first, then the rows, credentials, router, general settings and other objects
@@ -31,7 +33,12 @@ pub(super) async fn reconcile(
     sync.ports.config_params.prefetch(&PREFETCHED).await;
     let load_models = {
         let state = sync.ports.overlay.lock().await;
-        should_load_db_object(&state.config.general_settings, LOAD_MODELS)
+        let live = state.live_config();
+        let config = live.lock().await;
+        let load = should_load_db_object(&config.general_settings, LOAD_MODELS);
+        drop(config);
+        drop(state);
+        load
     };
     let rows = if load_models {
         sync.ports.rows.read_model_rows(db).await
@@ -60,14 +67,14 @@ async fn apply_general_settings(
     row: &JsonValue,
 ) -> Result<(), DeploymentSyncError> {
     let mut state = sync.ports.overlay.lock().await;
-    let mut guard = if let Some(scheduler) = &sync.data.effects.scheduler {
-        Some(scheduler.lock().await)
-    } else {
-        None
+    // an empty slot is LiteLLM's stopped scheduler, which the cleanup hook leaves alone
+    let mut guard = match sync.data.effects.scheduler.get() {
+        Some(scheduler) => Some(scheduler.lock().await),
+        None => None,
     };
-    let scheduler = guard
-        .as_mut()
-        .map(|held| -> &mut (dyn CleanupScheduler + Send) { &mut ***held });
+    let scheduler = guard.as_mut().map_or(CleanupTarget::Pending, |held| {
+        CleanupTarget::Live(&mut **held)
+    });
     let context = ScheduleContext {
         stagger: &sync.data.effects.stagger,
         identity: &sync.data.effects.identity,

@@ -1,3 +1,4 @@
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::message_content::{Message, get_str_from_messages};
 
@@ -119,7 +120,11 @@ fn rerank_part_text(value: &Json) -> Option<String> {
 }
 
 #[must_use]
-pub fn responses_chat_messages(responses: &dyn ResponsesInput, data: &RequestData) -> Vec<Json> {
+pub fn responses_chat_messages(
+    responses: &dyn ResponsesInput,
+    data: &RequestData,
+    auth: &UserAPIKeyAuth,
+) -> Vec<Json> {
     let empty_input = Json::Text(String::new());
     let input = match data.get("input") {
         Some(value) if !matches!(value, Json::Null) => value,
@@ -132,5 +137,6 @@ pub fn responses_chat_messages(responses: &dyn ResponsesInput, data: &RequestDat
     responses.transform_responses_api_input(&ResponsesInputRequest {
         input,
         instructions,
+        auth,
     })
 }

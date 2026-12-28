@@ -5,6 +5,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 
 use self::redis::RedisServer;
+use self::tls_front::TlsFront;
 use super::adapters::PostgresRepository;
 use super::adapters::SystemClock;
 use super::gateway::GatewayPeerFactory;
@@ -13,7 +14,7 @@ use crate::cli::Options;
 use crate::http;
 use crate::http_scenarios::error::ScenarioError;
 use crate::http_scenarios::model::HttpScenario;
-use crate::http_scenarios::run::{PeerFixture, ScenarioDependencies, run};
+use crate::http_scenarios::run::{PeerFixture, ScenarioDependencies, Upstream, run};
 use crate::paths::unique_id;
 use crate::runner::DatabaseEnvironment;
 use betterlite_oracle_runner::case::UpstreamAnswer;
@@ -26,9 +27,12 @@ mod polling;
 pub(crate) mod redis;
 #[path = "run/tests.rs"]
 mod tests;
+#[path = "run/tls_front.rs"]
+pub(crate) mod tls_front;
 
 struct ScenarioEnvironment {
     provider: Arc<MockProvider>,
+    tls: TlsFront,
     group_dir: PathBuf,
     configured_url: Option<SecretString>,
     redis: RedisServer,
@@ -46,6 +50,7 @@ impl ScenarioEnvironment {
             .collect::<Vec<UpstreamAnswer>>();
         let script = MockScript::try_from(answers.as_slice())?;
         let provider = Arc::new(MockProvider::start(script)?);
+        let tls = TlsFront::start(provider.address)?;
         let redis = RedisServer::start()?;
         let scratch = tempfile::Builder::new()
             .prefix("oracle-scenario-")
@@ -57,6 +62,7 @@ impl ScenarioEnvironment {
         let group_dir = scratch.path().to_path_buf();
         Ok(Self {
             provider,
+            tls,
             group_dir,
             configured_url: environment.postgres_test_url,
             redis,
@@ -92,7 +98,11 @@ pub(crate) fn run_fixture_case(
             repository: &mut second_repository,
             polling: &mut second_polling,
         },
-        upstream: &environment.provider.base_url,
+        upstream: Upstream {
+            http: &environment.provider.base_url,
+            https: &environment.tls.base_url,
+            ca_file: environment.tls.ca_path()?,
+        },
         artifact_root: root,
     })?;
     let unsupported = environment.redis.unsupported();

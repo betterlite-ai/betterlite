@@ -1,0 +1,25 @@
+name: mcp-server-admin-import-list-form-missing-name
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-import-list-form-missing-name}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/import
+      headers: {authorization: Bearer sk-mcp-master, content-type: application/json}
+      body:
+        mcp_servers:
+          - {url: "https://mcp.example.test/mcp"}
+          - {name: Weather, url: "https://mcp.example.test/sse"}
+    captures:
+      - {name: error, source: {body: {pointer: /errors/0/error}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /imported/0/server_id, why: each proxy generates its own server UUID}

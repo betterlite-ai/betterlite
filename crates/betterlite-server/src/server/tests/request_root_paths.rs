@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::future::pending;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Json;
@@ -13,6 +12,7 @@ use axum::http::{Extensions, Method, Request, StatusCode, header};
 use axum::middleware::from_fn;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::request_root_paths::Settings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -29,6 +29,7 @@ use crate::middleware::request_root_paths::{
 };
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 use tokio_util::task::TaskTracker;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -278,14 +279,11 @@ async fn server_application(source: &str) -> Router {
     .load(source)
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-    )
-    .await
-    .unwrap()
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap();
+    app
 }
 
 #[rstest]

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::thread::park_timeout;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,7 @@ use betterlite_config::sections::copilot_chat::Settings as CopilotChatSettings;
 use betterlite_config::sections::copilot_device::Settings as CopilotDeviceSettings;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chatgpt::login::http::ProxiedTransport;
 use betterlite_openai::chatgpt::login::{ChatGptLogin, DeviceDisplay, Pause};
 use betterlite_openai::chatgpt::token_store::files::LocalFiles as ChatGptFiles;
@@ -24,12 +26,15 @@ use betterlite_openai::copilot::device_auth::sleeper::TokioSleeper;
 use betterlite_openai::copilot::device_auth::transport::HttpTransport;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex;
 use tokio::time::sleep;
 
 pub mod model_info;
 mod tests;
 
-use self::model_info::{CopilotModelInfo, CopilotModelInfoError};
+use self::model_info::{CopilotModelInfo, CopilotSource};
+use crate::api::copilot_responses::model_gate::supports_responses_api;
+use crate::xai_mistral::oauth::Account;
 
 // LiteLLM's default HTTP client waits 600 seconds for an answer, as the ChatGPT transport does
 const TOKEN_REQUEST_DEADLINE: Duration = Duration::from_mins(10);
@@ -50,7 +55,9 @@ pub struct SubscriptionRuntime {
     // EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, read by main.py's Copilot stanza and its dispatch
     pub experimental_handler: bool,
     pub client: ProxiedClient,
-    pub copilot_model_info: Result<CopilotModelInfo, CopilotModelInfoError>,
+    pub copilot_model_info: CopilotModelInfo,
+    // the xAI identity and OAuth settings the config loaded, with the one lock every xAI token service refreshes under
+    pub xai_account: Account,
 }
 
 impl fmt::Debug for SubscriptionRuntime {
@@ -67,7 +74,7 @@ impl fmt::Debug for SubscriptionRuntime {
 
 impl SubscriptionRuntime {
     #[must_use]
-    pub fn new(config: &Config, client: &ProxiedClient) -> Self {
+    pub fn new(config: &Config, client: &ProxiedClient, model_cost: Arc<CatalogStore>) -> Self {
         Self {
             chatgpt_token_store: config.sections.chatgpt_token_store.clone(),
             chatgpt_headers: config.sections.chatgpt_headers.clone(),
@@ -76,7 +83,12 @@ impl SubscriptionRuntime {
             max_recurse_depth: config.sections.vertex_schema_shaping.max_recurse_depth,
             experimental_handler: config.sections.openai_provider.experimental_handler,
             client: client.clone(),
-            copilot_model_info: CopilotModelInfo::new(config),
+            copilot_model_info: CopilotModelInfo::new(config, model_cost),
+            xai_account: Account {
+                identity: config.sections.xai_identity.clone(),
+                oauth: config.sections.xai_oauth_settings.clone(),
+                refresh_lock: Arc::new(Mutex::new(())),
+            },
         }
     }
 
@@ -112,12 +124,16 @@ impl SubscriptionRuntime {
         )
     }
 
-    // a runtime whose catalog failed to load answers false, as LiteLLM does when get_model_info raises
+    // the catalog entry decides, with the deployment's own model_info laid over it; a failed lookup answers false
     pub async fn copilot_responses_supported(&self, model: &str) -> bool {
-        let Ok(info) = &self.copilot_model_info else {
-            return false;
+        let info = &self.copilot_model_info;
+        let snapshot = info.model_cost.load();
+        let mut source = CopilotSource {
+            info,
+            overlay: info.overlays.get(model),
+            snapshot: &snapshot,
         };
-        info.takes_responses(model).await
+        supports_responses_api(model, &mut source, &snapshot.catalog).await
     }
 }
 

@@ -1,44 +1,44 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_models::decisions::Json;
+use futures_util::FutureExt as _;
 
-use super::assembled::{
-    ASYNC_STREAM_RESPONSE_KEY, COMPLETE_STREAMING_RESPONSE, is_assembled_stream_success,
-};
+use super::assembled::{ASYNC_STREAM_RESPONSE_KEY, COMPLETE_STREAMING_RESPONSE};
 use super::callback_failure::handle_callback_failure;
 use super::delivery::{
-    DeliveryPlan, callback_logger, deliver_async, deliver_sync, global_loggers, may_run_callback,
-    plan_redaction, shared_success_call,
+    DeliveryPlan, callback_logger, deliver_async, deliver_sync, may_run_callback,
+    shared_success_call,
 };
+use super::logging_hooks::{run_async_logging_hooks, run_sync_logging_hooks};
 use super::payload_state::{STANDARD_LOGGING_OBJECT, standard_logging_object};
-use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
-use super::prepare::{Prepared, prepare, store_payload};
+use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, SuccessCost};
+use super::prepare::{Prepared, store_payload};
 use super::redaction::redacted_payload;
-use super::request_redaction::{redact_payload, redact_stored_payload};
+use super::request_redaction::redact_payload;
+use super::response_cost::stream::price_assembled;
+use super::response_cost::{begin_async, finish_begin, prepare_if_sync_runs};
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
+use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
-use crate::dynamic_callbacks::DynamicCallbackLists;
-use crate::dynamic_callbacks::filters::get_combined_callback_list;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_metadata::params::metadata_from_litellm_params;
 use crate::logging_state::LoggingState;
 use crate::logging_state::correlation::{CorrelationContext, restore_correlation_context};
-use crate::logging_state::events::{
-    LoggingEvent, has_run_logging, is_sync_litellm_request, should_run_logging,
-};
+use crate::logging_state::events::{LoggingEvent, is_sync_litellm_request};
 use crate::otel::proxy_runtime::slot::{enter_request_slot, enter_request_slot_sync};
 use crate::registry::CallbackRegistry;
 
 pub struct SuccessHandler<'handler> {
-    pub registry: &'handler CallbackRegistry,
+    pub registry: &'handler RwLock<CallbackRegistry>,
     pub payload_builder: &'handler dyn StandardPayloadBuilder,
     pub stream_assembler: &'handler dyn StreamAssembler,
     pub clock: &'handler dyn SuccessClock,
     pub excluded_fields: &'handler [String],
     pub known_callback: &'handler (dyn Fn(&str) -> bool + Send + Sync),
     pub privacy: Settings,
+    pub cost: Option<Arc<dyn SuccessCost>>,
 }
 
 pub fn success_handler(
@@ -48,12 +48,31 @@ pub fn success_handler(
     request: &SuccessRequest,
 ) {
     let slot = state.request_slot.clone();
-    enter_request_slot_sync(slot, move || {
-        if let Some(plan) = begin(handler, state, request, SuccessMode::Sync) {
-            run_sync_callbacks(handler, state, &plan);
-        }
-        restore_correlation_context(state, correlation);
-    });
+    // LiteLLM's success_handler logs the first error of its body and ends there
+    if let Err(error) = enter_request_slot_sync(slot, || run_sync_success(handler, state, request))
+    {
+        tracing::error!(
+            %error,
+            "LiteLLM.LoggingError: [Non-Blocking] Exception occurred while success logging"
+        );
+    }
+    restore_correlation_context(state, correlation);
+}
+
+fn run_sync_success(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+) -> Result<(), LoggerError> {
+    // the sync mode polls its cost port once, so finishing never waits
+    if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
+        && let Some(Some(mut plan)) =
+            finish_begin(handler, state, prepared, SuccessMode::Sync).now_or_never()
+    {
+        run_sync_logging_hooks(state, &mut plan)?;
+        run_sync_callbacks(handler, state, &plan);
+    }
+    Ok(())
 }
 
 pub async fn async_success_handler(
@@ -76,7 +95,8 @@ async fn run_async_success(
     call: &SuccessRequest,
     context: &mut CorrelationContext,
 ) {
-    if let Some(plan) = begin(handler, logging, call, SuccessMode::Async) {
+    if let Some(mut plan) = begin_async(handler, logging, call).await {
+        run_async_logging_hooks(handler, logging, &mut plan).await;
         let mut shared_call: Option<Arc<SuccessCall>> = None;
         for logger in plan.callbacks.iter().filter_map(callback_logger) {
             if !may_run_callback(logging, logger.as_ref()) {
@@ -100,54 +120,18 @@ async fn run_async_success(
     restore_correlation_context(logging, context);
 }
 
-const fn stream_key(mode: SuccessMode) -> &'static str {
+pub(super) const fn stream_key(mode: SuccessMode) -> &'static str {
     match mode {
         SuccessMode::Sync => COMPLETE_STREAMING_RESPONSE,
         SuccessMode::Async => ASYNC_STREAM_RESPONSE_KEY,
     }
 }
 
-const fn logging_event(mode: SuccessMode) -> LoggingEvent {
+pub(super) const fn logging_event(mode: SuccessMode) -> LoggingEvent {
     match mode {
         SuccessMode::Sync => LoggingEvent::SyncSuccess,
         SuccessMode::Async => LoggingEvent::AsyncSuccess,
     }
-}
-
-fn begin(
-    handler: &SuccessHandler<'_>,
-    state: &mut LoggingState,
-    request: &SuccessRequest,
-    mode: SuccessMode,
-) -> Option<DeliveryPlan> {
-    let assembled =
-        mode == SuccessMode::Async && is_assembled_stream_success(state, &request.result);
-    if !assembled && !should_run_logging(state, logging_event(mode)) {
-        return None;
-    }
-    let prepared = prepare(handler, state, request);
-    if state.model_call_details.contains_key(stream_key(mode)) {
-        return None;
-    }
-    let complete = complete_stream(handler, state, &prepared, mode);
-    let lists = DynamicCallbackLists::from(&state.dynamic_callbacks);
-    let dynamic = match mode {
-        SuccessMode::Sync => lists.success,
-        SuccessMode::Async => lists.async_success,
-    };
-    let callbacks =
-        get_combined_callback_list(dynamic.as_deref(), &global_loggers(handler.registry));
-    let redaction = plan_redaction(state, handler.privacy, &callbacks, mode);
-    if redaction.stored_payload_is_redacted() {
-        redact_stored_payload(state);
-    }
-    has_run_logging(state, logging_event(mode));
-    Some(DeliveryPlan {
-        stream_event: state.stream == Some(true) && complete.is_none(),
-        prepared,
-        callbacks,
-        redaction,
-    })
 }
 
 fn run_sync_callbacks(handler: &SuccessHandler<'_>, state: &LoggingState, plan: &DeliveryPlan) {
@@ -203,7 +187,7 @@ fn callback_event(
     }))
 }
 
-fn complete_stream(
+pub(super) async fn complete_stream(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     prepared: &Prepared,
@@ -218,6 +202,7 @@ fn complete_stream(
     state
         .model_call_details
         .insert(stream_key(mode).to_owned(), complete.clone());
+    price_assembled(handler, state, &complete, mode).await;
     store_built_payload(handler, state, prepared, &complete);
     Some(complete)
 }

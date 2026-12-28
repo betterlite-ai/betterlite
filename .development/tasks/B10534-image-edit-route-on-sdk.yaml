@@ -1,0 +1,104 @@
+id: B10534
+title: The image edit route runs LiteLLM's image_edit, so Azure, Bedrock and Stability edits reach their providers
+description: >-
+  LiteLLM's image edit routes (image_endpoints/endpoints.py L226-L353: /v1/images/edits, /images/edits,
+  /openai/deployments/{model}/images/edits) end in litellm.aimage_edit, whose image_edit (images/main.py L712-L962)
+  resolves the provider, selects the provider's image edit config and sends bedrock (L884-L901), stability (L902-L918),
+  black_forest_labs (L919-L936) and every other provider through base_llm_http_handler.image_edit_handler with that
+  config (L937-L953). B999 ported it as betterlite-core api/image_edit_call: `ImageEditEntry::image_edit` over the
+  production operation `ImageEdits` (service.rs), which takes an `ImageEditProviderSource` answering one
+  `ImageEditProvider` per ImageEditConfigTag. Nothing in production builds that source: betterlite-server's edit route
+  (api/image_routes/edit.rs and edit_outbound.rs, `EditPort for ImageCalls`) serves `gemini/` models through the studio
+  dispatch and sends every other deployment an OpenAI multipart edit. This task builds the source and runs B999 for
+  every edit deployment the studio and the Vertex media port do not serve. B10532 owns the generation side; both
+  declare their module in api/image_routes.rs, so the flow runs them one at a time. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The providers. api/image_routes/edit_providers.rs and its folder (declare `mod edit_providers;` in
+  api/image_routes.rs): `RouteEditProviders` implements ImageEditProviderSource, one ImageEditProvider per wired tag,
+  each calling code that exists and never copying it. OpenAi (and every OpenAI-compatible tag the selector maps to it):
+  the multipart build, send and transform edit_outbound.rs runs today, moved into edit_providers/openai.rs over
+  betterlite-openai image_edits, and deleted from edit_outbound.rs. Azure: betterlite-azure images/edit.rs (B536:
+  finalize_edit_data, validate_environment and the URL) through B2451's betterlite-provider api/image_edit_http
+  image_edit_handler. Bedrock: betterlite-provider bedrock_image_dispatch/execute/edit.rs (B634 and B638's Stability and
+  Canvas edits on Bedrock). Stability: betterlite-core api/stability/edit (request, reply, types) through
+  image_edit_handler, reading STABILITY_API_KEY and STABILITY_API_BASE through B10470's LiveSecrets at the call, only
+  when the call leaves them unset (stability/image_edit/transformations.py). A tag with no provider here answers B999's
+  own missing-config error, so the route never sends a wrong request; B046 adds black_forest_labs, recraft, fal_ai,
+  hosted_vllm and its other edit tags.
+
+
+  The route. EditPort::edit keeps the studio prefix branch and replaces the OpenAI send with B999's
+  ImageEditEntry::image_edit over ImageEdits { settings: config.sections.image_edit_call,
+  resolution: the executor's resolution context, providers: RouteEditProviders, custom: no custom handlers,
+  global_drop_params }, an ImageEditCall built from the deployment's resolved model, key, base and timeout, the prompt,
+  the uploaded images and mask the route already parsed and its options, and a logger over the request's logging state.
+  An ImageEditException answers through the route's provider failure with its status and message.
+
+
+  Tests in api::image_routes::edit_providers::tests (edit_providers/tests.rs), names starting `edit_route_`, through the
+  route against a betterlite_http_fixture mock and B10470's RecordingReader: an openai edit sends today's multipart
+  request; an azure edit posts to the deployment's images/edits URL with api-key; a stability edit posts Stability's
+  form to the endpoint its model selects; a stability edit with no key asks the reader for STABILITY_API_KEY; a bedrock
+  edit reaches the invoke path; a recraft edit answers the missing-config error and sends nothing.
+
+
+  HTTP cases in tools/oracle/cases/image-routes/edit-providers/, kind http_scenario, multipart POST /v1/images/edits
+  with a deployment on "{{upstream}}": azure-edit.yaml and stability-edit.yaml, comparing status, body and the upstream
+  path, auth header and form fields.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/image_routes.rs
+    - crates/betterlite-server/src/api/image_routes/edit.rs
+    - crates/betterlite-server/src/api/image_routes/edit_outbound.rs
+    - crates/betterlite-server/src/api/image_routes/edit_providers.rs
+    - crates/betterlite-server/src/api/image_routes/edit_providers/**
+    - tools/oracle/cases/image-routes/edit-providers/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L226-L353
+    why: The three edit decorators and the call into aimage_edit.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L712-L962
+    why: image_edit's provider resolution, config selection and per-provider sends.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/stability/image_edit/transformations.py#L1-L120
+    why: Stability's edit endpoints, size mapping and key reads.
+dod:
+  - text: >-
+      Every image edit deployment outside the studio and Vertex media paths runs B999's image_edit over a production
+      provider source, and the OpenAI edit sends what it sends today.
+    proof: [edit-tests, oracle, new-cases]
+  - text: >-
+      Azure, Bedrock and Stability edits reach their provider with LiteLLM's URL, auth and form, Stability reading its
+      names through LiveSecrets at the call, and an unwired tag sends nothing.
+    proof: [edit-tests, oracle, new-cases]
+  - text: The image route tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: edit-tests
+      why: an edit still goes out OpenAI-shaped, or a provider is missing from the source
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::edit_providers::tests::edit_route_/)'
+    - id: new-cases
+      why: the edit providers have no booted-proxy comparison
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/image-routes/edit-providers)"
+    - id: regressions
+      why: the edit route switch broke an image route test
+      run: >-
+        ! grep -q 'transform_image_edit_request' crates/betterlite-server/src/api/image_routes/edit_outbound.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::/)'
+oracle_cases:
+  - tools/oracle/cases/image-routes/edit-providers/azure-edit.yaml
+  - tools/oracle/cases/image-routes/edit-providers/stability-edit.yaml
+deviations: []
+out_of_scope:
+  - "Image generation on B998: B10532. The router for image edits and the upload handoff: B10420, which runs after this task."
+  - "black_forest_labs, recraft, fal_ai, hosted_vllm and B046's other edit tags: B046 adds them to this source."
+pitfalls:
+  - "LiteLLM passes the edit's images and mask as file objects; keep the route's parsed uploads and hand B999 borrowed bytes, never a second copy of each upload."
+  - "Bedrock edits pick Stability or Canvas by model on the Bedrock side; reach bedrock_image_dispatch's edit, not the Stability provider."
+  - "edit.rs is at 231 lines and edit_outbound.rs at 192; what moves out keeps both under 300."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

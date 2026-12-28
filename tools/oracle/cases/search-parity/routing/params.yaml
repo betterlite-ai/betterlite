@@ -1,0 +1,16 @@
+name: params
+# The request's max_results=2 beats the tool's 5, the tool's and the caller's provider options both reach Nimble, and a null extra is dropped.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: tuned, litellm_params: {search_provider: nimble, api_key: sk-params-fixture, api_base: "{{upstream}}/v2", max_results: 5, focus: news}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/tuned
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: merged options, max_results: 2, parsing_type: markdown, locale: null}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {results: [{title: Merged options, url: "https://params.example.test/page", content: Merged.}]}}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

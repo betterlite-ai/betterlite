@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"a\",\"fallback_models\":[\"b\"],\"other\":false}",
+  [
+    {
+      "type": "extra_forbidden",
+      "loc": [
+        "body",
+        "other"
+      ],
+      "msg": "Extra inputs are not permitted"
+    }
+  ]
+]

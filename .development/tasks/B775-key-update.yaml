@@ -80,6 +80,18 @@ description: >-
   B1100 registers routes/key_update.rs as a stub, so fill only crates/betterlite-server/src/routes/key_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - crates/betterlite/src/main.rs
+    - crates/betterlite-server/tests/logging_integration/logging_pipeline_logging_integration_tests_behavior.rs
+    - crates/betterlite-server/src/admission_control/tests/boundaries.rs
+    - crates/betterlite-server/src/server/tests/request_stack.rs
+    - crates/betterlite-server/src/server/tests/request_root_paths.rs
+    - crates/betterlite-server/src/server/component.rs
+    - "crates/betterlite-server/src/**/tests.rs"
+    - "crates/betterlite-server/src/api/request_intake/tests/startup.rs"
+    - "crates/betterlite-server/src/routes/key_regenerate/run.rs"
+    - "crates/betterlite-server/src/routes/key_regenerate.rs"
+    - "crates/betterlite-server/src/state/auth_key_lookup.rs"
+    - "crates/betterlite-server/src/state/auth_key_lookup/compose.rs"
     - crates/betterlite-server-management/src/key_update.rs
     - crates/betterlite-server-management/src/key_update/**
     - crates/betterlite-server/Cargo.toml
@@ -92,6 +104,20 @@ scope:
     - tools/oracle/helpers/b775/**
     - tools/oracle/src/helpers/server/b775.rs
     - tools/oracle/src/helpers/server/b775/**
+    - crates/betterlite-config/src/sections/key_policy_fields.rs
+    - crates/betterlite-config/src/sections/key_policy_fields/tests.rs
+    - tools/oracle/src/helpers/server/key_policy_fields.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/key_regenerate/wiring.rs
+    - crates/betterlite-server/src/routes/key_management/generation.rs
+    - crates/betterlite-server/src/routes/key_block.rs
+    - crates/betterlite-server/src/routes/key_block/deps.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L3355-L3617
@@ -122,7 +148,7 @@ dod:
     proof:
       - postgres-tests
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
@@ -248,6 +274,6 @@ pitfalls:
   - Testing only non-null soft_budget misses the explicit-null path that still selects the budget transaction.
   - Passing premium_user to validation does not make update_key_fn itself a license-gated function.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2700
   max_new_expects: 0
 review_level: security

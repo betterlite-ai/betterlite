@@ -1,0 +1,44 @@
+name: ui-keys-table-search-sort-and-status
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-keys-table-search-sort-and-status}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner, user_email: owner@example.org}]
+    keys:
+      - {token: sk-target, user_id: owner, models: [gpt-4o], blocked: false}
+      - {token: sk-old, user_id: owner, models: [gpt-4o], blocked: false, expires: "2020-01-01T00:00:00Z"}
+      - {token: sk-revoked, user_id: owner, models: [gpt-4o], blocked: true}
+    budgets: [{budget_id: b, user_id: owner}]
+    finops:
+      organizations:
+        - {organization_id: org, organization_alias: Core, budget_id: b, created_by: owner, updated_by: owner}
+      key_metadata:
+        - {token: sk-target, key_alias: Alpha, organization_id: org}
+        - {token: sk-old, key_alias: Alpine}
+        - {token: sk-revoked, key_alias: Beta}
+steps:
+  - request: {method: GET, path: "/key/list?search=ALP&page=2&size=1&sort_by=key_alias&sort_order=asc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}, body: null}
+    captures: [{name: match, source: {body: {pointer: /keys/0/key_alias}}}]
+    compare: &page {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/created_at, why: independent database clocks},
+      {pointer: /keys/0/user/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/password, why: betterlite never returns the stored password hash}]}
+  - request: {method: GET, path: "/key/list?organization_id=org&user_id=OWN&page=1&size=50&sort_by=key_alias&sort_order=asc&expand=user&status=active&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    captures: [{name: active, source: {body: {pointer: /keys/0/key_alias}}}]
+    compare: *page
+  - request: {method: GET, path: "/key/list?page=1&size=50&sort_by=key_alias&sort_order=asc&expand=user&status=expired&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    captures: [{name: expired, source: {body: {pointer: /keys/0/key_alias}}}]
+    compare: *page
+  - request: {method: GET, path: "/key/list?page=1&size=50&sort_by=key_alias&sort_order=asc&expand=user&status=revoked&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    captures: [{name: revoked, source: {body: {pointer: /keys/0/key_alias}}}]
+    compare: *page

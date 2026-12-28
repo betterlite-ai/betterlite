@@ -1,0 +1,13 @@
+kind: helper
+name: config-without-the-field
+call:
+  b9966:
+    catalog: {}
+    model: org/model
+    provider: huggingface
+    lookups: 1
+    answers:
+      - status: 200
+        body: '{"hidden_size":768}'
+env: {}
+compare: {ignore: []}

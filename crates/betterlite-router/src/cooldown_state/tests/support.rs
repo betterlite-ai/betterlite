@@ -10,7 +10,9 @@ use crate::cooldown_state::cooldown::{ActiveCooldown, CooldownCache};
 use crate::cooldown_state::health::{DeploymentHealthCache, HealthSnapshot, HealthState};
 use crate::cooldown_state::record::CooldownRecord;
 use crate::cooldown_state::settings::Settings;
-use crate::cooldown_state::shared::{HealthReadFuture, SharedCooldowns, SharedHealth};
+use crate::cooldown_state::shared::{
+    CooldownWriteFuture, HealthReadFuture, HealthWriteFuture, SharedCooldowns, SharedHealth,
+};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_read_batch::store::{BatchRead, BatchReadFuture, ReadWarning};
 use crate::routing_read_batch::{RequestReads, RoutingReadBatch};
@@ -121,26 +123,33 @@ impl SharedCooldowns for MemoryCooldowns {
         })
     }
 
-    fn write(&self, key: &RouteKey, record: &CooldownRecord, ttl_seconds: f64) {
-        self.writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Written {
-                key: key.clone(),
-                record: record.clone(),
-                ttl_seconds,
-            });
-        self.records
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), record.clone());
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store> {
+        Box::pin(async move {
+            self.writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Written {
+                    key: key.clone(),
+                    record: record.clone(),
+                    ttl_seconds,
+                });
+            self.records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), record.clone());
+        })
     }
 }
 
 #[derive(Default)]
 pub(crate) struct MemoryHealth {
     raw: Mutex<Option<HealthSnapshot>>,
-    writes: Mutex<Vec<(HealthSnapshot, i64)>>,
+    writes: Mutex<Vec<(HealthSnapshot, f64)>>,
     reads: AtomicUsize,
 }
 
@@ -161,14 +170,7 @@ impl MemoryHealth {
         *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot);
     }
 
-    pub(crate) fn raw(&self) -> Option<HealthSnapshot> {
-        self.raw
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    pub(crate) fn writes(&self) -> Vec<(HealthSnapshot, i64)> {
+    pub(crate) fn writes(&self) -> Vec<(HealthSnapshot, f64)> {
         self.writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -177,6 +179,14 @@ impl MemoryHealth {
 
     pub(crate) fn read_count(&self) -> usize {
         self.reads.load(Ordering::Relaxed)
+    }
+
+    fn record(&self, snapshot: &HealthSnapshot, ttl_seconds: f64) {
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((snapshot.clone(), ttl_seconds));
+        *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
     }
 }
 
@@ -191,16 +201,12 @@ impl SharedHealth for MemoryHealth {
         })
     }
 
-    fn read_raw(&self) -> Option<HealthSnapshot> {
-        self.raw()
-    }
-
-    fn write(&self, snapshot: &HealthSnapshot, ttl_seconds: i64) {
-        self.writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((snapshot.clone(), ttl_seconds));
-        *self.raw.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
+    fn write<'store>(
+        &'store self,
+        snapshot: &'store HealthSnapshot,
+        ttl_seconds: f64,
+    ) -> HealthWriteFuture<'store> {
+        Box::pin(async move { self.record(snapshot, ttl_seconds) })
     }
 }
 

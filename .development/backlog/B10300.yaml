@@ -1,0 +1,13 @@
+id: B10300
+milestone: M8 platform
+title: Vendor hook seam for held guardrails, and the class ports every vendor kind needs
+status: done
+depends_on: [B8666, B3664, B5471, B8390, B8521, B3682]
+file: tasks/B10300-vendor-hook-seam.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4157

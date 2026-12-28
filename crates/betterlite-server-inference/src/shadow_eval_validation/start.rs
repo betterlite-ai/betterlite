@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::resolution::ResolutionContext;
 
-use crate::judge_targets::sdk::JudgeSdk;
 use crate::shadow_eval_validation::error::ShadowEvalValidationError;
 use crate::shadow_eval_validation::models::{
     reject_judge_collision, validate_model_scope, validate_plain_model,
@@ -25,7 +24,6 @@ pub struct TargetRecords<'rows> {
 
 pub struct StartContext<'deps> {
     pub router: Option<ShadowEvalRouter<'deps>>,
-    pub sdk: &'deps dyn JudgeSdk,
     pub cache: &'deps ProviderCache,
     pub resolution: &'deps ResolutionContext<'deps>,
     pub credentials: AnthropicCredentials<'deps>,

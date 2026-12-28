@@ -1,0 +1,159 @@
+id: B10522
+title: Mount the fine-tuning routes with production SDK, hook and router ports
+description: >-
+  LiteLLM serves POST and GET /v1/fine_tuning/jobs and /fine_tuning/jobs, GET /v1/fine_tuning/jobs/{fine_tuning_job_id}
+  and /fine_tuning/jobs/{fine_tuning_job_id}, and POST /v1/fine_tuning/jobs/{fine_tuning_job_id}/cancel and
+  /fine_tuning/jobs/{fine_tuning_job_id}/cancel (fine_tuning_endpoints/endpoints.py L62-L638), each behind
+  user_api_key_auth. B088 (api/fine_tuning_routes) and B1054 (api/fine_tuning_cancel) built the handlers and export
+  `routes(state)`, but nothing builds their TuningState or CancelState or merges them, so all six paths answer the
+  404 fallback today. This task builds both states from production values only and mounts both routers once. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  The exception class. The server must answer each service failure with the class LiteLLM raises, which today only
+  betterlite-python's tuning_calls/convert/failures.rs decides (class_for, provider_failure, unsupported_failure, the
+  table in wire_failure and the From<TuningFailure> arms, B10498's Secret arm included). Move that decision, without
+  PyO3, into betterlite-provider api/fine_tuning_dispatch/failure.rs (declared in fine_tuning_dispatch.rs) as one
+  function over FineTuningCreateError, FineTuningReadError and FineTuningCancelError (each over B10520's
+  FineTuningDispatchError) answering a typed `FailureView`: the LiteLLM class name, the message, the status, the
+  provider body, the response headers, the provider and model of an unsupported provider, and whether Python raises
+  a plain ValueError instead (the timeout, data, missing Azure base and job id arms). failures.rs then builds its
+  Failure JSON or PyValueError from the view, the class tests move with the table into
+  api/fine_tuning_dispatch/tests/failure.rs, and the server ports below build from the same view, so the two never
+  drift.
+
+
+  The ports. In app::inference::fine_tuning (B10521's module), fine_tuning/sdk.rs implements TuningSdk (create,
+  retrieve, list) and CancelSdk (cancel) over B10521's TuningServices: each runs the service, answers Some of the job
+  or page with the hidden map LiteLLM's SDK answer carries, and turns a service error into TuningError or CancelError
+  through FailureView, the class, message and status the Python binding raises for the same failure (Raised with
+  that class and status, or Raised with class ValueError and no status where Python raises a ValueError). fine_tuning/hooks.rs implements TuningHooks and CancelHooks over `state.shared.proxy_logging`
+  (B8613) and proxy_logging/state/route_hooks.rs: success runs post_call_success_hook with the job as JSON and
+  answers Some(replacement) only when the hook's answer decodes as a fine-tuning job (LiteLLM's isinstance
+  LiteLLMFineTuningJob test, endpoints.py L181-L188), None otherwise; failure runs post_call_failure_hook with the
+  request data, the key and the error; success_status spawns update_request_status(call_id, success) and does not
+  await it, as LiteLLM's asyncio.create_task does (L190-L192).
+
+
+  The states. fine_tuning/mount.rs: `mount(router: Router, state: &Arc<ServerState>) -> Router` builds, once,
+  TuningState<UserAPIKeyAuth> and CancelState<UserAPIKeyAuth> with: pre_call, B8802's
+  `app::inference::pre_call::pre_call_step(state)` (B8802 implements PreCallKey for UserAPIKeyAuth, and the virtual
+  key pipeline inserts the UserAPIKeyAuth extension the handlers extract); sdk and hooks from above; resolved,
+  B10521's executor; providers, one `FineTuningProviderConfig::new(&config.sections.fine_tuning_provider_config)` in an
+  Arc both states share, so a later set_fine_tuning_config reaches both; managed_files None, since the managed files
+  hook is litellm_enterprise's, and require_managed_files from config.sections.file_upload_options; proxy_diagnostics
+  a Slot over `Arc::clone(&state.proxy_diagnostics.notices)`, never a second Slot::new; request_body
+  config.sections.request_body; limits ApiLimits::default(); detailed_timing config.sections.detailed_timing; version
+  env!("CARGO_PKG_VERSION"). It merges `fine_tuning_routes::routes` and `fine_tuning_cancel::routes` once each.
+  JOB_PATH (GET) and CANCEL_PATH (POST) are the same wildcard path in the two routers; axum merges two method
+  routers on one path when their methods differ, and the full-router tests below prove it at startup. Add one line in
+  `app::inference::mount` that calls `fine_tuning::mount`, after the lines already there, and change nothing else in
+  app/inference.rs. app::mount runs inside the two auth layers, so add no auth layer of your own.
+
+
+  Premium. LiteLLM raises "Only premium users can use this endpoint" without a license (endpoints.py L111-L112); B088
+  and B1054 already list that as their deviation and betterlite serves every authenticated caller. The HTTP cases
+  below set `native_feature_eligibility: true`, which turns the premium flag on in the LiteLLM child only.
+
+
+  Tests in app::inference::fine_tuning::tests, names starting `mount_`, through the full router with both auth layers
+  (`crate::routes::router`, built the way the other mount tests build it) over a ServerState from a config.yaml with master key sk-test, finetune_settings for
+  openai on a betterlite_http_fixture mock and a seeded virtual key: a create, a retrieve, a list and a cancel with the
+  master key reach the mock at /v1/fine_tuning/jobs, /v1/fine_tuning/jobs/ft_a, /v1/fine_tuning/jobs and
+  /v1/fine_tuning/jobs/ft_a/cancel; POST /v1/fine_tuning/jobs/ft_a without /cancel answers 405; each of the six paths
+  without a key answers 401; the virtual key on create and cancel passes the route-match gate; a success hook that
+  answers a job replaces the reply and one that answers another shape does not.
+
+
+  HTTP cases in tools/oracle/cases/api/fine-tuning-mount/, kind http_scenario, each with `native_feature_eligibility:
+  true`, general_settings master_key sk-test and finetune_settings rows whose api_base points at "{{upstream}}":
+  openai-create-retrieve-list.yaml (create, retrieve by id with ?custom_llm_provider=openai, list with after ft_prev
+  and limit 7; compare status, body, x-litellm-call-id and the upstream path, query, method, authorization and body);
+  openai-cancel.yaml (both cancel aliases with body {custom_llm_provider: openai}); azure-create.yaml (an azure row
+  with api_version 2024-05-01-preview; compare the deployment path, api-version query and api-key header);
+  list-target-model-routes.yaml (model_list group ft-group, `model: openai/gpt-4o-mini`, api_base
+  "{{upstream}}/group/v1", api_key sk-group; GET /v1/fine_tuning/jobs?target_model_names=ft-group reaches
+  /group/v1/fine_tuning/jobs with Bearer sk-group); unified-file-create-routes.yaml (a create whose training_file is a
+  base64 litellm_proxy unified id and whose model is ft-group goes through the router to the group's deployment);
+  empty-router-unified-id.yaml (model_list [] and a unified training file; compare status, error type and code);
+  route-auth.yaml (no key on each alias; a virtual key on GET /v1/fine_tuning/jobs/ft_a, which LiteLLM's
+  openai_routes list does not name; compare status and error).
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference.rs
+    - crates/betterlite-server/src/app/inference/fine_tuning.rs
+    - crates/betterlite-server/src/app/inference/fine_tuning/**
+    - crates/betterlite-server/src/api/fine_tuning_routes.rs
+    - crates/betterlite-server/src/api/fine_tuning_cancel.rs
+    - tools/oracle/cases/api/fine-tuning-mount/**
+    - crates/betterlite-provider/src/api/fine_tuning_dispatch.rs
+    - crates/betterlite-provider/src/api/fine_tuning_dispatch/**
+    - crates/betterlite-python/src/tuning_calls/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L62-L220
+    why: Create's two decorators, the success hook replacement, the status task and the custom headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L222-L366
+    why: Retrieve's two decorators with the job id path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L368-L493
+    why: List's two decorators and its target_model_names, after and limit query.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L495-L638
+    why: Cancel's two decorators.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L396-L400
+    why: openai_routes names the jobs collection and the cancel paths but not GET by id, which decides the virtual key's route-match answer.
+dod:
+  - text: >-
+      All six fine-tuning paths and both cancel aliases are mounted once with production SDK, hook, router and pre-call
+      ports, and answer as LiteLLM's do for create, retrieve, list and cancel on openai and azure.
+    proof: [mount-tests, oracle, new-cases]
+  - text: >-
+      A list by target model and a create with a unified training file go through the router to the group's
+      deployment, and an empty router answers the router's error.
+    proof: [oracle, new-cases]
+  - text: >-
+      The success hook replaces a job only with a job, the failure hook sees every failure, and auth answers 401
+      before the handler on every alias.
+    proof: [mount-tests, oracle]
+  - text: >-
+      The exception class of every fine-tuning failure is decided once, below PyO3, and the Python binding and the
+      server ports both build their answer from it.
+    proof: [failure-tests]
+checks:
+  optional: []
+  commands:
+    - id: mount-tests
+      why: a fine-tuning path is not mounted, the two routers collide, or a port is missing in production
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::fine_tuning::tests::mount_/)'
+    - id: failure-tests
+      why: the class table still lives in the Python binding, or a moved class, status or ValueError arm changed
+      run: >-
+        ! grep -q 'fn class_for' crates/betterlite-python/src/tuning_calls/convert/failures.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::fine_tuning_dispatch::tests::failure::/)'
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^tuning_calls::/)'
+    - id: new-cases
+      why: the mounted routes have no booted-proxy comparison
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/api/fine-tuning-mount)"
+oracle_cases:
+  - tools/oracle/cases/api/fine-tuning-mount/openai-create-retrieve-list.yaml
+  - tools/oracle/cases/api/fine-tuning-mount/openai-cancel.yaml
+  - tools/oracle/cases/api/fine-tuning-mount/azure-create.yaml
+  - tools/oracle/cases/api/fine-tuning-mount/list-target-model-routes.yaml
+  - tools/oracle/cases/api/fine-tuning-mount/unified-file-create-routes.yaml
+  - tools/oracle/cases/api/fine-tuning-mount/empty-router-unified-id.yaml
+  - tools/oracle/cases/api/fine-tuning-mount/route-auth.yaml
+deviations: []
+out_of_scope:
+  - "The handlers and their behavior: B088 and B1054. The premium deviation stays theirs."
+  - "The wire dispatch: B10520. Its vertex_ai arm, TuningServices, the router executors and the ResolvedModelExecutor impl: B10521. The services' LiveSecrets reads: B10498."
+  - "A vertex_ai create through the booted proxy: a Vertex token needs real Google credentials the oracle cannot mock; B10521's tests cover the arm against a fake credential executor."
+  - "Managed fine-tuning ids and the managed_files hook: litellm_enterprise's, so managed_files stays None."
+pitfalls:
+  - "Build FineTuningProviderConfig once and hand the same Arc to both states; two instances would let a config reload reach one route and not the other."
+  - "A second merge of the same method and path panics at startup; merge each api router exactly once and register no path in mount.rs."
+  - "The success status update is fire and forget in LiteLLM; awaiting it would delay every answer by the status writer's round trip."
+  - "GET /v1/fine_tuning/jobs/{id} is not in openai_routes, so a virtual key there gets the route-match gate's answer; compare it in route-auth.yaml instead of assuming 200."
+  - "The handlers extract the UserAPIKeyAuth extension, which virtual_key_auth/lifecycle.rs inserts on every admitted request (L182-L188); if a mount_ test finds a path admitted without it (vector_search_routes' handler falls back to the AuthContext for that case), insert it in mount.rs from the AuthContext the same way rather than letting the extractor answer 500."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

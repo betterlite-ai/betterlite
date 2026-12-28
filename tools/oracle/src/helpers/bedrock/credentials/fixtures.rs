@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
@@ -237,6 +237,7 @@ pub(super) fn cache(now: i64) -> Result<CredentialCache, Box<HelperError>> {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(memory)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).map_err(failure)?),
             emit: Arc::new(|_| {}),
@@ -279,7 +280,7 @@ impl OidcClock for Ports {
 
 pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
     SecretLookup {
-        manager: Some(ManagerState {
+        manager: Arc::new(RwLock::new(Some(Arc::new(ManagerState {
             client: SecretManagerClient::Vault(Arc::new(Ports(
                 token.map(|value| SecretString::from(value.to_owned())),
             ))),
@@ -287,7 +288,8 @@ pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
-        }),
+            writer: None,
+        })))),
         oidc_http: Arc::new(Ports(None)),
         azure_tokens: Arc::new(Ports(None)),
         clock: Arc::new(Ports(None)),

@@ -1,0 +1,15 @@
+general_settings:
+  master_key: os.environ/MASTER
+  default_team_disabled: true
+  control_plane_url: https://control.example/
+  hide_default_credentials_hint: true
+  ui_access_mode:
+    type: restricted_sso_group
+    restricted_sso_group: staff
+    sso_group_jwt_field: groups
+environment_variables:
+  GENERIC_CLIENT_ID: configured
+  GENERIC_CLIENT_SECRET: os.environ/OIDC_SECRET
+  GENERIC_CLIENT_USE_PKCE: "true"
+  SAML_SP_ENTITY_ID: dashboard
+  MICROSOFT_TENANT: original

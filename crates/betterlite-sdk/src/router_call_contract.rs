@@ -3,17 +3,24 @@ pub mod executors;
 
 mod tests;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::passthrough_call::PassthroughReply;
 use betterlite_models::decisions::{HiddenParams, Json};
 
 use self::error::GenericError;
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::state::LoggingHandle;
 
 // LiteLLM merges {**data, **kwargs} into one dict, so a later key wins and the order stays as sent.
 pub struct GenericRequest {
     pub call_type: String,
     pub args: RequestMap,
+    // the litellm_logging_obj every attempt of the call shares, and the key the route authenticated
+    pub logging: Option<LoggingHandle>,
+    pub caller: Option<Arc<UserAPIKeyAuth>>,
 }
 
 #[async_trait]
