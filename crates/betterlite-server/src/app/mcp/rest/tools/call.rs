@@ -75,19 +75,7 @@ impl ToolCallPorts for Ports {
     }
     async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> VirtualReply {
         let context = gateway_context(call.auth, call.mcp, call.oauth2_headers, call.client_ip);
-        let query = Json::Text(call.query.to_owned());
-        let mut arguments = ToolArguments::from([("query".to_owned(), query)]);
-        arguments.extend(call.top_k.map(|count| ("top_k".to_owned(), count.clone())));
-        let request = VirtualCall {
-            name: call.tool_name,
-            arguments: Some(&arguments),
-            auth: Some(call.auth),
-            raw_headers: &[],
-            client_ip: call.client_ip,
-            mcp_proxy_mode: false,
-            start_time: Utc::now().fixed_offset(),
-        };
-        Box::pin(dispatch(self, context, Action::Forward(request)))
+        Box::pin(dispatch(self, context, Action::Search(call)))
             .await?
             .ok_or_else(|| failure("missing search reply"))
     }
@@ -119,6 +107,7 @@ pub(super) fn direct<'call>(input: &ExecuteToolCall<'call>, root_path: &'call st
     }
 }
 pub(super) enum Action<'call> {
+    Search(VirtualSearchCall<'call>),
     Tool(VirtualToolCallRequest<'call>),
     Forward(VirtualCall<'call>),
 }
@@ -129,7 +118,7 @@ pub(super) async fn dispatch(
 ) -> DispatchReply {
     let (data, guardrails) = match &action {
         Action::Tool(call) => (call.request_data.clone(), Some(call.guardrail_context)),
-        Action::Forward(_) => (ToolArguments::new(), None),
+        Action::Forward(_) | Action::Search(_) => (ToolArguments::new(), None),
     };
     let ops = Gateway {
         backend: ports,
@@ -173,13 +162,22 @@ fn caller_scope(key: &Auth) -> CallerScope {
     }
 }
 async fn invoke(tools: &Virtual<'_>, ops: &Gateway<'_>, action: Action<'_>) -> DispatchReply {
+    let mut arguments = ToolArguments::new();
     let response = match action {
-        Action::Forward(call) => {
-            let input = VirtualCall {
+        Action::Forward(call) => dispatch_virtual_mcp_tool(tools, ops, call).await,
+        Action::Search(call) => {
+            arguments.insert("query".to_owned(), Json::Text(call.query.to_owned()));
+            arguments.extend(call.top_k.map(|count| ("top_k".to_owned(), count.clone())));
+            let request = VirtualCall {
+                name: call.tool_name,
+                arguments: Some(&arguments),
+                auth: Some(call.auth),
                 raw_headers: &ops.context.raw_headers,
-                ..call
+                client_ip: call.client_ip,
+                mcp_proxy_mode: false,
+                start_time: Utc::now().fixed_offset(),
             };
-            dispatch_virtual_mcp_tool(tools, ops, input).await
+            dispatch_virtual_mcp_tool(tools, ops, request).await
         }
         Action::Tool(call) => {
             let input = VirtualToolCall {
