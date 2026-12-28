@@ -18,6 +18,9 @@ deviations:
   - what: A cached grant reply takes precedence over expired realm discovery. A cached 429 can delay a new realm 403 until the grant entry expires.
     why: Betterlite checks its single token cache before discovery. It does not reproduce the order of MSAL's throttled HTTP requests.
     link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/application.py#L1969-L1982
+  - what: Betterlite caches a 2xx realm reply only if its body is empty or valid JSON, regardless of Content-Type. MSAL caches 2xx replies for 24 hours if Azure Core accepts them based on Content-Type, even when JSON parsing later fails.
+    why: Betterlite checks JSON before caching so discovery can retry immediately. Azure Core accepts text/plain as text (https://github.com/Azure/azure-sdk-for-python/blob/azure-core_1.41.0/sdk/core/azure-core/azure/core/pipeline/policies/_universal.py#L675-L676) and MSAL parses the cached body as JSON later (https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/authority.py#L199).
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/throttled_http_client.py#L172-L180
   - what: Betterlite returns the matching reply with the latest expiry. A shared 429 can mask a password-specific 400 that expires sooner.
     why: Betterlite keeps both replies in one token cache. MSAL wraps the shared HTTP throttle with a separate cache for exact request parameters.
     link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/throttled_http_client.py#L114-L170

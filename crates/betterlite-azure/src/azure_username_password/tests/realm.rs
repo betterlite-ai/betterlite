@@ -353,16 +353,17 @@ fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>, #[case] last: Op
     assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
     assert_eq!(fixture.transport.posts().len(), 1023);
     assert_eq!(fetch("last", last).unwrap_err().wire_status(), Some(429));
-    if last.is_some() {
+    let evicted = if last.is_some() {
         assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
         assert_eq!(fixture.transport.requests().len(), 1025);
+        "last"
     } else {
-        assert_eq!(
-            fetch("first", None).unwrap().access_token.expose_secret(),
-            "tok-1"
-        );
-        assert_eq!(fixture.transport.requests().len(), 1026);
-    }
+        "first"
+    };
+    let grant = fetch(evicted, None).unwrap();
+    assert_eq!(grant.access_token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 1025);
+    assert_eq!(fixture.transport.requests().len(), 1026);
     assert_eq!(throttle.0.len(), 1024);
 }
 
