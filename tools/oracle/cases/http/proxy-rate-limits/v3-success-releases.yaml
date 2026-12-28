@@ -9,7 +9,11 @@ config: |
         model: openai/gpt-4o-mini
         api_base: "{{upstream}}"
         api_key: oracle-key
-  router_settings: {num_retries: 0, fallbacks: []}
+  # A unique include isolates the proxy pair and keeps num_retries an integer during database setup.
+  include: [success-releases-router.yaml]
+config_files:
+  success-releases-router.yaml: |
+    router_settings: {num_retries: 0, fallbacks: []}
 env: {}
 database:
   seed:
