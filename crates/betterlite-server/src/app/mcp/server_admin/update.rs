@@ -9,7 +9,7 @@ use std::slice;
 
 use axum::extract::{FromRequest as _, Request};
 use axum::middleware::Next;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use axum::{
     Json,
     body::{Body, Bytes},
