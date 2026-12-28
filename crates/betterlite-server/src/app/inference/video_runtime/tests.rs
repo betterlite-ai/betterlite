@@ -2,32 +2,23 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode};
+use axum::body::Body;
+use axum::http::{Method, Request};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_video_identifiers::ids::{
     encode_character_id, encode_video_id_with_provider,
 };
-use rstest::rstest;
 use tokio_util::task::TaskTracker;
-use tower::ServiceExt as _;
 
-use super::{VideoRuntime, VideoRuntimeError};
-use crate::api::video_content_remix_routes::tests::captured;
-use crate::app::inference::router_calls::error::RouterCallsError;
+use super::VideoRuntime;
 use crate::app::inference::router_calls::router_calls;
-use crate::app::inference::router_completion::RouterPortError;
-use crate::routes::tests::{executor_and_shared, state_for};
+use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::ServerState;
 
@@ -61,20 +52,6 @@ async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
 }
 
 #[tokio::test]
-async fn runtime_assembly() {
-    let source = config("http://localhost", "cinema", "");
-    let absent = state_for(&source);
-    assert!(VideoRuntime::build(&absent).unwrap().is_none());
-    assert!(absent.shared.router_calls.get().is_none());
-    let (_app, state) = boot(&source).await;
-    let runtime = VideoRuntime::build(&state).unwrap().unwrap();
-    let shared = router_calls(&state).unwrap();
-    assert!(Arc::ptr_eq(&runtime.generic, &shared.generic));
-    assert!(runtime.view.model_names_has("cinema"));
-    assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
-}
-
-#[tokio::test]
 async fn shared_view_reload() {
     let (_app, state) = boot(&config("http://localhost", "first", "")).await;
     let runtime = VideoRuntime::build(&state).unwrap().unwrap();
@@ -85,28 +62,6 @@ async fn shared_view_reload() {
     assert!(!runtime.view.model_names_has("first"));
     assert!(runtime.view.model_names_has("second"));
     assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("second"));
-}
-
-#[tokio::test]
-async fn router_failure() {
-    let source = config("http://localhost", "cinema", "");
-    let mut state = state_for(&source);
-    Arc::get_mut(&mut state).unwrap().token_limits = None;
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&source, false, RouterConstruction::default())
-            .unwrap()
-    );
-    let Err(VideoRuntimeError::Router(error)) = VideoRuntime::build(&state) else {
-        panic!("video setup lost the router construction failure");
-    };
-    assert!(matches!(
-        *error,
-        RouterCallsError::Completion(RouterPortError::MissingTokenLimits)
-    ));
-    assert!(state.shared.router_calls.get().is_none());
 }
 
 const JOB: &str =
@@ -176,69 +131,6 @@ fn request(kind: VideoCallKind) -> Request<Body> {
         .unwrap()
 }
 
-#[rstest]
-#[case::generation(VideoCallKind::Generation, "POST /videos", JOB, "cloudy")]
-#[case::list(
-    VideoCallKind::List,
-    "GET /videos",
-    r#"{"object":"list","data":[],"has_more":false}"#,
-    ""
-)]
-#[case::status(VideoCallKind::Status, "GET /videos/video_a", JOB, "")]
-#[case::content(VideoCallKind::Content, "GET /videos/video_a/content", "frames", "")]
-#[case::remix(VideoCallKind::Remix, "POST /videos/video_a/remix", JOB, "rain")]
-#[case::create(
-    VideoCallKind::CreateCharacter,
-    "POST /videos/characters",
-    CHARACTER,
-    "cloudy"
-)]
-#[case::get(
-    VideoCallKind::GetCharacter,
-    "GET /videos/characters/char_a",
-    CHARACTER,
-    ""
-)]
-#[case::edit(VideoCallKind::Edit, "POST /videos/edits", JOB, "sky.mp4")]
-#[case::extension(VideoCallKind::Extension, "POST /videos/extensions", JOB, "video_a")]
-#[tokio::test]
-async fn all_video_entries(
-    #[case] kind: VideoCallKind,
-    #[case] destination: &str,
-    #[case] result: &str,
-    #[case] contains: &str,
-) {
-    let answer = reply("200 OK", &[("content-type", "application/json")], result);
-    let server = serve(answer, Duration::ZERO).unwrap();
-    let base = format!("http://{}", server.address);
-    let defaults = if kind == VideoCallKind::List {
-        ", completion_model: cinema"
-    } else {
-        ""
-    };
-    let (app, state) = boot(&config(&base, "cinema", defaults)).await;
-    let response = app.oneshot(request(kind)).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(status, StatusCode::OK, "{bytes:?}");
-    check_counts(&state, 1);
-    let sent = captured(server).await.unwrap();
-    assert_eq!(sent.line, format!("{destination} HTTP/1.1"));
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer cinema-key")
-    );
-    if contains.is_empty() {
-        assert!(sent.body.is_empty());
-    } else {
-        assert!(sent.body.contains(contains), "{}", sent.body);
-    }
-    if kind == VideoCallKind::Content {
-        assert_eq!(bytes.as_ref(), b"frames");
-    }
-}
-
 fn check_counts(state: &Arc<ServerState>, successes: u64) {
     let calls = router_calls(state).unwrap();
     let counters = calls.completion.counters.lock().unwrap();
@@ -246,156 +138,359 @@ fn check_counts(state: &Arc<ServerState>, successes: u64) {
     assert_eq!((count.total, count.success), (1, successes));
 }
 
-#[tokio::test]
-async fn deployment_id() {
-    let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
-    let server = serve(answer, Duration::ZERO).unwrap();
-    let base = format!("http://{}", server.address);
-    let (app, state) = boot(&config(&base, "cinema", "")).await;
-    let input = Request::post("/videos")
-        .header("authorization", "Bearer oracle-master")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"fixed","prompt":"sky"}"#))
+mod runtime_assembly {
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_config::sections::settings::JsonValue;
+    use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
+
+    use super::{VideoRuntime, boot, config, router_calls};
+    use crate::routes::tests::{router, state_for};
+
+    #[tokio::test]
+    async fn shared_router() {
+        let source = config("http://localhost", "cinema", "");
+        let absent = state_for(&source);
+        assert!(VideoRuntime::build(&absent).unwrap().is_none());
+        assert!(absent.shared.router_calls.get().is_none());
+        let (_app, state) = boot(&source).await;
+        let runtime = VideoRuntime::build(&state).unwrap().unwrap();
+        let shared = router_calls(&state).unwrap();
+        assert!(Arc::ptr_eq(&runtime.generic, &shared.generic));
+        assert!(runtime.view.model_names_has("cinema"));
+        assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
+    }
+
+    #[tokio::test]
+    async fn edit_without_router() {
+        let source = ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load("general_settings: {master_key: oracle-master}")
         .unwrap();
-    let response = app.oneshot(input).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    check_counts(&state, 1);
-    let sent = captured(server).await.unwrap();
-    assert_eq!(sent.line, "POST /videos HTTP/1.1");
-    assert!(sent.body.contains("sky"));
+        let state = state_for(&source);
+        let app = router(Arc::clone(&state), Router::new(), Router::new());
+        let body = r#"{"model":"cinema","video":{"id":"video_a"},"prompt":"sky"}"#;
+        let input = Request::post("/videos/edits")
+            .header("authorization", "Bearer oracle-master")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.oneshot(input).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        let message = result.pointer("/error/message").unwrap().as_str().unwrap();
+        assert!(message.contains("/videos/edits"));
+        assert!(state.shared.router.get().is_none());
+    }
 }
 
-#[tokio::test]
-async fn remix_rejection() {
-    let body = r#"{"error":{"type":"invalid_request_error","message":"invalid prompt"}}"#;
-    let answer = reply(
-        "400 Bad Request",
-        &[("content-type", "application/json")],
-        body,
-    );
-    let server = serve(answer, Duration::ZERO).unwrap();
-    let base = format!("http://{}", server.address);
-    let (app, state) = boot(&config(&base, "cinema", "")).await;
-    let response = app.oneshot(request(VideoCallKind::Remix)).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
-    check_counts(&state, 0);
-    let sent = captured(server).await.unwrap();
-    assert_eq!(sent.line, "POST /videos/video_a/remix HTTP/1.1");
+mod router_failure {
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+    use betterlite_config::sections::deployment_construction::RouterConstruction;
+    use betterlite_core::api::video_router_calls::types::VideoCallKind;
+    use betterlite_http_fixture::reply::reply;
+    use betterlite_http_fixture::server::serve;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tower::ServiceExt as _;
+
+    use super::{VideoRuntime, boot, check_counts, config, request};
+    use crate::api::video_content_remix_routes::tests::captured;
+    use crate::app::inference::router_calls::error::RouterCallsError;
+    use crate::app::inference::router_completion::RouterPortError;
+    use crate::app::inference::video_runtime::VideoRuntimeError;
+    use crate::routes::tests::state_for;
+
+    #[tokio::test]
+    async fn construction() {
+        let source = config("http://localhost", "cinema", "");
+        let mut state = state_for(&source);
+        Arc::get_mut(&mut state).unwrap().token_limits = None;
+        assert!(
+            state
+                .shared
+                .router
+                .install_from_config(&source, false, RouterConstruction::default())
+                .unwrap()
+        );
+        let Err(VideoRuntimeError::Router(error)) = VideoRuntime::build(&state) else {
+            panic!("video setup lost the router construction failure");
+        };
+        assert!(matches!(
+            *error,
+            RouterCallsError::Completion(RouterPortError::MissingTokenLimits)
+        ));
+        assert!(state.shared.router_calls.get().is_none());
+    }
+
+    #[tokio::test]
+    async fn remix_rejection() {
+        let body = r#"{"error":{"type":"invalid_request_error","message":"invalid prompt"}}"#;
+        let answer = reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            body,
+        );
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let (app, state) = boot(&config(&base, "cinema", "")).await;
+        let response = app.oneshot(request(VideoCallKind::Remix)).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+        check_counts(&state, 0);
+        let sent = captured(server).await.unwrap();
+        assert_eq!(sent.line, "POST /videos/video_a/remix HTTP/1.1");
+    }
 }
 
-const STUDIO: &str = "veo-3.1-generate-preview";
+mod all_video_entries {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use axum::response::Response;
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_config::sections::settings::JsonValue;
+    use betterlite_config::types::Config;
+    use betterlite_core::api::video_router_calls::types::VideoCallKind;
+    use betterlite_http_fixture::reply::reply;
+    use betterlite_http_fixture::server::serve;
+    use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+    use rstest::rstest;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    use tower::ServiceExt as _;
 
-fn studio_config(base: &str) -> Config {
-    let source = format!(
-        "general_settings: {{master_key: oracle-master}}
+    use super::{CHARACTER, JOB, boot, check_counts, config, request};
+    use crate::api::video_content_remix_routes::tests::captured;
+
+    #[rstest]
+    #[case::generation(VideoCallKind::Generation, "POST /videos", JOB, "cloudy")]
+    #[case::list(
+        VideoCallKind::List,
+        "GET /videos",
+        r#"{"object":"list","data":[],"has_more":false}"#,
+        ""
+    )]
+    #[case::status(VideoCallKind::Status, "GET /videos/video_a", JOB, "")]
+    #[case::content(VideoCallKind::Content, "GET /videos/video_a/content", "frames", "")]
+    #[case::remix(VideoCallKind::Remix, "POST /videos/video_a/remix", JOB, "rain")]
+    #[case::create(
+        VideoCallKind::CreateCharacter,
+        "POST /videos/characters",
+        CHARACTER,
+        "cloudy"
+    )]
+    #[case::get(
+        VideoCallKind::GetCharacter,
+        "GET /videos/characters/char_a",
+        CHARACTER,
+        ""
+    )]
+    #[case::edit(VideoCallKind::Edit, "POST /videos/edits", JOB, "sky.mp4")]
+    #[case::extension(VideoCallKind::Extension, "POST /videos/extensions", JOB, "video_a")]
+    #[tokio::test]
+    async fn openai(
+        #[case] kind: VideoCallKind,
+        #[case] destination: &str,
+        #[case] result: &str,
+        #[case] contains: &str,
+    ) {
+        let answer = reply("200 OK", &[("content-type", "application/json")], result);
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let defaults = if kind == VideoCallKind::List {
+            ", completion_model: cinema"
+        } else {
+            ""
+        };
+        let (app, state) = boot(&config(&base, "cinema", defaults)).await;
+        let response = app.oneshot(request(kind)).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{bytes:?}");
+        check_counts(&state, 1);
+        let sent = captured(server).await.unwrap();
+        assert_eq!(sent.line, format!("{destination} HTTP/1.1"));
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("authorization: bearer cinema-key")
+        );
+        if contains.is_empty() {
+            assert!(sent.body.is_empty());
+        } else {
+            assert!(sent.body.contains(contains), "{}", sent.body);
+        }
+        if kind == VideoCallKind::Content {
+            assert_eq!(bytes.as_ref(), b"frames");
+        }
+    }
+
+    #[tokio::test]
+    async fn deployment_id() {
+        let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let (app, state) = boot(&config(&base, "cinema", "")).await;
+        let input = Request::post("/videos")
+            .header("authorization", "Bearer oracle-master")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"model":"fixed","prompt":"sky"}"#))
+            .unwrap();
+        let response = app.oneshot(input).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        check_counts(&state, 1);
+        let sent = captured(server).await.unwrap();
+        assert_eq!(sent.line, "POST /videos HTTP/1.1");
+        assert!(sent.body.contains("sky"));
+    }
+
+    const STUDIO: &str = "veo-3.1-generate-preview";
+
+    fn studio_config(base: &str) -> Config {
+        let source = format!(
+            "general_settings: {{master_key: oracle-master}}
 router_settings: {{num_retries: 0}}
 model_list:
   - model_name: studio
     litellm_params: {{model: gemini/{STUDIO}, api_key: studio-key, api_base: '{base}'}}
     model_info: {{id: studio-1}}"
-    );
-    ConfigLoader {
-        lookup: BTreeMap::new(),
+        );
+        ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load(&source)
+        .unwrap()
     }
-    .load(&source)
-    .unwrap()
-}
 
-#[tokio::test]
-async fn studio_generation() {
-    let reply_body = r#"{"name":"operations/scene1","done":false}"#;
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        reply_body,
-    );
-    let server = serve(answer, Duration::ZERO).unwrap();
-    let base = format!("http://{}", server.address);
-    let (app, _state) = boot(&studio_config(&base)).await;
-    let body = r#"{"model":"studio","prompt":"sky","seconds":"8","size":"1280x720","custom_llm_provider":"openai"}"#;
-    let request = Request::post("/videos")
-        .header("authorization", "Bearer oracle-master")
-        .header("content-type", "application/json")
-        .body(Body::from(body))
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(status, StatusCode::OK, "{bytes:?}");
-    let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
-    assert_eq!(result.get("id").unwrap(), id.as_str());
-    let sent = captured(server).await.unwrap();
-    assert_eq!(
-        sent.line,
-        format!("POST /v1beta/models/{STUDIO}:predictLongRunning HTTP/1.1")
-    );
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("x-goog-api-key: studio-key")
-    );
-    let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(data.pointer("/instances/0/prompt").unwrap(), "sky");
-    assert_eq!(data.pointer("/parameters/durationSeconds").unwrap(), 8_i32);
-    assert_eq!(data.pointer("/parameters/aspectRatio").unwrap(), "16:9");
-    assert_eq!(data.pointer("/parameters/resolution").unwrap(), "720p");
-}
+    #[tokio::test]
+    async fn studio_generation() {
+        let reply_body = r#"{"name":"operations/scene1","done":false}"#;
+        let answer = reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            reply_body,
+        );
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let (app, _state) = boot(&studio_config(&base)).await;
+        let body = r#"{"model":"studio","prompt":"sky","seconds":"8","size":"1280x720","custom_llm_provider":"openai"}"#;
+        let input = Request::post("/videos")
+            .header("authorization", "Bearer oracle-master")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.oneshot(input).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{bytes:?}");
+        let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+        assert_eq!(result.get("id").unwrap(), id.as_str());
+        let sent = captured(server).await.unwrap();
+        assert_eq!(
+            sent.line,
+            format!("POST /v1beta/models/{STUDIO}:predictLongRunning HTTP/1.1")
+        );
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("x-goog-api-key: studio-key")
+        );
+        let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(data.pointer("/instances/0/prompt").unwrap(), "sky");
+        assert_eq!(data.pointer("/parameters/durationSeconds").unwrap(), 8_i32);
+        assert_eq!(data.pointer("/parameters/aspectRatio").unwrap(), "16:9");
+        assert_eq!(data.pointer("/parameters/resolution").unwrap(), "720p");
+    }
 
-#[tokio::test]
-async fn studio_poll() {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        r#"{"name":"operations/scene1","done":true}"#,
-    );
-    let server = serve(answer, Duration::ZERO).unwrap();
-    let base = format!("http://{}", server.address);
-    let (app, _state) = boot(&studio_config(&base)).await;
-    let created = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
-    let input = Request::get(format!("/videos/{created}"))
-        .header("authorization", "Bearer oracle-master")
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(input).await.unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(status, StatusCode::OK, "{bytes:?}");
-    let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    let id = encode_video_id_with_provider("operations/scene1", "gemini", None);
-    assert_eq!(result.get("id").unwrap(), id.as_str());
-    assert_eq!(result.get("status").unwrap(), "completed");
-    let sent = captured(server).await.unwrap();
-    assert_eq!(sent.line, "GET /v1beta/operations/scene1 HTTP/1.1");
-    assert!(
-        sent.head
-            .to_ascii_lowercase()
-            .contains("x-goog-api-key: studio-key")
-    );
-}
+    async fn studio_get(id: &str, suffix: &str, body: &str) -> Response {
+        let answer = reply("200 OK", &[("content-type", "application/json")], body);
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let (app, _state) = boot(&studio_config(&base)).await;
+        let input = Request::get(format!("/videos/{id}{suffix}"))
+            .header("authorization", "Bearer oracle-master")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(input).await.unwrap();
+        let sent = captured(server).await.unwrap();
+        assert_eq!(sent.line, "GET /v1beta/operations/scene1 HTTP/1.1");
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("x-goog-api-key: studio-key")
+        );
+        response
+    }
 
-#[tokio::test]
-async fn studio_pending() {
-    let answer = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        r#"{"name":"operations/scene1","done":false}"#,
-    );
-    let server = serve(answer, Duration::ZERO).unwrap();
-    let base = format!("http://{}", server.address);
-    let (app, _state) = boot(&studio_config(&base)).await;
-    let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
-    let input = Request::get(format!("/videos/{id}/content"))
-        .header("authorization", "Bearer oracle-master")
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(input).await.unwrap();
-    assert!(!response.status().is_success());
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert!(result.pointer("/error/type").is_some());
-    let sent = captured(server).await.unwrap();
-    assert_eq!(sent.line, "GET /v1beta/operations/scene1 HTTP/1.1");
+    #[tokio::test]
+    async fn studio_poll() {
+        let created = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+        let body = r#"{"name":"operations/scene1","done":true}"#;
+        let response = studio_get(&created, "", body).await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{bytes:?}");
+        let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        let id = encode_video_id_with_provider("operations/scene1", "gemini", None);
+        assert_eq!(result.get("id").unwrap(), id.as_str());
+        assert_eq!(result.get("status").unwrap(), "completed");
+    }
+
+    #[tokio::test]
+    async fn studio_content() {
+        let answer = reply(
+            "200 OK",
+            &[("content-type", "application/octet-stream")],
+            "a\0b",
+        );
+        let artifact = serve(answer, Duration::ZERO).unwrap();
+        let uri = format!("http://{}/scene.mp4", artifact.address);
+        let body = format!(
+            r#"{{
+            "name":"operations/scene1","done":true,
+            "response":{{"generateVideoResponse":{{"generatedSamples":[{{"video":{{"uri":"{uri}"}}}}]}}}}
+        }}"#
+        );
+        let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+        let response = studio_get(&id, "/content", &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(headers.get("content-type").unwrap(), "video/mp4");
+        let disposition = format!("attachment; filename=video_{id}.mp4");
+        assert_eq!(
+            headers.get("content-disposition").unwrap(),
+            disposition.as_str()
+        );
+        assert!(!headers.contains_key("x-litellm-call-id"));
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(bytes.as_ref(), b"a\0b");
+        let sent = captured(artifact).await.unwrap();
+        assert_eq!(sent.line, "GET /scene.mp4 HTTP/1.1");
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("x-goog-api-key: studio-key")
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_pending() {
+        let body = r#"{"name":"operations/scene1","done":false}"#;
+        let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+        let response = studio_get(&id, "/content", body).await;
+        assert!(!response.status().is_success());
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert!(result.pointer("/error/type").is_some());
+    }
 }
