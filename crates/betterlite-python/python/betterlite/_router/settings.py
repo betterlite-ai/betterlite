@@ -68,7 +68,7 @@ def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, Js
 
 
 _ResponseValue: TypeAlias = JsonValue | InstanceOf[ModelResponse]
-_MOCK_RESPONSE: Final[TypeAdapter[_ResponseValue]] = TypeAdapter(_ResponseValue)
+_CallConverter: TypeAlias = Callable[[CallValue], JsonValue]
 
 
 @with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
@@ -181,21 +181,22 @@ def _deployments(
     return rows
 
 
+_CALL_CONVERTERS: Final[dict[str, _CallConverter]] = {
+    "logit_bias": logit_bias_value,
+    "response_format": response_format_value,
+    "request_timeout": timeout_value,
+    "timeout": timeout_value,
+}
+_MOCK_RESPONSE: Final[TypeAdapter[_ResponseValue]] = TypeAdapter(_ResponseValue)
+
+
 def _call_value(key: str, value: CallValue) -> _ResponseValue:
+    convert = None if value is None else _CALL_CONVERTERS.get(key)
+    adapter = _MOCK_RESPONSE if key == "mock_response" else JSON
     try:
-        if key == "response_format" and value is not None:
-            return response_format_value(value)
-        if key == "logit_bias" and value is not None:
-            return logit_bias_value(value)
-        if key in ("timeout", "request_timeout") and value is not None:
-            return timeout_value(value)
-        # Preserve mock models for the same JSON encoder used by deployments and policies.
-        if key == "mock_response":
-            return _MOCK_RESPONSE.validate_python(value)
-        return JSON.validate_python(value)
+        return adapter.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
-        message = f"Unsupported default_litellm_params.{key}"
-        raise ValueError(message) from error
+        raise ValueError(f"Unsupported default_litellm_params.{key}") from error
 
 
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:

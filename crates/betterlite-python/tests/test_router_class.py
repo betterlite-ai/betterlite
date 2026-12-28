@@ -710,11 +710,15 @@ def test_settings_unknown_values() -> None:
 
 def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
     mock = ModelResponse(model="gpt-4o")
-    Router(default_litellm_params={"mock_response": mock, "timeout": httpx.Timeout(8, connect=1)})
+    Router(default_litellm_params={
+        "mock_response": mock, "timeout": httpx.Timeout(8, connect=1),
+        "request_timeout": "12.5", "response_format": None,
+    })
     (settings,) = recorded
     assert settings["default_litellm_params"] == {
         "mock_response": mock.model_dump(exclude_none=True),
         "timeout": {"connect": 1, "read": 8, "write": 8, "pool": 8},
+        "request_timeout": 12.5, "response_format": None,
     }
 
 
