@@ -141,6 +141,7 @@ async fn live_multipart_key_skips_the_manager_and_stays_out_of_the_form() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].headers["authorization"], "Bearer caller-key");
     let form = str::from_utf8(&calls[0].body).unwrap();
+    assert!(form.contains("whisper-1"));
     assert!(!form.contains("caller-key"));
     assert!(!form.contains("api_key"));
     assert!(reader.reads.lock().unwrap().is_empty());
