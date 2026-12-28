@@ -1,7 +1,11 @@
+use std::{future::Future, sync::Arc};
+
 use super::{Call, Failure, Fields, ServerState, envelope, last_query_value, refused};
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, failed};
 use crate::api::{batch_list_route::credentials::NoProviders, vector_file_resolution::header_text};
+use crate::auth::entity_model_access::EntityModelRule;
 use crate::state::entity_model_access::content::production_rule;
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_context::cloud_storage::policy::{self, LegacyCloudSetting};
@@ -29,35 +33,49 @@ const LEGACY_SETTING: &str = "allow_legacy_cloud_file_ids";
 pub(super) const STORAGE_FIELDS: [&str; 3] =
     ["s3_bucket_name", "s3_output_bucket_name", LEGACY_SETTING];
 
-pub(super) async fn resolve(
+pub(super) fn resolve(
     call: &Call<'_>,
     data: &mut Fields,
     provider: &str,
-) -> Result<(Target, RoutingOutcome), Failure> {
-    let server = &call.state.server;
+) -> impl Future<Output = Result<(Target, RoutingOutcome), Failure>> + Send {
+    let server = call.state.server.as_ref();
     let installed = server.shared.router.get().map(|router| DeleteCatalog {
         view: ConfigCatalog { router },
         server,
         provider: None,
         trusted: OnceCell::new(),
     });
-    let outcome = route(call, installed.as_ref(), data).await?;
-    let mut selected = target(data, &call.path.rest, provider, &outcome).map_err(envelope)?;
-    if let Some(mut catalog) = installed {
-        if outcome.credentials.is_none() {
-            catalog.provider = Some(provider);
-            let context = ExpansionContext {
-                providers: &NoProviders,
-                credentials: &CredentialSnapshot::default(),
-                deployments: None,
-            };
-            let principal = call.caller.principal;
-            apply_team_credentials(data, Some(&catalog), principal, provider, &context)
-                .map_err(|error| refused(500, &error))?;
+    let plan = model_route(call, installed.as_ref(), data);
+    async move {
+        let route = plan?;
+        let request = RoutingRequest {
+            file_id: route.file_id,
+            hints: &route.hints,
+            check_file_id_encoding: true,
+        };
+        let grants = ContentGrants::Entity {
+            rule: &route.rule,
+            max_recurse_depth: route.max_recurse_depth,
+        };
+        let routing =
+            handle_model_based_routing(installed.as_ref(), &grants, &request, route.principal);
+        let outcome = routing.await.map_err(denied)?;
+        let mut selected = target(data, route.file_id, provider, &outcome).map_err(envelope)?;
+        if let Some(mut catalog) = installed {
+            if outcome.credentials.is_none() {
+                catalog.provider = Some(provider);
+                let context = ExpansionContext {
+                    providers: &NoProviders,
+                    credentials: &CredentialSnapshot::default(),
+                    deployments: None,
+                };
+                apply_team_credentials(data, Some(&catalog), route.principal, provider, &context)
+                    .map_err(|error| refused(500, &error))?;
+            }
+            selected.trusted = catalog.trusted.into_inner();
         }
-        selected.trusted = catalog.trusted.into_inner();
+        Ok((selected, outcome))
     }
-    Ok((selected, outcome))
 }
 
 struct DeleteCatalog<'call> {
@@ -178,30 +196,34 @@ impl DeleteCatalog<'_> {
     }
 }
 
-async fn route(
-    call: &Call<'_>,
+struct ModelRoute<'request> {
+    file_id: &'request str,
+    principal: &'request Principal,
+    hints: ModelHints,
+    rule: Arc<EntityModelRule>,
+    max_recurse_depth: i64,
+}
+
+fn model_route<'request>(
+    call: &Call<'request>,
     catalog: Option<&DeleteCatalog<'_>>,
     data: &Fields,
-) -> Result<RoutingOutcome, Failure> {
+) -> Result<ModelRoute<'request>, Failure> {
     let server = &call.state.server;
     let hints = ModelHints {
         body: text_of(data, "model"),
         query: last_query_value(call.parts.uri.query(), "model"),
         header: header_text(&call.parts.headers, "x-litellm-model"),
     };
-    let request = RoutingRequest {
-        file_id: &call.path.rest,
-        hints: &hints,
-        check_file_id_encoding: true,
-    };
     let tracker = &server.shared.http.tracker;
     let rule = production_rule(server, call.caller.auth, tracker, catalog)?;
-    let grants = ContentGrants::Entity {
-        rule: &rule,
+    Ok(ModelRoute {
+        file_id: &call.path.rest,
+        principal: call.caller.principal,
+        hints,
+        rule,
         max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
-    };
-    let routing = handle_model_based_routing(catalog, &grants, &request, call.caller.principal);
-    routing.await.map_err(denied)
+    })
 }
 
 fn denied(error: AuthorizedCredentialsError<ProxyException, ProxyException>) -> Failure {
