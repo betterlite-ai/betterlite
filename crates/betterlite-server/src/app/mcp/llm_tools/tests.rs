@@ -228,10 +228,30 @@ mcp_servers:
         .load_servers_from_config(&servers, None)
         .await
         .unwrap();
+    // Let config loading finish before the application installs its live lister.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !values.mcp_registry.parts.tasks.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
         .await
         .unwrap();
     start(&state).await.unwrap();
+    // The REST mount indexes tool owners at startup. Count only request-time discovery.
+    let registry = &state.shared.mcp_registry;
+    if registry.lister.lister.get().is_some() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !registry.owners.read().unwrap().mapping.contains_key("echo") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        record.actions.lock().unwrap().clear();
+    }
     (app, state)
 }
 
