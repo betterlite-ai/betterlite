@@ -22,13 +22,8 @@ pub async fn admit(
     validate_managed_id(required, Some(file_id), ResourceKind::File, None, principal)
         .await
         .map_err(|error| ErrorEnvelope::new(error.status(), error.to_string()))?;
-    if is_managed_cloud_storage_uri(file_id)
-        && !principal
-            .source_key
-            .0
-            .as_ref()
-            .is_some_and(auth_is_proxy_admin)
-    {
+    let key = principal.source_key.0.as_ref();
+    if is_managed_cloud_storage_uri(file_id) && !key.is_some_and(auth_is_proxy_admin) {
         return Err(ErrorEnvelope::new(403, "Raw cloud storage file ids can only be deleted by a proxy admin key. Use the LiteLLM managed file id returned when the file was created.".to_owned()));
     }
     Ok(())

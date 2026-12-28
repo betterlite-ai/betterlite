@@ -1,8 +1,9 @@
+use std::ptr::eq;
 use std::sync::OnceLock;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
-use betterlite_config::sections::cloud_storage::RawSetting;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::hints::ModelHints;
@@ -17,17 +18,20 @@ use betterlite_core::api::model_credentials::{
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
-use betterlite_router::deployment_credentials::resolve::credentials_with_provider;
+use betterlite_models::decisions::Json::Text;
+use betterlite_reporting::safe_proxy_config::ConfigValue::{List, Object, Text as Setting};
+use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{Call, Failure, Fields, ServerState, envelope, last_query_value, refused};
+use super::{
+    Call, DeploymentCatalog, Failure, Fields, ServerState, envelope, last_query_value, refused,
+};
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, failed};
 use crate::api::vector_file_resolution::header_text;
 use crate::state::entity_model_access::content::production_rule;
-use crate::state::request_setup::snapshot;
 
 pub(super) async fn resolve(
     call: &Call<'_>,
@@ -36,11 +40,10 @@ pub(super) async fn resolve(
 ) -> Result<(Target, RoutingOutcome), Failure> {
     let server = &call.state.server;
     let principal = call.caller.principal;
-    let credentials = snapshot(&server.shared.credentials.credential_list());
     let installed = server.shared.router.get().map(|router| DeleteCatalog {
         view: ConfigCatalog { router },
         server,
-        credentials: &credentials,
+        original: call.state.original.as_deref(),
         provider: None,
         trusted: OnceLock::new(),
     });
@@ -51,7 +54,7 @@ pub(super) async fn resolve(
             catalog.provider = Some(provider);
             let context = ExpansionContext {
                 providers: &NoProviders,
-                credentials: &credentials,
+                credentials: &CredentialSnapshot::default(),
                 deployments: None,
             };
             apply_team_credentials(data, Some(&catalog), principal, provider, &context)
@@ -65,7 +68,7 @@ pub(super) async fn resolve(
 struct DeleteCatalog<'call> {
     view: ConfigCatalog,
     server: &'call ServerState,
-    credentials: &'call CredentialSnapshot,
+    original: Option<&'call DeploymentCatalog>,
     provider: Option<&'call str>,
     // The catalog returns only hook-safe fields. The first matching deployment supplies the private snapshot.
     trusted: OnceLock<TrustedCredentials>,
@@ -95,124 +98,107 @@ impl CredentialSource for DeleteCatalog<'_> {
         team: Option<&str>,
     ) -> Result<Option<Fields>, ProxyException> {
         let catalog = self.view.router.catalog_snapshot();
-        let Some(mut entry) = credentials_with_provider(&catalog, model, team, self.credentials)
-            .map_err(|error| failed(&error))?
+        let Some(selected) =
+            credential_deployment(&catalog, model, team).map_err(|error| failed(&error))?
         else {
             return Ok(None);
         };
-        let fields = &mut entry.fields;
-        if self.provider.is_some_and(|provider| {
-            text_of(fields, "custom_llm_provider").as_deref() != Some(provider)
-        }) {
+        let row = selected.deployment;
+        let params = &row.litellm_params;
+        let name = selected.model;
+        let (prefix, _) = name.split_once('/').unwrap_or(("openai", ""));
+        let provider = text_of(params, "custom_llm_provider").unwrap_or_else(|| prefix.to_owned());
+        if self.provider.is_some_and(|expected| expected != provider) {
             return Ok(None);
         }
-        let row = credential_deployment(&catalog, model, team)
-            .map_err(|error| failed(&error))?
-            .ok_or_else(|| failed(&"Missing file deployment"))?
-            .deployment;
-        let index = self.server.executor.deployments.iter().position(|item| {
-            Some(item.model_id.as_str()) == row.id() && item.model_group == row.model_name
-        });
-        let info = &self.server.config.sections.model_info_v1.deployments;
-        if !row.litellm_params.contains_key("litellm_credential_name")
-            && let Some(deployment) = index.and_then(|position| info.get(position))
-            && let Some(name) = &deployment.litellm_credential_name
+        let mut trusted = project(params)?;
+        let mut credential = text_of(params, "litellm_credential_name");
+        if let Some(initial) = self.original
+            && eq(initial, catalog.as_ref())
+            && let Some(index) = row.id().and_then(|id| catalog.id_index.get(id))
         {
-            let mut values = self.credentials.values(name);
-            values.shift_remove("model");
-            values.shift_remove("custom_llm_provider");
-            fields.extend(values);
+            self.configure(*index, &mut trusted)?;
+            let info = &self.server.config.sections.model_info_v1.deployments;
+            credential = credential.or_else(|| info.get(*index)?.litellm_credential_name.clone());
         }
-        self.capture(fields, index)?;
-        Ok(Some(entry.fields))
+        self.overlay(credential, &mut trusted);
+        let mut fields = Fields::from([
+            ("model".to_owned(), Text(name)),
+            ("custom_llm_provider".to_owned(), Text(provider)),
+        ]);
+        for key in ["api_base", "api_version", "organization"] {
+            if let Some(value) = trusted.values.get(key) {
+                fields.insert(key.to_owned(), Text(value.expose_secret().to_owned()));
+            }
+        }
+        self.trusted
+            .set(trusted)
+            .map_err(|_| failed(&"Multiple file deployments selected"))?;
+        Ok(Some(fields))
     }
 }
 
+fn project(params: &Fields) -> Result<TrustedCredentials, ProxyException> {
+    let entry = CredentialParams::project(params).map_err(|error| failed(&error))?;
+    let mut trusted = trusted_snapshot(&entry.fields);
+    for (key, value) in entry.fields {
+        if matches!(value, Json::Object(_) | Json::List(_)) {
+            let text = serde_json::to_string(&value).map_err(|error| failed(&error))?;
+            trusted.values.insert(key, SecretString::from(text));
+        }
+    }
+    Ok(trusted)
+}
+
 impl DeleteCatalog<'_> {
-    fn capture(&self, fields: &mut Fields, index: Option<usize>) -> Result<(), ProxyException> {
-        let mut trusted = trusted_snapshot(fields);
-        if let Some(position) = index {
-            self.configure(position, &mut trusted);
-        }
-        for key in ["vertex_credentials", "allow_legacy_cloud_file_ids"] {
-            if let Some(value @ (Json::Object(_) | Json::Bool(_))) = fields.get(key) {
-                let text = serde_json::to_string(value).map_err(|error| failed(&error))?;
-                trusted
-                    .values
-                    .insert(key.to_owned(), SecretString::from(text));
+    fn overlay(&self, name: Option<String>, trusted: &mut TrustedCredentials) {
+        if let Some(key) = name {
+            let entries = self.server.shared.credentials.get_credential_values(&key);
+            for (field, value) in entries.0 {
+                let raw = value.expose_json();
+                if raw.is_null() {
+                    continue;
+                }
+                let text = raw.as_str().map_or_else(|| raw.to_string(), str::to_owned);
+                trusted.values.insert(field, SecretString::from(text));
             }
         }
-        fields.retain(|name, _| {
-            matches!(
-                name.as_str(),
-                "model" | "custom_llm_provider" | "api_base" | "api_version" | "organization"
-            )
-        });
-        self.trusted
-            .set(trusted)
-            .map_err(|_| failed(&"Multiple file deployments selected"))
+        if self.provider.is_some() {
+            trusted.values.remove("s3_bucket_name");
+            trusted.values.remove("s3_output_bucket_name");
+            trusted.values.remove("allow_legacy_cloud_file_ids");
+        }
     }
 
-    fn configure(&self, index: usize, trusted: &mut TrustedCredentials) {
-        let settings = &self.server.config.sections;
-        let values = &mut trusted.values;
-        let mut fill = |key: &str, value: Option<&str>| {
-            if let Some(text) = value {
-                values
-                    .entry(key.to_owned())
-                    .or_insert_with(|| SecretString::from(text));
+    // RouterParts keeps only common client fields. Supplement that initial snapshot with the declared credential fields.
+    fn configure(&self, index: usize, auth: &mut TrustedCredentials) -> Result<(), ProxyException> {
+        let config = &self.server.config;
+        let environment = &self.server.shared.environment;
+        let values = &mut auth.values;
+        if let Some(List(models)) = config.document.values.get("model_list")
+            && let Some(Object(row)) = models.get(index)
+            && let Some(Object(params)) = row.get("litellm_params")
+        {
+            for field in CREDENTIAL_FIELDS {
+                if let Some(Setting(text)) = params.get(field)
+                    && !values.contains_key(field)
+                {
+                    let value = match text.strip_prefix("os.environ/") {
+                        Some(key) => environment.get(key).ok_or_else(|| failed(&field))?,
+                        None => text,
+                    };
+                    values.insert(field.to_owned(), SecretString::from(value.as_str()));
+                }
             }
-        };
-        if let Some(gcs) = settings.vertex_gcs_settings.deployments.get(index) {
-            fill("gcs_bucket_name", gcs.gcs_bucket_name.as_deref());
-            fill("bucket_name", gcs.bucket_name.as_deref());
         }
-        if let Some(s3) = settings.bedrock_services_s3_access.deployments.get(index) {
-            fill("s3_bucket_name", s3.bucket_name.as_deref());
-            fill("s3_output_bucket_name", s3.output_bucket_name.as_deref());
-            fill("s3_encryption_key_id", s3.encryption_key_id.as_deref());
-            fill("s3_bucket_owner", s3.bucket_owner.as_deref());
+        let aws = &config.sections.bedrock_settings.deployments;
+        if let Some(settings) = aws.get(index)
+            && let Some(tags) = &settings.session_tags
+        {
+            let list = serde_json::to_string(tags).map_err(|error| failed(&error))?;
+            values.insert("aws_session_tags".to_owned(), SecretString::from(list));
         }
-        if let Some(location) = settings.bedrock_services_s3_signing.deployments.get(index) {
-            fill("s3_region_name", location.region_name.as_deref());
-            fill("s3_endpoint_url", location.endpoint_url.as_deref());
-        }
-        if let Some(azure) = settings.azure_credentials.deployments.get(index) {
-            fill("tenant_id", azure.tenant_id.as_deref());
-            fill("client_id", azure.client_id.as_deref());
-            fill("azure_username", azure.azure_username.as_deref());
-            fill("azure_scope", Some(&azure.azure_scope));
-        }
-        if let Some(flag) = settings.cloud_storage.deployment_legacy.get(index) {
-            let value = match flag {
-                RawSetting::Boolean(enabled) => Some(enabled.to_string()),
-                RawSetting::Text(text) => Some(text.clone()),
-                RawSetting::Other(_) => None,
-            };
-            fill("allow_legacy_cloud_file_ids", value.as_deref());
-        }
-        self.secrets(index, trusted);
-    }
-
-    fn secrets(&self, index: usize, trusted: &mut TrustedCredentials) {
-        let settings = &self.server.config.sections;
-        let values = &mut trusted.values;
-        let mut fill = |key: &str, value: Option<&SecretString>| {
-            if let Some(secret) = value {
-                values
-                    .entry(key.to_owned())
-                    .or_insert_with(|| secret.clone());
-            }
-        };
-        if let Some(keys) = settings.bedrock_aws_settings.deployments.get(index) {
-            fill("s3_access_key_id", keys.access_key_id.as_ref());
-            fill("s3_secret_access_key", keys.secret_access_key.as_ref());
-        }
-        if let Some(azure) = settings.azure_credentials.deployments.get(index) {
-            fill("azure_ad_token", azure.azure_ad_token.as_ref());
-            fill("client_secret", azure.client_secret.as_ref());
-            fill("azure_password", azure.azure_password.as_ref());
-        }
+        Ok(())
     }
 }
 

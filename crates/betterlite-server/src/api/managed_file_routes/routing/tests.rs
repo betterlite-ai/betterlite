@@ -7,7 +7,7 @@ use betterlite_core::api::model_credentials::CredentialSource as _;
 use secrecy::ExposeSecret as _;
 
 use super::super::tests::gateway;
-use super::{ConfigCatalog, DeleteCatalog, snapshot};
+use super::{ConfigCatalog, DeleteCatalog};
 
 #[tokio::test]
 async fn catalog_grants_and_secrets() {
@@ -30,13 +30,13 @@ async fn catalog_grants_and_secrets() {
       allow_legacy_cloud_file_ids: true
 ",
     );
-    let credentials = snapshot(&server.shared.credentials.credential_list());
+    let original = server.shared.router.get().unwrap().catalog_snapshot();
     let catalog = DeleteCatalog {
         view: ConfigCatalog {
             router: server.shared.router.get().unwrap(),
         },
         server: &server,
-        credentials: &credentials,
+        original: Some(&original),
         provider: Some("azure"),
         trusted: OnceLock::new(),
     };
@@ -71,12 +71,5 @@ async fn catalog_grants_and_secrets() {
             .expose_secret(),
         "allowed"
     );
-    assert_eq!(
-        trusted
-            .values
-            .get("allow_legacy_cloud_file_ids")
-            .unwrap()
-            .expose_secret(),
-        "true"
-    );
+    assert!(!trusted.values.contains_key("allow_legacy_cloud_file_ids"));
 }

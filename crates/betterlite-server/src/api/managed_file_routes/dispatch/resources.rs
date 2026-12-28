@@ -15,7 +15,7 @@ use betterlite_provider::manus_files::ManusFilesConfig;
 use betterlite_provider::manus_files::reply::decode_deleted_file;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 
 use super::{
     ConfigDelete, Failure, FineTuningTimeout, Providers, ServerState, files_error, refused,
@@ -117,9 +117,8 @@ impl<'call> Resource<'call> {
             query: Vec::new(),
             deadline: self.deadline,
         };
-        self.server
-            .shared
-            .client
+        let client = &self.server.shared.client;
+        client
             .send_buffered(request)
             .await
             .map_err(|error| refused(500, &error))
@@ -127,9 +126,9 @@ impl<'call> Resource<'call> {
 
     pub(super) fn credential(&self, name: &str) -> Option<String> {
         self.params
-            .credentials
-            .and_then(|trusted| trusted.values.get(name))
-            .map(SecretString::expose_secret)
-            .map(str::to_owned)
+            .credentials?
+            .values
+            .get(name)
+            .map(|value| value.expose_secret().to_owned())
     }
 }

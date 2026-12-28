@@ -38,9 +38,8 @@ fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
         "allow_legacy_cloud_file_ids",
     ];
     frozen_mapping(names.into_iter().filter_map(|name| {
-        resource
-            .credential(name)
-            .map(|value| (name.to_owned(), TrustedValue::Text(value)))
+        let value = resource.credential(name)?;
+        Some((name.to_owned(), TrustedValue::Text(value)))
     }))
 }
 
@@ -67,6 +66,7 @@ pub(super) fn vertex_request(
         &access(resource),
         ReadTarget::Metadata,
     )?;
+    let values = resource.params.credentials.map(|auth| &auth.values);
     let options = ResourceSdkRequestOptions {
         api_base: None,
         api_version: None,
@@ -74,10 +74,8 @@ pub(super) fn vertex_request(
         organization: None,
         vertex_project: resource.credential("vertex_project"),
         vertex_location: resource.credential("vertex_location"),
-        vertex_credentials: resource
-            .params
-            .credentials
-            .and_then(|trusted| trusted.values.get("vertex_credentials"))
+        vertex_credentials: values
+            .and_then(|map| map.get("vertex_credentials"))
             .cloned(),
     };
     Ok((url, options))
@@ -120,7 +118,14 @@ fn s3_parameters(resource: &Resource<'_>) -> Params {
         .values
         .iter()
         .filter(|(name, _)| name.starts_with("s3_") || name.starts_with("aws_"))
-        .map(|(name, value)| (name.clone(), RequestValue::Secret(value.clone())))
+        .map(|(name, value)| {
+            let parameter = if name == "aws_session_tags" {
+                RequestValue::Raw(value.expose_secret().to_owned())
+            } else {
+                RequestValue::Secret(value.clone())
+            };
+            (name.clone(), parameter)
+        })
         .collect()
 }
 
@@ -144,16 +149,12 @@ pub(super) async fn bedrock(resource: &Resource<'_>) -> Result<FileDeleted, Fail
         },
         now: (resource.now)(),
     };
+    let chain = &shared.aws_credentials;
     let signed = object_file_request(
         request,
         S3FileMethod::Delete,
         Some(resource.id),
-        |settings, region| {
-            shared
-                .aws_credentials
-                .resolve(settings.clone(), region.to_owned())
-                .boxed()
-        },
+        |settings, region| chain.resolve(settings.clone(), region.to_owned()).boxed(),
     )
     .await
     .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
@@ -174,20 +175,18 @@ async fn send_signed(
     }
     let fields = header_map(&headers).map_err(|error| refused(500, &error))?;
     let reply = resource.send(url, fields).await?;
-    let response_headers: Vec<_> = text_headers(&reply.headers);
+
     let raw = S3RawResponse {
         status: reply.status,
         body: &reply.body,
-        headers: &response_headers,
+        headers: &text_headers::<Vec<_>>(&reply.headers),
         request: S3ResponseRequest {
             method: "DELETE",
             url,
         },
     };
-    let args = Params::from([(
-        "file_id".to_owned(),
-        RequestValue::Text(resource.id.to_owned()),
-    )]);
+    let id = RequestValue::Text(resource.id.to_owned());
+    let args = Params::from([("file_id".to_owned(), id)]);
     delete_file_response(&raw, Some(&args))
         .map_err(|error| refused(error.status_code().unwrap_or(500), &error))
 }

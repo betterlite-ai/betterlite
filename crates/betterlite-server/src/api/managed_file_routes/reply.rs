@@ -33,11 +33,8 @@ pub(super) fn success(
     reply: Deleted,
 ) -> Result<Response, Failure> {
     let logging = Arc::clone(&server.shared.proxy_logging);
-    let id = data
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+    let id = call_id.unwrap_or_default().to_owned();
     drop(server.shared.http.tracker.spawn(async move {
         route_hooks::update_request_status(&logging, &id, RequestStatus::Success).await;
     }));

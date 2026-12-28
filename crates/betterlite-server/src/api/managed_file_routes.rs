@@ -17,6 +17,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use serde::Deserialize;
 
 use self::reply::{envelope, refused};
@@ -38,6 +39,7 @@ mod routing;
 mod tests;
 
 pub(crate) struct DeleteState {
+    pub(crate) original: Option<Arc<DeploymentCatalog>>,
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
@@ -92,11 +94,8 @@ async fn delete_file(
 impl Call<'_> {
     async fn run(&mut self, intake: &IntakeCaller, body: Body) -> Result<Response, Failure> {
         let server = &self.state.server;
-        let required = server
-            .config
-            .sections
-            .file_upload_options
-            .require_managed_files;
+        let options = &server.config.sections.file_upload_options;
+        let required = options.require_managed_files;
         admit(&self.path.rest, self.caller.principal, required)
             .await
             .map_err(envelope)?;
@@ -128,17 +127,10 @@ impl Call<'_> {
             body: None,
         };
         let decoded: JsonObject;
-        if [path, hints.header, hints.query]
-            .into_iter()
-            .flatten()
-            .all(str::is_empty)
-        {
-            let cached = self
-                .parts
-                .extensions
-                .get::<RequestBodyInput>()
-                .and_then(|input| input.cached_body.as_ref());
-            decoded = if let Some(parsed) = cached {
+        let sources = [path, hints.header, hints.query];
+        if sources.into_iter().flatten().all(str::is_empty) {
+            let cached = self.parts.extensions.get::<RequestBodyInput>();
+            decoded = if let Some(parsed) = cached.and_then(|input| input.cached_body.as_ref()) {
                 parsed.visible()
             } else {
                 request_body(&ApiLimits::default(), body)
