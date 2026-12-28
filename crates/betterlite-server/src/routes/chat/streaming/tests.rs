@@ -687,7 +687,7 @@ async fn bedrock_reply(model: &str, reply: Vec<u8>) -> (StatusCode, HeaderMap, S
 }
 
 // the route's status, headers and text for one Bedrock streaming call, and the body the provider was sent
-async fn bedrock_exchange(
+pub(super) async fn bedrock_exchange(
     model: &str,
     request: &str,
     response: Vec<u8>,
