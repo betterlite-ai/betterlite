@@ -141,11 +141,11 @@ async fn stream_retry_clears_the_previous_opt_out_and_provider(#[case] early: bo
     let private = attempt(&format!(
         r#"{first},"no-log":true,"proxy_server_request":{{"body":{{"user":"earlier"}}}}"#
     ));
-    chat.call(private, Some(&handle)).await.unwrap_err();
+    let first_error = chat.call(private, Some(&handle)).await.unwrap_err();
     assert!(seen.asynchronous.lock().unwrap().is_empty());
-    chat.retry(attempt(second), Some(&handle))
-        .await
-        .unwrap_err();
+    let second_error = chat.call(attempt(second), Some(&handle)).await.unwrap_err();
+    let upstream_error = if early { first_error } else { second_error };
+    assert_eq!(upstream_error.class.metadata().status_code, 500);
     assert_bearer(upstream, "startup-key");
     let events = seen.asynchronous.lock().unwrap();
     assert_eq!(events.len(), 1);
