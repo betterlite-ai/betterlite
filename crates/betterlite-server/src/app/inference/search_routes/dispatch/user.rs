@@ -18,6 +18,7 @@ use betterlite_router::router_core::headers::Response;
 use betterlite_router::routing_retries::attempt::{
     AttemptDispatch, AttemptFailure, AttemptRequest, ProviderFailure,
 };
+use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
@@ -132,20 +133,9 @@ impl GenericCallExecutor for TrackedProvider {
     }
 }
 
-#[async_trait]
-impl GenericCallExecutor for SearchClient {
-    async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        request.args.shift_remove("fallback_depth");
-        let body = self
-            .selected(request.args)
-            .await
-            .map_err(|error| error.class)?;
-        Ok(GenericOutcome::Json(body))
-    }
-}
-
 struct AuthorizedSearch {
     provider: ToolProvider,
+    tools: Arc<SearchToolList>,
     hop: SearchHop,
 }
 
@@ -156,8 +146,12 @@ impl HopSource for AuthorizedSearch {
         SearchDispatch { source: self, hop }
     }
 
-    fn model_group_size(&self, _model_group: &str) -> usize {
-        0
+    fn model_group_size(&self, model_group: &str) -> usize {
+        self.tools
+            .entries()
+            .iter()
+            .filter(|tool| tool.search_tool_name.as_deref() == Some(model_group))
+            .count()
     }
 }
 
@@ -201,7 +195,10 @@ impl AttemptDispatch for SearchDispatch<'_> {
 
     // The search adapter already exhausted this tool, including all of its retries.
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
-        Ok(Availability::default())
+        Ok(Availability {
+            all_deployments: self.source.model_group_size(&self.hop.model_group),
+            ..Availability::default()
+        })
     }
 
     fn mock_rate_limit(&mut self, _model_group: &str) -> Result<(), ErrorClass> {
@@ -217,6 +214,7 @@ pub(super) async fn walk(
 ) -> Result<AsyncAnswer, RouterError> {
     let source = AuthorizedSearch {
         provider,
+        tools: Arc::clone(&router.search_tools),
         hop: SearchHop {
             search: Arc::clone(&owner.calls.call_types.search),
             denial: None,

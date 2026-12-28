@@ -22,6 +22,8 @@ use betterlite_router::search_tool_routing::attempt::{SearchAttempt, select_atte
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AsyncAttempt, RouterError};
 use betterlite_server_ops::search_call_routes::ports::SearchTeamLookup;
@@ -61,7 +63,7 @@ impl SearchClient {
     }
 
     // The search adapter already discarded every caller credential and bound the selected tool's values.
-    pub(super) async fn selected(&self, mut params: RequestMap) -> Result<Json, RouterError> {
+    async fn selected(&self, mut params: RequestMap) -> Result<Json, RouterError> {
         let attempt = SearchAttempt {
             search_provider: parameter(&mut params, "search_provider")?
                 .ok_or_else(|| invalid("search_provider"))?,
@@ -188,6 +190,18 @@ fn invalid(field: &str) -> RouterError {
         ResponseDetails::for_provider(format!("invalid search parameter {field}"), None, "");
     details.body_param = Some(field.to_owned());
     RouterError::from(ErrorClass::BadRequest(Box::new(details)))
+}
+
+#[async_trait]
+impl GenericCallExecutor for SearchClient {
+    async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        request.args.shift_remove("fallback_depth");
+        let body = self
+            .selected(request.args)
+            .await
+            .map_err(|error| error.class)?;
+        Ok(GenericOutcome::Json(body))
+    }
 }
 
 pub(super) struct ToolAttempt {

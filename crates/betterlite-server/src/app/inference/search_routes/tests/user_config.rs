@@ -281,14 +281,20 @@ async fn user_fallback_cannot_bypass_tool_permissions(#[case] target: &str) {
 }
 
 #[rstest]
-#[case::nested(2, StatusCode::OK)]
-#[case::exhausted(1, StatusCode::BAD_REQUEST)]
+#[case::nested(2, false, StatusCode::OK)]
+#[case::exhausted(1, false, StatusCode::BAD_REQUEST)]
+#[case::disabled(2, true, StatusCode::BAD_REQUEST)]
 #[tokio::test]
-async fn nested_search_fallback_shares_depth(#[case] limit: u8, #[case] expected: StatusCode) {
+async fn nested_search_fallback_shares_depth(
+    #[case] limit: u8,
+    #[case] disabled: bool,
+    #[case] expected: StatusCode,
+) {
     let user = upstream(SERPER);
     let state = state_for(&empty_config());
     serper_base(&state, user.address).await;
-    let target = r#"{"model":"secondary","fallbacks":["web"]}"#;
+    let target =
+        format!(r#"{{"model":"secondary","fallbacks":["web"],"disable_fallbacks":{disabled}}}"#);
     let body = format!(
         r#"{{"query":"rust","num_retries":0,"max_fallbacks":{limit},"user_config":{{
             "fallbacks":[{{"primary":[{target}]}}],"search_tools":[{WEB}]
