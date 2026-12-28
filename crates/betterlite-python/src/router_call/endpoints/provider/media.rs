@@ -239,7 +239,7 @@ where
             method: Method::POST,
             url: url.clone(),
             query: Vec::new(),
-            body: client::body(request, &headers, state)?,
+            body: client::body(request, &mut headers, state)?,
             headers,
             deadline: deployment.timeout,
         };

@@ -746,7 +746,8 @@ fn endpoint_redirect_credentials() {
     ];
     let redirect = reply("307 Temporary Redirect", &headers, "");
     let source = serve(redirect, Duration::ZERO).unwrap();
-    let settings = [("OPENAI_CUSTOM_HEADERS", "X-Secret: only-first")];
+    let custom = "X-Secret: only-first\nContent-Type: multipart/form-data; boundary=chosen";
+    let settings = [("OPENAI_CUSTOM_HEADERS", custom)];
     send_moderation(source.address, &settings).unwrap();
     let original = source.finish().unwrap();
     let hops = target.finish().unwrap();
@@ -756,7 +757,10 @@ fn endpoint_redirect_credentials() {
     assert!(original.head.contains("only-first"));
     assert!(forwarded.line.starts_with("POST /next "));
     assert!(forwarded.head.contains("accept: application/json"));
-    assert!(forwarded.head.contains("content-type: application/json"));
+    let content_type = "content-type: multipart/form-data; boundary=chosen";
+    assert!(forwarded.head.lines().any(|line| line == content_type));
+    assert_eq!(forwarded.body, original.body);
+    assert!(forwarded.body.ends_with("\r\n--chosen--\r\n"));
     assert!(!forwarded.head.contains("authorization:"));
     assert!(!forwarded.head.contains("cookie:"));
     assert!(!forwarded.head.contains("only-first"));

@@ -262,6 +262,7 @@ class BoundCall:
             raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
 
+
 class Caller(Protocol[Reply_co]):
     def __call__(
         self, custom_llm_provider: CallValue = None, client: CallValue = None, **kwargs: CallValue,

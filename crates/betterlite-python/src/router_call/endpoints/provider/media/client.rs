@@ -31,8 +31,8 @@ const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 const JSON: &str = "application/json";
 const DEFAULTS: [(&str, &str); 2] = [("Accept", JSON), ("Content-Type", JSON)];
-pub(super) fn body(input: &Input, headers: &HeaderMap, state: &Session) -> Checked<RequestBody> {
-    let kind = headers.get("content-type");
+pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Checked<RequestBody> {
+    let kind = head.get_mut("content-type");
     let Some(header) = kind.filter(|val| val.as_bytes().starts_with(b"multipart/form-data")) else {
         let json = serde_json::to_vec(input).map_err(Invalid)?;
         return Ok(RequestBody::Json(json));
@@ -50,6 +50,7 @@ pub(super) fn body(input: &Input, headers: &HeaderMap, state: &Session) -> Check
         .collect();
     if let Some(boundary) = mime.get_param("boundary") {
         let data = encode(boundary.as_str(), &parts).map_err(transport)?;
+        header.set_sensitive(false);
         let content_type = header.clone();
         return Ok(RequestBody::Bytes { content_type, data });
     }
