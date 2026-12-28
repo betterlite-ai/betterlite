@@ -63,6 +63,7 @@ description: >-
   added at runtime to its target group.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/pre_call_hooks/tests/compression.rs"
     - "crates/betterlite-server/src/routes/chat/answer/router_logging.rs"
     - "crates/betterlite-server/src/routes/chat/answer/usage.rs"
     - "crates/betterlite-server/src/app/mcp/upstream/callbacks.rs"
