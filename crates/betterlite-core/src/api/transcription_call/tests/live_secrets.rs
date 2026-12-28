@@ -15,7 +15,8 @@ use crate::api::resource_sdk_settings::live_chains::fixtures::{
     answer, environment_only, reads, recording,
 };
 use crate::api::transcription_call::call::TranscriptionCall;
-use crate::api::transcription_call::error::TranscriptionError;
+use crate::api::transcription_call::error::{AsyncTranscriptionError, TranscriptionError};
+use betterlite_error::error::ErrorClass;
 
 const KEY: &str = "OPENAI_API_KEY";
 const ORG: &str = "OPENAI_ORGANIZATION";
@@ -282,10 +283,41 @@ async fn live_openai_rejects_a_boolean(#[case] variable: &str) {
     assert!(harness.dispatch.targets().is_empty());
 }
 
+#[tokio::test]
+async fn live_atranscription_maps_a_managed_boolean_as_a_connection_error() {
+    let reader = recording(&[(ORG, "True")]);
+    let harness = managed(&reader);
+    let call = request_for("openai/whisper-1");
+    let result = harness
+        .service()
+        .atranscription(Some(&call.model), &call, AudioFile::Bytes(&wav(1)), true)
+        .await;
+    let Err(AsyncTranscriptionError::Exception(error)) = result else {
+        panic!("the organization must be text");
+    };
+    assert!(matches!(error.class, ErrorClass::ApiConnection(_)));
+    assert!(error.message.contains(ORG));
+    assert_eq!(reads(&reader), ["OPENAI_BASE_URL", "OPENAI_API_BASE", ORG]);
+}
+
+#[tokio::test]
+async fn live_groq_never_receives_openai_credentials() {
+    let reader = recording(&[(KEY, "private"), (ORG, "private")]);
+    let harness = managed(&reader);
+    let target = transcribe(&harness, &request_for("groq/whisper-large-v3")).await;
+    assert_eq!(target.kind, TargetKind::OpenAi);
+    assert_eq!(
+        target.api_base.as_deref(),
+        Some("https://api.groq.com/openai/v1")
+    );
+    assert!(target.api_key.is_none());
+    assert!(target.organization.is_none());
+    assert!(reads(&reader).is_empty());
+}
+
 #[rstest]
 #[case::soniox("soniox/stt", TargetKind::Soniox)]
 #[case::native("xai/whisper", TargetKind::Native)]
-#[case::groq("groq/whisper-large-v3", TargetKind::OpenAi)]
 #[tokio::test]
 async fn live_other_providers_skip_openai_secrets(#[case] model: &str, #[case] kind: TargetKind) {
     let reader = recording(&[(KEY, "private"), (ORG, "private")]);

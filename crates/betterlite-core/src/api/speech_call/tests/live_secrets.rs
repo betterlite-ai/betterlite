@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::speech_call::Settings;
-use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_error::error::ErrorClass;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -14,9 +15,11 @@ use super::super::error::SpeechFailure;
 use super::super::operations::SpeechOperationKind;
 use super::super::service::BranchCall;
 use super::support::{
-    Harness, RecordingTransport, base_call, header, loaded_settings, named_voice, object, runtime,
+    Harness, RecordingTransport, base_call, header, loaded_settings, logging_state, named_voice,
+    object, redactor, runtime,
 };
 use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
+use crate::api::speech_call_plan::error::AspeechError;
 
 const KEY: &str = "OPENAI_API_KEY";
 const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
@@ -41,6 +44,19 @@ fn request(model: &str) -> SpeechCall {
         api_base: Some(String::from("https://speech.test/v1")),
         ..base_call(model)
     }
+}
+
+fn resolve_call(call: &SpeechCall, context: &ResolutionContext<'_>) -> ResolvedModel {
+    resolve(
+        &ResolutionRequest {
+            model: &call.model,
+            api_base: call.api_base.as_deref(),
+            api_key: call.api_key.as_ref(),
+            custom_llm_provider: call.custom_llm_provider.as_deref(),
+        },
+        context,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -148,6 +164,32 @@ fn live_speech_rejects_a_boolean(#[case] model: &str, #[case] name: &str) {
 }
 
 #[test]
+fn live_aspeech_maps_a_managed_boolean_as_a_connection_error() {
+    let reader = recording(&[(KEY, "True")]);
+    let harness = speech(&reader);
+    let call = request("openai/tts-1");
+    let context = harness.fixture.context();
+    let resolved = resolve_call(&call, &context);
+    let dispatch = harness.dispatch(&context);
+    let Err(error) = runtime().block_on(dispatch.dispatch(&call, &resolved, &mut logging_state()))
+    else {
+        panic!("a boolean key cannot reach the client");
+    };
+    let raised = AspeechError::Raised {
+        model: call.model,
+        provider: String::from("openai"),
+        error,
+    };
+    let exception = raised.exception(&redactor()).unwrap();
+    assert!(matches!(
+        exception.failure,
+        SpeechFailure::Mapped(ErrorClass::ApiConnection(_))
+    ));
+    assert!(exception.message.contains(KEY));
+    assert_eq!(reads(&reader), [KEY]);
+}
+
+#[test]
 fn live_azure_speech_uses_both_key_names_then_token() {
     let reader = recording(&[(AZURE_KEY, "second"), (TOKEN, "token")]);
     let harness = speech(&reader);
@@ -196,16 +238,7 @@ fn live_azure_speech_pops_the_body_token(
     call.api_version = Some(String::from("2024-06-01"));
     let context = harness.fixture.context();
     let dispatch = harness.dispatch(&context);
-    let resolved = resolve(
-        &ResolutionRequest {
-            model: &call.model,
-            api_base: call.api_base.as_deref(),
-            api_key: None,
-            custom_llm_provider: None,
-        },
-        &context,
-    )
-    .unwrap();
+    let resolved = resolve_call(&call, &context);
     let branch = BranchCall {
         call: &call,
         resolved: &resolved,

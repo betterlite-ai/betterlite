@@ -99,6 +99,33 @@ async fn send(state: AudioState, path: &str) {
 }
 
 #[tokio::test]
+async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: r#"{"text":"Hello"}"#,
+        media: "application/json",
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let reader = Arc::new(RecordingReader::default());
+    set_key(&reader, "unused");
+    let source = format!(
+        "model_list:
+  - model_name: whisper
+    litellm_params: {{model: openai/whisper-1, api_base: '{base}/v1', api_key: deployed, timeout: 5}}"
+    );
+    let config = config_with(&source, &[]);
+    upload(configured_routes(config, None, &reader, None)).await;
+    server.shutdown().await;
+    let calls = upstream.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].path, TRANSCRIPTION);
+    assert_eq!(calls[0].headers["authorization"], "Bearer deployed");
+    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_ORGANIZATION"]);
+}
+
+#[tokio::test]
 async fn live_unhosted_key_comes_from_shared_environment() {
     let upstream = Upstream {
         calls: Arc::default(),

@@ -180,14 +180,14 @@ fn openai_scopes_follow_the_call_the_globals_and_the_environment() {
         ("OPENAI_ORGANIZATION", "org-env"),
         ("OPENAI_PROJECT", "proj-env"),
     ];
-    let scopes = |call: &SpeechCall, settings: &Settings, variables: &[(&str, &str)]| {
+    let scopes = |call: &SpeechCall, settings: &Settings, env: &[(&str, &str)]| {
         let config = runtime()
             .block_on(OpenAiSpeech::openai_config(
                 None,
                 Some(&SecretString::from("key")),
                 [call.organization.as_deref(), call.project.as_deref()],
                 settings,
-                &environment_only(variables),
+                &environment_only(env),
             ))
             .unwrap();
         (config.organization, config.project)
