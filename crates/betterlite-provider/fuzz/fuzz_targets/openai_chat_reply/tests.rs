@@ -107,20 +107,29 @@ fn frame_usage(projected: &Json) -> &JsonObject {
 fn replays_the_reported_cost_correction() {
     let origin = ProviderOrigin::new("openai");
     let initial = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"Plu"}}],"usage":{"cost":0.001}}"#;
-    let correction = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"to."}}],"usage":{"cost":0}}"#;
+    let interim = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"to"}}],"usage":{"cost":null}}"#;
+    let correction = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"."}}],"usage":{"cost":0}}"#;
     let totals = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":null}}"#;
-    let [first, second, final_frame] =
-        [initial.as_slice(), correction.as_slice(), totals.as_slice()].map(|event| {
-            origin
-                .project_frame(event, "client", true)
-                .unwrap()
-                .unwrap()
-        });
+    let [first, middle, second, final_frame] = [
+        initial.as_slice(),
+        interim.as_slice(),
+        correction.as_slice(),
+        totals.as_slice(),
+    ]
+    .map(|event| {
+        origin
+            .project_frame(event, "client", true)
+            .unwrap()
+            .unwrap()
+    });
     let first_text = serde_json::to_string(&first).unwrap();
+    let middle_text = serde_json::to_string(&middle).unwrap();
     let second_text = serde_json::to_string(&second).unwrap();
     assert!(first_text.contains(r#""content":"Plu""#));
-    assert!(second_text.contains(r#""content":"to.""#));
+    assert!(middle_text.contains(r#""content":"to""#));
+    assert!(second_text.contains(r#""content":".""#));
     assert!(!first_text.contains(r#""usage""#));
+    assert!(!middle_text.contains(r#""usage""#));
     assert!(!second_text.contains(r#""usage""#));
     let usage = frame_usage(&final_frame);
     assert!(matches!(usage.get("cost"), Some(Json::Number(cost)) if cost.as_u64() == Some(0)));

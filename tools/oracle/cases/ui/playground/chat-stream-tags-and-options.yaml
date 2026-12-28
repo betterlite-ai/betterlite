@@ -92,9 +92,31 @@ upstream:
     headers: *sse
     events:
       - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{"content":"Pear."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{"content":"Pear."},"finish_reason":null}],"usage":{}}'
       - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[],"usage":{"cost":0.0007}}'
+      - '[DONE]'
+  # The only price comes with the text. No usage report follows the stop.
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-bare-stop","object":"chat.completion.chunk","created":1700000024,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - >-
+        {"id":"chatcmpl-bare-stop","object":"chat.completion.chunk","created":1700000024,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Peach."},"finish_reason":null}],
+        "usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10,"cost":0.001}}
+      - '{"id":"chatcmpl-bare-stop","object":"chat.completion.chunk","created":1700000024,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  # A null interim price must not expose the first price before the correction.
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-corrected","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-corrected","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"content":"Ap"}}],"usage":{"cost":0.001}}'
+      - '{"id":"chatcmpl-corrected","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"content":"ple"}}],"usage":{"cost":null}}'
+      - '{"id":"chatcmpl-corrected","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"content":"."}}],"usage":{"cost":0}}'
+      - '{"id":"chatcmpl-corrected","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-corrected","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}}'
       - '[DONE]'
 steps:
   - request:
@@ -216,7 +238,7 @@ steps:
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream
-  # A provider can report a price without any token totals.
+  # Empty interim usage must leave the stream open for a price without token totals.
   - request:
       method: POST
       path: /chat/completions
@@ -228,3 +250,35 @@ steps:
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-bare-stop
+        messages: [{role: user, content: Name a stone fruit.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-corrected
+        messages: [{role: user, content: Name a fruit used in cider.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare:
+      headers: [content-type, x-litellm-model-group]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /0/created, why: *timestamp}
+        - {pointer: /1/created, why: *timestamp}
+        - {pointer: /2/created, why: *timestamp}
+        - {pointer: /3/created, why: *timestamp}
+        - {pointer: /4/created, why: *timestamp}
+        - {pointer: /5/created, why: *timestamp}

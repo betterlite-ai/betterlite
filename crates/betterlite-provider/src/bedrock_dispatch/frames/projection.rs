@@ -1,31 +1,31 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
-use crate::openai_dispatch::ReportedUsage;
-use crate::stream_frames::{StreamTokens, StreamUsageState};
+use crate::stream_frames::StreamUsageState;
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
     invoke_events::DecoderClock,
 };
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::response::ChatUsage;
+use betterlite_http::proxy::StreamResponse;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
     wire::{StreamDelta, StreamReply},
 };
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
-use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValue, Usage};
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
-    records::{ChunkResponseObject, StreamChunk},
+    records::{ChunkResponseObject, GenericChunk, JsonValue, StreamChunk, Usage},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
-use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use serde::{Serialize, de::Error as _};
+use betterlite_streaming::streamed_response_assembly::records::{self, Chunk as StreamRecord};
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use http::header::CONTENT_LENGTH;
+use serde::Serialize;
 use serde_json::Number;
+use std::io;
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
     id: Option<String>,
@@ -199,6 +199,39 @@ pub enum UsageMode {
     Grafted,
 }
 
+fn is_interim(chunk: &StreamRecord) -> bool {
+    let empty = records::Delta::default();
+    chunk.choices.iter().any(|choice| {
+        choice.finish_reason.is_none() && choice.delta.as_ref().is_some_and(|delta| delta != &empty)
+    })
+}
+
+// The relay consumes [DONE] itself, so supply missing closing usage before it reaches the relay.
+pub(crate) fn with_closing_usage(response: StreamResponse) -> StreamResponse {
+    let (mut head, lease, body) = response.into_parts();
+    head.headers_mut().remove(CONTENT_LENGTH);
+    let start = (super::events(body).fuse(), None);
+    let frames = stream::try_unfold(start, |(mut source, mut pending)| async move {
+        let Some(event) = source.try_next().await.map_err(io::Error::other)? else {
+            return Ok::<_, io::Error>(pending.map(|bytes| (bytes, (source, None))));
+        };
+        let mut fields: JsonObject = serde_json::from_slice(&event)?;
+        let frame = super::encode(&fields).map_err(io::Error::other)?;
+        if let Some(Json::Object(usage)) = fields.get("usage") {
+            let chunk = serde_json::from_slice(&event)?;
+            if !is_interim(&chunk) {
+                pending = None;
+            } else if usage.get("cost").is_some_and(|cost| *cost != Json::Null) {
+                fields.insert(String::from("choices"), Json::List(Vec::new()));
+                pending = Some(super::encode(&fields).map_err(io::Error::other)?);
+            }
+        }
+        Ok(Some((frame, (source, pending))))
+    })
+    .chain(stream::iter([Ok(super::DONE.to_vec())]));
+    StreamResponse::from_stream(head, lease, frames)
+}
+
 pub type Projection = Result<Option<Json>, ChunkError>;
 pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) -> Projection {
     let mut state = StreamUsageState::default();
@@ -221,28 +254,7 @@ pub fn typed_frame(
     let chunk: StreamRecord = serde_json::from_slice(event)?;
     state.observe(&chunk);
     project(event, model, include_usage, |raw| {
-        if raw.is_empty() && state.cost.is_none() {
-            return Err(serde_json::Error::missing_field("prompt_tokens"));
-        }
-        let report: ReportedUsage<StreamTokens> =
-            serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
-        if let Some(cost) = report.cost {
-            state.cost = Some(cost);
-            // LiteLLM saves interim prices for the closing usage and sends just the text delta.
-            if chunk.choices.into_iter().any(|choice| {
-                let text = choice.delta.and_then(|delta| delta.content);
-                choice.finish_reason.is_none() && text.is_some_and(|part| !part.is_empty())
-            }) {
-                return Ok(None);
-            }
-        }
-        let mut usage = ChatUsage::from(report.tokens);
-        state.apply(&mut usage);
-        if let Some(cost) = &state.cost {
-            let value = serde_json::to_value(cost)?;
-            usage.passthrough.insert(String::from("cost"), value);
-        }
-        serde_json::from_value(serde_json::to_value(usage)?).map(Some)
+        state.report(&raw, is_interim(&chunk))
     })
 }
 
@@ -252,23 +264,6 @@ where
 {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage");
-    let Some(mut reply) = parse_body(body, model, include_usage)? else {
-        return Ok(None);
-    };
-    if include_usage
-        && let Some(Json::Object(raw)) = usage
-        && let Some(projected) = project_usage(raw)?
-    {
-        reply.insert(String::from("usage"), projected);
-    }
-    Ok(Some(Json::Object(reply)))
-}
-
-fn parse_body(
-    mut body: JsonObject,
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<JsonObject>, ChunkError> {
     let mut extensions = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
@@ -287,7 +282,13 @@ fn parse_body(
             }
         }
     }
-    Ok(Some(reply))
+    if include_usage
+        && let Some(Json::Object(raw)) = usage
+        && let Some(projected) = project_usage(raw)?
+    {
+        reply.insert(String::from("usage"), projected);
+    }
+    Ok(Some(Json::Object(reply)))
 }
 fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     if let Json::Object(fields) = choice
