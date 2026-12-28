@@ -155,15 +155,15 @@ pub async fn load(
             home: home_dir(),
         }),
     };
-    let mut loaded = loader
+    let mut parsed = loader
         .load(&source_text)
         .map_err(|source| config_file_error(path, location, LoadError::Config { source }))?;
     // Master-key selection needs a populated section even when its only value was stripped.
-    let general = &mut loaded.document.general_settings;
+    let general = &mut parsed.document.general_settings;
     if had_plugins && general.is_empty() {
         general.insert(PLUGINS.to_owned(), ConfigValue::Null);
     }
-    Ok(loaded)
+    Ok(parsed)
 }
 
 // general_settings.plugins belongs to startup's file state, which load_config reads after resolving its references

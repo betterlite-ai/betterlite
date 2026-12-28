@@ -77,7 +77,6 @@ pub async fn apply_general_settings_row(
             state.runtime.as_ref(),
             ports.plugins,
         )?;
-        drop(held);
         (cache_size_was_db, previous)
     };
     apply_pass_through_setting(state, &values, installer).await?;

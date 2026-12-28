@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::error::Error as _;
+use std::error::Error;
 use std::io;
 use std::iter::successors;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,7 +29,7 @@ fn settings_lookup_keeps_the_worker_start_io_error() {
     let start = successors(error.source(), |&cause| cause.source())
         .find_map(|cause| cause.downcast_ref::<io::Error>())
         .unwrap();
-    assert_eq!(start.raw_os_error(), Some(11));
+    assert_eq!(start.raw_os_error(), Some(11_i32));
 }
 
 #[tokio::test]
@@ -48,7 +48,7 @@ async fn settings_lookup_distinguishes_a_closed_pool_from_a_missing_result() {
         .await
         .unwrap_err();
     assert!(
-        successors(error.source(), |&cause| cause.source()).any(|cause| cause.is::<AcquireError>())
+        successors(error.source(), |&cause| cause.source()).any(<dyn Error>::is::<AcquireError>)
     );
 }
 

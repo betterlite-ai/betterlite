@@ -110,6 +110,7 @@ pub(super) async fn resolve(
         environment: Arc::clone(&environment),
     };
     let redis_factory = cloud_redis_factory(inputs, &live_secrets, &executor.chat).await?;
+    inputs.startup.configure_timezones(&inputs.config).await?;
     Ok(Resolved {
         secrets,
         environment,

@@ -50,7 +50,7 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     let startup = startup_endpoints(inputs.file_config);
     let config_path = inputs.source.config_file_path.clone().unwrap_or_default();
     let config = proxy_config(inputs.file_config, config_path, inputs.store_model_in_db)?;
-    let state = OverlayState {
+    let shared = Arc::new(AsyncMutex::new(OverlayState {
         policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager {
@@ -62,8 +62,7 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
         startup_pass_through: startup.clone(),
         warned_shadowed: BTreeSet::new(),
         cleanup: CleanupScheduleState::default(),
-    };
-    let shared = Arc::new(AsyncMutex::new(state));
+    }));
     let installer = Arc::new(RouteInstaller::new(
         Arc::clone(inputs.pass_through),
         inputs.secrets.clone(),

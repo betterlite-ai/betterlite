@@ -65,7 +65,10 @@ fn check_exports(overlay: &Env, process: &Env) {
         overlay.get("LITERAL").map(String::as_str),
         Some("plain-value")
     );
-    assert!(overlay.get("HCP_VAULT_TOKEN") == process.get("HCP_VAULT_TOKEN"));
+    assert_eq!(
+        overlay.get("HCP_VAULT_TOKEN"),
+        process.get("HCP_VAULT_TOKEN")
+    );
 }
 
 #[tokio::test]

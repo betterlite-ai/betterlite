@@ -55,15 +55,14 @@ async fn oneshot_remount_keeps_the_published_ip_policy() {
     let path = "/api/plugins";
     ip_request(&app, "10.0.0.1", path, None, StatusCode::OK).await;
     ip_request(&app, "10.0.0.2", path, None, StatusCode::FORBIDDEN).await;
-    {
-        let mut current = state.shared.config_sync.live_config.lock().await;
-        current.general_settings.load_yaml(BTreeMap::new());
-        let ips = serde_json::from_str(r#"{"allowed_ips":["10.0.0.2"]}"#).unwrap();
-        current
-            .general_settings
-            .apply_db_row(DbRow::GeneralSettings, ips);
-        state.shared.config_sync.policy.publish(&current)
-    };
+    let mut current = state.shared.config_sync.live_config.lock().await;
+    current.general_settings.load_yaml(BTreeMap::new());
+    let ips = serde_json::from_str(r#"{"allowed_ips":["10.0.0.2"]}"#).unwrap();
+    current
+        .general_settings
+        .apply_db_row(DbRow::GeneralSettings, ips);
+    state.shared.config_sync.policy.publish(&current);
+    drop(current);
     let remount = SettingsSlot::new(&loaded, &state.shared);
     let policy = remount
         .policy

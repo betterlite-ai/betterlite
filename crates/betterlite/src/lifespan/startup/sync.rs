@@ -86,8 +86,8 @@ pub(super) async fn step(
         environment: &shared.environment,
         database,
     };
-    let runtime_overrides = Arc::new(RuntimeOverrides::default());
-    let overlay = file_overlay(feed, &non_llm.pass_through, &runtime_overrides)?;
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let overlay = file_overlay(feed, &non_llm.pass_through, &overrides)?;
     install_routes(
         &overlay,
         &non_llm.pass_through,
@@ -98,13 +98,7 @@ pub(super) async fn step(
     let state = overlay.state.lock().await;
     let live = (state.live_config(), Arc::clone(&state.policy));
     drop(state);
-    Ok(build_sync(
-        &loaders,
-        database,
-        overlay,
-        runtime_overrides,
-        live,
-    ))
+    Ok(build_sync(&loaders, database, overlay, overrides, live))
 }
 
 fn build_sync(

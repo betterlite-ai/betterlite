@@ -230,27 +230,8 @@ async fn opened_database_starts_views_and_configured_watchdog() {
 async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let lookup = SecretLookup::environment_only();
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Vault(Arc::new(DisableProbe)),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::HashicorpVault),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-        writer: None,
-    }));
     let mut disabled = lifecycle_inputs();
-    disabled.health_check_disabled = settings::startup_secrets(
-        &config,
-        &environment_map(&[]),
-        &lookup,
-        StartupMasterKey::Resolve,
-    )
-    .unwrap()
-    .health_check_disabled;
+    disabled.health_check_disabled = vault_disables_probe(&config);
     let pool = unreachable_pool();
     let (disabled_lifecycle, skipped) = lifecycle::start(
         &config,
@@ -273,6 +254,29 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
         "the database lifecycle operation failed"
     );
     enabled_lifecycle.stop().await;
+}
+
+fn vault_disables_probe(config: &Config) -> bool {
+    let lookup = SecretLookup::environment_only();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Vault(Arc::new(DisableProbe)),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+        writer: None,
+    }));
+    settings::startup_secrets(
+        config,
+        &environment_map(&[]),
+        &lookup,
+        StartupMasterKey::Resolve,
+    )
+    .unwrap()
+    .health_check_disabled
 }
 
 #[tokio::test(start_paused = true)]

@@ -60,11 +60,8 @@ pub(super) fn routes(state: &Arc<ServerState>) -> Router {
             .route(REQUESTS_PATH, get(unavailable));
     };
     let pricing = Prices(Arc::clone(cost));
-    let database = state
-        .shared
-        .db
-        .as_ref()
-        .map(|store| -> Arc<dyn RawRows> { Arc::new(Rows(Arc::clone(store))) });
+    let writer = state.shared.db.as_ref();
+    let database = writer.map(|store| -> Arc<dyn RawRows> { Arc::new(Rows(Arc::clone(store))) });
     let listing = RequestsState {
         database,
         pricing: pricing.clone(),
@@ -107,14 +104,14 @@ struct Resources {
 impl Resources {
     fn new(state: &Arc<ServerState>, prices: Prices) -> Self {
         let shared = &state.shared;
-        let ports = state.virtual_key_auth.central_ports.install(
-            state,
-            || routed_stores(state),
-            &state.auth_key_lookup.tasks,
-        );
+        let auth = &state.virtual_key_auth;
+        let tasks = &state.auth_key_lookup.tasks;
+        let ports = auth
+            .central_ports
+            .install(state, || routed_stores(state), tasks);
         let sections = &state.config.sections;
         Self {
-            billing: Arc::clone(&state.virtual_key_auth.clock),
+            billing: Arc::clone(&auth.clock),
             sdk: state.sdk_callbacks.clone(),
             minimum: PromptCacheSettings {
                 minimum_token_override: sections.gemini_cache_create.minimum_token_override,
@@ -166,11 +163,9 @@ impl PredictionHost for Host {
     }
 
     fn access_dependencies(&self) -> ResolvedDeps<'_> {
-        let (teams, projects) = self
-            .resources
-            .ports
-            .as_ref()
-            .map(|ports| (ports.team_lookup.as_ref(), ports.org.as_ref()))
+        let ports = self.resources.ports.as_ref();
+        let (teams, projects) = ports
+            .map(|central| (central.team_lookup.as_ref(), central.org.as_ref()))
             .unzip();
         ResolvedDeps {
             teams,
@@ -236,11 +231,8 @@ impl PredictionHost for Host {
     }
 
     fn limiter(&self) -> Option<&dyn Capacity> {
-        self.resources
-            .logging
-            .limiter
-            .get()
-            .map(|set| -> &dyn Capacity { set.limiter.as_ref() })
+        let limiter = self.resources.logging.limiter.get()?;
+        Some(limiter.limiter.as_ref())
     }
 }
 

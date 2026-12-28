@@ -159,7 +159,7 @@ impl Gateway {
             .unwrap()
             .unwrap();
         assert_eq!(response.status(), status, "{from} {path}");
-        to_bytes(response.into_body(), 65_536).await.unwrap()
+        to_bytes(response.into_body(), 0x0001_0000).await.unwrap()
     }
 
     async fn disabled(&self) {
@@ -294,16 +294,16 @@ async fn oneshot_yaml_storage_preserves_both_addresses_through_the_live_overlay(
     app.request(FIRST, add, second, StatusCode::OK).await;
     let both = app.request(FIRST, get, "", StatusCode::OK).await;
     let saved: BTreeMap<String, Vec<String>> = serde_json::from_slice(&both).unwrap();
-    assert_eq!(saved.get("data").unwrap(), &[FIRST, SECOND]);
+    assert_eq!(&saved["data"], &[FIRST, SECOND]);
     app.request(SECOND, DELETE_ALLOWED_IP_PATH, first, StatusCode::OK)
         .await;
     app.request(FIRST, get, "", StatusCode::FORBIDDEN).await;
     let remaining = app.request(SECOND, get, "", StatusCode::OK).await;
     let list: BTreeMap<String, Vec<String>> = serde_json::from_slice(&remaining).unwrap();
-    assert_eq!(list.get("data").unwrap(), &[SECOND]);
+    assert_eq!(&list["data"], &[SECOND]);
     let overlay = &app.started.config_sync.shared.config_overlay;
     let reloaded = overlay.reload_config().await.unwrap();
-    let general = reloaded.values.get("general_settings").unwrap();
+    let general = &reloaded.values["general_settings"];
     let ips = general.get("allowed_ips").unwrap().as_array().unwrap();
     assert_eq!(ips, &[JsonValue::from(SECOND)]);
     app.stop().await;
@@ -409,10 +409,7 @@ async fn oneshot_storage_reference_uses_the_process_environment(
     let yaml = format!("{base}environment_variables:\n  ENABLE_STORAGE: \"{overlay}\"\n");
     let app = Gateway::start(&yaml, &[("ENABLE_STORAGE", process)]).await;
     assert!(app.started.database.is_some());
-    assert_eq!(
-        app.launch.environment.get("ENABLE_STORAGE").unwrap(),
-        overlay
-    );
+    assert_eq!(&app.launch.environment["ENABLE_STORAGE"], overlay);
     if enabled {
         app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
     } else {
@@ -440,10 +437,7 @@ async fn oneshot_exports_storage_reference_before_reading_the_running_flag(
     ];
     let app = Gateway::start(&yaml, &env).await;
     assert!(app.started.database.is_some());
-    assert_eq!(
-        app.launch.environment.get("STORE_MODEL_IN_DB").unwrap(),
-        referenced
-    );
+    assert_eq!(&app.launch.environment["STORE_MODEL_IN_DB"], referenced);
     if enabled {
         app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
     } else {
@@ -475,7 +469,7 @@ async fn oneshot_auth_and_database_use_the_exported_key_only_for_populated_setti
         format!("model_list: []\n{general}environment_variables:\n  LITELLM_MASTER_KEY: {file}\n");
     let app = Gateway::start(&yaml, &[("LITELLM_MASTER_KEY", process)]).await;
     let cached = app.startup.master_key.lock().unwrap().clone().unwrap();
-    assert!(cached.expose_secret() == accepted);
+    assert_eq!(cached.expose_secret(), accepted);
     app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
     let request = Request::get(PLUGINS)
         .header(header::AUTHORIZATION, format!("Bearer {rejected}"))
@@ -512,7 +506,7 @@ async fn oneshot_settings_cipher_uses_the_exported_salt() {
     .await;
     let cipher = &app.started.config_sync.shared.cipher;
     let key = cipher.settings.signing_key.as_ref().unwrap();
-    assert!(key.expose_secret() == "fixture-salt");
+    assert_eq!(key.expose_secret(), "fixture-salt");
     app.stop().await;
 }
 
@@ -528,7 +522,7 @@ async fn oneshot_file_cannot_change_its_own_config_source() {
         Some("later")
     );
     let overlay = &app.started.config_sync.shared.config_overlay;
-    assert!(overlay.reload_config().await.is_err());
+    overlay.reload_config().await.unwrap_err();
     app.stop().await;
 }
 
@@ -563,7 +557,7 @@ async fn oneshot_file_flags_use_process_references_until_the_next_reload() {
         .await
         .unwrap();
     let reload = overlay.reload_config().await.unwrap();
-    let general = reload.values.get("general_settings").unwrap();
+    let general = &reload.values["general_settings"];
     assert_eq!(
         general.get("allow_public_health_readiness_details"),
         Some(&JsonValue::Bool(true))

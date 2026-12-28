@@ -62,8 +62,6 @@ impl Booting<'_, '_> {
         self.runner.early(directory.as_deref()).await?;
         let (config_path, cli, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
-        let inputs = &*self.runner.inputs;
-        inputs.startup.configure_timezones(&inputs.config).await?;
         let shared = shared::shared(self.runner, first, &resolved, directory.as_deref())?;
         self.semantic_filter(&shared)?;
         boot::run(self.runner, config_path.as_deref()).await?;
