@@ -1,13 +1,13 @@
 id: B10652
 milestone: R2 bug fixes
 title: "The shared Azure username/password grant answers MSAL's token responses the way the pinned SDK does"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10652-azure-password-grant-msal-responses.yaml
 covers: []
 parent: null
 split_from: B087
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4797
