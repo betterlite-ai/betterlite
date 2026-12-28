@@ -670,8 +670,8 @@ async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Ve
     let raw = format!("model_name: emb\n   litellm_params: {{{params}}}");
     let vars = [("EMBED_KEY", "own"), ("STORE", "true"), ("STOP", "set")];
     let lookup = BTreeMap::from(vars.map(|(key, value)| (key.to_owned(), value.to_owned())));
-    // The catalog omits the first row so matching by catalog position would miss the embedding.
-    let skipped = "model_name: other\n   litellm_params: {model: openai/other}";
+    // The catalog omits the first group even though it shares the Bedrock backend.
+    let skipped = format!("model_name: other\n   litellm_params: {{model: {TITAN_V1}}}");
     let source = format!(
         "model_list:\n - {skipped}\n - {raw}\nenvironment_variables: {{EMBED_KEY: changed}}"
     );
