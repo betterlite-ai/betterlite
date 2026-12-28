@@ -51,29 +51,36 @@ enum Decoded {
     Failed(StreamFailure),
 }
 
-// the generator writes its own [DONE], so the provider's never becomes an item
-pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
-    let billing = Billing {
-        pricing: None,
-        log: source.end.log.clone(),
-        hidden: source.hidden.clone(),
-        logging: Arc::clone(&source.end.logging),
-        started: (source.end.logging.now)(),
-        records: Mutex::default(),
-    };
-    relay(source, deployment, Arc::new(billing))
+pub(crate) type RelaySource = (UpstreamItems, Arc<Billing>);
+
+impl From<UpstreamItems> for RelaySource {
+    fn from(source: UpstreamItems) -> Self {
+        let billing = Arc::new(Billing {
+            pricing: None,
+            log: source.end.log.clone(),
+            hidden: source.hidden.clone(),
+            logging: Arc::clone(&source.end.logging),
+            started: (source.end.logging.now)(),
+            records: Mutex::default(),
+        });
+        (source, billing)
+    }
 }
 
-pub(crate) fn relay(source: UpstreamItems, row: &ChatDeployment, bill: Arc<Billing>) -> ItemStream {
-    let origin = Origin::from(row);
+// the generator writes its own [DONE], so the provider's never becomes an item
+pub(crate) fn upstream_items<Source>(input: Source, deployment: &ChatDeployment) -> ItemStream
+where
+    RelaySource: From<Source>,
+{
+    let (source, billing) = RelaySource::from(input);
+    let mut reader = Reader {
+        remaining: source.executor.client.limits.body_bytes,
+        source,
+        origin: Origin::from(deployment),
+        parser: SseParser::default(),
+        billing,
+    };
     async_stream::stream! {
-        let mut reader = Reader {
-            remaining: source.executor.client.limits.body_bytes,
-            source,
-            origin,
-            parser: SseParser::default(),
-            billing: bill,
-        };
         loop {
             let read = reader.read().await;
             // only a failed read ends on an error, and the wrapper logs it before the generator sees it

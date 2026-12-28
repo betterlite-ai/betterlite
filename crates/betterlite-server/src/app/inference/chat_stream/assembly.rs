@@ -30,7 +30,7 @@ use rust_decimal::Decimal;
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
-use crate::routes::chat::streaming::items::{UpstreamItems, relay, upstream_items};
+use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{CleanupOutcome, ItemStream, StreamCleanup};
 use crate::state::ServerState;
@@ -149,7 +149,7 @@ pub(crate) fn priced_items(
         started,
         records: Mutex::default(),
     });
-    let items = relay(source, deployment, Arc::clone(&billing));
+    let items = upstream_items((source, Arc::clone(&billing)), deployment);
     (items, Some(billing))
 }
 
