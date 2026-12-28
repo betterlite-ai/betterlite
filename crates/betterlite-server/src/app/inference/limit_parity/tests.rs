@@ -4,7 +4,7 @@ mod child;
 mod gateway;
 mod providers;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -23,7 +23,7 @@ use tokio::time::timeout;
 
 use self::child::Child;
 use self::gateway::Gateway;
-use self::providers::{First, Hold, first_then_answer, streamed_provider};
+use self::providers::{First, Hold, compaction_provider, first_then_answer, streamed_provider};
 use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, CONFIG, HELLO, answering, count, hashed, header_text, key, open,
@@ -361,11 +361,12 @@ async fn summary_usage_is_charged() {
     let auth = key(r#"{"metadata":{"model_tpm_limit":{"summary-chat":20}}}"#);
     let scope = format!("{}:summary-chat", hashed(&auth));
     let summary_tokens = create_rate_limit_keys("model_per_key", &scope, RateLimitType::Tokens);
+    let output_caps = Arc::new(Mutex::new(Vec::new()));
     let app = Gateway::start(
         SUMMARY_CONFIG,
         UNRESERVED,
         auth,
-        first_then_answer(First::Summary),
+        compaction_provider(Arc::clone(&output_caps)),
     )
     .await;
     assert!(install_router(&app.proxy.state, false));
@@ -382,6 +383,10 @@ async fn summary_usage_is_charged() {
         compacted.text
     );
     assert_eq!(provider_calls(&app.proxy), 2);
+    assert_eq!(
+        output_caps.lock().unwrap().as_slice(),
+        [Some(16_u32), Some(32_u32)]
+    );
     app.check_charge(&summary_tokens, 46).await;
     let refused = app.send(SUMMARY_CHAT, StatusCode::TOO_MANY_REQUESTS).await;
     assert_eq!(header_text(&refused, "rate_limit_type"), Some("tokens"));

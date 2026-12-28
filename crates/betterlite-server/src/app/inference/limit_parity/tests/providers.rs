@@ -1,14 +1,15 @@
 use std::convert::Infallible;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_stream::stream;
-use axum::Router;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use axum::{Json, Router};
+use betterlite_openai::chat::ChatRequest;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -50,7 +51,6 @@ impl Hold {
 pub(super) enum First {
     Held(Hold),
     Stream(Hold),
-    Summary,
 }
 
 async fn first_answer(first: First) -> Response {
@@ -70,7 +70,6 @@ async fn first_answer(first: First) -> Response {
             )
                 .into_response()
         }
-        First::Summary => ([(CONTENT_TYPE, "application/json")], SUMMARY).into_response(),
     }
 }
 
@@ -84,6 +83,21 @@ pub(super) fn first_then_answer(first: First) -> Router {
             } else {
                 first_answer(first).await
             }
+        }),
+    )
+}
+
+pub(super) fn compaction_provider(output_caps: Arc<Mutex<Vec<Option<u32>>>>) -> Router {
+    Router::new().route(
+        CHAT,
+        post(move |Json(request): Json<ChatRequest>| async move {
+            let first = {
+                let mut caps = output_caps.lock().unwrap();
+                caps.push(request.max_tokens);
+                caps.len() == 1
+            };
+            let reply = if first { SUMMARY } else { ANSWER };
+            ([(CONTENT_TYPE, "application/json")], reply)
         }),
     )
 }
