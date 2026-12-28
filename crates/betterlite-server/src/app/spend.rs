@@ -2,7 +2,6 @@ pub mod budget;
 pub mod finops;
 
 mod accounts;
-mod activity;
 mod alerts;
 mod billing;
 mod estimates;
@@ -14,6 +13,7 @@ mod writer;
 
 use std::sync::{Arc, PoisonError};
 
+use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_config::loader::startup::process_environment;
@@ -24,19 +24,32 @@ use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_spend::daily_activity_router;
+use betterlite_server_spend::user_agent_analytics;
+use betterlite_server_spend::user_agent_analytics::state::UserAgentAnalyticsState;
+use betterlite_server_spend::user_agent_analytics::store::{
+    PostgresAnalyticsStore, UserAgentAnalyticsStore,
+};
 use deadpool_postgres::{Manager, Pool};
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
 use self::accounts::{ServedModels, SpendAccounts, accounts, auth_cache};
-use self::activity::{activity_routes, guarded_analytics};
 use self::billing::capture_handle;
 use self::estimates::estimates;
 use self::policy::event_policy;
 use self::reports::{handles, logs, report_users};
 use self::writer::SpendWriter;
 use crate::app::callbacks::alerting::spend::SpendSender;
-use crate::routes::with_request_timeout;
+use crate::auth::auth_route_patterns::{self, AuthSettings};
+use crate::cache_activity_routes;
+use crate::cache_activity_routes::store::{CacheActivityStore, DatabaseCacheActivityStore};
+use crate::management::gateway_request_activity;
+use crate::management::gateway_request_activity::GatewayActivityState;
+use crate::management::gateway_request_activity::store::{
+    GatewayActivityStore, PostgresActivityStore,
+};
+use crate::routes::{agent_daily_activity, with_request_timeout};
 use crate::spend::estimates::ports::SystemClock;
 use crate::spend::runtime::SpendRuntime;
 use crate::spend::spend_routes;
@@ -44,8 +57,31 @@ use crate::spend::startup::{self, SpendSettings, SpendStartup, SpendTrackerParts
 use crate::state::ServerState;
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let gateway = gateway_request_activity::router(GatewayActivityState {
+        store: state
+            .shared
+            .db
+            .as_deref()
+            .map(|pool| -> Arc<dyn GatewayActivityStore> {
+                Arc::new(PostgresActivityStore {
+                    store: PostgresStore::clone(pool),
+                })
+            }),
+        clock: Arc::clone(&state.shared.gateway_requests.clock),
+    });
+    let cache = cli_writer_store(state).map(|writer| -> Arc<dyn CacheActivityStore> {
+        Arc::new(DatabaseCacheActivityStore { store: writer })
+    });
+    let cache_activity = cache_activity_routes::routes(cache);
     let lookup = report_users(state);
-    let (daily, analytics) = activity_routes(state, lookup.clone());
+    let agents = agent_daily_activity::resolver(state, lookup.as_ref());
+    let daily = if let Some(users) = &lookup {
+        let reports = Arc::new(agent_daily_activity::ReportAgents(Arc::clone(&agents)));
+        daily_activity_router::routes(agents.rows.stores.clone(), users, cache_activity, &reports)
+    } else {
+        tracing::error!("the daily activity reports cannot be built without a user lookup");
+        cache_activity
+    };
     let spend = if let Some(prices) = estimates(state) {
         spend_routes::routes(handles(state, lookup, prices))
     } else {
@@ -55,32 +91,35 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     router
         .merge(daily)
         .merge(with_request_timeout(spend))
-        .merge(analytics)
+        .merge(gateway)
+        .merge(agent_daily_activity::routes(state).layer(Extension(agents)))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    router.merge(with_request_timeout(
-        guarded_analytics(state).layer(Extension(Arc::clone(state))),
-    ))
+    // LiteLLM's route tables omit the six analytics paths, so the route-match gate would answer 404 and they take the shared key check here
+    let auth = AuthSettings {
+        master_key: state.config.general_settings.master_key.clone(),
+        routes: state.config.sections.auth_route_patterns.clone(),
+    };
+    let guarded = analytics_routes(state)
+        .route_layer(from_fn_with_state(auth, auth_route_patterns::stage))
+        .layer(Extension(Arc::clone(state)));
+    router.merge(with_request_timeout(guarded))
 }
 
-// The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
-pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
-    let secrets = SecretLookup::environment_only();
-    let urls = &state.config.sections.database_urls;
-    let url = urls
-        .cli_writer_url(&process_environment(), &secrets)
-        .inspect_err(|error| tracing::error!(%error, "cannot resolve the database URL"))
-        .ok()??;
-    let options = native_connection_options(url.expose_secret())
-        .inspect_err(|error| tracing::error!(%error, "the database URL cannot open the proxy pool"))
-        .ok()?;
-    let manager = Manager::new(options.config, options.tls);
-    let pool = Pool::builder(manager)
-        .build()
-        .inspect_err(|error| tracing::error!(%error, "the proxy pool cannot be built"))
-        .ok()?;
-    Some(Arc::new(PostgresStore { pool: Some(pool) }))
+fn analytics_routes(state: &ServerState) -> Router {
+    user_agent_analytics::routes(UserAgentAnalyticsState {
+        store: state
+            .shared
+            .db
+            .as_deref()
+            .map(|pool| -> Arc<dyn UserAgentAnalyticsStore> {
+                Arc::new(PostgresAnalyticsStore {
+                    store: PostgresStore::clone(pool),
+                })
+            }),
+        clock: Arc::clone(&state.shared.gateway_requests.clock),
+    })
 }
 
 pub async fn start(state: &Arc<ServerState>) {
@@ -168,5 +207,43 @@ fn tracker(
             Some(Arc::new(ServedModels(live.catalog_snapshot())))
         }),
         identity: Some(access),
+    }
+}
+
+// The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
+pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
+    let secrets = SecretLookup::environment_only();
+    let resolved = state
+        .config
+        .sections
+        .database_urls
+        .cli_writer_url(&process_environment(), &secrets);
+    let url = match resolved {
+        Ok(Some(url)) => url,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::error!(%error, "the configured database URL cannot be resolved");
+            return None;
+        }
+    };
+    let pool = postgres_pool(url.expose_secret())?;
+    Some(Arc::new(PostgresStore { pool: Some(pool) }))
+}
+
+fn postgres_pool(database_url: &str) -> Option<Pool> {
+    let options = match native_connection_options(database_url) {
+        Ok(options) => options,
+        Err(error) => {
+            tracing::error!(%error, "the database URL cannot open the proxy pool");
+            return None;
+        }
+    };
+    let manager = Manager::new(options.config, options.tls);
+    match Pool::builder(manager).build() {
+        Ok(pool) => Some(pool),
+        Err(error) => {
+            tracing::error!(%error, "the proxy pool cannot be built");
+            None
+        }
     }
 }
