@@ -9,9 +9,11 @@ use axum::extract::{Path, Request, State};
 use axum::http::header::ALLOW;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::{MethodFilter, on};
+use axum::routing::{MethodFilter, head, on};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_openai::api::container_contracts::catalog::ContainerEndpoint;
+use betterlite_openai::api::container_contracts::catalog::{
+    ContainerEndpoint, container_endpoints,
+};
 use betterlite_openai::containers::container_file_http::ContainerFileHttpError;
 use betterlite_openai::containers::container_file_http::request::parse_method;
 use betterlite_openai::containers::container_file_http::transport::ContainerMethod;
@@ -63,8 +65,6 @@ fn handler_kind(entry: &ContainerEndpoint) -> HandlerKind {
 impl ContainerFileRoutes {
     pub(crate) fn router(self) -> Result<Router, ContainerFileHttpError> {
         let mut router = Router::new();
-        let wrong_method =
-            || async { ([(ALLOW, "GET")], detail_response(405, "Method Not Allowed")) };
         for entry in self.catalog {
             let method = match parse_method(&entry.method)? {
                 ContainerMethod::Get => MethodFilter::GET,
@@ -84,18 +84,30 @@ impl ContainerFileRoutes {
                 route_type: entry.async_name,
                 query_names: entry.query_params,
             });
-            let bound = handlers.with_state(endpoint);
-            // GET comes first on each path in Starlette and does not implicitly accept HEAD.
-            let routes = if method == MethodFilter::GET {
-                bound.head(wrong_method).fallback(wrong_method)
-            } else {
-                bound
-            };
+            let routes = handlers.with_state(endpoint);
             router = router
                 .route(&format!("/v1{}", entry.path), routes.clone())
                 .route(&entry.path, routes);
         }
         Ok(router)
+    }
+
+    // Merge only the 405 handlers after key authentication has wrapped the supported methods.
+    pub(crate) fn reject_methods(mut router: Router) -> Router {
+        let Ok(entries) = container_endpoints() else {
+            // The authenticated mount already logged the invalid catalog.
+            return router;
+        };
+        let reject = || async { ([(ALLOW, "GET")], detail_response(405, "Method Not Allowed")) };
+        for entry in entries {
+            if entry.method.eq_ignore_ascii_case("GET") {
+                let methods = head(reject).fallback(reject);
+                router = router
+                    .route(&format!("/v1{}", entry.path), methods.clone())
+                    .route(&entry.path, methods);
+            }
+        }
+        router
     }
 }
 

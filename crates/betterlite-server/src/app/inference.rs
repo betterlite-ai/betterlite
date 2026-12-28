@@ -48,7 +48,6 @@ use std::sync::Arc;
 use axum::{Extension, Router};
 
 use crate::api::container_file_routes::ContainerFileRoutes;
-use crate::api::container_routes::ContainerRoutes;
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
 use crate::app::inference::router_calls::RouterCalls;
@@ -71,16 +70,16 @@ pub fn mount(router: Router, state: &Arc<ServerState>, calls: &RouterCalls) -> R
     let with_decisions = with_evals.merge(search_routes::routes(state, calls));
     let with_google = google::mount(with_decisions, state, calls);
     let with_rag = rag::mount(with_google, state);
-    let with_containers = with_rag.merge(ContainerRoutes::routes(state));
-    let with_files = with_containers.merge(ContainerFileRoutes::routes(state));
-    fine_tuning::mount::mount(with_files, state)
+    let with_containers = with_rag.merge(ContainerFileRoutes::routes(state));
+    fine_tuning::mount::mount(with_containers, state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     let utilities = utility::mount(state)
         .with_state(Arc::clone(state))
         .layer(Extension(Arc::clone(state)));
-    router.merge(with_request_timeout(utilities))
+    let public = router.merge(with_request_timeout(utilities));
+    ContainerFileRoutes::reject_methods(public)
 }
 
 #[cfg_attr(test, mutants::skip)]

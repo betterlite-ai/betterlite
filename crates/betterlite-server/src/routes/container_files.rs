@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{Extension, Router};
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::container_ownership::ContainerOwnership;
 use betterlite_core::api::container_ownership::errors::ContainerOwnershipError;
 use betterlite_core::api::container_ownership::repository::{
@@ -24,6 +25,7 @@ use super::with_request_timeout;
 use crate::api::container_file_requests::ports::OwnershipAccess;
 use crate::api::container_file_requests::requests::ContainerFileRequests;
 use crate::api::container_file_routes::ContainerFileRoutes;
+use crate::api::container_routes::{ContainerRoutes, router};
 use crate::app::inference::containers::{ContainerRequests, FailedPage};
 use crate::state::ServerState;
 
@@ -45,7 +47,7 @@ impl ContainerFileRoutes {
             Ok(routes) => with_request_timeout(routes.layer(Extension(FailedPage::default()))),
             Err(error) => {
                 tracing::error!(%error, "container file routes could not start");
-                Router::new()
+                ContainerRoutes::routes(state)
             }
         }
     }
@@ -63,14 +65,22 @@ fn mount(state: &Arc<ServerState>) -> Result<Router, SetupError> {
         Objects(store),
         Arc::new(move || start.elapsed().as_secs_f64()),
     )?;
-    let routes = ContainerFileRoutes {
+    // Recording a new container replaces both cached misses, including misses from file requests.
+    let owners = Arc::new(OwnershipAccess { ownership });
+    let containers = ContainerRoutes {
+        access: Arc::<OwnershipAccess<Objects>>::clone(&owners),
+        owners,
+        processing: Arc::new(FileProcessing(ContainerRequests::new(state)?)),
+        limits: ApiLimits::default(),
+    };
+    let files = ContainerFileRoutes {
         catalog: container_endpoints()?,
         requests: ContainerFileRequests {
-            access: Arc::new(OwnershipAccess { ownership }),
-            processing: Arc::new(FileProcessing(ContainerRequests::new(state)?)),
+            access: Arc::clone(&containers.access),
+            processing: Arc::clone(&containers.processing),
         },
     };
-    Ok(routes.router()?)
+    Ok(router(containers).merge(files.router()?))
 }
 
 // Ownership must see the writer immediately after a container is created. Prisma borrows it per query.
