@@ -804,7 +804,7 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
 def test_calls_video_list(channel: str | None) -> None:
     limits = {"rpm": 7, "tpm": 120}
     marker: dict[str, JsonValue] = {"_litellm_router_usage_counted_tokens": 0}
-    defaults = marker.copy() if channel is None else {}
+    defaults: dict[str, JsonValue] = marker.copy() if channel is None else {}
     defaults["model_group"] = "misc"
     with closing(VideoServer()) as server:
         router = router_for(server.url, "sora-2", limits=limits, metadata=defaults)
