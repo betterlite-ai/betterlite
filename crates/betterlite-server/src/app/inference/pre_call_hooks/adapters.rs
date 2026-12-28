@@ -143,7 +143,10 @@ fn rate_limited(exception: ProxyException) -> PreCallFailure {
         llm_provider: None,
     };
     match ProxyRateLimitError::new(init) {
-        Ok(limited) => PreCallFailure::RateLimited(Box::new(limited)),
+        Ok(mut limited) => {
+            limited.message = exception.message;
+            PreCallFailure::RateLimited(Box::new(limited))
+        }
         Err(error) => {
             tracing::warn!(%error, "the rate limit rejection keeps its proxy exception form");
             PreCallFailure::Proxy(Box::new(exception))

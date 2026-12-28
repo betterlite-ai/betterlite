@@ -149,3 +149,5 @@ impl CounterSink for SharedUsage<'_> {
             .set_cache(key, &Json::Number(Number::from(value)), options);
     }
 }
+
+mod tests;
