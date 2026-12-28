@@ -45,8 +45,7 @@ use crate::state::{ServerState, audit_sink::Parts};
 type Vault = HashicorpSecretManager<VaultHttpTransport>;
 type Cyber = CyberArkSecretManager<ConjurHttpTransport>;
 
-// Config loading runs on a plain thread. LiveSecrets runs the same reader on
-// Tokio's blocking pool, where reqwest's blocking exchange rejects the runtime handle.
+// LiveSecrets runs on Tokio's blocking pool, where the blocking exchange rejects the runtime handle.
 #[derive(Default)]
 pub struct ManagerExchange(ReqwestExchange);
 

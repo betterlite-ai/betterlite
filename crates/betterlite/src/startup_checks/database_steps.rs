@@ -81,6 +81,12 @@ pub enum DatabaseStepError {
     Lifecycle(#[from] Box<lifecycle::LifecycleDatabaseError>),
 }
 
+impl From<CoordRedisError> for DatabaseStepError {
+    fn from(source: CoordRedisError) -> Self {
+        Self::Redis(Box::new(source))
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum DatabasePrepareError {
     #[error(transparent)]
@@ -196,6 +202,7 @@ pub async fn migrate_agent_grants(
         missed: result.missed,
     })
 }
+
 async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationRedisBlock> {
     let client = database?;
     let flags = client.availability;
@@ -228,13 +235,12 @@ pub async fn select_usage_redis(
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    let Some(block) = redis_block(database).await else {
-        return Ok(None);
-    };
-    let section = settings::coordination_settings(config)?.litellm_settings;
-    init_from_db(Some(&block), &section, secrets, wiring, attach)
-        .await
-        .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
+    if let Some(block) = redis_block(database).await {
+        let section = settings::coordination_settings(config)?.litellm_settings;
+        Ok(init_from_db(Some(&block), &section, secrets, wiring, attach).await?)
+    } else {
+        Ok(None)
+    }
 }
 pub async fn build_buffer_redis(
     config: &Config,
@@ -242,10 +248,14 @@ pub async fn build_buffer_redis(
     secrets: &LiveSecrets,
     wiring: &RedisCacheWiring,
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    let settings = settings::coordination_settings(config)?;
-    buffer_redis(&settings.general_settings, usage_redis, wiring, secrets)
-        .await
-        .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
+    buffer_redis(
+        &settings::coordination_settings(config)?.general_settings,
+        usage_redis,
+        wiring,
+        secrets,
+    )
+    .await
+    .map_err(DatabaseStepError::from)
 }
 pub fn build_redis_wiring<Sink>(
     config: &Config,
