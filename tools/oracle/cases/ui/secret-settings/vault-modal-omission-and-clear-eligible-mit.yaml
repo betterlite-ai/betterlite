@@ -1,0 +1,128 @@
+name: vault-modal-omission-and-clear-eligible-mit
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-vault-form
+env:
+  HCP_VAULT_ADDR: "{{upstream}}/vault"
+database:
+  seed:
+    users: []
+upstream: []
+steps:
+  - request: &read
+      method: GET
+      path: /config_overrides/hashicorp_vault
+      headers: &admin {authorization: Bearer oracle-vault-form}
+      body: null
+    captures:
+      - name: address
+        source: {body: {pointer: /values/vault_addr}}
+      - name: token-hint
+        source: {body: {pointer: /field_schema/properties/vault_token/description}}
+    compare: &exact
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: &save {authorization: Bearer oracle-vault-form, content-type: application/json}
+      body:
+        vault_addr: "{{capture:address:raw}}"
+        vault_namespace: root
+        vault_login_namespace: login
+        vault_secret_namespace: data
+        vault_mount_name: payments
+        vault_path_prefix: staging
+        vault_token: vlt-demo-0001
+        approle_role_id: reader
+        approle_secret_id: role-demo-0002
+        approle_mount_path: approle
+        client_cert: /tls/demo.pem
+        client_key: /tls/demo.key
+        vault_cert_role: gateway
+    compare: *exact
+  - request: *read
+    captures:
+      - name: saved-address
+        source: {body: {pointer: /values/vault_addr}}
+      - name: role
+        source: {body: {pointer: /values/approle_role_id}}
+    compare: &masked
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/vault_token
+          reference: "vlt-*****0001"
+          rust: "vlt-*****0001"
+          why: Both reads must show the saved token only as a masked placeholder.
+          link: &mask https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L505
+        - &masked-approle
+          pointer: /values/approle_secret_id
+          reference: "role******0002"
+          rust: "role******0002"
+          why: The AppRole secret stays masked even when the role ID is visible.
+          link: *mask
+        - &masked-key
+          pointer: /values/client_key
+          reference: "/tls*****.key"
+          rust: "/tls*****.key"
+          why: The private key path is sensitive even though the certificate path is visible.
+          link: *mask
+  # The password inputs reopen blank. Clearing ordinary text still submits those keys.
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: *save
+      body:
+        vault_addr: "{{capture:saved-address:raw}}"
+        vault_namespace: root
+        vault_login_namespace: updated-login
+        vault_secret_namespace: data
+        vault_mount_name: payments
+        vault_path_prefix: ""
+        approle_role_id: "{{capture:role:raw}}"
+        approle_mount_path: approle
+        client_cert: ""
+        vault_cert_role: ""
+    compare: *exact
+  - request: *read
+    compare: *masked
+  # The remaining AppRole pair allows the panel to remove just the token.
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: *save
+      body: {vault_token: ""}
+    compare: *exact
+  - request: *read
+    compare: &without-token
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference: [*masked-approle, *masked-key]
+  # With both the token and certificate cleared, removing the AppRole secret must fail.
+  - request:
+      method: POST
+      path: /config_overrides/hashicorp_vault
+      headers: *save
+      body: {approle_secret_id: ""}
+    captures:
+      - name: missing-auth
+        source: {body: {pointer: /detail}}
+    compare: *exact
+  - request: *read
+    compare: *without-token
+  - request:
+      method: DELETE
+      path: /config_overrides/hashicorp_vault
+      headers: *admin
+      body: null
+    compare: *exact
+  - request: *read
+    compare: *exact
