@@ -270,13 +270,13 @@ class Router(RouterCalls, RouterEndpoints):
         return [name for name in spec.args + spec.kwonlyargs if name != "self"]
 
     def apply_default_settings(self) -> None:
-        return None
+        pass
 
     def discard(self) -> None:
-        return None
+        pass
 
     def flush_cache(self) -> None:
-        return None
+        pass
 
     def reset(self) -> None:
         self.retry_policy = None

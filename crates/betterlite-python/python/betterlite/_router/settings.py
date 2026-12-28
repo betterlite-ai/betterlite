@@ -24,6 +24,7 @@ from betterlite._router_types import (
     SearchToolTypedDict,
 )
 from betterlite._settings.env import env_number, env_str
+from betterlite.types.utils import ModelResponse
 from betterlite.types.utils.base import InitValue
 
 __all__ = ["DEFAULT_GENERAL", "normalize_strategy", "settings_text", "timeouts"]
@@ -65,14 +66,18 @@ def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
 
 def _model_value(
     value: RetryPolicy | AllowedFailsPolicy | AlertingConfig | RouterGeneralSettings
-    | RoutingGroup | RoutingStrategy,
+    | RoutingGroup | RoutingStrategy | ModelResponse | Exception,
 ) -> JsonValue:
     match value:
         case RoutingStrategy():
             return normalize_strategy(value)
+        case Exception():
+            raise ValueError(
+                "model_list.litellm_params.mock_response cannot store a Python exception"
+            ) from value
         case (
             RetryPolicy() | AllowedFailsPolicy() | AlertingConfig()
-            | RouterGeneralSettings() | RoutingGroup()
+            | RouterGeneralSettings() | RoutingGroup() | ModelResponse()
         ):
             return value.model_dump(exclude_none=True)
 

@@ -1,7 +1,7 @@
 import asyncio
 import importlib
 import inspect
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterator
 from contextlib import closing
 from typing import Final, Protocol
 
@@ -49,6 +49,15 @@ REFERENCE: Final[ReferenceModule] = importlib.import_module("litellm")
 SIGNATURE: Final = inspect.signature(Router.__init__)
 RETRIES: Final = 2
 GLOBAL_FAILS: Final = 7
+
+
+@pytest.fixture(autouse=True)
+def _restore_debug_flag() -> Iterator[None]:
+    original = betterlite.suppress_debug_info
+    try:
+        yield
+    finally:
+        betterlite.suppress_debug_info = original
 
 
 def test_signature_parameters() -> None:
@@ -183,6 +192,12 @@ def test_build_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (defaults.timeout, defaults.request_timeout) == (6000, None)
     assert (defaults.cooldown_time, defaults.max_fallbacks) == (5, 5)
     assert Router(timeout=12).request_timeout is None
+    monkeypatch.setenv("REQUEST_TIMEOUT", "")
+    monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", "")
+    monkeypatch.setenv("ROUTER_MAX_FALLBACKS", "")
+    empty = Router(timeout=12)
+    assert (empty.timeout, empty.request_timeout) == (12, None)
+    assert (empty.cooldown_time, empty.max_fallbacks) == (5, 5)
     monkeypatch.setenv("REQUEST_TIMEOUT", "90.5")
     monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", "3")
     monkeypatch.setenv("ROUTER_MAX_FALLBACKS", "4")
@@ -269,6 +284,26 @@ def test_settings_validation() -> None:
         Router(content_policy_fallbacks=["invalid"])
 
 
+def test_settings_deployment_mock() -> None:
+    mock = ModelResponse(model="gpt-4o")
+    item: DeploymentTypedDict = {
+        "model_name": "demo",
+        "litellm_params": {"model": "openai/gpt-4o", "mock_response": mock},
+    }
+    text = settings_text(SIGNATURE, model_list=[item])
+    assert JSON_OBJECT.validate_json(text)["model_list"] == [{
+        "model_name": "demo",
+        "litellm_params": {
+            "model": "openai/gpt-4o", "mock_response": mock.model_dump(exclude_none=True),
+        },
+    }]
+    failure = ValueError("failed mock")
+    item["litellm_params"]["mock_response"] = failure
+    with pytest.raises(ValueError, match="mock_response") as error:
+        Router([item])
+    assert error.value.__cause__ is failure
+
+
 def test_settings_models() -> None:
     assert normalize_strategy(None) is None
     assert normalize_strategy("simple-shuffle") == "simple-shuffle"
@@ -295,7 +330,6 @@ def test_settings_models() -> None:
 def test_settings_globals() -> None:
     original = betterlite.allowed_fails
     original_retries = betterlite.num_retries
-    suppressed = betterlite.suppress_debug_info
     try:
         betterlite.allowed_fails = GLOBAL_FAILS
         betterlite.num_retries = 0
@@ -313,7 +347,6 @@ def test_settings_globals() -> None:
     finally:
         betterlite.allowed_fails = original
         betterlite.num_retries = original_retries
-        betterlite.suppress_debug_info = suppressed
 
 
 def test_build_global_fallbacks() -> None:
@@ -397,3 +430,19 @@ def test_methods_no_key() -> None:
     printed = Router().print_deployment(item)
     assert printed == item
     assert printed["litellm_params"] is not item["litellm_params"]
+
+
+def test_methods_redaction_flag() -> None:
+    original = betterlite.redact_user_api_key_info
+    item: DeploymentTypedDict = {
+        "model_name": "primary",
+        "litellm_params": {"api_key": GOOD_KEY, "aws_secret_access_key": GOOD_KEY},
+    }
+    try:
+        betterlite.redact_user_api_key_info = True
+        printed = Router().print_deployment(item)
+        assert printed["litellm_params"] == {
+            "api_key": "sk**********", "aws_secret_access_key": GOOD_KEY,
+        }
+    finally:
+        betterlite.redact_user_api_key_info = original

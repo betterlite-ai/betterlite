@@ -3,6 +3,9 @@ deviations:
   - what: An unsupported router setting supplied with a non-default value raises ValueError naming the key.
     why: The native router accepts a subset of the constructor options. Ignoring an option could change routing without warning. Python callbacks and plugins cross as presence flags so the native check can name them.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772-L837
+  - what: An exception supplied as a deployment's mock_response raises ValueError during construction, with that exception as its cause.
+    why: Rust cannot store a Python exception in the deployment JSON. Silently serializing it as null could send a mock request to the provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1042-L1044
   - what: The Python router keeps the supplied default_litellm_params or an empty dictionary. Rust applies timeout, max_retries and metadata defaults to requests.
     why: The native settings parser owns the request defaults. Adding them in Python would change the caller-facing dictionary and duplicate that logic.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1130-L1133
