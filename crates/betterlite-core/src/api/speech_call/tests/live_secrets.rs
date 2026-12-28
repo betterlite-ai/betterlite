@@ -81,14 +81,61 @@ fn live_speech_rotates_the_hosted_key() {
     assert_eq!(reads(&reader), [KEY, KEY]);
 }
 
-#[test]
-fn live_speech_asks_for_key_before_scopes() {
+#[rstest]
+#[case::openai("openai/tts-1")]
+#[case::proxy("litellm_proxy/tts-1")]
+fn live_speech_asks_for_key_before_scopes(#[case] model: &str) {
     let reader = recording(&[(KEY, "managed")]);
     let harness = speech(&reader);
-    harness.run_ok(&request("openai/tts-1"));
+    harness.run_ok(&request(model));
     assert_eq!(reads(&reader), [KEY, ORGANIZATION, PROJECT]);
     let sent = harness.transport.sent();
     assert_eq!(sent[0].url.as_str(), "https://speech.test/v1/audio/speech");
+}
+
+#[rstest]
+#[case::managed("litellm_settings: {}")]
+#[case::configured("litellm_settings: {openai_key: openai-only}")]
+fn live_groq_speech_never_receives_openai_credentials(#[case] source: &str) {
+    let reader = recording(&[
+        (KEY, "private"),
+        (ORGANIZATION, "private"),
+        (PROJECT, "private"),
+    ]);
+    let mut harness = speech(&reader);
+    harness.settings = loaded_settings(source, &[]);
+    let failure = harness.run_err(&request("groq/playai-tts"));
+    assert_eq!(
+        failure.failure,
+        SpeechFailure::Class {
+            class: "OpenAIError"
+        }
+    );
+    assert!(reads(&reader).is_empty());
+    assert!(harness.transport.sent().is_empty());
+}
+
+#[test]
+fn live_groq_speech_accepts_the_generic_key_and_skips_openai_scopes() {
+    let reader = recording(&[(KEY, "private")]);
+    let mut harness = speech(&reader);
+    harness.settings = loaded_settings(
+        "litellm_settings: {api_key: shared, openai_key: private}",
+        &[],
+    );
+    let mut call = request("groq/playai-tts");
+    call.api_base = None;
+    harness.run_ok(&call);
+    let sent = harness.transport.sent();
+    assert_eq!(
+        sent[0].url.as_str(),
+        "https://api.groq.com/openai/v1/audio/speech"
+    );
+    assert_eq!(
+        header(&sent[0], "authorization").as_deref(),
+        Some("Bearer shared")
+    );
+    assert!(reads(&reader).is_empty());
 }
 
 #[test]

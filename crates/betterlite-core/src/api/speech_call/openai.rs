@@ -24,6 +24,9 @@ use super::service::{BranchCall, OpenAiSpeech, SpeechDispatch};
 pub(crate) const DEFAULT_OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
 impl OpenAiSpeech {
+    // Sharing the audio transport does not authorize a provider to receive OpenAI credentials.
+    pub(crate) const CREDENTIAL_PROVIDERS: [&'static str; 2] = ["openai", "litellm_proxy"];
+
     // Speech and transcription share this chain but read the key and organization in opposite order.
     pub(crate) async fn base(
         secrets: &LiveSecrets,
@@ -53,6 +56,34 @@ impl OpenAiSpeech {
         let account = live_value(secrets, &org, &["OPENAI_ORGANIZATION"], read).await?;
         let projects = [project, settings.project.as_deref()];
         let selected = live_value(secrets, &projects, &["OPENAI_PROJECT"], read).await?;
+        Self::from_credentials(api_base, credential, account, selected)
+    }
+
+    async fn for_branch(
+        branch: &BranchCall<'_, '_>,
+        settings: &Settings,
+        secrets: &LiveSecrets,
+    ) -> Result<Self, SpeechCallError> {
+        let call = branch.call;
+        let base = branch.resolved.api_base.as_deref();
+        let key = call.api_key.as_ref();
+        if Self::CREDENTIAL_PROVIDERS.contains(&branch.resolved.provider.slug()) {
+            let scopes = [call.organization.as_deref(), call.project.as_deref()];
+            return Self::openai_config(base, key, scopes, settings, secrets).await;
+        }
+        let api_base = Self::base(secrets, [base, settings.api_base.as_deref()]).await?;
+        let keys = [key, settings.api_key.as_ref()];
+        let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
+        let credential = live_value(secrets, &tiers, &[], ReadAs::Secret).await?;
+        Self::from_credentials(api_base, credential, None, None)
+    }
+
+    fn from_credentials(
+        api_base: String,
+        credential: Option<SecretString>,
+        organization: Option<SecretString>,
+        project: Option<SecretString>,
+    ) -> Result<Self, SpeechCallError> {
         // The SDK validates the key only after both scope lookups.
         let Some(api_key) = credential else {
             return Err(SpeechCallError::Sdk {
@@ -65,8 +96,8 @@ impl OpenAiSpeech {
         Ok(Self {
             api_base,
             api_key,
-            organization: account.map(|value| value.expose_secret().to_owned()),
-            project: selected.map(|value| value.expose_secret().to_owned()),
+            organization: organization.map(|value| value.expose_secret().to_owned()),
+            project: project.map(|value| value.expose_secret().to_owned()),
         })
     }
 }
@@ -109,11 +140,7 @@ where
             });
         };
         let call = branch.call;
-        let base = branch.resolved.api_base.as_deref();
-        let scopes = [call.organization.as_deref(), call.project.as_deref()];
-        let key = call.api_key.as_ref();
-        let config =
-            OpenAiSpeech::openai_config(base, key, scopes, self.settings, self.secrets).await?;
+        let config = OpenAiSpeech::for_branch(branch, self.settings, self.secrets).await?;
         let options = speech_options(&branch.optional_params)?;
         let connection = SpeechConnection {
             api_key: Some(config.api_key),

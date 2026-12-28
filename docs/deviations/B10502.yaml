@@ -1,0 +1,11 @@
+task: B10502
+deviations:
+  - what: >-
+      Speech uses the OpenAI key, organization and project fallbacks only for openai and litellm_proxy.
+      Other providers using the OpenAI transport can use the call key or litellm.api_key.
+      Without either, the call fails before transport.
+    why: >-
+      LiteLLM can send an OpenAI credential to a third-party speech provider such as Groq.
+      Speech follows the same credential isolation policy as transcription in B9210.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8335-L8372
+kept_bugs: []

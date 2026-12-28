@@ -263,7 +263,7 @@ pub async fn openai_credentials(
     let keys = [key, settings.api_key.as_ref()];
     let [given, global] = keys.map(|tier| tier.map(SecretString::expose_secret));
     // B9210 keeps the OpenAI key and organization off third-party transcription hosts.
-    if !matches!(provider, "openai" | "litellm_proxy") {
+    if !OpenAiSpeech::CREDENTIAL_PROVIDERS.contains(&provider) {
         return Ok(OpenAiCredentials {
             api_base,
             api_key: live_value(secrets, &[given, global], &[], read).await?,
