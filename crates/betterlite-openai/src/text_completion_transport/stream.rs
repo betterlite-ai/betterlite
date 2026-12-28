@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
@@ -9,9 +10,16 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
 use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk};
 use futures_util::{Stream, StreamExt as _, stream};
 
-use super::error::{ErrorSource, TextCompletionError};
+use super::call::{SentCompletion, TextCompletionCall};
+use super::error::{ErrorSource, TextCompletionError, TextCompletionFailure};
+use super::logging::CompletionLogger;
 use super::sdk::{ByteStream, SdkError};
+use super::stream_setup;
 use crate::stream::SseParser;
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
+use betterlite_streaming::streamed_response_assembly::response::TextUsage;
+use uuid::Uuid;
 
 // clippy::pub_use is denied and no expect may be added, so an alias keeps the moved type nameable here
 pub type StreamSetup = WrapperStreamSetup;
@@ -32,7 +40,8 @@ pub enum PumpError {
     Sdk(Box<SdkError>),
 }
 
-struct StreamState<E> {
+pub struct StreamState<E> {
+    reports: Option<Reports>,
     bytes: ByteStream,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
@@ -41,20 +50,56 @@ struct StreamState<E> {
     wrap: fn(PumpError) -> E,
 }
 
-// Exhausted means the bytes ended but parsed events may remain; Done means the [DONE] event was read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Reading,
-    Exhausted,
     Done,
     Failed,
 }
 
 type Item<E> = Result<StreamChunk, E>;
 
-fn provider_chunk(payload: &[u8]) -> Result<ProviderChunk, ProviderChunkError> {
+struct Reports {
+    counts: UsageCounts,
+    remaining: usize,
+    bytes: usize,
+}
+
+fn provider_chunk(
+    payload: &[u8],
+    reports: Option<&mut Reports>,
+) -> Result<ProviderChunk, PumpError> {
     let value: JsonValue = serde_json::from_slice(payload)
-        .map_err(|source| ProviderChunkError::InvalidChunk { source })?;
+        .map_err(|source| PumpError::Chunk(ProviderChunkError::InvalidChunk { source }))?;
+    if let JsonValue::Object(fields) = &value {
+        if let Some(JsonValue::Object(error)) = fields.get("error") {
+            let message = error
+                .get("message")
+                .and_then(JsonValue::as_str)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("text completion stream failed");
+            return Err(PumpError::Sdk(Box::new(SdkError::Other {
+                message: message.to_owned(),
+            })));
+        }
+        // Capture reports before StreamWrapper strips usage for the caller.
+        if let (Some(history), Some(JsonValue::Object(usage))) = (reports, fields.get("usage")) {
+            let limit = || {
+                PumpError::Sdk(Box::new(SdkError::Other {
+                    message: "the text stream exceeds the buffer limit of 4096 chunks or 16 MiB"
+                        .to_owned(),
+                }))
+            };
+            history.remaining = history.remaining.checked_sub(1).ok_or_else(limit)?;
+            history.bytes = history.bytes.checked_sub(payload.len()).ok_or_else(limit)?;
+            let incoming = UsageCounts {
+                prompt: usage.get("prompt_tokens").and_then(JsonValue::as_i64),
+                completion: usage.get("completion_tokens").and_then(JsonValue::as_i64),
+                ..UsageCounts::default()
+            };
+            history.counts = absorb_usage_counts(history.counts, incoming);
+        }
+    }
     Ok(ProviderChunk::Json(Box::new(value)))
 }
 
@@ -68,9 +113,9 @@ fn wrapper_error<E>(wrap: fn(PumpError) -> E, error: WrapperError) -> E {
 // None means the payload shaped no chunk and the next one is read; Some carries the item to yield.
 fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item<E>> {
     let wrap = state.wrap;
-    let chunk = match provider_chunk(payload) {
+    let chunk = match provider_chunk(payload, state.reports.as_mut()) {
         Ok(chunk) => chunk,
-        Err(error) => return Some(Err(wrap(PumpError::Chunk(error)))),
+        Err(error) => return Some(Err(wrap(error))),
     };
     state
         .wrapper
@@ -79,7 +124,7 @@ fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item
         .transpose()
 }
 
-// A byte read that is dropped here still advances the byte stream, so the loop in step ends.
+// A read without complete events still advances the byte stream.
 fn absorb<E>(state: &mut StreamState<E>, read: Result<Vec<u8>, SdkError>) -> Result<(), E> {
     let wrap = state.wrap;
     let bytes = read.map_err(|error| wrap(PumpError::Sdk(Box::new(error))))?;
@@ -109,13 +154,10 @@ async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
         return process_payload(state, &payload)
             .map_or(Advance::Next, |item| Advance::Item(Box::new(item)));
     }
-    if state.phase == Phase::Exhausted {
-        return Advance::Closing;
-    }
     let Some(read) = state.bytes.next().await else {
-        state.pending.extend(state.parser.finish());
-        state.phase = Phase::Exhausted;
-        return Advance::Next;
+        // The SDK only delivers blank-line-delimited events. Discard any partial frame.
+        state.phase = Phase::Done;
+        return Advance::Closing;
     };
     match absorb(state, read) {
         Ok(()) => Advance::Next,
@@ -123,13 +165,13 @@ async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
     }
 }
 
-async fn step<E>(mut state: StreamState<E>) -> Option<(Item<E>, StreamState<E>)> {
+pub async fn next_chunk<E>(state: &mut StreamState<E>) -> Option<Item<E>> {
     let wrap = state.wrap;
     loop {
         if state.phase == Phase::Failed {
             return None;
         }
-        let item = match advance(&mut state).await {
+        let item = match advance(state).await {
             Advance::Next => continue,
             Advance::Item(item) => *item,
             Advance::Closing => state
@@ -140,8 +182,64 @@ async fn step<E>(mut state: StreamState<E>) -> Option<(Item<E>, StreamState<E>)>
         if item.is_err() {
             state.phase = Phase::Failed;
         }
-        return Some((item, state));
+        return Some(item);
     }
+}
+
+impl<E> StreamState<E> {
+    #[must_use]
+    pub fn usage(&self) -> Option<TextUsage> {
+        let counts = self.reports.as_ref()?.counts;
+        let prompt_tokens = counts.prompt?;
+        let completion_tokens = counts.completion?;
+        Some(TextUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens.saturating_add(completion_tokens),
+        })
+    }
+}
+
+fn pump<E>(
+    provider: &str,
+    bytes: ByteStream,
+    setup: StreamSetup,
+    wrap: fn(PumpError) -> E,
+) -> StreamState<E> {
+    StreamState {
+        reports: None,
+        bytes,
+        parser: SseParser::default(),
+        pending: VecDeque::new(),
+        wrapper: StreamWrapper::new(provider, setup),
+        phase: Phase::Reading,
+        wrap,
+    }
+}
+
+pub(crate) fn tracked_stream(
+    call: &TextCompletionCall,
+    sent: SentCompletion,
+    logger: &dyn CompletionLogger,
+) -> Result<StreamState<TextCompletionError>, TextCompletionFailure> {
+    let SentCompletion::Stream(bytes) = sent else {
+        return Err(TextCompletionFailure::invalid(
+            "expected a streamed text completion".to_owned(),
+        ));
+    };
+    let setup = stream_setup(&call.context, logger, system_instant, Uuid::new_v4);
+    let mut state = pump(
+        TEXT_COMPLETION_PROVIDER,
+        bytes,
+        setup,
+        text_completion_error,
+    );
+    state.reports = Some(Reports {
+        counts: UsageCounts::default(),
+        remaining: 4096,
+        bytes: TransportLimits::DEFAULT.body_bytes,
+    });
+    Ok(state)
 }
 
 // The one SSE loop both the text completion and the Azure chat streams run; wrap builds each path's error.
@@ -155,15 +253,11 @@ pub fn provider_stream<E>(
 where
     E: Send + 'static,
 {
-    let state = StreamState {
-        bytes,
-        parser: SseParser::default(),
-        pending: VecDeque::new(),
-        wrapper: StreamWrapper::new(provider, setup),
-        phase: Phase::Reading,
-        wrap,
-    };
-    Box::pin(stream::unfold(state, step::<E>))
+    let state = pump(provider, bytes, setup, wrap);
+    Box::pin(stream::unfold(state, |mut source| async move {
+        let item = next_chunk(&mut source).await?;
+        Some((item, source))
+    }))
 }
 
 #[must_use]
