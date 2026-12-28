@@ -232,17 +232,17 @@ async fn replays_the_reported_cost_before_bare_stop() {
         .project_frame(delta, "client", true)
         .unwrap()
         .unwrap();
-    let terminal = origin.project_frame(stop, "client", true).unwrap().unwrap();
-    let usage = origin
-        .project_frame(closing, "client", true)
-        .unwrap()
-        .unwrap();
     assert_delta(&message, "Pea");
     let later = origin
         .project_frame(continuation, "client", true)
         .unwrap()
         .unwrap();
     assert_delta(&later, "ch.");
+    let terminal = origin.project_frame(stop, "client", true).unwrap().unwrap();
+    let usage = origin
+        .project_frame(closing, "client", true)
+        .unwrap()
+        .unwrap();
     assert!(
         serde_json::to_string(&terminal)
             .unwrap()
