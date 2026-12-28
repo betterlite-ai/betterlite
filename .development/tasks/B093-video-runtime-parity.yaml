@@ -97,6 +97,8 @@ description: >-
   remains; the owned remainder is composition and HTTP observation, below the 750-line logic split limit.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_calls.rs"
+    - "crates/betterlite-server/src/api/video_character_routes.rs"
     - crates/betterlite-server/src/app/inference/video_runtime.rs
     - crates/betterlite-server/src/app/inference/video_runtime/**
     - crates/betterlite-server/src/routes/video_create.rs
