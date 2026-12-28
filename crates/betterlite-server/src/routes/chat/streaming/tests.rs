@@ -36,7 +36,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::completion_failure;
-use super::relay::{RelaySource, answered_result, relay_bytes, text_frames};
+use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
@@ -392,18 +392,23 @@ fn text_chunk(body: &str) -> StreamChunk {
     serde_json::from_str(body).expect("text chunk")
 }
 
-async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Vec<u8>, HttpError>> {
+async fn bridged(chunks: Vec<&str>, include_usage: bool) -> Vec<Result<Bytes, HttpError>> {
     let items: Vec<_> = chunks
         .into_iter()
         .map(|body| Ok(text_chunk(body)))
         .collect();
-    text_frames(
-        stream::iter(items).boxed(),
-        String::from("client"),
+    let source = TextSource {
+        stream: stream::iter(items).boxed(),
+        model: String::from("client"),
         include_usage,
-    )
-    .collect()
-    .await
+    };
+    let mut frames = Vec::new();
+    let mut pump = Pump::new(source);
+    while let Some((frame, next)) = next_frame::<TextSource, HttpError>(pump).await {
+        frames.push(frame);
+        pump = next;
+    }
+    frames
 }
 
 // A frame the text bridge wrote, read as the chat chunk the client parses
@@ -428,7 +433,7 @@ struct BridgedDetails {
     text_tokens: u64,
 }
 
-fn payload(frame: &Result<Vec<u8>, HttpError>) -> BridgedFrame {
+fn payload(frame: &Result<Bytes, HttpError>) -> BridgedFrame {
     let bytes = frame.as_ref().expect("frame");
     let text = from_utf8(bytes).expect("utf8");
     let body = text.strip_prefix("data: ").expect("data event").trim_end();
@@ -893,6 +898,23 @@ async fn bedrock_runtime_fake_stream_buffers_the_answer() {
         r#"{"model":"test","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
     ).unwrap();
     assert_eq!(sent, expected);
+}
+
+// A Converse message, its stop and then metadata with both guardrail trace and usage.
+#[tokio::test]
+async fn converse_trace_follows_stop_before_usage() {
+    let events=STANDARD.decode("AAAAdgAAAFKW1freCzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsicm9sZSI6ImFzc2lzdGFudCJ9bzw4ZAAAAJUAAABXicuzXgs6ZXZlbnQtdHlwZQcAEWNvbnRlbnRCbG9ja0RlbHRhDTptZXNzYWdlLXR5cGUHAAVldmVudA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjAsImRlbHRhIjp7InRleHQiOiJ5ZXMifX1foPMdAAAAegAAAFHKLEZlCzpldmVudC10eXBlBwALbWVzc2FnZVN0b3ANOm1lc3NhZ2UtdHlwZQcABWV2ZW50DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJzdG9wUmVhc29uIjoiZW5kX3R1cm4ifWENQ0YAAADCAAAATmeTCEULOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06bWVzc2FnZS10eXBlBwAFZXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InVzYWdlIjp7ImlucHV0VG9rZW5zIjozLCJvdXRwdXRUb2tlbnMiOjIsInRvdGFsVG9rZW5zIjo1fSwidHJhY2UiOnsiZ3VhcmRyYWlsIjp7ImFjdGlvbiI6Ik5PTkUifX19OOsDOw==").unwrap();
+    let mut response=upstream_reply("200 OK",&[("content-type","application/vnd.amazon.eventstream")],&" ".repeat(events.len()));
+    response.truncate(response.len().saturating_sub(events.len()));
+    response.extend(events);
+    let request=r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+    let (status,_,text,_)=bedrock_exchange("bedrock/converse/anthropic.claude-3-sonnet-20240229-v1:0",request,response).await;
+    assert_eq!(status,StatusCode::OK,"{text}");
+    let stop=text.find(r#""finish_reason":"stop""#).unwrap();
+    let guardrail=text.find(r#""trace":{"guardrail":{"action":"NONE"}}"#).unwrap();
+    let usage=text.find(r#""total_tokens":5"#).unwrap();
+    assert!(stop < guardrail && guardrail < usage,"{text}");
+    assert_eq!(text.matches(r#""usage":"#).count(),1);
 }
 
 #[tokio::test]

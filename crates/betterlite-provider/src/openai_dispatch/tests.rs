@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "../../fuzz/fuzz_targets/openai_chat_reply/replay.rs"]
+mod replay;
+
 mod call_failure_logging;
 mod chat;
 mod credential_identity_isolation;
@@ -95,21 +98,10 @@ fn replays_the_openai_chat_reply_corpus() {
 }
 
 fn replay_seed(bytes: &[u8]) {
-    let _buffered = completion(bytes, Some("client"));
-    let mut usage = Accumulator::default();
-    let frames: Vec<_> = bytes
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| usage.push(line, "client", UsageMode::Typed))
-        .collect();
-    let closing = usage.finish();
+    let (visible, closing) = replay::run(bytes);
     if bytes != EARLY_COST {
         return;
     }
-    let visible: Vec<_> = frames
-        .into_iter()
-        .map(|frame| frame.unwrap().unwrap())
-        .collect();
     assert_eq!(visible.len(), 2);
     let text = serde_json::to_string(&visible).unwrap();
     assert!(text.contains("A fig."));
@@ -121,8 +113,7 @@ fn replay_seed(bytes: &[u8]) {
                 "usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,
                          "cost":0.00250000000000000001,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":2}}
             }"#).unwrap();
-    assert_eq!(closing.unwrap(), Some(expected));
-    assert!(usage.finish().unwrap().is_none());
+    assert_eq!(closing, Some(expected));
 }
 
 fn event(choices: &str, usage: &str) -> String {
@@ -265,7 +256,7 @@ fn grafted_usage_preserves_nested_cache_details() {
         "{closing}"
     );
     assert!(closing.contains(r#""cache_read_input_tokens":3"#));
-    assert!(closing.contains(r#""completion_tokens_details":{"text_tokens":5}"#));
+    assert!(closing.contains(r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":5}"#));
     assert!(closing.contains(r#""cost":0.5"#));
 }
 
@@ -275,12 +266,12 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
     let first = event(
         "[]",
         r#"{"cost":0.5,"prompt_tokens":4,"cache_creation_input_tokens":3,
-        "inference_geo":"us","prompt_tokens_details":{"cache_creation_token_details":{"ephemeral_5m_input_tokens":3},
+        "inference_geo":"us","server_tool_use":{"web_search_requests":2},"prompt_tokens_details":{"cache_creation_token_details":{"ephemeral_5m_input_tokens":3},
         "web_search_requests":2,"google_maps_grounding_requests":1}}"#,
     );
     let next = event(
         "[]",
-        r#"{"prompt_tokens":null,"completion_tokens":2,"total_tokens":null,"prompt_tokens_details":{"cache_write_tokens":3}}"#,
+        r#"{"prompt_tokens":null,"completion_tokens":2,"total_tokens":null,"speed":"fast","prompt_tokens_details":{"cache_write_tokens":3}}"#,
     );
     assert!(
         usage
@@ -297,7 +288,7 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
     let expected:JsonObject = serde_json::from_str(r#"{
         "id":"c","object":"chat.completion.chunk","created":7,"model":"m","choices":[{"index":0,"delta":{}}],
         "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.5,
-        "inference_geo":"us","cache_creation_input_tokens":3,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":2},
+        "inference_geo":"us","server_tool_use":{"web_search_requests":2},"speed":"fast","cache_creation_input_tokens":3,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":2},
         "prompt_tokens_details":{"cache_write_tokens":3,"cache_creation_tokens":3,
         "cache_creation_token_details":{"ephemeral_5m_input_tokens":3},"web_search_requests":2,"google_maps_grounding_requests":1}}
     }"#).unwrap();
@@ -305,6 +296,10 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
 }
 
 #[rstest]
+#[case::audio(r#"{"audio":{"id":"a","data":"AAAA"}}"#)]
+#[case::image(r#"{"images":[{"type":"image_url","image_url":{"url":"https://example.org/a"}}]}"#)]
+#[case::items(r#"{"reasoning_items":[{"type":"reasoning","id":"r"}]}"#)]
+#[case::annotation(r#"{"annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org","title":"a","start_index":0,"end_index":1}}]}"#)]
 #[case::space(r#"{"content":" "}"#)]
 #[case::role(r#"{"role":"assistant"}"#)]
 #[case::refusal(r#"{"refusal":"denied"}"#)]
@@ -344,12 +339,66 @@ fn logprobs_keep_an_otherwise_empty_delta_visible() {
 }
 
 #[test]
-fn no_supplied_usage_leaves_no_report_to_log() {
+fn unpriced_content_still_has_estimated_usage() {
     let mut usage = Accumulator::default();
     let chunk = event(r#"[{"index":0,"delta":{"content":"hi"}}]"#, "null");
-    usage
-        .push(chunk.as_bytes(), "up", UsageMode::Typed)
-        .unwrap()
-        .unwrap();
+    usage.push(chunk.as_bytes(), "up", UsageMode::Typed).unwrap().unwrap();
+    let estimated = serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
+    assert_eq!(estimated.pointer("/usage/completion_tokens").unwrap(), 1);
+    assert!(estimated.pointer("/usage/cost").is_none());
     assert!(usage.finish().unwrap().is_none());
+}
+
+#[test]
+fn latest_metadata_and_report_survive_a_repeated_stop() {
+    let mut usage = Accumulator::default();
+    let first = event(r#"[{"index":0,"delta":{"content":"hi"}}]"#,r#"{"cost":0.1}"#)
+        .replace(r#""created":7"#,r#""created":7,"service_tier":"default","system_fingerprint":"old""#);
+    let choices = r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#;
+    let stop = event(choices, "null").replace(r#""created":7"#,r#""created":7,"service_tier":"priority","system_fingerprint":"new""#);
+    let late = event(choices,r#"{"cost":0.25}"#);
+    usage.push(first.as_bytes(), "up", UsageMode::Typed).unwrap().unwrap();
+    usage.push(stop.as_bytes(), "up", UsageMode::Typed).unwrap().unwrap();
+    assert!(usage.push(late.as_bytes(), "up", UsageMode::Typed).unwrap().is_none());
+    let closing = serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
+    assert_eq!(closing.pointer("/usage/cost").unwrap().to_string(), "0.25");
+    assert_eq!(closing.get("service_tier").unwrap(),"priority");
+    assert_eq!(closing.get("system_fingerprint").unwrap(),"new");
+}
+
+#[test]
+fn report_supplies_reasoning_and_cache_details() {
+    let mut usage = Accumulator::default();
+    let report = event("[]", r#"{"completion_tokens":2,"reasoning_tokens":1,"cache_read_input_tokens":2}"#);
+    usage.push(report.as_bytes(),"up", UsageMode::Typed).unwrap();
+    let closing = serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
+    assert_eq!(closing.pointer("/usage/completion_tokens_details/reasoning_tokens").unwrap(),1);
+    assert_eq!(closing.pointer("/usage/completion_tokens_details/text_tokens").unwrap(),1);
+    assert_eq!(closing.pointer("/usage/prompt_tokens_details/cached_tokens").unwrap(),2);
+}
+
+#[rstest]
+#[case::reasoning(r#"{"reasoning_content":"hello"}"#,Some(1))]
+#[case::tools(r#"{"tool_calls":[{"id":"call","index":0}]}"#,None)]
+fn grafted_details_observe_the_delta(#[case] delta:&str, #[case] expected:Option<i64>) {
+    let mut usage=Accumulator::default();
+    let choices = format!(r#"[{{"index":0,"delta":{delta}}}]"#);
+    let first=event(&choices, "null");
+    let report=event("[]", r#"{"completion_tokens":2,"cost":0.3}"#);
+    usage.push(first.as_bytes(),"up",UsageMode::Grafted).unwrap().unwrap();
+    usage.push(report.as_bytes(),"up",UsageMode::Grafted).unwrap();
+    let closing=serde_json::to_value(usage.finish().unwrap().unwrap()).unwrap();
+    let details=closing.pointer("/usage/completion_tokens_details");
+    assert_eq!(details.map(|values|values.get("reasoning_tokens").unwrap().as_i64().unwrap()),expected);
+}
+
+#[test]
+fn reasoning_is_bounded_across_individually_valid_events() {
+    let mut usage=Accumulator::default();
+    let template=event(r#"[{"index":0,"delta":{"reasoning_content":""}}]"#,"null");
+    let content="x".repeat(0x0001_0000 - template.len());
+    let chunk=template.replace(r#""reasoning_content":"""#, &format!(r#""reasoning_content":"{content}""#));
+    let accepted=(0..128).map(|_|usage.push(chunk.as_bytes(),"up",UsageMode::Typed).unwrap().unwrap()).count();
+    assert_eq!(accepted,128);
+    assert!(usage.push(chunk.as_bytes(),"up",UsageMode::Typed).is_err());
 }
