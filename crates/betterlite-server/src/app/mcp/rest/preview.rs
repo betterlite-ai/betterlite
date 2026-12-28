@@ -1,8 +1,6 @@
 mod tests;
-
-use std::io;
-use std::sync::Arc;
-
+use crate::api::mcp_preview_routes::runner::ClientFactory;
+use crate::app::mcp::upstream::McpUpstream;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings, error::McpSigV4Error};
 use betterlite_mcp::client::cleanup::failure::Failure;
@@ -22,18 +20,15 @@ use betterlite_server_mcp::mcp::upstream_client::{
 };
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use futures_util::future::BoxFuture;
-
-use crate::api::mcp_preview_routes::runner::ClientFactory;
-use crate::app::mcp::upstream::McpUpstream;
+use std::io;
+use std::sync::Arc;
 
 pub(super) struct PreviewFactory {
     pub(super) upstream: Arc<McpUpstream>,
     pub(super) registry: Arc<McpRegistry>,
 }
-
 impl ClientFactory for PreviewFactory {
     type Client = SessionClient<SdkRuntime>;
-
     async fn create(
         &self,
         request: PreparedPreview,
@@ -75,7 +70,6 @@ impl ClientFactory for PreviewFactory {
         })
     }
 }
-
 impl PreviewFactory {
     // A just-authorized preview must read its own token store, even for an existing server id.
     fn with_token(&self, credentials: UpstreamCredentialProvider) -> UpstreamClients {
@@ -104,7 +98,6 @@ impl PreviewFactory {
 }
 
 struct SharedServices(Arc<UpstreamClients>);
-
 impl CallbackFactory for SharedServices {
     fn handlers(
         &self,
@@ -114,7 +107,6 @@ impl CallbackFactory for SharedServices {
         self.0.services.callbacks.handlers(caller, enabled)
     }
 }
-
 impl AwsSigner for SharedServices {
     fn signer(
         &self,

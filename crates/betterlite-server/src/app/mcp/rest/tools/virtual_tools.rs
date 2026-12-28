@@ -1,51 +1,42 @@
 mod tests;
-
 use super::direct::Details;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_mcp::{
-    client::tools::result::{CallToolResult, ToolCallResult},
-    rest_access::headers::McpRequestHeaders,
-    server_record::MCPServer,
-    wire_compat::tool_outcome::ToolOutcome,
-};
+use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
+use betterlite_mcp::rest_access::headers::McpRequestHeaders;
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::wire_compat::tool_outcome::ToolOutcome;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
-use betterlite_server_mcp::mcp::{
-    catalog_guard::types::MCPTool,
-    hook_payloads::GuardrailContext,
-    ops_execution::{
-        error::USER_NOT_ALLOWED,
-        logging::ToolCallLog,
-        types::{RequestData, sanitized_request_data},
-        virtual_dispatch::{
-            VirtualLogging, VirtualLoggingRequest, VirtualProxyCall, VirtualToolCall, VirtualTools,
-        },
-    },
-    ops_gateway::{
-        backend::{
-            ExecuteCall, GatewayBackend, ListingCall, RequestCredentials, ScopedCall,
-            context_headers,
-        },
-        context::OperationContext,
-        error::{GatewayError, http_detail_message},
-    },
-    search_handlers::{
-        error::SearchHandlerError,
-        handle_agent_search, handle_mcp_proxy_tool, handle_mcp_tool_call, handle_mcp_tool_search,
-        handle_skill_search,
-        ports::{McpDenial, McpOperations, SearchPortError as Error, ToolExecution},
-        types::{
-            AgentSearchRequest, CallerScope, HandlerContext, McpRequestScope, McpToolSearchRequest,
-            ProxyToolRequest, SkillSearchRequest, ToolCallRequest,
-        },
-    },
-    upstream_auth::Headers,
+use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::hook_payloads::GuardrailContext;
+use betterlite_server_mcp::mcp::ops_execution::error::USER_NOT_ALLOWED;
+use betterlite_server_mcp::mcp::ops_execution::logging::ToolCallLog;
+use betterlite_server_mcp::mcp::ops_execution::types::{RequestData, sanitized_request_data};
+use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
+    VirtualLogging, VirtualLoggingRequest, VirtualProxyCall, VirtualToolCall, VirtualTools,
 };
+use betterlite_server_mcp::mcp::ops_gateway::backend::{
+    ExecuteCall, GatewayBackend, ListingCall, RequestCredentials, ScopedCall, context_headers,
+};
+use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
+use betterlite_server_mcp::mcp::ops_gateway::error::{GatewayError, http_detail_message};
+use betterlite_server_mcp::mcp::search_handlers::error::SearchHandlerError;
+use betterlite_server_mcp::mcp::search_handlers::handle_agent_search;
+use betterlite_server_mcp::mcp::search_handlers::handle_mcp_proxy_tool;
+use betterlite_server_mcp::mcp::search_handlers::handle_mcp_tool_call;
+use betterlite_server_mcp::mcp::search_handlers::handle_mcp_tool_search;
+use betterlite_server_mcp::mcp::search_handlers::handle_skill_search;
+use betterlite_server_mcp::mcp::search_handlers::ports::{
+    McpDenial, McpOperations, SearchPortError as Error, ToolExecution,
+};
+use betterlite_server_mcp::mcp::search_handlers::types::{
+    AgentSearchRequest, CallerScope, HandlerContext, McpRequestScope, McpToolSearchRequest,
+    ProxyToolRequest, SkillSearchRequest, ToolCallRequest,
+};
+use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use chrono::Utc;
-use std::{
-    convert::Infallible,
-    sync::{Mutex, OnceLock},
-};
+use std::convert::Infallible;
+use std::sync::{Mutex, OnceLock};
 use tokio::sync::OnceCell;
 
 pub(super) struct Virtual<'call> {
@@ -54,7 +45,6 @@ pub(super) struct Virtual<'call> {
 }
 
 type Reply = Result<CallToolResult, SearchHandlerError>;
-
 #[async_trait]
 impl VirtualTools for Virtual<'_> {
     async fn proxy(&self, request: VirtualProxyCall<'_>) -> Reply {
@@ -131,7 +121,6 @@ fn port_error(error: GatewayError) -> Error {
     };
     Error { detail }
 }
-
 #[async_trait]
 impl McpOperations for Gateway<'_> {
     async fn list_mcp_tools(
@@ -161,7 +150,6 @@ impl McpOperations for Gateway<'_> {
         let ids = allowed.iter().map(|server| server.fields.server_id.clone());
         Ok(ids.collect())
     }
-
     async fn raise_denied_scoped_mcp_access(
         &self,
         _caller: &CallerScope,

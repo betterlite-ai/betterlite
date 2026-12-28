@@ -236,7 +236,7 @@ async fn missing_managed_tool() {
     ));
 }
 
-use super::{direct, startup};
+use super::startup;
 use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
 use betterlite_mcp::{
     client::tools::result::{ContentBlock, ToolCallResult},
@@ -292,7 +292,7 @@ async fn local_call_needs_authorized_server() {
     ));
 }
 
-use betterlite_server_mcp::mcp::{hook_payloads::ToolArguments, ops_execution::types::Call};
+use betterlite_server_mcp::mcp::hook_payloads::ToolArguments;
 async fn run_direct(
     ports: &Ports,
     allowed: &[MCPServer],
@@ -313,5 +313,57 @@ async fn run_direct(
         request_data: &Default::default(),
         start_time: Utc::now().fixed_offset(),
     };
-    Box::pin(direct::execute(ports, Call::from(request))).await
+    use crate::api::mcp_rest_tool_execution::ports::ToolCallPorts as _;
+    ports.execute_mcp_tool(request).await
+}
+
+#[tokio::test]
+async fn resolves_call_metadata() {
+    use crate::api::mcp_rest_tool_execution::ports::ToolCallPorts as _;
+    let data = serde_json::from_str(r#"{"model":"tool","metadata":{"guardrails":["inner"],"tags":["red"]},"guardrails":["outer"]}"#).unwrap();
+    let result = ports().resolve_guardrail_context(&data);
+    assert_eq!(result.model.as_deref(), Some("tool"));
+    assert_eq!(
+        serde_json::to_value(result.metadata).unwrap(),
+        serde_json::json!({"guardrails":["inner","outer"],"guardrail_config":{},"tags":["red"]})
+    );
+}
+
+#[tokio::test]
+async fn empty_scope_and_denial() {
+    use betterlite_server_mcp::mcp::ops_gateway::{
+        backend::{GatewayBackend as _, ScopedCall},
+        error::GatewayError,
+    };
+    let backend = ports();
+    let names = ["missing".to_owned()];
+    let scope = || ScopedCall {
+        auth: None,
+        names: Some(&names),
+        client_ip: Some("127.0.0.1"),
+    };
+    assert!(backend.request_scope(scope()).await.unwrap().is_empty());
+    assert!(backend.call_scope(scope()).await.unwrap().is_empty());
+    assert!(matches!(
+        backend.denial(scope()).await,
+        GatewayError::Http { status: 403, .. }
+    ));
+}
+
+#[tokio::test]
+async fn outcome_status_and_count() {
+    let list = ports();
+    let ok = list.outcome_wire_value(&ServerOutcome::Ok { tool_count: 4 });
+    assert_eq!(
+        (ok.status, ok.tool_count, ok.http_status),
+        ("ok", Some(4), None)
+    );
+    let fault = list.outcome_wire_value(&ServerOutcome::Fault(ListFault {
+        tag: FaultTag::Forbidden,
+        status_code: Some(403),
+    }));
+    assert_eq!(
+        (fault.status, fault.tool_count, fault.http_status),
+        ("forbidden", None, Some(403))
+    );
 }

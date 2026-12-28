@@ -1,16 +1,13 @@
 mod preview;
 pub mod tools;
-
-use std::sync::Arc;
-
-use axum::Router;
-use betterlite_mcp::mcp_preview::timeouts::Timeouts;
-use betterlite_server_mcp::mcp::preview_staging::openapi::OpenApiLoader;
-
 use self::preview::PreviewFactory;
 use super::state::McpState;
 use crate::api::mcp_preview_routes::{self, PreviewState, runner::TemporaryRunner};
 use crate::state::ServerState;
+use axum::Router;
+use betterlite_mcp::mcp_preview::timeouts::Timeouts;
+use betterlite_server_mcp::mcp::preview_staging::openapi::OpenApiLoader;
+use std::sync::Arc;
 
 pub(super) fn router(mcp: &Arc<McpState>, state: &Arc<ServerState>) -> Router {
     // Bootstrap reports a failed upstream build before the server can accept requests.

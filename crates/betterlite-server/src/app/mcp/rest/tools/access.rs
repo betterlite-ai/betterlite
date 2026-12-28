@@ -1,5 +1,3 @@
-use std::{collections::BTreeSet, sync::Arc};
-
 use super::Ports;
 use crate::app::mcp::{
     identity::access::{Snapshot, View, registry::union},
@@ -22,12 +20,10 @@ use betterlite_mcp::{
     },
     ui_session::ContextServers as _,
 };
-use betterlite_server_mcp::mcp::{
-    management_server_access::AccessibleServerSources as _,
-    tool_precheck::checks::KeyTeamToolAccess,
-    tool_session_reads::{LiveToolReads, RegistryTools},
-};
-
+use betterlite_server_mcp::mcp::management_server_access::AccessibleServerSources as _;
+use betterlite_server_mcp::mcp::tool_precheck::checks::KeyTeamToolAccess;
+use betterlite_server_mcp::mcp::tool_session_reads::{LiveToolReads, RegistryTools};
+use std::{collections::BTreeSet, sync::Arc};
 impl RegistryTools for &View<'_> {
     type Error = UnionError;
     async fn operator_open_server_ids(
@@ -59,7 +55,6 @@ impl ToolsetPermissions for &View<'_> {
             .map_err(|error| ToolsetScopeError::Port(error.to_string()))
     }
 }
-
 impl Ports {
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, Error> {
         self.sources
@@ -68,7 +63,6 @@ impl Ports {
             .map_err(|error| Error::Port(error.to_string()))
     }
 }
-
 impl AccessContexts for Ports {
     async fn contexts(&self, auth: &Auth) -> Result<Vec<Auth>, Error> {
         self.sources
@@ -139,7 +133,6 @@ pub(super) async fn permissions(
         .await
         .map_err(|error| Error::Port(error.to_string()))
 }
-
 #[async_trait]
 impl KeyTeamToolAccess for Ports {
     type Error = Error;

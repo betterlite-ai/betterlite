@@ -1,24 +1,18 @@
 mod tests;
-
+use crate::api::mcp_rest_tools::error::ToolFetchError;
+use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault, ServerToolsRequest};
+use crate::app::mcp::upstream::listing::Listing;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory as Category};
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::rest_access::headers::ServerAuthHeader;
 use betterlite_mcp::wire_compat::errors::{ServerListError, UpstreamAuthError};
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
-use betterlite_server_mcp::mcp::tool_listing::{
-    ListingRequest,
-    catalog::CatalogLogging,
-    error::{Failure, ListingError, map_failure},
-};
+use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
+use betterlite_server_mcp::mcp::tool_listing::catalog::CatalogLogging;
+use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError, map_failure};
 use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::SecretString;
-
-use crate::api::mcp_rest_tools::{
-    error::ToolFetchError,
-    ports::{FaultTag, ListFault, ServerToolsRequest},
-};
-use crate::app::mcp::upstream::listing::Listing;
 
 pub(super) struct ServerListing<'call> {
     input: ServerToolsRequest<'call>,
@@ -75,7 +69,6 @@ impl ServerListing<'_> {
         Ok(decoded.map_err(|error| map_failure(Failure::Json(error), name, false))?)
     }
 }
-
 impl From<ListingError> for ToolFetchError {
     fn from(error: ListingError) -> Self {
         let ListingError::Failed { carrier, .. } = error;
@@ -93,16 +86,21 @@ impl From<ListingError> for ToolFetchError {
                 server_name,
                 fault: ListFault {
                     status_code: fault.status_code,
-                    tag: match fault.tag {
-                        Category::AuthRequired => FaultTag::AuthRequired,
-                        Category::Forbidden => FaultTag::Forbidden,
-                        Category::Timeout => FaultTag::Timeout,
-                        Category::Unreachable => FaultTag::Unreachable,
-                        Category::UpstreamError => FaultTag::UpstreamError,
-                        Category::Internal => FaultTag::Internal,
-                    },
+                    tag: FaultTag::from(fault.tag),
                 },
             }),
+        }
+    }
+}
+impl From<Category> for FaultTag {
+    fn from(tag: Category) -> Self {
+        match tag {
+            Category::AuthRequired => Self::AuthRequired,
+            Category::Forbidden => Self::Forbidden,
+            Category::Timeout => Self::Timeout,
+            Category::Unreachable => Self::Unreachable,
+            Category::UpstreamError => Self::UpstreamError,
+            Category::Internal => Self::Internal,
         }
     }
 }

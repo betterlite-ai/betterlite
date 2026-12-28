@@ -1,12 +1,10 @@
 use super::Ports;
-use betterlite_db::{
-    mcp::table_access::store::McpTableStore,
-    mcp_stored_contracts::MCPTokenEndpointAuthMethod as Method,
-    mcp_user_credentials::types::OAuthCredentialPayload as Payload,
-    oauth_token_resolution::{
-        TOKEN_EXPIRY_BUFFER_SECONDS,
-        ports::{TokenEndpointPost, TokenRequest, TokenRequestBuilder, TokenResponse},
-    },
+use betterlite_db::mcp::table_access::store::McpTableStore;
+use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod as Method;
+use betterlite_db::mcp_user_credentials::types::OAuthCredentialPayload as Payload;
+use betterlite_db::oauth_token_resolution::TOKEN_EXPIRY_BUFFER_SECONDS;
+use betterlite_db::oauth_token_resolution::ports::{
+    TokenEndpointPost, TokenRequest, TokenRequestBuilder, TokenResponse,
 };
 use betterlite_mcp::{
     credential_contracts::token_endpoint_auth::TokenEndpointAuthConfigError,
@@ -15,13 +13,11 @@ use betterlite_mcp::{
     server_record::MCPServer,
 };
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_server_mcp::mcp::{
-    outbound_credentials::{SystemWallClock, authz_code_refresher::ports::TokenEndpointPost as _},
-    rest_reads::{LiveRestReads, TokenResolver},
-};
+use betterlite_server_mcp::mcp::outbound_credentials::SystemWallClock;
+use betterlite_server_mcp::mcp::outbound_credentials::authz_code_refresher::ports::TokenEndpointPost as _;
+use betterlite_server_mcp::mcp::rest_reads::{LiveRestReads, TokenResolver};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
-
 impl TokenRequestBuilder<MCPServer> for Ports {
     type Error = TokenEndpointAuthConfigError;
     fn token_request(&self, server: &MCPServer) -> Result<TokenRequest, Self::Error> {

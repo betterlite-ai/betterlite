@@ -1,32 +1,23 @@
 mod tests;
-
 use super::Ports;
 use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs, ToolCallMetadata};
-use crate::app::inference::{
-    failure_logging::{FailureExit, HookStep, hook_step},
-    success_logging::{FullReply, SuccessExit},
-};
+use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
+use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_logging::{
-    logging_failure::FailureReport,
-    logging_metadata::exception::failure_facts,
-    logging_state::{
-        LoggingState,
-        events::{LoggingEvent, has_run_logging},
-    },
-    logging_success::types::SuccessResult,
-    mcp_tool_hook::{dispatch::async_post_mcp_tool_call_hook, types::McpToolResult},
-};
+use betterlite_logging::logging_failure::FailureReport;
+use betterlite_logging::logging_metadata::exception::failure_facts;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::events::{LoggingEvent, has_run_logging};
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_logging::mcp_tool_hook::dispatch::async_post_mcp_tool_call_hook;
+use betterlite_logging::mcp_tool_hook::types::McpToolResult;
 use betterlite_mcp::client::tools::result::CallToolResult;
-use betterlite_server_guardrails::{
-    guardrail_dispatch::hook_errors::convert, guardrails::callback_caps::errors::ProxyHookError,
-};
-use betterlite_server_mcp::mcp::ops_execution::{
-    logging::{CallRecord, LogError, ToolCallLog},
-    types::{CallFailure, RequestData},
-};
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+use betterlite_server_mcp::mcp::ops_execution::logging::{CallRecord, LogError, ToolCallLog};
+use betterlite_server_mcp::mcp::ops_execution::types::{CallFailure, RequestData};
 use chrono::{DateTime, FixedOffset};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -38,7 +29,6 @@ struct Log {
     data: RequestData,
     failed: OnceLock<Arc<Mutex<LoggingState>>>,
 }
-
 impl Log {
     fn take_pending(&self) -> Option<LoggingState> {
         self.pending
@@ -80,7 +70,6 @@ impl CallLog for Log {
         }
     }
 }
-
 #[async_trait]
 impl ToolCallLog for Log {
     fn call_details(&self) -> Option<&RequestData> {
@@ -94,7 +83,6 @@ impl ToolCallLog for Log {
             }
         }
     }
-
     async fn post_mcp_tool_call_hook(
         &self,
         mut result: CallToolResult,
@@ -119,7 +107,6 @@ impl ToolCallLog for Log {
         result.is_error = rewritten.is_error;
         Ok(result)
     }
-
     async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
         let pending = self.take_pending();
         let Some(state) = pending else {
@@ -153,7 +140,6 @@ impl ToolCallLog for Log {
         }
         Ok(())
     }
-
     async fn post_call_failure(
         &self,
         failure: &CallFailure,

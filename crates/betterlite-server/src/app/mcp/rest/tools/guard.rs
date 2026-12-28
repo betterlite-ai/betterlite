@@ -1,9 +1,8 @@
 mod tests;
 use super::Ports;
-use crate::guardrails::{
-    callback_caps::errors::ProxyHookError,
-    post_call_hooks::{PostCallServices, mcp_result::post_mcp_call_hook},
-};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::post_call_hooks::PostCallServices;
+use crate::guardrails::post_call_hooks::mcp_result::post_mcp_call_hook;
 use crate::proxy_logging::state::route_hooks::pre_call_hook;
 use crate::proxy_logging::{
     hook_ports::{a2a_text::A2aResponseText, deferral::PolicyDeferral, live::LiveGuardrails},
@@ -26,7 +25,6 @@ use betterlite_server_mcp::mcp::{
     tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
 };
 use std::{collections::BTreeMap, convert::Infallible, fmt::Display, sync::Arc};
-
 impl AlertSender for Ports {
     type Error = Infallible;
     async fn send(&self, request: AlertRequest<'_>) -> Result<(), Infallible> {
@@ -36,7 +34,7 @@ impl AlertSender for Ports {
     }
 }
 
-fn failure(error: impl Display) -> GuardrailFailure {
+fn failure<E: Display>(error: E) -> GuardrailFailure {
     GuardrailFailure {
         exception_type: "MCPGuardrailError".to_owned(),
         exception_message: error.to_string(),
@@ -78,7 +76,6 @@ fn kwargs(
         ..McpHookKwargs::default()
     })
 }
-
 impl GuardrailHook for Ports {
     async fn pre_call_hook(
         &self,
@@ -126,7 +123,6 @@ fn post_services(ports: &Ports) -> Result<PostCallServices, ProxyHookError> {
         stream_translation: Arc::new(translations),
     })
 }
-
 #[async_trait]
 impl PostCallGuardrails for &Ports {
     async fn post_mcp_call(

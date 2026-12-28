@@ -1,31 +1,26 @@
 mod tests;
-
 use super::{Ports, execution::byok, startup, tokens::rows};
 use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
 use crate::app::mcp::identity::access::registry::snapshot;
-use betterlite_mcp::{
-    client::tools::result::ToolCallResult,
-    registry::{servers::ServerRegistry, tool_owner::ToolOwners},
-    rest_access::error::RestAccessError,
-    wire_compat::tool_outcome::WireCompat,
-};
+use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::registry::servers::ServerRegistry;
+use betterlite_mcp::registry::tool_owner::ToolOwners;
+use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
-use betterlite_server_mcp::mcp::{
-    catalog_guard::headers::HeaderSanitizeContext,
-    ops_auth::byok::DatabaseRead,
-    ops_execution::{
-        error::ExecutionError,
-        execute::Operations,
-        logging::{LogError, ToolCallLog},
-        route::RegistryRouting,
-        types::{Call, RequestData, StandardLoggingMcpToolCall},
-    },
+use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
+use betterlite_server_mcp::mcp::ops_auth::byok::DatabaseRead;
+use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
+use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
+use betterlite_server_mcp::mcp::ops_execution::execute::Operations;
+use betterlite_server_mcp::mcp::ops_execution::logging::{LogError, ToolCallLog};
+use betterlite_server_mcp::mcp::ops_execution::route::RegistryRouting;
+use betterlite_server_mcp::mcp::ops_execution::types::{
+    Call, RequestData, StandardLoggingMcpToolCall,
 };
-use std::{
-    mem,
-    sync::{Mutex, OnceLock, PoisonError},
-};
+use std::mem;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 impl<'call> From<ExecuteToolCall<'call>> for Call<'call> {
     fn from(input: ExecuteToolCall<'call>) -> Self {
@@ -49,7 +44,6 @@ impl<'call> From<ExecuteToolCall<'call>> for Call<'call> {
         }
     }
 }
-
 impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
     fn from(error: ExecutionError<RestAccessError>) -> Self {
         match error {
@@ -102,7 +96,6 @@ impl ToolCallLog for Details {
         }))
     }
 }
-
 impl Ports {
     pub(super) async fn routing(&self) -> (ServerRegistry, ToolOwners) {
         let registry = &self.mcp.core.registry;
@@ -116,7 +109,15 @@ impl Ports {
 }
 type Reply = Result<ToolCallResult, ToolCallFailure>;
 
-pub(super) async fn execute(ports: &Ports, call: Call<'_>) -> Reply {
+pub(super) enum Invocation<'a> {
+    Direct(Call<'a>),
+    Logged(CallToolRequest<'a>),
+}
+pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
+    let (request_data, root_path) = match &input {
+        Invocation::Direct(call) => (call.request_data, call.root_path),
+        Invocation::Logged(call) => (call.request_data, call.root_path),
+    };
     let core = &ports.mcp.core;
     let registry = &core.registry;
     startup::install(registry, &ports.upstream.listing).await;
@@ -126,7 +127,7 @@ pub(super) async fn execute(ports: &Ports, call: Call<'_>) -> Reply {
         rows,
         cipher: &registry.parts.cipher,
     });
-    let data = Mutex::new(call.request_data.clone());
+    let data = Mutex::new(request_data.clone());
     let ops = Operations {
         routing: RegistryRouting {
             registry: &servers,
@@ -142,11 +143,14 @@ pub(super) async fn execute(ports: &Ports, call: Call<'_>) -> Reply {
             data,
             snapshot: OnceLock::new(),
         },
-        byok: byok(ports, db.as_ref(), call.root_path),
+        byok: byok(ports, db.as_ref(), root_path),
         access: ports,
         hooks: Some(ports.hooks.as_ref()),
         request_logger: None,
         header_context: &HeaderSanitizeContext::from(ports),
     };
-    Ok(Box::pin(ops.execute_mcp_tool(call)).await?)
+    Ok(match input {
+        Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await?,
+        Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)).await?,
+    })
 }

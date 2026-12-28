@@ -7,13 +7,11 @@ use crate::api::mcp_rest_tools::{
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth as Auth;
-use betterlite_mcp::{
-    faults::list_outcomes::{self, ListFaultCategory as Category, ServerListFault},
-    request_headers::raw_headers::RawHeaders,
-    rest_access::error::{RestAccessError as Error, RestDetail},
-    server_record::MCPServer,
-    tool_access::checks::tool_is_granted,
-};
+use betterlite_mcp::faults::list_outcomes::{self, ListFaultCategory as Category, ServerListFault};
+use betterlite_mcp::request_headers::raw_headers::RawHeaders;
+use betterlite_mcp::rest_access::error::{RestAccessError as Error, RestDetail};
+use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::tool_access::checks::tool_is_granted;
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
     ops_listing::merge,
@@ -22,7 +20,6 @@ use betterlite_server_mcp::mcp::{
     tool_search::virtual_tools::VIRTUAL_TOOL_DEFINITIONS,
     transport_checks::gates::{allowlist_from_settings, reject_disallowed_client},
 };
-
 impl ToolListPorts for Ports {
     async fn list_server_tools(
         &self,
@@ -52,12 +49,10 @@ impl ToolListPorts for Ports {
         Box::pin(ServerListing::from(request).list_server_tools(&self.upstream.listing, &logging))
             .await
     }
-
     fn filter_allowed_tools(&self, mut tools: Vec<MCPTool>, server: &MCPServer) -> Vec<MCPTool> {
         filter_tools(&mut tools, server, &self.mcp.core.registry.prefixes);
         tools
     }
-
     async fn filter_key_permissions(
         &self,
         mut tools: Vec<MCPTool>,
@@ -70,7 +65,6 @@ impl ToolListPorts for Ports {
         tools.retain(|tool| tool_is_granted(&tool.name, allowed.as_deref()));
         Ok(tools)
     }
-
     fn classify_list_failure(&self, error: &ToolFetchError) -> ListFault {
         match error {
             ToolFetchError::UpstreamAuth(value) => ListFault {
@@ -84,26 +78,29 @@ impl ToolListPorts for Ports {
             ToolFetchError::Listed(value) => value.fault.clone(),
         }
     }
-
     fn list_fault_http_status(&self, fault: &ListFault) -> u16 {
-        let tag = match fault.tag {
-            FaultTag::AuthRequired => Category::AuthRequired,
-            FaultTag::Forbidden => Category::Forbidden,
-            FaultTag::Timeout => Category::Timeout,
-            FaultTag::Unreachable => Category::Unreachable,
-            FaultTag::UpstreamError => Category::UpstreamError,
-            FaultTag::Internal => Category::Internal,
-        };
-        list_outcomes::list_fault_http_status(&ServerListFault {
-            tag,
-            status_code: fault.status_code,
-        })
+        let value = ServerListFault::from(fault);
+        list_outcomes::list_fault_http_status(&value)
     }
-
     fn outcome_wire_value(&self, outcome: &ServerOutcome) -> OutcomeWire {
-        let (status, tool_count, http_status) = match outcome {
-            ServerOutcome::Ok { tool_count } => ("ok", Some(*tool_count), None),
-            ServerOutcome::Fault(fault) => (fault.tag.as_str(), None, fault.status_code),
+        let value = match outcome {
+            ServerOutcome::Ok { tool_count } => {
+                list_outcomes::ServerOutcome::Ok(list_outcomes::ServerListOk {
+                    tool_count: *tool_count,
+                })
+            }
+            ServerOutcome::Fault(fault) => {
+                list_outcomes::ServerOutcome::Fault(ServerListFault::from(fault))
+            }
+        };
+        let (status, tool_count, http_status) = match list_outcomes::outcome_wire_value(&value) {
+            list_outcomes::OutcomeWireValue::Ok { status, tool_count } => {
+                (status, Some(tool_count), None)
+            }
+            list_outcomes::OutcomeWireValue::Fault {
+                status,
+                http_status,
+            } => (FaultTag::from(status).as_str(), None, http_status),
         };
         OutcomeWire {
             status,
@@ -111,11 +108,9 @@ impl ToolListPorts for Ports {
             http_status,
         }
     }
-
     fn aggregate_server_key(&self, server: &MCPServer) -> String {
         merge::aggregate_server_key(server, &self.mcp.core.registry.prefixes)
     }
-
     fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), Error> {
         let allowlist = allowlist_from_settings(&self.state.shared.proxy_config.general_settings);
         let mut raw = HeaderMap::new();
@@ -132,7 +127,6 @@ impl ToolListPorts for Ports {
             }
         })
     }
-
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {
         VIRTUAL_TOOL_DEFINITIONS
             .iter()
@@ -148,5 +142,21 @@ impl ToolListPorts for Ports {
                 })
             })
             .collect()
+    }
+}
+impl From<&ListFault> for ServerListFault {
+    fn from(fault: &ListFault) -> Self {
+        let tag = match fault.tag {
+            FaultTag::AuthRequired => Category::AuthRequired,
+            FaultTag::Forbidden => Category::Forbidden,
+            FaultTag::Timeout => Category::Timeout,
+            FaultTag::Unreachable => Category::Unreachable,
+            FaultTag::UpstreamError => Category::UpstreamError,
+            FaultTag::Internal => Category::Internal,
+        };
+        Self {
+            tag,
+            status_code: fault.status_code,
+        }
     }
 }

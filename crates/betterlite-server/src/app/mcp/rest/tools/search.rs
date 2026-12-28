@@ -1,7 +1,7 @@
 mod tests;
-
-use std::sync::Arc;
-
+use crate::app::inference::router_calls::embedder::{RouterEmbedder, router_embedder};
+use crate::app::inference::router_calls::error::RouterCallsError;
+use crate::state::ServerState;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::Config;
 use betterlite_semantic::{Embedder, SemanticTextIndex};
@@ -9,11 +9,8 @@ use betterlite_server_mcp::mcp::search_handlers::ports::{RouterEmbedders, Search
 use betterlite_server_mcp::mcp::tool_search::settings::{
     MCPToolSearchSettings, MCPToolSearchSettingsError,
 };
+use std::sync::Arc;
 use tokio::sync::Mutex;
-
-use crate::app::inference::router_calls::embedder::{RouterEmbedder, router_embedder};
-use crate::app::inference::router_calls::error::RouterCallsError;
-use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
@@ -27,7 +24,6 @@ struct CallerEmbedders {
     router: RouterEmbedder,
     caller: UserAPIKeyAuth,
 }
-
 impl RouterEmbedders for CallerEmbedders {
     fn embedder(&self, embedding_model: &str) -> Box<dyn Embedder> {
         Box::new(self.router.embedder(embedding_model, self.caller.clone()))
@@ -65,29 +61,24 @@ impl<'call> RequestSearch<'call> {
         })
     }
 }
-
 impl SearchSettings for RequestSearch<'_> {
     fn agent_embedding_model(&self) -> Option<&str> {
         self.config.sections.agent_search.embedding_model.as_deref()
     }
-
     fn skill_embedding_model(&self) -> Option<&str> {
         let skills = &self.config.sections.claude_skill_write;
         skills.skill_search_embedding_model.as_deref()
     }
-
     fn mcp_tool_search_settings(
         &self,
     ) -> Result<MCPToolSearchSettings, MCPToolSearchSettingsError> {
         Ok(self.tool_settings.clone())
     }
-
     fn llm_router(&self) -> Option<&dyn RouterEmbedders> {
         self.embeddings
             .as_ref()
             .map(|value| -> &dyn RouterEmbedders { value })
     }
-
     fn mcp_search_index(&self) -> &Mutex<SemanticTextIndex> {
         self.index
     }
