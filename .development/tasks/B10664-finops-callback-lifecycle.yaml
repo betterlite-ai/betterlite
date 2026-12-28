@@ -1,0 +1,138 @@
+id: B10664
+title: "FinOps callback registration follows LiteLLM's lifecycle"
+description: >-
+  B073 reviews found four gaps in Vantage callback registration. B073 assigns them
+  to B10664 in 74249bbd50b. Manual exports use the first registered logger.
+  A stale logger can send spend data to a destination the operator removed.
+
+
+  lifespan/startup/jobs/reports.rs:211 reads callback names from the settings store.
+  background_jobs/bodies/finops.rs:132 treats a requested event as registered.
+  The store can contain names when model loading is disabled or a list is full.
+  Populate the concrete Vantage lists from accepted registrations.
+
+
+  finops/setup.rs:28 registers event loggers only at startup. Update database-owned
+  entries when deployment_sync/router_sync.rs:65 successfully syncs callbacks.
+  finops/loggers.rs:186 uses the later environment for every logger. Build YAML
+  event loggers with the environment available before deployment sync.
+  Keep the later environment for loggers created from the database.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/startup/jobs/reports.rs
+    - crates/betterlite/src/lifespan/startup/jobs/tests.rs
+    - crates/betterlite/src/background_jobs/bodies/finops.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/setup.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/loggers.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/tests.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/tests/loggers.rs
+    - crates/betterlite/src/background_jobs/bodies/finops/tests/support.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/exports.rs
+    - crates/betterlite/src/lifespan/production/tests/config_admin/finops.rs
+    - crates/betterlite/src/deployment_sync/router_sync.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5193-L5205
+    why: The supported_db_objects list selects which objects load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8158-L8164
+    why: Only model loading runs the router update.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7512-L7513
+    why: The router registers callbacks only when it has loaded the config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5376-L5382
+    why: Removal undoes the entries that the database registration added or displaced.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7545-L7573
+    why: Each sync removes stale registrations and records which entries changed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vantage/vantage_logger.py#L117-L129
+    why: The scheduled job keeps the first logger it bound.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1419-L1425
+    why: Startup turns accepted event names into loggers after loading YAML.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L601-L617
+    why: The event logger joins the matching synchronous and asynchronous lists.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8042-L8053
+    why: Loading database settings applies environment overrides.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vantage/vantage_logger.py#L46-L49
+    why: The constructor resolves VANTAGE_BASE_URL from the environment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L246-L247
+    why: LITELLM_MAX_CALLBACKS sets the limit.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L151-L163
+    why: A full list rejects the callback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L257-L272
+    why: The manager checks capacity before adding a name or logger.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L479-L490
+    why: Manual export returns 404 when it finds neither a registered logger nor stored settings.
+dod:
+  - text: >-
+      Derive database event memberships from successful deployment callback registration.
+      Test supported_db_objects: [mcp] with success_callback: [vantage] only in the
+      database and no stored Vantage settings. No Vantage event logger registers.
+      POST /vantage/export returns 404 and sends no upload. See LiteLLM
+      [proxy_server.py:5193-5205](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5193-L5205),
+      [proxy_server.py:8158-8164](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8158-L8164),
+      [proxy_server.py:7512-7513](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7512-L7513) and
+      [vantage_endpoints.py:479-490](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L479-L490).
+    proof: [lifecycle-tests, deployment-tests, export-tests]
+  - text: >-
+      Test successive deployment syncs with database-only success_callback: [vantage],
+      then an empty list, then [vantage] again. Without stored Vantage settings,
+      POST /vantage/export returns 200, 404 and 200 in order. Verify one upload
+      per success and none after removal. Only database-owned entries change.
+      Verify that YAML registrations survive and a bound job keeps its logger.
+      See LiteLLM
+      [proxy_server.py:5376-5382](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5376-L5382),
+      [proxy_server.py:7545-7573](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7545-L7573) and
+      [vantage_logger.py:117-129](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vantage/vantage_logger.py#L117-L129).
+    proof: [lifecycle-tests, deployment-tests, job-tests, export-tests]
+  - text: >-
+      Test two conflicting loopback destinations for VANTAGE_BASE_URL.
+      With YAML success_callback: [vantage], a manual export reaches the original
+      destination even after the database overrides the URL. In a separate run
+      with only the database callback, it reaches the override. See LiteLLM
+      [utils.py:1419-1425](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1419-L1425),
+      [utils.py:601-617](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L601-L617),
+      [proxy_server.py:8042-8053](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8042-L8053) and
+      [vantage_logger.py:46-49](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vantage/vantage_logger.py#L46-L49).
+    proof: [lifecycle-tests, job-tests, composition-tests]
+  - text: >-
+      Populate each concrete Vantage list only with callbacks that list accepted.
+      Test YAML success_callback: [vantage] with LITELLM_MAX_CALLBACKS=0 and no
+      stored Vantage settings. Both success lists stay empty for Vantage.
+      POST /vantage/export returns 404 and sends no upload. See LiteLLM
+      [constants.py:246-247](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L246-L247),
+      [logging_callback_manager.py:151-163](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L151-L163),
+      [logging_callback_manager.py:257-272](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L257-L272) and
+      [vantage_endpoints.py:479-490](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L479-L490).
+    proof: [lifecycle-tests, job-tests, export-tests]
+checks:
+  optional: []
+  commands:
+    - id: lifecycle-tests
+      why: manual exports reach the wrong destination or use a skipped, removed or rejected logger
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::config_admin::finops::/)'
+    - id: deployment-tests
+      why: deployment sync skips callback cleanup or registers callbacks when model loading is disabled
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::tests::(callbacks_|failed_update_config_read_skips_callbacks|models_absent_from_supported_objects_skips_the_router)/)'
+    - id: job-tests
+      why: startup loses accepted callbacks or a scheduled job loses its logger
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::finops::tests::/) | test(/^background_jobs::bodies::tests::exports::/) | test(/^lifespan::startup::jobs::tests::handoff_jobs_/)'
+    - id: export-tests
+      why: manual export uses a stale logger or bypasses the stored settings fallback
+      run: >-
+        cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::export_/)'
+    - id: composition-tests
+      why: the mounted routes lose access to the shared Vantage loggers
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::spend::finops::tests::mount_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B073 owns the HTTP routes and stored settings fallback. Leave other exporters and job schedules unchanged.
+pitfalls:
+  - B073's Destinations::seed inserts vantage_settings. Omit that row for the callback tests and keep the spend row so uploads are observable.
+  - A config read alone can change the settings store. Only a successful callback sync changes database event memberships.
+review_level: standard
+budget:
+  max_changed_lines: 450
+  max_new_expects: 0
