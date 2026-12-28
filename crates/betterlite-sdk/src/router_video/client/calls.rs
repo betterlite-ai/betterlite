@@ -105,7 +105,12 @@ impl Session<'_> {
         }
     }
 
-    pub(super) async fn list(mut self) -> Answer {
+    pub(super) async fn list_or_remix(mut self, remix: bool) -> Answer {
+        if remix {
+            let result =
+                page_call!(self, VideoRemixCall, RemixRequest, avideo_remix; video_id, prompt);
+            return json(&result.map_err(|failed| failed.class)?);
+        }
         let sdk = self.provider.sdk;
         let snapshot = sdk.catalog.model_cost.load();
         let context = &sdk.catalog.context(&snapshot);
@@ -132,11 +137,6 @@ impl Session<'_> {
             }
         }
         Ok(reply)
-    }
-
-    pub(super) async fn remix(mut self) -> Answer {
-        let result = page_call!(self, VideoRemixCall, RemixRequest, avideo_remix; video_id, prompt);
-        json(&result.map_err(|failed| failed.class)?)
     }
 }
 

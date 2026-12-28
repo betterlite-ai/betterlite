@@ -96,9 +96,8 @@ impl VideoEntry for Entry {
         let session = self.prepare(args, &clients)?;
         let answer = match kind {
             Kind::Generation => session.generation().await,
-            Kind::List => session.list().await,
+            Kind::List | Kind::Remix => session.list_or_remix(*kind == Kind::Remix).await,
             Kind::Status | Kind::Content => session.retrieve(*kind == Kind::Content).await,
-            Kind::Remix => session.remix().await,
             Kind::CreateCharacter => edits::create_character(session).await,
             Kind::GetCharacter => edits::get_character(session).await,
             Kind::Edit => edits::change(session, Job::Edit).await,
