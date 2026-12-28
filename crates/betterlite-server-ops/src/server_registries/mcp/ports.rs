@@ -10,7 +10,7 @@ use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp::table_access::user_tables::db_find_dcr_client_blob;
-use betterlite_db::mcp::table_access::{db_find_mcp_server_rows, readable_mcp_servers};
+use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readable_mcp_servers};
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
@@ -66,7 +66,7 @@ impl ServerRows for DbServerRows {
                 *groups = JsonData::Array(Vec::new());
             }
         }
-        readable_mcp_servers(rows, &self.cipher)
+        readable_mcp_servers(McpRows::Registry(rows), &self.cipher)
     }
 }
 

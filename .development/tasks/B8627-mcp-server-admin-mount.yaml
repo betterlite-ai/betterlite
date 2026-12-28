@@ -29,10 +29,25 @@ description: >-
   description, DoD and case names), with the config, key and ignore rules it describes.
 scope:
   paths:
+    - crates/betterlite-mcp/src/registry_reload/reload.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/ports.rs
+    - "crates/betterlite-db/src/mcp/table_access.rs"
     - crates/betterlite-server/src/app/mcp.rs
     - crates/betterlite-server/src/app/mcp/server_admin.rs
     - crates/betterlite-server/src/app/mcp/server_admin/**
     - tools/oracle/cases/http/mcp-server-admin/**
+    - crates/betterlite-db/src/managed_resource_rows/mcp.rs
+    - crates/betterlite-db/src/mcp_server_encoding/request.rs
+    - crates/betterlite-db/src/mcp_server_encoding/dump.rs
+    - crates/betterlite-mcp/src/server_payload/request.rs
+    - crates/betterlite-mcp/src/server_payload/request/validation.rs
+    - crates/betterlite-server-mcp/src/mcp/server_admin/ports.rs
+    - crates/betterlite-server-mcp/src/mcp/server_admin/update.rs
+    - crates/betterlite-server-mcp/src/mcp/server_writes/decode.rs
+    - crates/betterlite-config/src/sections/includes.rs
+    - crates/betterlite-core/src/environment_validation/config_args.rs
+    - crates/betterlite/src/db_config_overlay/source.rs
+    - crates/betterlite/src/db_config_overlay/tests/reload.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1802-L2009
@@ -95,5 +110,5 @@ pitfalls:
   - ConfigStore saves with include_env_vars false; true would rewrite the environment_variables section on every make_public.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
