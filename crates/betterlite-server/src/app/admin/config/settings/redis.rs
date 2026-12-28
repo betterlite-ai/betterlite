@@ -54,7 +54,7 @@ pub(super) fn coordination(shared: &Arc<Shared>) -> CoordinationRedisRoutesState
         audit: Arc::<Parts>::clone(&shared.audit),
         config: Arc::clone(&shared.proxy_config),
         cache_is_redis: false,
-        environment: Arc::new(shared.environment.clone()),
+        environment: Arc::default(),
     }
 }
 

@@ -29,7 +29,7 @@ pub async fn save(
     };
     let enabled = match state.settings.live() {
         Some(live) => live.config.lock().await.store_model_in_db,
-        None => state.config.store_model_in_db_enabled(),
+        None => state.config.store_model_in_db,
     };
     if !enabled {
         return Err(RouteError::StorageDisabled);

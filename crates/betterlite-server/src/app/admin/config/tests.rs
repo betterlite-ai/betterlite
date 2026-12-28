@@ -7,6 +7,7 @@ mod policy;
 use std::collections::BTreeMap;
 use std::future::{Future, pending};
 use std::pin::Pin;
+use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -778,12 +779,16 @@ async fn oneshot_settings_select_the_shared_secret_manager() {
 
 #[tokio::test]
 async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
-    let state = state_for(&empty_config());
+    let env = BTreeMap::from([("REDIS_HOST".to_owned(), "cache".to_owned())]);
+    let state = state_in(&empty_config(), env);
     let ports = settings::build(&state);
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.theme.storage.store_model_in_db());
     assert!(!ports.coordination.audit.enabled());
+    assert!(ports.coordination.environment.is_empty());
     let redis = ports.coordination.settings;
+    let shared = state.shared.live_secrets.environment.as_ref();
+    assert!(ptr::eq(redis.live().unwrap().environment, shared));
     let saved = redis
         .decode(br#"{"settings":{"host":"cache","password":"sensitive"}}"#)
         .unwrap();
