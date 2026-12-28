@@ -13,6 +13,7 @@ use tower::ServiceExt as _;
 use super::{
     LEGACY, MASTER, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream,
 };
+use crate::api::batch_create_route::tests::Seen;
 use crate::api::file_read_route::{PROVIDER_FILE_PATH, PROVIDER_FILES_PATH};
 use crate::auth::route_match::stage;
 use crate::error_body::json_error;
@@ -330,9 +331,7 @@ fn json_model(mut request: Request<Body>) -> Request<Body> {
 #[case::query_retrieve(get("/unknown-provider/v1/files/f?model=m"))]
 #[case::list_target(get("/unknown-provider/v1/files?target_model_names=m"))]
 #[case::json_content(json_model(get("/unknown-provider/v1/files/f/content")))]
-#[case::json_retrieve(json_model(get("/unknown-provider/v1/files/f")))]
-#[case::json_list(json_model(get("/unknown-provider/v1/files")))]
-#[case::json_delete(json_model(delete("/unknown-provider/v1/files/f")))]
+#[case::query_delete(delete("/unknown-provider/v1/files/f?model=m"))]
 #[tokio::test]
 async fn unknown_model_provider(#[case] request: Request<Body>) {
     let (base, seen, _tasks) = upstream(StatusCode::OK, FILE).await;
@@ -352,6 +351,73 @@ async fn unknown_model_provider(#[case] request: Request<Body>) {
         "'veniceai' is not a valid LlmProviders"
     );
     assert!(seen_lines(&seen).is_empty());
+}
+
+#[rstest]
+#[case::delete(
+    delete("/files/f?model=query"),
+    "openai/gpt-4o-mini",
+    OK,
+    "/v1/files/f"
+)]
+#[case::retrieve(
+    get("/unknown-provider/v1/files/f?model=query"),
+    "veniceai/gpt-4o",
+    FILE,
+    "/v1/files/f"
+)]
+#[case::list(
+    get("/unknown-provider/v1/files?model=query"),
+    "veniceai/gpt-4o",
+    r#"{"object":"list","data":[],"has_more":false}"#,
+    "/v1/files"
+)]
+#[tokio::test]
+async fn query_model_wins_over_json(
+    #[case] request: Request<Body>,
+    #[case] body_model: &str,
+    #[case] reply_body: &'static str,
+    #[case] path: &str,
+) {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, reply_body).await;
+    let mut models = deployment("m", "body-id", &base)
+        .replace("openai/gpt-4o", body_model)
+        .replace("sk-batch-read", "sk-body");
+    models.push_str(deployment("query", "query-id", &base).trim_start_matches("model_list:\n"));
+    assert_model_request(&models, json_model(request), path, &seen).await;
+}
+
+#[rstest]
+#[case::delete(delete("/unknown-provider/v1/files/f?model=m"), OK, "/v1/files/f")]
+#[case::content(
+    get("/unknown-provider/v1/files/f/content?model=m"),
+    "hello",
+    "/v1/files/f/content"
+)]
+#[tokio::test]
+async fn sdk_resolves_model_provider(
+    #[case] request: Request<Body>,
+    #[case] reply_body: &'static str,
+    #[case] path: &str,
+) {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, reply_body).await;
+    let models = deployment("m", "d", &base).replace(
+        "openai/gpt-4o",
+        "azure/command-a-03-2025\n      custom_llm_provider: veniceai",
+    );
+    assert_model_request(&models, request, path, &seen).await;
+}
+
+async fn assert_model_request(models: &str, request: Request<Body>, path: &str, seen: &Seen) {
+    let (state, _) = gateway(models);
+    let app = router(state, Router::new(), Router::new());
+    let method = request.method().clone();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        seen_lines(seen),
+        [format!("{method} {path} Bearer sk-batch-read")]
+    );
 }
 
 #[tokio::test]

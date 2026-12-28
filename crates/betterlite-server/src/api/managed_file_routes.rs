@@ -89,11 +89,9 @@ impl Call<'_> {
         let provider = self.provider(body).await?;
         let mut fields = self.prepare(intake).await?;
         let (target, outcome) = routing::resolve(self, &mut fields, &provider).await?;
-        let model_provider = outcome
-            .credentials
-            .as_ref()
-            .map(|_| target.provider.as_str());
-        file_paths::validate(self.path.provider.as_deref(), model_provider)?;
+        if !outcome.use_model_routing {
+            file_paths::validate(self.path.provider.as_deref(), None)?;
+        }
         self.data = transcode(&fields).map_err(|error| refused(500, &error))?;
         let result = dispatch::execute(self.state, native::SYSTEM, target, &fields).await?;
         if let Some(model) = outcome.model {
@@ -106,7 +104,7 @@ impl Call<'_> {
         reply::success(server, self.caller.auth, &self.data, result, &Object::new())
     }
 
-    async fn provider(&mut self, body: Body) -> Result<String, Failure> {
+    async fn provider(&self, body: Body) -> Result<String, Failure> {
         let query = self.parts.uri.query();
         let fallback = last_query_value(query, "provider");
         let header = provider_from_headers(&self.parts.headers);
@@ -120,9 +118,6 @@ impl Call<'_> {
             let message = "Invalid file request body";
             result.map_err(|reply| refused(reply.status().as_u16(), &message))?
         };
-        if let Some(model) = decoded.get("model").and_then(JsonValue::as_str) {
-            self.data.insert("model".to_owned(), JsonValue::from(model));
-        }
         let hints = ProviderHints {
             path,
             header: header.as_deref(),

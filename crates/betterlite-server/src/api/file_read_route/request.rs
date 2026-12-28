@@ -67,9 +67,9 @@ fn invalid_limit(input: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-pub(super) fn model_hints(query: &Query, headers: &HeaderMap, body: &JsonMap) -> ModelHints {
+pub(super) fn model_hints(query: &Query, headers: &HeaderMap, data: &JsonMap) -> ModelHints {
     ModelHints {
-        body: body
+        body: data
             .get("model")
             .and_then(JsonValue::as_str)
             .map(str::to_owned),

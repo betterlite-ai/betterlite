@@ -117,14 +117,12 @@ where
         data: Box::new(data.clone()),
         envelope: ErrorEnvelope::new(500, error.to_string()),
     })?;
-    let model_provider = chosen
-        .outcome
-        .use_model_routing
-        .then_some(resolved.provider.as_str());
-    file_paths::validate(request.path_provider, model_provider).map_err(|error| Refusal {
-        data: Box::new(data.clone()),
-        envelope: exception_envelope(&error),
-    })?;
+    if !chosen.outcome.use_model_routing {
+        file_paths::validate(request.path_provider, None).map_err(|error| Refusal {
+            data: Box::new(data.clone()),
+            envelope: exception_envelope(&error),
+        })?;
+    }
     let secret = chosen
         .outcome
         .model

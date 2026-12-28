@@ -81,7 +81,7 @@ where
     flow.absorb().await?;
     flow.pre_call(RouteType::FileRetrieve).await?;
 
-    let hints = request::model_hints(query, &flow.parts.headers, &flow.body_data);
+    let hints = request::model_hints(query, &flow.parts.headers, &flow.data);
     let routing = handle_model_based_routing(
         flow.state.catalog.as_deref(),
         flow.state.grants.as_ref(),
