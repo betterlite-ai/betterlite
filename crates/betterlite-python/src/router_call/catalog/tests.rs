@@ -665,6 +665,32 @@ fn catalog_fallback_weights() {
 }
 
 #[rstest]
+#[case::excluded(
+    r#"{"model":"missing","request_kwargs":{"_excluded_deployment_ids":["a"]}}"#,
+    "red",
+    &["a"]
+)]
+#[case::over_tpm(r#"{"model":"missing","input":"many words"}"#, "missing", &[])]
+fn catalog_async_fallback_limit(#[case] request: &str, #[case] model: &str, #[case] ids: &[&str]) {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = build(&handle.borrow(), "{}").unwrap();
+        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"a"}}]"#;
+        catalog.set_model_list(rows).unwrap();
+        let settings =
+            r#"[["routing_strategy","latency-based-routing"],["fallbacks",[{"*":["red"]}]]]"#;
+        catalog.update_settings(settings).unwrap();
+        let healthy = select_async(&catalog, r#"{"model":"missing","input":"hello"}"#).unwrap();
+        assert_eq!(healthy, catalog.deployment(r#""a""#).unwrap());
+        let error = select_async(&catalog, request).unwrap_err();
+        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
+        assert_eq!(details.0, model);
+        assert_eq!(details.4, ids);
+    });
+}
+
+#[rstest]
 #[case::simple_shuffle(Strategy::SimpleShuffle)]
 #[case::least_busy(Strategy::LeastBusy)]
 fn catalog_token_bypass(#[case] mode: Strategy) {

@@ -3,13 +3,18 @@ use super::{NativeErrorPayload, encode, invalid, native};
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
+use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
+use betterlite_router::router_core::candidates::deployment_ids;
+use betterlite_router::router_core::no_deployment::NoDeployment;
 use betterlite_router::router_core::{error::RoutingError, pipeline::StrategyRoute as Route};
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::request::RequestFacts as Facts;
+use betterlite_router::strategy::{self, Strategy as Selector, StrategyContext};
 use betterlite_router::strategy_dispatch::override_resolution::resolve;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
-use betterlite_router::strategy_dispatch::types::RoutingRequest;
+use betterlite_router::strategy_dispatch::types::{Resolution, RoutingRequest};
 use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
 use pyo3::{PyErr, PyResult, Python, types::PyAnyMethods as _};
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -74,18 +79,15 @@ impl Options {
         }
     }
 }
-pub(super) fn choose(route: &mut Route<'_>, base: Strategy, model: &str) -> PyResult<Strategy> {
-    if base == Strategy::Lar1 {
-        return Ok(base);
-    }
+pub(super) fn choose(route: &mut Route<'_>, model: &str) -> PyResult<Resolution> {
     let mut query = RoutingRequest {
         resolved_model: model,
         strategy: route.override_strategy,
         bindings: None,
     };
-    let result = resolve(route.dispatch, &mut query, &route.scope);
-    let Some(ignored) = result.ignored_override else {
-        return Ok(result.strategy);
+    let mut result = resolve(route.dispatch, &mut query, &route.scope);
+    let Some(ignored) = result.ignored_override.take() else {
+        return Ok(result);
     };
     let choices = ignored.supported.into_iter();
     let allowed: Vec<_> = choices.map(Strategy::wire_name).collect();
@@ -95,7 +97,7 @@ pub(super) fn choose(route: &mut Route<'_>, base: Strategy, model: &str) -> PyRe
         let message =
             "Ignoring per-request routing_strategy override '%s'; supported overrides: %s.";
         logger.call_method1("warning", (message, ignored.raw, allowed))?;
-        Ok(result.strategy)
+        Ok(result)
     })
 }
 pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Option<usize> {
@@ -123,6 +125,41 @@ pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Option<
         result.ok()
     });
     tasks.join_next().await?.ok()?
+}
+pub(super) async fn select_healthy(
+    live: &Live,
+    catalog: &DeploymentCatalog,
+    context: StrategyContext<'_>,
+    sync: bool,
+) -> PyResult<String> {
+    let rows = context.deployments;
+    let model = context.model_group;
+    if !context.route.request.specific_deployment
+        && !catalog.model_names.contains(model)
+        && let [row] = rows
+        && row.id() == Some(model)
+    {
+        return encode(&row.to_json());
+    }
+    // Sync cost routing can return a named deployment but has no selector for a pool.
+    if !sync && let Some(selector) = Selector::of(context.resolution.strategy) {
+        let mut random = (live.random)()?;
+        let index = strategy::select(selector, context, &mut random)
+            .await
+            .map_err(|error| routing_error(model, &error))?;
+        if let Some(row) = rows.get(index) {
+            return encode(&row.to_json());
+        }
+    }
+    let ids = if sync {
+        deployment_ids(rows)
+    } else {
+        deployment_ids(&get_all_deployments(catalog, model, None, None))
+    };
+    let delay = live.services.min_cooldown(&ids);
+    let cooling = live.services.cooldown_list();
+    let error = NoDeployment::new(model.to_owned(), delay, false, cooling, ids);
+    Err(routing_error(model, &RoutingError::from(error)))
 }
 pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {
     let (kind, status, name) = if let RoutingError::NoDeployment(limit) = error {

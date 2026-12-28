@@ -1,5 +1,5 @@
 use super::edits::Live;
-use super::request::{Options, Selection, choose, count, routing_error};
+use super::request::{Options, Selection, choose, count, routing_error, select_healthy};
 use super::{NativeRouterCatalog, arguments, encode, invalid};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterFallback;
@@ -13,7 +13,6 @@ use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deployment};
 use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
-use betterlite_router::router_core::candidates::deployment_ids;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute, healthy};
 use betterlite_router::router_core::route::{
     RouteContext as Context, RoutePolicy, RouteRequest as Query,
@@ -21,12 +20,13 @@ use betterlite_router::router_core::route::{
 use betterlite_router::router_core::services::{
     Cancelled, CoolingDeploymentsFuture as Cooling, RouteServices,
 };
-use betterlite_router::router_core::{error::RoutingError, no_deployment::NoDeployment};
 use betterlite_router::routing_groups::{index::RoutingGroupIndex, priority::prioritized};
 use betterlite_router::static_eligibility::request::RequestFacts;
+use betterlite_router::strategy::StrategyContext;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
+use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
-use betterlite_router::strategy_dispatch::{service::StrategyDispatch, types::StrategyOverride};
+use betterlite_router::strategy_dispatch::types::{Resolution, StrategyOverride};
 use betterlite_router::tag_routing::deployment::TagDeployment;
 use betterlite_router::tag_routing::service::{TagPolicy, TagRequest, TagRouter};
 use betterlite_router::tag_routing::{error::TagRoutingError, request::RequestKwargs};
@@ -180,11 +180,12 @@ impl Picker {
                 .map(|never| match never {})
                 .map_err(|error| PyNotImplementedError::new_err(error.to_string()));
         }
-        let (resolved, mode) = view.prepare(routing, sync)?;
-        Ok(self.run(resolved, mode, sync))
+        let (resolved, choice) = view.prepare(routing, sync)?;
+        Ok(self.run(resolved, choice, sync))
     }
-    async fn run(mut self, resolved: Resolved, mode: Strategy, sync: bool) -> Reply {
+    async fn run(mut self, resolved: Resolved, choice: Option<Resolution>, sync: bool) -> Reply {
         let view = &mut self.view;
+        let mode = choice.as_ref().map_or(view.strategy, |plan| plan.strategy);
         view.facts.input_token_count = count(&view.live, &view.facts, mode).await;
         let input = view.facts.input.take();
         view.facts.input = input.or_else(|| view.options.input.take());
@@ -194,17 +195,27 @@ impl Picker {
             Some(mismatch) => invalid(mismatch),
             None => routing_error(&view.model, &error),
         };
-        if mode == Strategy::Lar1 || (sync && mode == Strategy::CostBasedRouting) {
-            // Sync cost routing can return a named deployment but has no selector for a pool.
-            let rows = healthy::pool(&context, resolved).await.map_err(failed)?;
-            return view.classify(&rows, sync);
-        }
-        let mut random = (view.live.random)()?;
         let dispatch = &mut self.dispatch;
-        let answer = pipeline::route(&context, dispatch, resolved, &mut random)
-            .await
-            .map_err(failed)?;
-        encode(&answer.deployment.to_json())
+        if sync && !matches!(mode, Strategy::CostBasedRouting | Strategy::Lar1) {
+            let mut random = (view.live.random)()?;
+            let answer = pipeline::route(&context, dispatch, resolved, &mut random)
+                .await
+                .map_err(failed)?;
+            return encode(&answer.deployment.to_json());
+        }
+        // Only the health check resolves the fallback. The async selector still sees the requested model.
+        let rows = healthy::pool(&context, resolved).await.map_err(failed)?;
+        let Some(resolution) = choice.as_ref().filter(|_| sync || mode != Strategy::Lar1) else {
+            return view.classify(&rows);
+        };
+        let selector = StrategyContext {
+            deployments: &rows,
+            model_group: &view.model,
+            route: &context,
+            dispatch,
+            resolution,
+        };
+        select_healthy(&view.live, &view.snapshot, selector, sync).await
     }
 }
 impl View {
@@ -214,16 +225,15 @@ impl View {
         }
         self.aliases.get(&self.model).unwrap_or(&self.model)
     }
-    fn prepare(&self, mut route: StrategyRoute<'_>, sync: bool) -> PyResult<(Resolved, Strategy)> {
-        let early = if sync {
+    fn prepare(
+        &self,
+        mut route: StrategyRoute<'_>,
+        sync: bool,
+    ) -> PyResult<(Resolved, Option<Resolution>)> {
+        let early = if sync || self.strategy == Strategy::Lar1 {
             None
         } else {
-            let strategy = choose(&mut route, self.strategy, self.group(false))?;
-            // A fallback changes the pool named in eligibility errors, but async dispatch keeps the requested strategy.
-            if first_default_fallback(&self.fallbacks).is_some() {
-                route.override_strategy = StrategyOverride::Text(strategy.wire_name());
-            }
-            Some(strategy)
+            Some(choose(&mut route, self.group(false))?)
         };
         let lookup = CatalogResolver {
             catalog: &self.snapshot,
@@ -235,11 +245,12 @@ impl View {
         let context = self.context(&request, sync);
         let resolved = pipeline::prepare(&lookup, &context, &mut route)
             .map_err(|error| routing_error(&self.model, &error))?;
-        let mode = match early {
-            Some(strategy) => strategy,
-            None => choose(&mut route, self.strategy, self.group(true))?,
+        let choice = if sync {
+            Some(choose(&mut route, self.group(true))?)
+        } else {
+            early
         };
-        Ok((resolved, mode))
+        Ok((resolved, choice))
     }
     fn context<'call>(&'call self, request: &'call Query<'call>, sync: bool) -> Context<'call> {
         let services: &dyn RouteServices = if sync { &*self.live.services } else { self };
@@ -253,22 +264,7 @@ impl View {
             catalog: Some(&self.snapshot),
         }
     }
-    fn classify(&self, rows: &[DeploymentSpec], synchronous: bool) -> Reply {
-        if synchronous {
-            if !self.specific
-                && !self.snapshot.model_names.contains(&self.model)
-                && let [row] = rows
-                && row.id() == Some(self.model.as_str())
-            {
-                return encode(&row.to_json());
-            }
-            let ids = deployment_ids(rows);
-            let services = &self.live.services;
-            let delay = services.min_cooldown(&ids);
-            let cooling = services.cooldown_list();
-            let error = NoDeployment::new(self.model.clone(), delay, false, cooling, ids);
-            return Err(routing_error(&self.model, &RoutingError::from(error)));
-        }
+    fn classify(&self, rows: &[DeploymentSpec]) -> Reply {
         let target = self.lar1.target(&self.options.metadata()?);
         let choice = pick(rows, target).and_then(|(index, _)| rows.get(index));
         let row = choice.ok_or_else(|| invalid("no available deployment"))?;
