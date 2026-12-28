@@ -1,8 +1,6 @@
 #![cfg(test)]
 
-use super::{
-    Access, denial, required_team, route::rejection, source_identity, teams::database_fault,
-};
+use super::{denial, required_team, route::rejection, source_identity, teams::database_fault};
 use crate::app::mcp::oauth_flows::{request::Facts, tests::Refuse};
 use crate::app::mcp::state::McpState;
 use crate::auth::{
@@ -10,13 +8,15 @@ use crate::auth::{
     failures::{
         StageFailure, body_too_large_response, stage_failure_response, unreadable_body_response,
     },
+    stage_request::StageRequest,
 };
 use crate::routes::tests::{empty_config, state_for};
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest, PostCustomAuth};
 use async_trait::async_trait;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::virtual_key_routes::caller::{AllowedRoutes, RouteCaller};
 use betterlite_auth::{
     auth_org_lookup::error::{OrgLookupError, proxy_exception},
     auth_read::table::AuthReadError,
@@ -97,41 +97,34 @@ fn subject_denial_preserves_http_status_without_logging_details() {
     assert!(!rejected.reason.contains("private details"));
 }
 
-#[test]
-fn only_browser_requests_can_borrow_a_bearer_from_the_cookie() {
-    let access = Access {
-        state: Arc::default(),
-        current: || None,
-    };
-    let mut request = RequestParts {
-        method: "POST".to_owned(),
-        uri: "/introspect".parse().unwrap(),
-        headers: HeaderMap::new(),
-        client_ip: None,
-    };
-    let key = "Bearer sk-session";
-    let direct = access.request(&request, key, None).unwrap();
-    assert!(!direct.headers().contains_key(header::AUTHORIZATION));
-    request.uri = "/docs/token".parse().unwrap();
-    let anonymous = access.request(&request, "", None).unwrap();
-    assert!(!anonymous.headers().contains_key(header::AUTHORIZATION));
-    let cookie = access.request(&request, key, None).unwrap();
-    assert_eq!(cookie.headers()[header::AUTHORIZATION], key);
-    assert!(cookie.headers()[header::AUTHORIZATION].is_sensitive());
-    request
-        .headers
-        .insert("x-api-key", HeaderValue::from_static("alternate"));
-    request.headers.insert(
-        header::AUTHORIZATION,
-        HeaderValue::from_static("Bearer original"),
-    );
-    let custom = access
-        .request(&request, key, Some("Authorization"))
-        .unwrap();
-    assert_eq!(custom.headers()[header::AUTHORIZATION], "Bearer original");
-    assert!(!custom.headers().contains_key("x-api-key"));
-    let supplied = access.request(&request, key, None).unwrap();
-    assert_eq!(supplied.headers()[header::AUTHORIZATION], "Bearer original");
+#[rstest]
+#[case::introspection("/introspect", "Bearer sk-master", false)]
+#[case::registration("/v1/mcp/server/oauth/docs/register", "Bearer sk-master", false)]
+#[case::anonymous("/v1/mcp/server/oauth/docs/token", "", false)]
+#[case::browser("/v1/mcp/server/oauth/docs/token", "Bearer sk-master", true)]
+#[tokio::test]
+async fn only_browser_requests_can_borrow_a_bearer_from_the_cookie(
+    #[case] path: &str,
+    #[case] selected: &str,
+    #[case] admitted: bool,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let mut request = browser("token");
+    request.uri = path.parse().unwrap();
+    let result = area
+        .oauth
+        .route_auth
+        .authenticate(&request, selected, &RequestData::new())
+        .await;
+    if admitted {
+        result.unwrap();
+    } else {
+        let failure = result.unwrap_err();
+        assert_eq!(as_proxy_exception(&failure).exception().code, "401");
+    }
 }
 
 #[tokio::test]
@@ -395,15 +388,138 @@ async fn multipart_registration_supplies_client_name_and_server_id() {
         HeaderValue::from_static("multipart/form-data; boundary=oauth"),
     );
     let form = "--oauth\r\nContent-Disposition: form-data; name=\"client_name\"\r\n\r\nbrowser\r\n--oauth--\r\n";
-    let facts = Arc::new(Facts {
-        request: Request::new(Bytes::from_static(form.as_bytes())),
-        base_url: String::new(),
-    });
+    let facts = bound_request(&request, form);
     let data = serde_json::from_str(r#"{"client_name":"browser","server_id":"docs"}"#).unwrap();
     let context = Context::current_with_value(Arc::downgrade(&facts));
     check_custom_auth(&config, &request, &data)
         .with_context(context)
         .await;
+}
+
+fn bound_request(request: &RequestParts, form: &'static str) -> Arc<Facts> {
+    let mut original = Request::post(request.uri.clone())
+        .body(Bytes::from_static(form.as_bytes()))
+        .unwrap();
+    original.headers_mut().clone_from(&request.headers);
+    Arc::new(Facts {
+        request: original,
+        base_url: String::new(),
+    })
+}
+
+#[rstest]
+#[case::json("/introspect", "application/json", r#"{"metadata":"{}"}"#)]
+#[case::query(
+    "/introspect?metadata=%7B%7D",
+    "application/x-www-form-urlencoded",
+    "token=opaque"
+)]
+#[test]
+fn json_and_query_metadata_keep_their_declared_text(
+    #[case] path: &str,
+    #[case] media: &str,
+    #[case] bytes: &'static str,
+) {
+    let request = Request::post(path)
+        .header(header::CONTENT_TYPE, media)
+        .body(Body::empty())
+        .unwrap();
+    let facts = StageRequest::read(&request, Some(&Bytes::from_static(bytes.as_bytes())));
+    assert_eq!(
+        facts.body.get("metadata"),
+        Some(&Json::Text("{}".to_owned()))
+    );
+}
+
+#[test]
+fn registration_middleware_populates_fields_before_the_route_runs() {
+    let request = Request::post("/v1/mcp/server/oauth/%64ocs/register?client_name=query")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap();
+    let facts = StageRequest::read(&request, Some(&Bytes::from_static(b"client_name=browser")));
+    assert_eq!(
+        facts.body.get("server_id"),
+        Some(&Json::Text("docs".to_owned()))
+    );
+    assert_eq!(
+        facts.body.get("client_name"),
+        Some(&Json::Text("browser".to_owned()))
+    );
+}
+
+struct ConstrainedIdentity(&'static str);
+
+#[async_trait]
+impl CustomAuth for ConstrainedIdentity {
+    async fn authenticate(&self, _request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        Ok(serde_json::from_str(self.0).unwrap())
+    }
+}
+
+#[rstest]
+#[case::authorize("authorize", "GET")]
+#[case::token("token", "POST")]
+#[tokio::test]
+async fn browser_returns_the_credential_before_route_admission(
+    #[case] endpoint: &str,
+    #[case] method: &str,
+) {
+    let mut state = state_for(&empty_config());
+    let identity = r#"{"user_id":"browser","allowed_routes":["/v1/models"]}"#;
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom =
+        Some(Arc::new(ConstrainedIdentity(identity)));
+    let area = McpState::shared(&state);
+    let mut request = browser(endpoint);
+    request.method = method.to_owned();
+    let token = area
+        .oauth
+        .route_auth
+        .authenticate(&request, "Bearer sk-session", &RequestData::new())
+        .await
+        .unwrap();
+    assert_eq!(source_identity(&token).user_id, Some("browser"));
+    let allowed = [JsonData::String("/v1/models".to_owned())];
+    assert_eq!(
+        RouteCaller::of_key(&token).allowed_routes,
+        AllowedRoutes::Listed(&allowed)
+    );
+}
+
+#[tokio::test]
+async fn registration_admission_hook_receives_form_and_path_fields() {
+    let mut state = state_for(&empty_config());
+    let server = Arc::get_mut(&mut state).unwrap();
+    server.auth_admission.managed = None;
+    server.virtual_key_auth.custom = Some(Arc::new(ConstrainedIdentity(
+        r#"{"user_id":"owner","agent_id":"managed"}"#,
+    )));
+    *server.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when: |call| {
+            let fields = call.request_data;
+            matches!(fields.get("server_id"), Some(Json::Text(server_id)) if server_id == "docs")
+                && matches!(fields.get("client_name"), Some(Json::Text(client)) if client == "browser")
+        },
+        param: "managed-registration",
+    }));
+    let area = McpState::shared(&state);
+    let request = browser("register");
+    let facts = bound_request(&request, "client_name=browser");
+    let data = serde_json::from_str(r#"{"client_name":"browser","server_id":"docs"}"#).unwrap();
+    let context = Context::current_with_value(Arc::downgrade(&facts));
+    let failure = area
+        .oauth
+        .route_auth
+        .authenticate(&request, "", &data)
+        .with_context(context)
+        .await
+        .unwrap_err();
+    let public = as_proxy_exception(&failure);
+    assert_eq!(public.exception().code, "403");
+    assert_eq!(
+        public.exception().param.as_deref(),
+        Some("managed-registration")
+    );
 }
 
 async fn check_custom_auth(config: &Config, request: &RequestParts, data: &RequestData) {

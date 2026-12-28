@@ -577,17 +577,34 @@ impl AuthFailureHook for CountFailures {
     }
 }
 
+enum Attempt {
+    Key,
+    Jwt,
+    MiddlewareJwt,
+}
+
 #[rstest]
-#[case::body("/introspect", "token=opaque&client_id=browser", false)]
-#[case::query("/introspect?client_id=browser", "token=opaque", false)]
-#[case::rejected_jwt("/introspect", "token=opaque&client_id=browser", true)]
-#[case::jwt_query("/introspect?client_id=browser", "token=opaque", true)]
+#[case::body("/introspect", "token=opaque&client_id=browser", Attempt::Key)]
+#[case::query("/introspect?client_id=browser", "token=opaque", Attempt::Key)]
+#[case::rejected_jwt("/introspect", "token=opaque&client_id=browser", Attempt::Jwt)]
+#[case::jwt_query("/introspect?client_id=browser", "token=opaque", Attempt::Jwt)]
+#[case::middleware_form(
+    "/introspect",
+    "token=opaque&client_id=browser",
+    Attempt::MiddlewareJwt
+)]
+#[case::middleware_query(
+    "/introspect?client_id=browser",
+    "token=opaque",
+    Attempt::MiddlewareJwt
+)]
 #[tokio::test]
 async fn introspection_uses_the_failure_hook_replacement(
     #[case] path: &str,
     #[case] form: &'static str,
-    #[case] jwt: bool,
+    #[case] attempt: Attempt,
 ) {
+    let jwt = !matches!(attempt, Attempt::Key);
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     config.sections.auth_backend_dispatch.enable_jwt_auth.0 = jwt;
@@ -609,10 +626,15 @@ async fn introspection_uses_the_failure_hook_replacement(
         builder = builder.header(header::AUTHORIZATION, "Bearer invalid.jwt.signature");
     }
     let request = builder
+        .extension(Arc::clone(&state))
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(form))
         .unwrap();
-    let response = app(&state).oneshot(request).await.unwrap();
+    let mut router = app(&state);
+    if matches!(attempt, Attempt::MiddlewareJwt) {
+        router = router.layer(from_fn_with_state(Arc::clone(&state), standard_auth));
+    }
+    let response = router.oneshot(request).await.unwrap();
     assert_eq!(counter.calls.load(Ordering::SeqCst), 1);
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
@@ -826,12 +848,13 @@ async fn standard_auth(
 }
 
 #[rstest]
-#[case::accepted("/introspect", StatusCode::OK)]
-#[case::query_policy("/introspect?model_list=foo", StatusCode::UNAUTHORIZED)]
+#[case::accepted("/introspect", StatusCode::OK, 1)]
+#[case::query_policy("/introspect?model_list=foo", StatusCode::UNAUTHORIZED, 0)]
 #[tokio::test]
 async fn introspection_reuses_the_middleware_caller(
     #[case] path: &str,
     #[case] expected: StatusCode,
+    #[case] calls: usize,
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
@@ -848,7 +871,7 @@ async fn introspection_reuses_the_middleware_caller(
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), expected);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(counter.0.load(Ordering::SeqCst), calls);
 }
 
 #[tokio::test]

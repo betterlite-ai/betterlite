@@ -23,11 +23,11 @@ use secrecy::SecretString;
 
 use super::extract_key;
 use crate::auth::failures::StageFailure;
+use crate::auth::stage_request::StageRequest;
 use crate::error_body::AuthenticationFailure;
 use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
-use crate::virtual_key_auth::PopulatedRequest;
 
 mod tests;
 
@@ -97,21 +97,14 @@ pub(crate) struct FailureContext {
 
 impl FailureContext {
     pub(crate) fn of(request: &Request<Body>, body: Option<&Bytes>) -> Self {
-        let (route, request_data) = match request.extensions().get::<PopulatedRequest>() {
-            Some(populated) => (populated.route.clone(), populated.parsed.body.clone()),
-            None => (
-                request.uri().path().to_owned(),
-                body.and_then(|bytes| serde_json::from_slice::<JsonObject>(bytes).ok())
-                    .unwrap_or_default(),
-            ),
-        };
+        let facts = StageRequest::read(request, body);
         Self {
             state: request.extensions().get::<Arc<ServerState>>().cloned(),
-            headers: request.headers().clone(),
-            route,
+            headers: facts.headers,
+            route: facts.route,
             api_key: extract_key(request.headers())
                 .unwrap_or_else(|| SecretString::from(String::new())),
-            request_data,
+            request_data: facts.body,
         }
     }
 
