@@ -11,8 +11,8 @@ use secrecy::SecretString;
 use serde_json::Value;
 
 use super::{
-    EdenAiTranscriptionError, PlanInput, SUPPORTED_PARAMS, TransformInput, form_fields,
-    map_openai_params, plan, transform_request, transform_response,
+    EdenAiTranscriptionError, FAMILY, PlanInput, SUPPORTED_PARAMS, TransformInput, form_fields,
+    plan, transform_request, transform_response,
 };
 use crate::api::audio_file_input::{AudioFile, AudioTuple, AuthorizedAudioFiles, TupleContent};
 use crate::api::transcription_contract::{
@@ -21,6 +21,7 @@ use crate::api::transcription_contract::{
 use crate::edenai_common::{EDENAI_API_BASE, EdenAiEnv, RESPONSE_COST_HEADER, get_error_class};
 use crate::edenai_videos::usage_with_reported_cost;
 use crate::openai_base_config::Headers;
+use crate::transcription::config::map_openai_params;
 
 fn key(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
@@ -80,12 +81,15 @@ fn supported_params_are_the_whisper_list() {
 
 #[test]
 fn map_openai_params_keeps_only_the_whisper_keys_in_order() {
-    let mapped = map_openai_params(&params(&[
-        ("model", json(r#""whisper-1""#)),
-        ("language", json(r#""en""#)),
-        ("unknown", json("1")),
-        ("response_format", json(r#""json""#)),
-    ]));
+    let mapped = map_openai_params(
+        FAMILY,
+        &params(&[
+            ("model", json(r#""whisper-1""#)),
+            ("language", json(r#""en""#)),
+            ("unknown", json("1")),
+            ("response_format", json(r#""json""#)),
+        ]),
+    );
     assert_eq!(
         mapped,
         params(&[
@@ -496,8 +500,11 @@ fn get_error_class_carries_the_reply_headers() {
 fn replays_the_edenai_media_reply_corpus(
     #[files("fuzz/corpus/edenai_media_reply/*")] path: PathBuf,
 ) {
-    let body = fs::read(path).expect("the corpus fixture");
-    let _json = transform_response(&body, Some("application/json"));
-    let _text = transform_response(&body, Some("text/plain"));
-    let _usage = usage_with_reported_cost(None, &body);
+    let data = fs::read(path).unwrap();
+    let mut parts = data.splitn(2, |byte| *byte == b'\n');
+    let header = parts.next().unwrap();
+    let body = parts.next().unwrap_or_default();
+    let content_type = std::str::from_utf8(header).ok();
+    let _transcription = transform_response(body, content_type);
+    let _usage = usage_with_reported_cost(None, body);
 }

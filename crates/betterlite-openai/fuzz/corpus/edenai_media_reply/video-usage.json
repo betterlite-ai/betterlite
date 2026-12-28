@@ -1,1 +1,2 @@
+application/json
 {"id": "video_1", "object": "video", "status": "completed", "usage": {"input_tokens": 3, "note": null, "provider_reported_cost_usd": 1.5}, "cost": 0.5}

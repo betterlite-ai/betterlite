@@ -29,7 +29,8 @@ const MODEL: &str = "model";
 const TRANSCRIPTIONS_PATH: &str = "audio/transcriptions";
 
 // B515's Whisper list, unchanged; the Whisper default response_format is not applied here
-pub const SUPPORTED_PARAMS: &[&str] = config::supported_openai_params(TranscriptionFamily::Whisper);
+pub const FAMILY: TranscriptionFamily = TranscriptionFamily::Whisper;
+pub const SUPPORTED_PARAMS: &[&str] = config::supported_openai_params(FAMILY);
 
 #[derive(Debug, Error)]
 pub enum EdenAiTranscriptionError {
@@ -50,12 +51,6 @@ impl EdenAiTranscriptionError {
             Self::Decode(_) => 502,
         }
     }
-}
-
-// B515's Whisper mapping, unchanged
-#[must_use]
-pub fn map_openai_params(non_default_params: &IndexMap<String, Json>) -> IndexMap<String, Json> {
-    config::map_openai_params(TranscriptionFamily::Whisper, non_default_params)
 }
 
 pub struct PlanInput<'request> {

@@ -46,3 +46,46 @@ fn other_generation_tags_get_no_config(#[case] tag: ImageGenerationConfigTag) {
 fn other_edit_tags_get_no_config(#[case] tag: ImageEditConfigTag) {
     assert_eq!(openrouter_config(&ImageTag::Edit(&tag)), None);
 }
+
+#[test]
+fn eden_generation_only_selects_eden_and_maps_the_supported_fields() {
+    use crate::gateway_provider_dispatch::media::image_request;
+    use betterlite_openai::edenai_common::EdenAiEnv;
+    use betterlite_openai::edenai_image::PlanInput;
+    use betterlite_openai::openai_base_config::{Headers, Object};
+    use secrecy::SecretString;
+
+    let input = PlanInput {
+        model: "openai/gpt-image-1-mini",
+        api_base: Some("https://mock/v3"),
+        api_key: Some(&SecretString::from("eden-key")),
+        headers: &Headers::new(),
+        env: &EdenAiEnv::default(),
+    };
+    let given = serde_json::from_str(r#"{"n":1,"noise":true}"#).unwrap();
+    let options = Object::new();
+    let request = image_request(
+        &ImageGenerationConfigTag::EdenAi,
+        &input,
+        "lake",
+        &given,
+        &options,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(request.plan.url, "https://mock/v3/images/generations");
+    assert_eq!(request.body.get("model").unwrap(), input.model);
+    assert_eq!(request.body.get("prompt").unwrap(), "lake");
+    assert_eq!(request.body.get("n").unwrap(), 1);
+    assert!(!request.body.contains_key("noise"));
+    assert!(
+        image_request(
+            &ImageGenerationConfigTag::LiteLlmProxy,
+            &input,
+            "lake",
+            &given,
+            &options
+        )
+        .is_none()
+    );
+}

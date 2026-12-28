@@ -6,6 +6,7 @@ pub mod error;
 pub mod handler;
 pub mod images;
 pub mod logging;
+pub mod media;
 pub mod models;
 pub mod speech;
 mod tests;

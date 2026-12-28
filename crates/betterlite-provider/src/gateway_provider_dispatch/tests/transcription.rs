@@ -63,3 +63,18 @@ fn ordered_form_keeps_repeated_fields_and_named_audio() {
     assert_eq!(parts[4].content_type.as_deref(), Some("audio/wav"));
     assert_eq!(parts[4].data, [0, 255]);
 }
+
+#[test]
+fn eden_native_transcription_selects_whisper_params_without_a_default_format() {
+    use crate::gateway_provider_dispatch::media::transcription_params;
+    use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+
+    let params = IndexMap::from([
+        ("prompt".to_owned(), Json::Text("hi".to_owned())),
+        ("unknown".to_owned(), Json::Null),
+    ]);
+    let mapped = transcription_params(AudioTranscriptionConfigTag::EdenAI, &params).unwrap();
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(mapped.get("prompt"), params.get("prompt"));
+    assert!(transcription_params(AudioTranscriptionConfigTag::OpenAIWhisper, &params).is_none());
+}
