@@ -38,10 +38,12 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
 use std::io;
+use std::str;
 use tokio_util::task::TaskTracker;
 
 use super::{UpstreamItems, provider_failure, upstream_items};
 use crate::app::inference::chat_stream::{
+    assembly::priced_items,
     end_of_stream::StreamEnd,
     logged_request,
     logging::ChatRequestLogging,
@@ -790,12 +792,12 @@ async fn bedrock_opening_price_survives_disconnect(#[case] choices: &str) {
         "0.125"
     );
     assert_eq!(private.pointer("/0/usage/total_tokens").unwrap(), 7_i64);
-    if choices == EMPTY_DELTA {
-        assert_eq!(
-            private.pointer("/0/choices/0/delta/content").unwrap(),
-            "paid"
-        );
-    }
+    let records = private.pointer("/0/choices").unwrap().as_array().unwrap();
+    assert!(records.is_empty());
+    assert_eq!(
+        private.pointer("/1/choices/0/delta/content").unwrap(),
+        "paid"
+    );
 }
 
 #[tokio::test]
@@ -848,4 +850,142 @@ async fn runtime_usage_keeps_unreported_cache_counters_absent() {
     assert!(text.contains(r#""cached_tokens":2"#), "{text}");
     assert!(!text.contains("cache_creation_input_tokens"), "{text}");
     assert!(!text.contains("cache_read_input_tokens"), "{text}");
+}
+
+#[tokio::test]
+async fn bedrock_keeps_split_prompt_cache_and_completion() {
+    let opening = UPDATE.replace("[]", EMPTY_DELTA).replace(
+        r#""completion_tokens":3,"total_tokens":7"#,
+        r#""cache_read_input_tokens":2,"prompt_tokens_details":{"cached_tokens":2,"audio_tokens":1}"#,
+    );
+    let completion = EARLY.replace(
+        r#""prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.0125"#,
+        r#""completion_tokens":2"#,
+    );
+    let frames = bedrock_frames(&format!("{opening}\n\n{completion}{STOP}{DONE}")).await;
+    assert_visible(&frames, Some("0"));
+    let closing: Closing = serde_json::from_str(frames[2].trim_start_matches("data: ")).unwrap();
+    let usage = closing.usage;
+    assert_eq!(usage.prompt_tokens, 4);
+    assert_eq!(usage.completion_tokens, 2);
+    assert_eq!(usage.total_tokens, 6);
+    assert_eq!(usage.cache_read_input_tokens, Some(2));
+    let details = serde_json::to_value(usage.prompt_tokens_details.unwrap()).unwrap();
+    assert_eq!(details.get("cached_tokens").unwrap(), 2_i64);
+    assert_eq!(details.get("audio_tokens").unwrap(), 1_i64);
+}
+
+#[rstest]
+#[case::requested(true)]
+#[case::declined(false)]
+#[tokio::test]
+async fn priced_usage_alone_still_emits_stop(#[case] include: bool) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _state) = logged_end(&server);
+    let log = end.log.clone();
+    let mut source = source_for(
+        &server,
+        end,
+        vec![Ok(format!("{UPDATE}\n\n{DONE}").into_bytes())],
+    );
+    source.include_usage = include;
+    let selected = Some((0, Arc::clone(&source.counter), SystemTime::now()));
+    let deployment = server.executor.deployments.first().unwrap();
+    let body = if include { ASK } else { DECLINE };
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (items, _billing) =
+        priced_items(source, deployment, Arc::clone(&server), &request, selected);
+    let frames: Vec<_> = items.try_collect().await.unwrap();
+    assert_eq!(frames.len(), if include { 2 } else { 1 });
+    let stop = serde_json::to_value(&last_chunk(&frames[..1]).body).unwrap();
+    assert_eq!(stop.pointer("/choices/0/finish_reason").unwrap(), "stop");
+    assert!(stop.get("usage").is_none());
+    let collected = log.collected();
+    let billed = collected.chunks.last().unwrap();
+    let parsed = serde_json::to_value(billed).unwrap();
+    assert_eq!(parsed.pointer("/usage/total_tokens").unwrap(), 7_i64);
+    assert_eq!(parsed.pointer("/usage/cost").unwrap(), 0_i64);
+    if include {
+        assert_eq!(&last_chunk(&frames).body, billed);
+    }
+}
+
+fn function_events() -> Vec<u8> {
+    let name = r#""function_call":{"name":"weather"}"#;
+    let open = r#""function_call":{"arguments":"{"}"#;
+    let close = r#""function_call":{"arguments":"}"}"#;
+    let deltas = [name, open, close].map(|part| {
+        STOP.replace(
+            r#""delta":{},"finish_reason":"stop""#,
+            &format!(r#""delta":{{{part}}}"#),
+        )
+    });
+    [deltas.concat(), STOP.to_owned(), DONE.to_owned()]
+        .concat()
+        .into_bytes()
+}
+
+#[tokio::test]
+async fn name_only_function_delta_joins_arguments_on_both_routes() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, state) = logged_end(&server);
+    let bytes = function_events();
+    let source = source_for(&server, end, vec![Ok(bytes.clone())]);
+    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 5);
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let upstream = stream::iter([Ok(bytes)]).boxed();
+    let frames: Vec<_> = direct(&server, upstream, &request, "openai")
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 6);
+    let initial: JsonObject = serde_json::from_slice(&frames[0][6..]).unwrap();
+    assert_eq!(&initial, &last_chunk(&items[..1]).body);
+    let path = "/choices/0/delta/function_call/arguments";
+    assert_eq!(
+        serde_json::to_value(initial)
+            .unwrap()
+            .pointer(path)
+            .unwrap(),
+        ""
+    );
+    let estimated: Closing = serde_json::from_slice(&frames[4][6..]).unwrap();
+    let usage = serde_json::to_value(&last_chunk(&items).body).unwrap();
+    assert!(estimated.usage.completion_tokens > 1);
+    assert_eq!(
+        usage.pointer("/usage/completion_tokens").unwrap(),
+        estimated.usage.completion_tokens
+    );
+    let locked = state.lock().unwrap();
+    let response =
+        serde_json::to_value(&locked.parked.assembled.as_ref().unwrap().response).unwrap();
+    let joined = "/choices/0/message/function_call/arguments";
+    assert_eq!(response.pointer(joined).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn broken_audio_keeps_report_and_done() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let audio = EARLY.replace(TEXT, r#""audio":{"data":"A","transcript":"paid"}"#);
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let upstream = stream::iter([Ok(format!("{audio}{DONE}").into_bytes())]).boxed();
+    let frames: Vec<_> = direct(&server, upstream, &request, "openai")
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    assert!(str::from_utf8(&frames[0]).unwrap().contains(r#""audio""#));
+    assert!(
+        str::from_utf8(&frames[1])
+            .unwrap()
+            .contains(r#""finish_reason":"stop""#)
+    );
+    let closing: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
+    assert_eq!(closing.usage.total_tokens, 6);
+    assert_eq!(closing.usage.cost, Some(Decimal::new(125, 4)));
+    assert_eq!(frames[3].as_ref(), DONE.as_bytes());
 }
