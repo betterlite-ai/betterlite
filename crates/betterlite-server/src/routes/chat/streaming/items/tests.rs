@@ -925,18 +925,22 @@ fn function_events() -> Vec<u8> {
         .into_bytes()
 }
 
+#[rstest]
+#[case::unrouted(false)]
+#[case::selected(true)]
 #[tokio::test]
-async fn name_only_function_delta_joins_arguments_on_both_routes() {
+async fn name_only_function_delta_joins_arguments_on_both_routes(#[case] priced: bool) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (end, state) = logged_end(&server);
     let bytes = function_events();
     let source = source_for(&server, end, vec![Ok(bytes.clone())]);
-    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
-        .try_collect()
-        .await
-        .unwrap();
-    assert_eq!(items.len(), 5);
     let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let selected = priced.then(|| (0, Arc::clone(&source.counter), SystemTime::now()));
+    let deployment = server.executor.deployments.first().unwrap();
+    let (streamed, _billing) =
+        priced_items(source, deployment, Arc::clone(&server), &request, selected);
+    let items: Vec<_> = streamed.try_collect().await.unwrap();
+    assert_eq!(items.len(), 5);
     let upstream = stream::iter([Ok(bytes)]).boxed();
     let frames: Vec<_> = direct(&server, upstream, &request, "openai")
         .try_collect()
@@ -946,13 +950,8 @@ async fn name_only_function_delta_joins_arguments_on_both_routes() {
     let initial: JsonObject = serde_json::from_slice(&frames[0][6..]).unwrap();
     assert_eq!(&initial, &last_chunk(&items[..1]).body);
     let path = "/choices/0/delta/function_call/arguments";
-    assert_eq!(
-        serde_json::to_value(initial)
-            .unwrap()
-            .pointer(path)
-            .unwrap(),
-        ""
-    );
+    let first = serde_json::to_value(initial).unwrap();
+    assert_eq!(first.pointer(path).unwrap(), "");
     let estimated: Closing = serde_json::from_slice(&frames[4][6..]).unwrap();
     let usage = serde_json::to_value(&last_chunk(&items).body).unwrap();
     assert!(estimated.usage.completion_tokens > 1);
