@@ -32,7 +32,6 @@ description: >-
   Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
-  - "crates/betterlite-server/src/api/file_"
   - crates/betterlite-server/src/routes/managed_file.rs
   - crates/betterlite-server/src/routes/managed_file/**
   - crates/betterlite-server/src/api/managed_file_routes.rs
@@ -138,5 +137,5 @@ pitfalls:
 - Native provider deletion succeeds without any managed metadata transaction.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1950
   max_new_expects: 0
