@@ -32,6 +32,13 @@ description: >-
   Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/file_upload_route/provider.rs"
+  - "crates/betterlite-server/src/api/file_read_route/production.rs"
+  - "crates/betterlite-server/src/api/file_content_route/dispatch.rs"
+  - "crates/betterlite-server/src/api/file_content_route/open.rs"
+  - "crates/betterlite-server/src/api/file_content_route/tests/production.rs"
+  - "tools/oracle/runner/src/mock/upstream_address.rs"
+  - "tools/oracle/runner/src/mock/upstream_address/tests.rs"
   - crates/betterlite-server/src/routes/managed_file.rs
   - crates/betterlite-server/src/routes/managed_file/**
   - crates/betterlite-server/src/api/managed_file_routes.rs
