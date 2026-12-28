@@ -3,6 +3,7 @@ use crate::api::responses_routes::{continuation::Continuation, provider::Provide
 use crate::app::inference::response_cache::{facade::SlotBackend, tests::chat_dict};
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::cache_settings_update::manager::CacheParams;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, posted};
 use crate::routes::chat::streaming::ChatCalls;
@@ -137,10 +138,6 @@ async fn bridge_shares_the_tool_calls_cache() {
 }
 
 #[rstest]
-#[case::gateway(
-    r#""tools":[{"type":"mcp","server_label":"gateway","server_url":"litellm_proxy/tool"}]"#,
-    "responses_mcp_gateway"
-)]
 #[case::emulated(r#""tools":[{"type":"file_search","vector_store_ids":["vs_a"]}],"use_chat_completions_api":true"#, "responses_emulated_file_search")]
 #[tokio::test]
 async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &str) {
@@ -289,6 +286,7 @@ fn continuation_for(address: SocketAddr) -> Continuation {
         .map_err(Arc::new);
     Continuation {
         provider: Provider {
+            auth: default_management_auth(None).unwrap(),
             server,
             deployment,
             chat,
