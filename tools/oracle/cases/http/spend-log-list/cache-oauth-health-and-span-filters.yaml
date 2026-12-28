@@ -1,0 +1,88 @@
+name: b8663-cache-oauth-health-and-span-filters
+config: |
+  general_settings:
+    master_key: oracle-b8663-spans
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: operator}, {user_id: monitor}]
+    keys:
+      - {token: sk-span-operator, user_id: operator, role: internal_user}
+      - {token: litellm-internal-health-check, user_id: monitor}
+    dashboard:
+      logs:
+        - {request_id: chat, call_type: acompletion, start_time: "2026-07-14 08:00:00", end_time: "2026-07-14 08:00:01", key_index: 0, user: operator, cache_hit: "TrUe", metadata: {used_client_oauth_token: true}}
+        - {request_id: agent, call_type: asend_message, start_time: "2026-07-14 09:00:00", end_time: "2026-07-14 09:00:01", key_index: 0, user: operator, cache_hit: "false", metadata: {used_client_oauth_token: false}}
+        - {request_id: tool, call_type: call_mcp_tool, start_time: "2026-07-14 10:00:00", end_time: "2026-07-14 10:00:01", key_index: 0, user: operator, metadata: {used_client_oauth_token: null}}
+        - {request_id: tools, call_type: list_mcp_tools, start_time: "2026-07-14 11:00:00", end_time: "2026-07-14 11:00:01", key_index: 0, user: operator, cache_hit: "1"}
+        - {request_id: batch, call_type: acreate_batch, start_time: "2026-07-14 12:00:00", end_time: "2026-07-14 12:00:01", key_index: 0, user: operator, cache_hit: "true"}
+        - {request_id: retrieve, call_type: retrieve_batch, start_time: "2026-07-14 13:00:00", end_time: "2026-07-14 13:00:01", key_index: 0, user: operator, metadata: {used_client_oauth_token: "TRUE"}}
+        - {request_id: health, call_type: acompletion, start_time: "2026-07-14 14:00:00", end_time: "2026-07-14 14:00:01", key_index: 1, user: monitor}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&cache_hit_filter=hit
+      headers: &admin {authorization: Bearer oracle-b8663-spans}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&cache_hit_filter=miss
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&used_client_oauth_token=true
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&used_client_oauth_token=false
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&span_type=llm
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&span_type=llm&exclude_internal_health_checks=true
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&span_type=agent
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&span_type=mcp
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&span_type=batch
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/v2?start_date=2026-07-14&end_date=2026-07-15&exclude_internal_health_checks=true
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui?start_date=2026-07-14%2000:00:00&end_date=2026-07-15%2000:00:00&span_type=mcp&cache_hit_filter=miss&used_client_oauth_token=false
+      headers: *admin
+      body: null
+    compare: *exact

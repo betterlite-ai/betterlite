@@ -1,0 +1,38 @@
+name: b8663-no-database-reversed-and-180-day-boundary
+config: |
+  general_settings:
+    master_key: oracle-b8663-no-db
+env: {}
+upstream: []
+# Without a database even a reversed or oversized range reaches the database error first.
+steps:
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18
+      headers: &admin {authorization: Bearer oracle-b8663-no-db}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-18&end_date=2026-09-17
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-01-01&end_date=2026-06-30
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-01-01&end_date=2026-06-29
+      headers: *admin
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&threshold=0
+      headers: *admin
+      body: null
+    compare: *exact
