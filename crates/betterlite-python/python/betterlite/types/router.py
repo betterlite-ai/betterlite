@@ -26,7 +26,6 @@ class CatalogRow(TypedDict):
 
 class _CatalogInput(TypedDict):
     model_list: NotRequired[list[dict[str, JsonValue]]]
-    default_litellm_params: NotRequired[dict[str, JsonValue]]
 
 
 _INPUT: Final[TypeAdapter[_CatalogInput]] = TypeAdapter(_CatalogInput)
@@ -110,11 +109,7 @@ class DeploymentCatalog:
         self.pattern_ids: list[str] = []
         self.patterns = PatternIndex()
         self.team_patterns: dict[str, PatternIndex] = {}
-        loaded = _INPUT.validate_json(settings)
-        defaults = loaded.get("default_litellm_params")
-        self.defaults: dict[str, JsonValue] = {} if defaults is None else defaults
-
-        entries = loaded.get("model_list")
+        entries = _INPUT.validate_json(settings).get("model_list")
         if entries is not None:
             for entry in entries:
                 self._expand(entry)

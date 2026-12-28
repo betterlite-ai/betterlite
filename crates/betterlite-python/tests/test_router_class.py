@@ -332,10 +332,14 @@ def test_build_endpoint() -> None:
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 def test_build_chat(provider: CompletionServer, *, asynchronous: bool) -> None:
     model = deployment("chat", "openai/gpt-4o", provider.url, GOOD_KEY)
-    defaults: dict[str, CallValue] = {"timeout": httpx.Timeout(8, connect=1)}
+    timeout = httpx.Timeout(8, connect=1)
+    defaults: dict[str, CallValue] = {"timeout": timeout}
     if asynchronous:
         defaults["acompletion"] = True
     router = Router([model], default_litellm_params=defaults)
+    assert router.chat.params["timeout"] == timeout
+    assert router.chat.completions.params["timeout"] == timeout
+    assert "acompletion" not in router.chat.params
     result = router.chat.completions.create(
         model="chat", messages=[{"role": "user", "content": "routed chat"}]
     )
@@ -347,6 +351,7 @@ def test_build_chat(provider: CompletionServer, *, asynchronous: bool) -> None:
             pytest.fail("expected a non-streaming completion")
     (call,) = provider.calls
     assert call["body"].get("messages") == [{"role": "user", "content": "routed chat"}]
+    assert router.chat.params["timeout"] == timeout
 
 
 def test_build_chat_errors() -> None:
@@ -642,12 +647,20 @@ def test_build_response_format(
 ) -> None:
     model = deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY)
     router = Router([model], default_litellm_params={"response_format": Answer})
-    router.completion("structured", [{"role": "user", "content": "answer"}])
+    messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "answer"}]
+    router.completion("structured", messages)
+    router.chat.params["model"] = "structured"
+    timeout = httpx.Timeout(9, read=4)
+    result = router.chat.completions.create(messages=messages, timeout=timeout)
+    asyncio.run(settle_outcome(result))
     (settings,) = recorded
-    (sent,) = provider.calls
+    direct, chat = provider.calls
     schema = response_format_value(Answer)
     assert settings["default_litellm_params"] == {"response_format": schema}
-    assert sent["body"].get("response_format") == schema
+    assert direct["body"].get("response_format") == schema
+    assert chat["body"].get("response_format") == schema
+    assert router.chat.params["timeout"] == timeout
+    assert router.chat.params["response_format"] is Answer
     assert router.default_litellm_params["response_format"] is Answer
 
 

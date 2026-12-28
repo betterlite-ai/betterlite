@@ -9,7 +9,6 @@ from pydantic import JsonValue, TypeAdapter
 import betterlite
 from betterlite import _router_types as models
 from betterlite._completion.arguments import CallValue
-from betterlite._completion.classes import Chat
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import RouterCalls, native_errors
@@ -168,8 +167,7 @@ class Router(RouterCalls, RouterEndpoints):
             RouterCalls.__init__(self, native)
             RouterEndpoints.__init__(self, NativeRouterEndpoints(native))
 
-        catalog = DeploymentCatalog(text)
-        self._init_state(catalog)
+        self._init_state(DeploymentCatalog(text))
         self._apply_options(options)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
@@ -204,14 +202,7 @@ class Router(RouterCalls, RouterEndpoints):
         self.default_litellm_params: dict[str, CallValue] = (
             {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
         )
-        match catalog.defaults.get("timeout"):
-            case dict():
-                # RouterCalls needs the original timeout object to encode its phases.
-                del catalog.defaults["timeout"]
-            case str() | int() | float() | list() | None:
-                pass
-        calls = settings.ChatCalls(self, self.default_litellm_params.get("timeout"))
-        self.chat = Chat(catalog.defaults, calls)
+        self.chat = settings.RouterChat(self, self.default_litellm_params)
         self.apply_default_settings()
 
     def _apply_options(self, options: settings.RouterOptions) -> None:
