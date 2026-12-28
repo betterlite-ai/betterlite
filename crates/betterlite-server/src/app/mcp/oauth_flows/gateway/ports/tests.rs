@@ -348,6 +348,10 @@ impl CustomAuth for BrowserCredential {
     r#"{"server_id":"docs","client_id":"browser","grant_type":"refresh_token"}"#
 )]
 #[case::body_wins("token?client_id=query", r#"{"server_id":"docs","client_id":"body"}"#)]
+#[case::registration(
+    "register?client_name=query",
+    r#"{"server_id":"docs","client_name":"body"}"#
+)]
 #[case::query(
     "authorize?client_id=browser",
     r#"{"server_id":"docs","client_id":"browser"}"#
