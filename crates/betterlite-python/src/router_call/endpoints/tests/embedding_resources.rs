@@ -1,9 +1,11 @@
+use super::provider::Registry;
 use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
-use crate::responses::session::SessionState;
 use betterlite_http::{error::HttpError, proxy::UpstreamResponse};
 use betterlite_http_fixture::server::serve_each;
 use http::HeaderMap;
 use jiff::Timestamp;
+use rand::{SeedableRng as _, rngs::StdRng};
+use std::sync::Mutex;
 
 fn model_free_call(
     replies: Vec<Vec<u8>>,
@@ -384,8 +386,7 @@ fn endpoint_model_free_wait(
     #[case] milliseconds: &str,
     #[case] expected: Option<u128>,
 ) {
-    let tools = NativeToolCalls::new().unwrap();
-    let state = SessionState::build(r#"{"environment":{}}"#, tools.cache).unwrap();
+    let rng = Mutex::new(StdRng::seed_from_u64(0_u64));
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", seconds.parse().unwrap());
     headers.insert("retry-after-ms", milliseconds.parse().unwrap());
@@ -395,7 +396,7 @@ fn endpoint_model_free_wait(
         body: Vec::new(),
     });
     let now = Timestamp::from_millisecond(250).unwrap();
-    let delay = state.moderation_delay(&result, Duration::ZERO, now);
+    let delay = Registry::moderation_delay(&result, Duration::ZERO, now, &rng);
     assert_eq!(delay.map(|wait| wait.as_micros()), expected);
 }
 
@@ -405,8 +406,7 @@ fn endpoint_model_free_wait(
 #[case::negative("-1")]
 #[case::nonfinite("inf")]
 fn endpoint_model_free_backoff(#[case] seconds: &str) {
-    let tools = NativeToolCalls::new().unwrap();
-    let state = SessionState::build(r#"{"environment":{}}"#, tools.cache).unwrap();
+    let rng = Mutex::new(StdRng::seed_from_u64(0_u64));
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", seconds.parse().unwrap());
     let result = Ok(UpstreamResponse {
@@ -414,20 +414,23 @@ fn endpoint_model_free_backoff(#[case] seconds: &str) {
         headers,
         body: Vec::new(),
     });
-    let delay = state.moderation_delay(&result, Duration::from_secs(8), Timestamp::UNIX_EPOCH);
+    let delay =
+        Registry::moderation_delay(&result, Duration::from_secs(8), Timestamp::UNIX_EPOCH, &rng);
     assert!((Duration::from_secs(6)..=Duration::from_secs(8)).contains(&delay.unwrap()));
 }
 
 #[test]
 fn endpoint_model_free_transport() {
-    let tools = NativeToolCalls::new().unwrap();
-    let state = SessionState::build(r#"{"environment":{}}"#, tools.cache).unwrap();
+    let rng = Mutex::new(StdRng::seed_from_u64(0_u64));
     let now = Timestamp::UNIX_EPOCH;
     let wait = Duration::from_millis(500);
-    let delay = state.moderation_delay(&Err(HttpError::Timeout), wait, now);
+    let delay = Registry::moderation_delay(&Err(HttpError::Timeout), wait, now, &rng);
     assert!((Duration::from_millis(375)..=wait).contains(&delay.unwrap()));
     let too_large = Err(HttpError::TooLarge { limit: 1 });
-    assert_eq!(state.moderation_delay(&too_large, wait, now), None);
+    assert_eq!(
+        Registry::moderation_delay(&too_large, wait, now, &rng),
+        None
+    );
     let mut headers = HeaderMap::new();
     headers.insert("x-should-retry", "true".parse().unwrap());
     let success = Ok(UpstreamResponse {
@@ -435,5 +438,5 @@ fn endpoint_model_free_transport() {
         headers,
         body: Vec::new(),
     });
-    assert_eq!(state.moderation_delay(&success, wait, now), None);
+    assert_eq!(Registry::moderation_delay(&success, wait, now, &rng), None);
 }

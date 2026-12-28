@@ -1,5 +1,6 @@
 use super::{
-    Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
+    Answer, Calls, GenericError, GenericOutcome, Json, Registry, SessionState, Target, collect,
+    convert,
     error::{EndpointError, provider_status, status},
     fields::{opt_text, reject_remaining},
 };
@@ -34,7 +35,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
 use jiff::Timestamp;
-use rand::RngExt as _;
+use rand::{RngExt as _, rngs::StdRng};
 use serde_json::Number;
 use std::ops::Div as _;
 use std::sync::{Mutex, PoisonError};
@@ -219,6 +220,7 @@ async fn model_free(
         serde_json::to_vec(request).map_err(|source| ModerationRequestError::Encode { source })?;
     let mut backoff = Duration::from_millis(500);
     let mut attempt = 0_i64;
+    let rng = &state.executor.random;
     loop {
         let post = JsonPost {
             url: url.clone(),
@@ -230,7 +232,7 @@ async fn model_free(
         };
         let result = state.client.post_json(post).await;
         if attempt < retries
-            && let Some(delay) = state.moderation_delay(&result, backoff, Timestamp::now())
+            && let Some(delay) = Registry::moderation_delay(&result, backoff, Timestamp::now(), rng)
         {
             sleep(delay).await;
             attempt = attempt.saturating_add(1);
@@ -260,12 +262,12 @@ fn moderation_headers(state: &SessionState, attempt: i64) -> Vec<(&'static str, 
     headers
 }
 
-impl SessionState {
+impl Registry {
     pub(in crate::router_call::endpoints) fn moderation_delay(
-        &self,
         result: &Result<UpstreamResponse, HttpError>,
         backoff: Duration,
         now: Timestamp,
+        rng: &Mutex<StdRng>,
     ) -> Option<Duration> {
         if let Ok(response) = result {
             let header = |name| response.headers.get(name)?.to_str().ok();
@@ -292,7 +294,6 @@ impl SessionState {
         } else if !matches!(result, Err(HttpError::Timeout | HttpError::Request(_))) {
             return None;
         }
-        let rng = &self.executor.random;
         let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
         Some(backoff.mul_f64(random.random::<f64>().mul_add(-0.25, 1.0)))
     }

@@ -150,13 +150,15 @@ fn endpoint_video_list_usage(#[case] status: &str, #[case] body: &str, #[case] r
     assert_eq!(value("x-ratelimit-remaining-requests"), &number(8));
     assert_eq!(value("x-ratelimit-limit-tokens"), &number(150));
     assert_eq!(value("x-ratelimit-remaining-tokens"), &number(remaining));
+    assert_eq!(value("x-litellm-attempted-retries"), &number(0));
+    assert_eq!(value("x-litellm-attempted-fallbacks"), &number(0));
 }
 
 fn video_usage_router(address: SocketAddr) -> NativeRouter {
     let settings = format!(
         r#"{{"num_retries":0,"model_list":[
         {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"order":1,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
-        {{"model_name":"public","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":3,"tpm":50,"order":2}}}},
+        {{"model_name":"public","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":3,"tpm":50,"order":2,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
         {{"model_name":"other","model_info":{{"id":"other"}},"litellm_params":{{"model":"openai/sora-2","rpm":9,"tpm":900}}}}
     ]}}"#
     );
