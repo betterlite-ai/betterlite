@@ -182,7 +182,9 @@ impl ToolFetcher for Fetch {
     }
 }
 
-pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instructions> {
+pub(super) fn listing(
+    servers: Vec<MCPServer>,
+) -> ToolListing<Fetch, Instructions, UpstreamClients> {
     let registry = ServerRegistry::new(
         RegistrySettings {
             public_mcp_servers: Vec::new(),
@@ -197,7 +199,7 @@ pub(super) fn listing(servers: Vec<MCPServer>) -> ToolListing<Fetch, Instruction
         fetcher: Fetch::default(),
         instructions: Instructions::default(),
         registry: Arc::new(RwLock::new(registry)),
-        local_tools: ToolRegistry::default(),
+        local_tools: Arc::new(ToolRegistry::default()),
         owners: Mutex::new(ToolOwners::default()),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
@@ -218,7 +220,7 @@ pub(super) fn upstream_tools(names: &[&str]) -> Vec<McpTool> {
         .collect()
 }
 
-pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions> {
+pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions, UpstreamClients> {
     let mut slow = record("");
     slow.fields.url = Some("https://upstream.test/slow".to_owned());
     slow.fields.alias = Some("first".to_owned());
@@ -231,7 +233,7 @@ pub(super) fn concurrent_service() -> ToolListing<Fetch, Instructions> {
     listing(vec![slow, failed, fast])
 }
 
-pub(super) fn assert_listing_headers(service: &ToolListing<Fetch, Instructions>) {
+pub(super) fn assert_listing_headers(service: &ToolListing<Fetch, Instructions, UpstreamClients>) {
     let calls = service.fetcher.calls.lock().unwrap().clone();
     assert_eq!(calls.first().unwrap()["X-Specific"], "per-server");
     assert_eq!(calls.last().unwrap()["Authorization"], "Bearer global");

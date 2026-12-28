@@ -535,9 +535,16 @@ async fn hook_detect_prompt_injection_builds_once_for_both_positions() {
         "litellm_settings:\n  callbacks: [detect_prompt_injection, prometheus, detect_prompt_injection]\n  prompt_injection_params:\n    heuristics_check: true\n",
     );
     let hooks = configured_hooks(&state).await.unwrap();
-    let [(first_name, first), (second_name, second)] = hooks.as_slice() else {
-        panic!("two configured positions");
+    let [
+        (first_name, first),
+        (middle, metrics),
+        (second_name, second),
+    ] = hooks.as_slice()
+    else {
+        panic!("the two injection hooks surround the Prometheus hook");
     };
+    assert_eq!(middle, "prometheus");
+    assert_eq!(metrics.class_name(), "PrometheusLogger");
     assert_eq!(first_name, "detect_prompt_injection");
     assert_eq!(second_name, "detect_prompt_injection");
     assert_eq!(first.class_name(), "_OPTIONAL_PromptInjectionDetection");
