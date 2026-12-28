@@ -1,0 +1,6 @@
+task: B10651
+deviations:
+  - what: Chat streams that exceed the configured HTTP body byte limit end with a stream failure and retain usage from the accepted events.
+    why: Billing needs to retain stream records. A cumulative limit bounds that memory even when each event fits the SSE parser limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2017-L2042
+kept_bugs: []
