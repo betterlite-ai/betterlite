@@ -18,12 +18,14 @@ use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply}
 use betterlite_core::operation::video_create_character::Direct;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::interactions::base::clients::HttpClients;
+use betterlite_http::url_policy::base::ConfiguredBase;
 use betterlite_logging::{logging_pre_post::env::TracingSink, logging_state::LoggingState};
 use betterlite_models::decisions::Extra;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::genai::session::logging_env;
 use secrecy::SecretString;
 use serde::Deserialize;
+use url::Url;
 
 use super::transport::Provider;
 use crate::state::ServerState;
@@ -209,8 +211,12 @@ fn response(character: &CharacterObject, deployment: Option<&str>, base: Option<
             .entry("model_id")
             .or_insert_with(|| JsonValue::from(id));
     }
-    if let Some(url) = base {
-        hidden.insert("api_base".to_owned(), JsonValue::from(url));
+    if let Some(url) = base
+        && let Ok(parsed) = Url::parse(url)
+        && let Ok(clean) = ConfiguredBase::parse(parsed, "api_base")
+    {
+        let safe = clean.authorization.map_or(url, |_auth| clean.url.as_str());
+        hidden.insert("api_base".to_owned(), JsonValue::from(safe));
     }
     body.insert("_hidden_params".to_owned(), JsonValue::Object(hidden));
     Ok(VideoReply::Json(JsonValue::Object(body)))

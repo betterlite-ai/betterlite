@@ -498,7 +498,7 @@ mod all_video_entries {
         assert_eq!(body["model"], "cinema");
         assert_eq!(
             body["id"],
-            encode_video_id_with_provider("video_out", "openai", Some("fixed"))
+            encode_video_id_with_provider("video_out", "openai", Some("sora-2"))
         );
         assert!(body.get("_hidden_params").is_none());
         captured(server).await.unwrap();
