@@ -1,3 +1,5 @@
+use std::fmt::{self, Debug, Formatter};
+
 use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
@@ -7,7 +9,7 @@ use thiserror::Error;
 use crate::redis_cache_wiring::build::RedisCacheWiringError;
 use betterlite_server_management::proxy_request_contracts::ContractError;
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum CoordRedisError {
     #[error("general_settings.coordination_redis must be a mapping of Redis connection params")]
     NotMapping,
@@ -22,6 +24,8 @@ pub enum CoordRedisError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("REDIS_CLUSTER_NODES must be a JSON array of cluster nodes")]
+    ClusterNodeType,
     #[error("REDIS_CLUSTER_NODES is not valid JSON: {source}")]
     ClusterNodes {
         #[source]
@@ -46,7 +50,7 @@ pub enum CoordRedisError {
 fn settings_diagnostic(error: &RedisSettingsError) -> String {
     match error {
         RedisSettingsError::InvalidClusterNodesJson { .. } => {
-            "REDIS_CLUSTER_NODES must be a JSON array of cluster nodes".to_owned()
+            CoordRedisError::ClusterNodeType.to_string()
         }
         RedisSettingsError::InvalidSentinelNodesJson { .. } => {
             "REDIS_SENTINEL_NODES must be a JSON array of Sentinel nodes".to_owned()
@@ -74,7 +78,8 @@ impl CoordRedisError {
     pub(crate) fn client_diagnostic(&self) -> String {
         match self {
             Self::ClusterNodes { .. } => "REDIS_CLUSTER_NODES is not valid JSON".to_owned(),
-            Self::Build(_)
+            Self::ClusterNodeType
+            | Self::Build(_)
             | Self::RedisSettings(_)
             | Self::NotMapping
             | Self::MissingTarget
@@ -83,5 +88,15 @@ impl CoordRedisError {
                 "the coordination Redis client settings are invalid".to_owned()
             }
         }
+    }
+}
+
+// The typed source can contain the manager reply, so diagnostic formatting must stop at this boundary.
+impl Debug for CoordRedisError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("CoordRedisError")
+            .field(&self.client_diagnostic())
+            .finish()
     }
 }

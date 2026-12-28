@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
-use betterlite_redis::redis_connection_settings::secret_reads::read_through_manager;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use serde::Serialize;
 
 use crate::cache_settings_read::view::carries_value;
+#[cfg(any(test, feature = "testing"))]
 use crate::coord_redis_boot::build::env_has_redis_target;
+use crate::coord_redis_boot::build::live_target;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,9 +60,9 @@ pub async fn live_source(
     if let Some(source) = configured_source(settings, cache_backend) {
         return Ok(Some(source));
     }
-    let (_copy, present) =
-        read_through_manager(secrets, |probe| env_has_redis_target(probe)).await?;
-    Ok(present.then_some(CoordinationRedisSource::Environment))
+    Ok(live_target(secrets)
+        .await?
+        .then_some(CoordinationRedisSource::Environment))
 }
 
 impl CoordinationRedisSource {

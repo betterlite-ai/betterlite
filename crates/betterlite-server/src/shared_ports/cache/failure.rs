@@ -42,6 +42,7 @@ pub(super) fn build_failure(error: CoordRedisError) -> CacheReinitError {
         CoordRedisError::Build(RedisCacheWiringError::Connect(source)) => source,
         CoordRedisError::RedisSettings(source) => RedisCacheError::Settings(source),
         other @ (CoordRedisError::NotMapping
+        | CoordRedisError::ClusterNodeType
         | CoordRedisError::MissingTarget
         | CoordRedisError::Params(_)
         | CoordRedisError::Settings { .. }

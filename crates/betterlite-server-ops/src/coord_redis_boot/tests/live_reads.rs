@@ -202,6 +202,10 @@ async fn live_recheck_rejects_empty_or_wrongly_typed_cluster_answers(
     );
     let error = usage_reads(&config, &secrets).await.unwrap_err();
     assert!(error.client_diagnostic().contains(diagnostic));
+    assert!(matches!(
+        error,
+        CoordRedisError::MissingTarget | CoordRedisError::ClusterNodeType
+    ));
     assert!(!error.to_string().contains("private-cluster-value"));
     assert!(!format!("{error:?}").contains("private-cluster-value"));
 }

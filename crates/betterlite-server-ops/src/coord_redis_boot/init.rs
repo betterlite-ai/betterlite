@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
 use betterlite_redis::redis_client_factories::pool::build_connection_pool;
 use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
-use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
+use betterlite_redis::redis_client_reuse::transport::RedisTransport;
 use betterlite_redis::redis_connection_settings::model::settings::{
     RedisConnectionSettings, Target,
 };
@@ -26,7 +25,7 @@ use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
-use super::build::{build_from_live_environment, build_usage_redis};
+use super::build::{ClientEnvironment, build_from_live_environment, build_usage_redis};
 use super::env_refs::{ReferenceRead, ReferenceSource};
 use super::error::CoordRedisError;
 use super::settings::{
@@ -188,21 +187,20 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
 pub(super) async fn split_cluster(
     request: RedisCacheRequest,
     wiring: &RedisCacheWiring,
-    original: RedisConnectionSettings,
+    original: ClientEnvironment,
     sync: RedisConnectionSettings,
-    environment: &BTreeMap<String, String>,
 ) -> Result<RedisCache, RedisCacheError> {
-    let pool = build_connection_pool(&original, Target::Cluster, environment)?;
+    let pool = build_connection_pool(&original.settings, Target::Cluster, &original.copy)?;
     let transport = |settings| {
         RedisTransport::new(
             settings,
-            RedisCacheFamily::Cluster,
+            request.family,
             Arc::clone(&wiring.factory),
             Arc::clone(&wiring.store),
             pool.clone(),
         )
     };
-    let mut clients = transport(original)?;
+    let mut clients = transport(original.settings)?;
     clients.sync_client = transport(sync)?.sync_client;
     let shared = Arc::new(clients);
     let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(
@@ -222,31 +220,33 @@ pub(super) async fn split_cluster(
         Arc::clone(&wiring.hooks),
         gate,
     );
-    let version = cluster_version(Arc::clone(&admin)).await;
-    admin.setup_health_pings().await;
-    Ok(cluster_cache(
-        counters,
-        admin,
-        request.redis_flush_size,
-        version,
-        wiring.default_major_version,
-    ))
+    let version = cluster_version(Arc::clone(&admin), Arc::clone(&counters.transport)).await?;
+    let flush_size = request.redis_flush_size;
+    let default_major = wiring.default_major_version;
+    let cache = cluster_cache(counters, admin, flush_size, version, default_major);
+    cache.admin.setup_health_pings().await;
+    Ok(cache)
 }
 
-async fn cluster_version(admin: Arc<RedisCacheAdmin>) -> RedisVersionValue {
-    let version = Handle::current()
-        .spawn_blocking(move || admin.info().ok()?.shift_remove("redis_version"))
-        .await
-        .ok()
-        .flatten();
-    match version {
+async fn cluster_version(
+    admin: Arc<RedisCacheAdmin>,
+    transport: Arc<RedisTransport>,
+) -> Result<RedisVersionValue, RedisCacheError> {
+    let info = Handle::current()
+        .spawn_blocking(move || {
+            transport.sync_client.query::<String>(&redis::cmd("PING"))?;
+            Ok::<_, RedisCacheError>(admin.info().ok())
+        })
+        .await??;
+    let version = info.and_then(|mut fields| fields.shift_remove("redis_version"));
+    Ok(match version {
         Some(InfoValue::Text(text)) => RedisVersionValue::Text(text),
         Some(InfoValue::Int(number)) => RedisVersionValue::Integer(number),
         Some(InfoValue::Float(value)) => RedisVersionValue::Float(value),
         Some(InfoValue::Bool(_) | InfoValue::List(_) | InfoValue::Map(_)) | None => {
             RedisVersionValue::Text("Unknown".to_owned())
         }
-    }
+    })
 }
 
 fn cluster_cache(
