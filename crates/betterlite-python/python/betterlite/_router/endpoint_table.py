@@ -112,6 +112,28 @@ def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
     return {str(key): bias for key, bias in fields.items()}
 
 
+def chat_arguments(
+    model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
+    defaults: dict[str, CallValue],
+) -> str:
+    if model is None:
+        model = MODEL.validate_python(defaults.get("model"))
+    if model is None:
+        raise ValueError("A model is required for router chat")
+    if stream is not None and stream is not True and stream is not False:
+        raise ValueError("stream must be a boolean")
+    if "mock_response" in defaults:
+        kwargs.setdefault("mock_response", defaults["mock_response"])
+    for key, value in kwargs.items():
+        match value:
+            case dict() if key != "mock_response":
+                # Only the wire copy needs JSON object keys.
+                kwargs[key] = JSON_OBJECT.validate_json(json.dumps(value))
+            case object():
+                pass
+    return model
+
+
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():

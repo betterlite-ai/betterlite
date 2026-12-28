@@ -12,7 +12,7 @@ from typing_extensions import NotRequired, TypedDict
 import betterlite
 from betterlite import _router_types as models
 from betterlite._completion import arguments
-from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue, response_format_value
+from betterlite._completion.arguments import JSON, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
 from betterlite._router.endpoint_table import logit_bias_value
@@ -50,7 +50,6 @@ def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, Js
 
 
 _ResponseValue: TypeAlias = JsonValue | InstanceOf[ModelResponse]
-_CallConverter: TypeAlias = Callable[[CallValue], JsonValue]
 _Params: TypeAlias = dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
 
 
@@ -69,11 +68,15 @@ class _InputRow(TypedDict):
 _ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
     list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
 )
+_METADATA: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(
+    InstanceOf[dict[int | str, JsonValue]]
+)
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
+    | Mapping[str, CallValue] | models.AutoRouterCapabilityLimit
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
     | Sequence[models.RoutingPlugin] | dict[str, str | models.RouterModelGroupAliasItem]
-    | models.FallbackAccessCheck | models.FallbackBudgetCheck | models.AutoRouterCapabilityLimit
+    | models.FallbackAccessCheck | models.FallbackBudgetCheck
 )
 
 
@@ -131,7 +134,7 @@ def call_defaults(
     copied.setdefault("timeout", timeout)
     copied.setdefault("max_retries", 0)
     metadata = copied.get("metadata")
-    fields: dict[str, JsonValue] = {} if metadata is None else JSON_OBJECT.validate_python(metadata)
+    fields = _METADATA.validate_python({} if metadata is None else metadata)
     copied["metadata"] = {**fields, "caching_groups": deepcopy(caching_groups)}
     return copied
 
@@ -212,16 +215,8 @@ def _deployments(
     return rows
 
 
-_CALL_CONVERTERS: Final[dict[str, _CallConverter]] = {
-    "logit_bias": logit_bias_value,
-    "response_format": response_format_value,
-    "request_timeout": arguments.timeout_value,
-    "timeout": arguments.timeout_value,
-}
-
-
-def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
-    fields: dict[str, JsonValue] = {}
+def call_values(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
+    fields: dict[str, CallValue] = {}
     key = "default_litellm_params"
     try:
         for key, value in params.items():
@@ -230,9 +225,14 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
                     continue
                 case ModelResponse() if key == "mock_response":
                     fields[key] = value.model_dump(exclude_none=True)
+                case object() if value is not None and key in {"request_timeout", "timeout"}:
+                    fields[key] = arguments.timeout_value(value)
+                case object() if value is not None and key == "response_format":
+                    fields[key] = response_format_value(value)
+                case dict():
+                    fields[key] = value
                 case object():
-                    convert = None if value is None else _CALL_CONVERTERS.get(key)
-                    fields[key] = JSON.validate_python(value) if convert is None else convert(value)
+                    fields[key] = JSON.validate_python(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields

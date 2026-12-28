@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from test_model_info import REFERENCE_COST
 from test_native_router_call import RouterServer, deployment
 from test_router_calls import PROMPT, Answer, reply
-from test_router_defaults import DEADLINE, check_chat_timeout, check_stream_mock, stream_deadlines
+from test_router_defaults import DEADLINE, check_chat_bias, check_chat_timeout, stream_deadlines
 from typing_extensions import override
 
 import betterlite
@@ -30,6 +30,7 @@ import betterlite._router_types as router_models
 from betterlite import Router, exceptions
 from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
+from betterlite._completion.classes import Chat
 from betterlite._completion.completion import settle_outcome
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
@@ -39,7 +40,7 @@ from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
 from betterlite.exceptions import BadRequestError, ContextWindowExceededError, InternalServerError
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
-from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
+from betterlite.types.utils import EmbeddingResponse, ModelResponse
 
 
 class ReferencePatterns(Protocol):
@@ -343,6 +344,7 @@ def test_build_chat(*, asynchronous: bool) -> None:
         entry["litellm_params"] = {**params, "timeout": 2}
         defaults: dict[str, JsonValue] = {"acompletion": asynchronous}
         router = Router([entry], timeout=12, num_retries=0, default_litellm_params=defaults)
+        assert router.chat.__class__ is Chat
         assert router.chat.params is router.default_litellm_params
         assert router.chat.completions.router_obj is router
         assert router.chat.params["timeout"] == router.timeout
@@ -353,6 +355,11 @@ def test_build_chat(*, asynchronous: bool) -> None:
             asyncio.run(router.acompletion("chat", PROMPT))
         assert defaults == {"acompletion": asynchronous}
         check_chat_timeout(entry, asynchronous=asynchronous)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_build_chat_bias(*, asynchronous: bool) -> None:
+    assert check_chat_bias(asynchronous=asynchronous) == {"12": -3}
 
 
 @pytest.mark.parametrize(("timeout", "params"), [
@@ -629,23 +636,13 @@ def test_settings_validation() -> None:
         Router(content_policy_fallbacks=["invalid"])
 
 
-@pytest.mark.parametrize("mock", [
-    ModelResponseStream(choices=[{"delta": {"content": "hello"}}]),
-    ModelResponseStream(id="chunk-1", choices=[{"delta": {"content": "litellm.RateLimitError"}}]),
-    ContextWindowExceededError("too long", "gpt-4o", "openai"),
-])
-def test_build_mock_defaults(
-    mock: ModelResponseStream | ContextWindowExceededError, provider: CompletionServer,
-) -> None:
+def test_build_mock_defaults(provider: CompletionServer) -> None:
+    mock = ContextWindowExceededError("too long", "gpt-4o", "openai")
     entry = deployment("chat", f"openai/{GOOD_MODEL}", provider.url, GOOD_KEY)
     router = Router([entry], num_retries=0, default_litellm_params={"mock_response": mock})
     assert router.default_litellm_params["mock_response"] is mock
-    match mock:
-        case ModelResponseStream():
-            check_stream_mock(router, mock)
-        case ContextWindowExceededError():
-            with pytest.raises(BadRequestError, match="too long"):
-                asyncio.run(router.acompletion("chat", PROMPT))
+    with pytest.raises(BadRequestError, match="too long"):
+        asyncio.run(router.acompletion("chat", PROMPT))
     assert not provider.calls
 
 

@@ -13,7 +13,8 @@ from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
-from betterlite._router.chat import RouterChat, chat_result, prepare_chat
+from betterlite._router.chat import router_chat
+from betterlite._router.endpoint_table import chat_arguments
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -161,7 +162,7 @@ class Router(RouterCalls, RouterEndpoints):
         self.default_litellm_params = settings.call_defaults(
             default_litellm_params, timeout, caching_groups,
         )
-        self.chat = RouterChat(self.default_litellm_params, self)
+        self.chat = router_chat(self.default_litellm_params, self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
@@ -251,18 +252,15 @@ class Router(RouterCalls, RouterEndpoints):
     def completion(
         self, model: str | None, messages: Messages, **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
-        group, chunk = prepare_chat(model, kwargs, self.default_litellm_params)
-        return chat_result(super().completion(group, messages, **kwargs), chunk)
+        group = chat_arguments(model, kwargs.get("stream"), kwargs, self.default_litellm_params)
+        return super().completion(group, messages, **kwargs)
 
     @override
     async def acompletion(
         self, model: str | None, messages: Messages, stream: CallValue = None, **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
-        kwargs["stream"] = stream
-        group, chunk = prepare_chat(model, kwargs, self.default_litellm_params)
-        streaming = kwargs.pop("stream") is True
-        result = await super().acompletion(group, messages, stream=streaming, **kwargs)
-        return chat_result(result, chunk)
+        group = chat_arguments(model, stream, kwargs, self.default_litellm_params)
+        return await super().acompletion(group, messages, stream=stream is True, **kwargs)
 
     @staticmethod
     def get_valid_args() -> list[str]:

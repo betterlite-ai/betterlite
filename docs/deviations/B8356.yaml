@@ -12,9 +12,9 @@ deviations:
   - what: Conflicting betterlite.request_timeout and REQUEST_TIMEOUT values raise ValueError. An environment default alone leaves the native constructor timeout unset.
     why: Native routing reads REQUEST_TIMEOUT itself and treats it as a per-attempt timeout only when the constructor sets timeout. A conflicting package value could silently change the deadline.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1089-L1095
-  - what: Router.chat uses a router-specific class for its bound chat interface.
-    why: The router-bound interface carries Python timeout and mock objects through to request encoding. The standalone chat interface accepts JSON parameters.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1125-L1133
+  - what: Both Router.chat wrappers use the model from default_litellm_params unless the call supplies a model, and pass the selected model once.
+    why: LiteLLM passes model explicitly and again through the defaults, raising TypeError before either wrapper can dispatch the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L396-L414
   - what: The Python catalog, counters and local cache describe initial state. They do not track later updates in the native router.
     why: Native routing owns live deployments, statistics, scheduling, health and cooldowns. Its Python interface exposes calls without accessors for those services or the service logger.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1121-L1135

@@ -1,18 +1,19 @@
 import asyncio
+from contextlib import closing
 from typing import Final, Literal
 
 import httpx
 import pytest
-from completion_server import GOOD_KEY, GOOD_MODEL, model_response, stream_response
+from completion_server import GOOD_KEY, GOOD_MODEL, model_response
 from pydantic import JsonValue, TypeAdapter
 from test_native_router_call import deployment, generic_error_payload
-from test_router_calls import PROMPT, drain, stream_of
+from test_router_calls import PROMPT
+from test_text_completion import TextServer
 
 from betterlite import Router
-from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.completion import settle_outcome
 from betterlite.exceptions import Timeout
-from betterlite.types.utils import ModelResponseStream
 
 DEADLINE: Final = 23.5
 ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
@@ -30,16 +31,20 @@ def check_chat_timeout(entry: dict[str, JsonValue], *, asynchronous: bool) -> No
     assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
 
 
-def check_stream_mock(router: Router, mock: ModelResponseStream) -> None:
-    create = router.chat.completions.create
-    result = create(messages=PROMPT, model="chat")
-    assert model_response(result).choices[0].message.content == mock.choices[0].delta.content
-    stream = stream_response(create(messages=PROMPT, model="chat", stream=True))
-    other = stream_of(asyncio.run(router.acompletion("chat", PROMPT, stream=True)))
-    for chunks in (list(stream), asyncio.run(drain(other))):
-        (chunk,) = chunks
-        assert chunk.id == mock.id
-        assert chunk.choices[0].delta.content == mock.choices[0].delta.content
+def check_chat_bias(*, asynchronous: bool) -> JsonValue:
+    with closing(TextServer()) as server:
+        entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
+        defaults: dict[str, CallValue] = {
+            "acompletion": asynchronous, "logit_bias": {12: -3}, "model": "other",
+            "metadata": {"labels": {1: "first"}},
+        }
+        router = Router([entry], num_retries=0, default_litellm_params=defaults)
+        outcome = router.chat.completions.create(messages=PROMPT, model="chat")
+        asyncio.run(settle_outcome(outcome))
+        (sent,) = server.calls
+    assert router.chat.params["logit_bias"] == defaults["logit_bias"] == {12: -3}
+    assert router.chat.params["metadata"] == {"labels": {1: "first"}, "caching_groups": None}
+    return sent["body"]["logit_bias"]
 
 
 class ProbeRouter(Router):
