@@ -119,17 +119,56 @@ model_list:
         ("SETTING".to_owned(), "bedrock".to_owned()),
         ("VALUE".to_owned(), "7".to_owned()),
     ]);
-    let config = ConfigLoader {
-        lookup: lookup.clone(),
-    }
-    .load(yaml)
-    .unwrap();
+    let config = ConfigLoader { lookup }.load(yaml).unwrap();
     let exported = BTreeMap::from([
         ("SETTING".to_owned(), "replaced".to_owned()),
         ("VALUE".to_owned(), "9".to_owned()),
     ]);
-    let original = file_id(&config, 0, &lookup).unwrap();
+    let expected = serde_json::from_str(
+        r#"{"model":"bedrock/m","custom_llm_provider":"bedrock","aws_region_name":"bedrock","aws_access_key_id":"bedrock","aws_secret_access_key":"bedrock","aws_session_token":"bedrock","aws_session_name":"bedrock","aws_profile_name":"bedrock","aws_role_name":"bedrock","aws_web_identity_token":"bedrock","aws_sts_endpoint":"bedrock","aws_external_id":"bedrock","timeout":"7","stream_timeout":"7","max_retries":"7","rpm":"7","tpm":"7","weight":"7"}"#
+    ).unwrap();
+    let original = generate_model_id("aws", &expected);
     assert_eq!(file_id(&config, 0, &exported), Some(original));
+}
+
+#[test]
+fn identity_matches_each_loaded_value_to_its_own_parameter() {
+    let yaml = "environment_variables: {REGION: changed, ACCOUNT: changed, TEMP: '9', TOKENS: '9', FLAG: 'true'}
+model_list:
+  - model_name: aws
+    litellm_params:
+      model: bedrock/m
+      user: os.environ/ACCOUNT
+      aws_region_name: os.environ/REGION
+      service_tier: default
+      store: os.environ/FLAG
+      temperature: os.environ/TEMP
+      max_tokens: os.environ/TOKENS";
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("REGION".to_owned(), "us-east-1".to_owned()),
+            ("ACCOUNT".to_owned(), "caller".to_owned()),
+            ("TEMP".to_owned(), "0.5".to_owned()),
+            ("TOKENS".to_owned(), "48".to_owned()),
+            ("FLAG".to_owned(), "false".to_owned()),
+        ]),
+    }
+    .load(yaml)
+    .unwrap();
+    let exported = BTreeMap::from([
+        ("REGION".to_owned(), "changed".to_owned()),
+        ("ACCOUNT".to_owned(), "changed".to_owned()),
+        ("TEMP".to_owned(), "9".to_owned()),
+        ("TOKENS".to_owned(), "9".to_owned()),
+        ("FLAG".to_owned(), "true".to_owned()),
+    ]);
+    let expected = serde_json::from_str(
+        r#"{"model":"bedrock/m","user":"caller","aws_region_name":"us-east-1","service_tier":"default","store":false,"temperature":"0.5","max_tokens":"48"}"#
+    ).unwrap();
+    assert_eq!(
+        file_id(&config, 0, &exported),
+        Some(generate_model_id("aws", &expected))
+    );
 }
 
 #[rstest]

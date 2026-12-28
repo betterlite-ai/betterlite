@@ -48,76 +48,82 @@ pub(crate) fn file_id(
 // ConfigLoader and its sections captured these values before YAML exports replaced their references.
 fn loaded_reference(config: &Config, index: usize, field: &str) -> Option<String> {
     let params = &config.model_list.get(index)?.litellm_params;
+    let sections = &config.sections;
+    let aws = sections.bedrock_settings.deployments.get(index);
+    let request = sections.deployment_request_params.deployments.get(index);
+    let limits = sections.deployment_clients.deployments.get(index);
+    let timeouts = sections.routing_timeouts.deployments.get(index);
+    let oauth = sections.xai_oauth_settings.deployments.get(index);
     let secret = |value: &SecretString| value.expose_secret().to_owned();
-    let aws = config.sections.bedrock_settings.deployments.get(index);
-    match field {
-        "api_key" => params.api_key.as_ref().map(secret),
-        "model" => params.model.clone(),
-        "api_base" => params.api_base.clone(),
-        "api_version" => params.api_version.clone(),
-        "timeout" => params.timeout.as_ref().map(ToString::to_string),
-        "stream_timeout" => params.stream_timeout.as_ref().map(ToString::to_string),
-        "max_retries" => params.max_retries.as_ref().map(ToString::to_string),
-        "rpm" => params.rpm.as_ref().map(ToString::to_string),
-        "tpm" => params.tpm.as_ref().map(ToString::to_string),
-        "weight" => params.weight.as_ref().map(ToString::to_string),
-        "custom_llm_provider" => config
-            .sections
-            .provider_resolution
-            .deployments
-            .get(index)?
-            .clone(),
-        "aws_access_key_id" => aws?.access_key_id.as_ref().map(secret),
-        "aws_secret_access_key" => aws?.secret_access_key.as_ref().map(secret),
-        "aws_session_token" => aws?.session_token.as_ref().map(secret),
-        "aws_web_identity_token" => aws?.web_identity_token.as_ref().map(secret),
-        "aws_region_name" => aws?.region_name.clone(),
-        "aws_session_name" => aws?.session_name.clone(),
-        "aws_profile_name" => aws?.profile_name.clone(),
-        "aws_role_name" => aws?.role_name.clone(),
-        "aws_sts_endpoint" => aws?.sts_endpoint.clone(),
-        "aws_external_id" => aws?.external_id.clone(),
-        _ => section_reference(config, index, field),
-    }
+    Some(match field {
+        "api_key" => secret(params.api_key.as_ref()?),
+        "aws_access_key_id" => secret(aws?.access_key_id.as_ref()?),
+        "aws_secret_access_key" => secret(aws?.secret_access_key.as_ref()?),
+        "aws_session_token" => secret(aws?.session_token.as_ref()?),
+        "aws_web_identity_token" => secret(aws?.web_identity_token.as_ref()?),
+        "timeout" => params.timeout?.to_string(),
+        "stream_timeout" => params.stream_timeout?.to_string(),
+        "max_retries" => params.max_retries?.to_string(),
+        "rpm" => params.rpm?.to_string(),
+        "tpm" => params.tpm?.to_string(),
+        "weight" => params.weight?.to_string(),
+        "request_timeout" => timeouts?.request_timeout?.to_string(),
+        "max_parallel_requests" => limits?.max_parallel_requests?.to_string(),
+        "use_xai_oauth" => oauth?.to_string(),
+        "temperature" => request?.temperature.as_ref()?.to_string(),
+        "top_p" => request?.top_p.as_ref()?.to_string(),
+        "n" => request?.choice_count?.to_string(),
+        "max_tokens" => request?.max_tokens?.to_string(),
+        "max_completion_tokens" => request?.max_completion_tokens?.to_string(),
+        "presence_penalty" => request?.presence_penalty.as_ref()?.to_string(),
+        "frequency_penalty" => request?.frequency_penalty.as_ref()?.to_string(),
+        "seed" => request?.seed?.to_string(),
+        "top_logprobs" => request?.top_logprobs?.to_string(),
+        "parallel_tool_calls" => request?.parallel_tool_calls?.to_string(),
+        "logprobs" => request?.logprobs?.to_string(),
+        "store" => request?.store?.to_string(),
+        _ => loaded_text(config, index, field)?.to_owned(),
+    })
 }
 
-fn section_reference(config: &Config, index: usize, field: &str) -> Option<String> {
+fn loaded_text<'row>(config: &'row Config, index: usize, field: &str) -> Option<&'row str> {
+    let params = &config.model_list.get(index)?.litellm_params;
     let sections = &config.sections;
-    match field {
-        "request_timeout" => sections
-            .routing_timeouts
-            .deployments
-            .get(index)?
-            .request_timeout
-            .as_ref()
-            .map(ToString::to_string),
-        "keepalive_seconds" => match sections.assistant_keepalive.deployments.get(index)? {
-            Some(PingSetting::Text(text)) => Some(text.clone()),
-            Some(PingSetting::Seconds(_)) | None => None,
-        },
-        "mock_response" => match sections.mock_response.deployments.get(index)? {
-            Some(MockResponse::Text(text)) => Some(text.clone()),
-            Some(MockResponse::Object(_) | MockResponse::Numbers(_)) | None => None,
-        },
-        "max_parallel_requests" => sections
-            .deployment_clients
-            .deployments
-            .get(index)?
-            .max_parallel_requests
-            .as_ref()
-            .map(ToString::to_string),
-        "realtime_protocol" => sections
-            .realtime_deployments
-            .deployments
-            .get(index)?
-            .clone(),
-        "use_xai_oauth" => sections
-            .xai_oauth_settings
-            .deployments
-            .get(index)
-            .map(ToString::to_string),
-        _ => request_reference(config, index, field),
+    let keepalive = sections.assistant_keepalive.deployments.get(index);
+    let mock = sections.mock_response.deployments.get(index);
+    if let ("keepalive_seconds", Some(Some(PingSetting::Text(text)))) = (field, keepalive) {
+        return Some(text);
     }
+    if let ("mock_response", Some(Some(MockResponse::Text(text)))) = (field, mock) {
+        return Some(text);
+    }
+    let provider = sections.provider_resolution.deployments.get(index);
+    let protocol = sections.realtime_deployments.deployments.get(index);
+    // The configuration loader builds both sections in model_list order, including undeclared rows.
+    let aws = sections.bedrock_settings.deployments.get(index)?;
+    let request = sections.deployment_request_params.deployments.get(index)?;
+    let fields = [
+        ("model", &params.model),
+        ("api_base", &params.api_base),
+        ("api_version", &params.api_version),
+        ("custom_llm_provider", provider.unwrap_or(&None)),
+        ("realtime_protocol", protocol.unwrap_or(&None)),
+        ("aws_region_name", &aws.region_name),
+        ("aws_session_name", &aws.session_name),
+        ("aws_profile_name", &aws.profile_name),
+        ("aws_role_name", &aws.role_name),
+        ("aws_sts_endpoint", &aws.sts_endpoint),
+        ("aws_external_id", &aws.external_id),
+        ("user", &request.user),
+        ("service_tier", &request.service_tier),
+        ("reasoning_effort", &request.reasoning_effort),
+        ("prompt_cache_key", &request.prompt_cache_key),
+        ("prompt_cache_retention", &request.prompt_cache_retention),
+        ("safety_identifier", &request.safety_identifier),
+        ("verbosity", &request.verbosity),
+    ];
+    let (_, value) = fields.into_iter().find(|(name, _)| *name == field)?;
+    value.as_deref()
 }
 
 fn resolved(value: &ConfigValue, env: &BTreeMap<String, String>, mapping: bool) -> Json {
@@ -244,37 +250,4 @@ pub(super) fn catalog_ids(
         }
     }
     ids
-}
-
-fn request_reference(config: &Config, index: usize, field: &str) -> Option<String> {
-    let params = config
-        .sections
-        .deployment_request_params
-        .deployments
-        .get(index)?;
-    match field {
-        "user" => params.user.clone(),
-        "service_tier" => params.service_tier.clone(),
-        "reasoning_effort" => params.reasoning_effort.clone(),
-        "prompt_cache_key" => params.prompt_cache_key.clone(),
-        "prompt_cache_retention" => params.prompt_cache_retention.clone(),
-        "safety_identifier" => params.safety_identifier.clone(),
-        "verbosity" => params.verbosity.clone(),
-        "temperature" => params.temperature.as_ref().map(ToString::to_string),
-        "top_p" => params.top_p.as_ref().map(ToString::to_string),
-        "n" => params.choice_count.as_ref().map(ToString::to_string),
-        "max_tokens" => params.max_tokens.as_ref().map(ToString::to_string),
-        "max_completion_tokens" => params
-            .max_completion_tokens
-            .as_ref()
-            .map(ToString::to_string),
-        "presence_penalty" => params.presence_penalty.as_ref().map(ToString::to_string),
-        "frequency_penalty" => params.frequency_penalty.as_ref().map(ToString::to_string),
-        "seed" => params.seed.as_ref().map(ToString::to_string),
-        "top_logprobs" => params.top_logprobs.as_ref().map(ToString::to_string),
-        "parallel_tool_calls" => params.parallel_tool_calls.as_ref().map(ToString::to_string),
-        "logprobs" => params.logprobs.as_ref().map(ToString::to_string),
-        "store" => params.store.as_ref().map(ToString::to_string),
-        _ => None,
-    }
 }
