@@ -8,5 +8,5 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L323-L331
   - what: Multipart uploads reject a field containing a delimiter line for the selected boundary.
     why: A receiver can interpret that line as the end of the field and parse subsequent content as a different part. Ordinary inline boundary text stays unchanged.
-    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_multipart.py#L237-L242
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L415-L422
 kept_bugs: []
