@@ -12,10 +12,19 @@ use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
+use betterlite_server_spend::finops::focus::error::ScheduleError;
+use betterlite_server_spend::finops::focus::export_schedule::ScheduleTrigger;
+use betterlite_server_spend::finops::vantage::error::VantageExportError;
+use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
+use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
+use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use futures_util::future::BoxFuture;
+use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -104,6 +113,103 @@ async fn mount_rejects_aliases(#[case] path: &str) {
         app.oneshot(request).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
+}
+
+struct FakeVantageLogger;
+
+impl VantageExportLogger for FakeVantageLogger {
+    fn registration_identity(&self) -> CallbackIdentity {
+        CallbackIdentity {
+            class_name: "VantageLogger".to_owned(),
+            attributes: IndexMap::new(),
+        }
+    }
+
+    fn scheduler_trigger(&self) -> Result<ScheduleTrigger, ScheduleError> {
+        Ok(ScheduleTrigger::Interval { seconds: 30 })
+    }
+
+    fn initialize_focus_export_job(&self) -> BoxFuture<'_, Result<(), VantageExportError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn export_usage_data(
+        &self,
+        _limit: Option<i64>,
+        _start_time_utc: Option<DateTime<Utc>>,
+        _end_time_utc: Option<DateTime<Utc>>,
+    ) -> BoxFuture<'_, Result<(), VantageExportError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn mount_fans_out_configured_vantage_loggers() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings: {master_key: sk-admin}\nlitellm_settings: {callbacks: [vantage]}")
+    .unwrap();
+    let state = state_for(&config);
+    state
+        .shared
+        .vantage_loggers
+        .register(Arc::new(FakeVantageLogger), VantageCallbackList::Callbacks);
+    let _app = router(Arc::clone(&state), Router::new(), Router::new());
+    for list in [
+        VantageCallbackList::Callbacks,
+        VantageCallbackList::Success,
+        VantageCallbackList::Failure,
+        VantageCallbackList::AsyncSuccess,
+        VantageCallbackList::AsyncFailure,
+    ] {
+        assert!(state.shared.vantage_loggers.has_registered_in(list));
+    }
+    assert_eq!(
+        state
+            .shared
+            .vantage_loggers
+            .remove_from_list(VantageCallbackList::Callbacks),
+        1
+    );
+    for list in [
+        VantageCallbackList::Success,
+        VantageCallbackList::Failure,
+        VantageCallbackList::AsyncSuccess,
+        VantageCallbackList::AsyncFailure,
+    ] {
+        assert!(state.shared.vantage_loggers.has_registered_in(list));
+    }
+    assert_eq!(state.shared.vantage_loggers.snapshot().len(), 1);
+}
+
+#[tokio::test]
+async fn mount_keeps_database_only_vantage_loggers_in_general_callbacks() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings: {master_key: sk-admin}")
+    .unwrap();
+    let state = state_for(&config);
+    state
+        .shared
+        .vantage_loggers
+        .register(Arc::new(FakeVantageLogger), VantageCallbackList::Callbacks);
+    let _app = router(Arc::clone(&state), Router::new(), Router::new());
+    assert!(
+        state
+            .shared
+            .vantage_loggers
+            .has_registered_in(VantageCallbackList::Callbacks)
+    );
+    for list in [
+        VantageCallbackList::Success,
+        VantageCallbackList::Failure,
+        VantageCallbackList::AsyncSuccess,
+        VantageCallbackList::AsyncFailure,
+    ] {
+        assert!(!state.shared.vantage_loggers.has_registered_in(list));
+    }
 }
 
 const DEADLINE: Duration = Duration::from_secs(15);
