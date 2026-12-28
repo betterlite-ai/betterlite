@@ -2,7 +2,14 @@
 
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for};
-use axum::Router;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::Request,
+    http::Method,
+    middleware::{Next, from_fn},
+    response::Response,
+};
 use betterlite_mcp::server_record::MCPServer as Server;
 use rmcp::model::{
     ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
@@ -12,6 +19,7 @@ use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{RoleServer, ServerHandler};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
@@ -173,6 +181,28 @@ fn retains_upstream_challenge() {
     );
 }
 
+#[derive(Deserialize)]
+struct Packet {
+    method: String,
+    id: Option<i64>,
+}
+
+async fn check_session_ids(mut request: Request, next: Next) -> Response {
+    if request.method() == Method::POST {
+        let bytes = to_bytes(std::mem::take(request.body_mut()), 8192)
+            .await
+            .unwrap();
+        let packet: Packet = serde_json::from_slice(&bytes).unwrap();
+        match packet.method.as_str() {
+            "initialize" => assert_eq!(packet.id, Some(1)),
+            "tools/list" => assert_eq!(packet.id, Some(2)),
+            _ => assert!(packet.id.is_none()),
+        }
+        *request.body_mut() = Body::from(bytes);
+    }
+    next.run(request).await
+}
+
 struct Catalog;
 
 impl ServerHandler for Catalog {
@@ -205,7 +235,9 @@ async fn rest_keeps_unprefixed_names() {
         Arc::default(),
         StreamableHttpServerConfig::default(),
     );
-    let app = Router::new().nest_service("/mcp", service);
+    let app = Router::new()
+        .nest_service("/mcp", service)
+        .layer(from_fn(check_session_ids));
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         axum::serve(listener, app).await.unwrap();

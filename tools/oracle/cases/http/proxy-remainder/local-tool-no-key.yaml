@@ -47,6 +47,5 @@ compare:
   upstream_headers: []
   ignore:
     - {pointer: /upstream/0/body, why: initialize carries each SDK's own clientInfo}
-    - {pointer: /upstream/2/body/id, why: each SDK assigns its own JSON-RPC request ID echoed by the fixture}
     - {pointer: /upstream/2/body/params, why: the first tools/list has no cursor and rmcp supplies progress metadata}
     - {pointer: /error/message, why: betterlite writes its own authentication message}

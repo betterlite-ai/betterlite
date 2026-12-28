@@ -11,9 +11,13 @@ use std::time::Duration;
 
 use rmcp::RoleClient;
 use rmcp::model::{
-    ClientCapabilities, ClientRequest, JsonObject, ProgressNotificationParam, ServerResult,
+    ClientCapabilities, ClientNotification, ClientRequest, JsonObject, JsonRpcMessage,
+    ProgressNotificationParam, RequestId, ServerResult,
 };
-use rmcp::service::{Peer, PeerRequestOptions, RunningService, ServiceError, serve_directly};
+use rmcp::service::{
+    Peer, PeerRequestOptions, RunningService, RxJsonRpcMessage, ServiceError, TxJsonRpcMessage,
+    serve_directly,
+};
 use rmcp::transport::{Transport, TransportAdapterIdentity};
 use tokio::sync::mpsc;
 
@@ -80,10 +84,10 @@ where
         let running = serve_directly::<
             RoleClient,
             SdkClientHandler,
-            Streams,
+            SessionIds<Streams>,
             SdkError,
             TransportAdapterIdentity,
-        >(handler, streams, None);
+        >(handler, SessionIds(streams), None);
         let callbacks = CallbackCapabilities {
             sampling: self.options.handlers.sampling.is_some(),
             elicitation: self.options.handlers.elicitation.is_some(),
@@ -219,4 +223,50 @@ fn request_failure(session: &SdkSession, method: &str, error: ServiceError) -> S
             .handle(StreamMessage::Failure((*failure).clone()));
     }
     request_error(method, error)
+}
+
+// serve_directly fixes the peer's private allocator at zero. Translate the client namespace
+// at the session boundary so responses still reach the peer's original pending request.
+struct SessionIds<T>(T);
+
+impl<T: Transport<RoleClient, Error = SdkError>> Transport<RoleClient> for SessionIds<T> {
+    type Error = SdkError;
+
+    fn send(
+        &mut self,
+        mut item: TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), SdkError>> + Send + 'static {
+        let id = match &mut item {
+            JsonRpcMessage::Request(request) => Some(&mut request.id),
+            JsonRpcMessage::Notification(note) => {
+                if let ClientNotification::CancelledNotification(cancel) = &mut note.notification {
+                    cancel.params.request_id.as_mut()
+                } else {
+                    None
+                }
+            }
+            JsonRpcMessage::Response(_) | JsonRpcMessage::Error(_) => None,
+        };
+        if let Some(RequestId::Number(value)) = id {
+            *value = value.wrapping_add(1);
+        }
+        self.0.send(item)
+    }
+
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+        let mut item = self.0.receive().await?;
+        let id = match &mut item {
+            JsonRpcMessage::Response(reply) => Some(&mut reply.id),
+            JsonRpcMessage::Error(error) => error.id.as_mut(),
+            JsonRpcMessage::Request(_) | JsonRpcMessage::Notification(_) => None,
+        };
+        if let Some(RequestId::Number(value)) = id {
+            *value = value.wrapping_sub(1);
+        }
+        Some(item)
+    }
+
+    async fn close(&mut self) -> Result<(), SdkError> {
+        self.0.close().await
+    }
 }
