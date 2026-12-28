@@ -774,11 +774,11 @@ async fn provider_headers_rate_limit_preserves_the_classified_error(#[case] asyn
 }
 
 #[rstest]
-#[case("vendor_rate_limit", "requests")]
-#[case("vendor_batch_rate_limit", "tokens")]
-#[case("litellm_rate_limit", "concurrent_requests")]
-#[case("litellm_batch_rate_limit", "budget")]
-#[case("litellm_rate_limit", "max_iterations")]
+#[case::requests("vendor_rate_limit", "requests")]
+#[case::tokens("vendor_batch_rate_limit", "tokens")]
+#[case::concurrent_requests("litellm_rate_limit", "concurrent_requests")]
+#[case::budget("litellm_batch_rate_limit", "budget")]
+#[case::max_iterations("litellm_rate_limit", "max_iterations")]
 fn failure_facts_keep_the_rate_limit_dimension(#[case] category: &str, #[case] dimension: &str) {
     let class: ErrorClass = serde_json::from_str(&format!(
         r#"{{"family":"rate_limit","context":{{"message":"limited","provider":"openai"}},"category":"{category}","dimension":"{dimension}"}}"#
@@ -924,22 +924,22 @@ async fn user_config_generated_id_keeps_the_declared_provider_mock() {
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
+#[rstest]
+#[case::unprefixed("claude-sonnet-4-5")]
+#[case::already_prefixed("anthropic/claude-sonnet-4-5")]
 #[tokio::test]
-async fn wildcard_keeps_the_configured_provider_prefix_once() {
+async fn wildcard_keeps_the_configured_provider_prefix_once(#[case] expanded: &str) {
     let yaml = "model_list:\n  - model_name: alias/*\n    model_info: {id: pattern}\n    litellm_params: {model: '*', custom_llm_provider: anthropic}\n";
     let state = state_from(yaml, &BTreeMap::new());
     let chat = target(&state);
-    let expected = "anthropic/claude-sonnet-4-5";
-    for expanded in ["claude-sonnet-4-5", expected] {
-        let mut request = attempt(r#","model_info":{"id":"pattern"}"#);
-        request.insert("model".to_owned(), Json::Text(expanded.to_owned()));
-        let picked = chat.pick(&request).unwrap();
-        let Provider::Unsupported { model } = picked.provider else {
-            panic!("the wildcard uses the Anthropic adapter");
-        };
-        assert_eq!(model, expected);
-        assert_eq!(picked.litellm_model, expanded);
-    }
+    let mut request = attempt(r#","model_info":{"id":"pattern"}"#);
+    request.insert("model".to_owned(), Json::Text(expanded.to_owned()));
+    let picked = chat.pick(&request).unwrap();
+    let Provider::Unsupported { model } = picked.provider else {
+        panic!("the wildcard uses the Anthropic adapter");
+    };
+    assert_eq!(model, "anthropic/claude-sonnet-4-5");
+    assert_eq!(picked.litellm_model, expanded);
 }
 
 #[tokio::test]
