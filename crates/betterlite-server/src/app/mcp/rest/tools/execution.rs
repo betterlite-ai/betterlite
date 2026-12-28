@@ -9,6 +9,7 @@ use betterlite_mcp::openapi_tools::tool::OpenApiToolError;
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::ToolHandlerError;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutcome, WireCompat};
@@ -65,6 +66,23 @@ async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallCo
     Ok(context)
 }
 
+fn local_auth_error(server: Option<&MCPServer>, error: CallError) -> UpstreamAuthError {
+    let (status_code, www_authenticate) = if let CallError::Client(client) = error {
+        let mut response = client.response();
+        (
+            response.status_code,
+            response.headers.remove("www-authenticate"),
+        )
+    } else {
+        (500, None)
+    };
+    UpstreamAuthError {
+        status_code,
+        www_authenticate,
+        server_name: server.map_or_else(String::new, |record| record.fields.name.clone()),
+    }
+}
+
 #[async_trait]
 impl LocalTools for &Ports {
     fn exposes(&self, name: &str) -> bool {
@@ -77,11 +95,8 @@ impl LocalTools for &Ports {
             .ok_or_else(|| LocalToolError::NotFound(request.name.to_owned()))?;
         let context = local_auth(self, &request)
             .await
-            .map_err(|error| LocalToolError::Failed(error.to_string()))?;
-        let arguments = serde_json::to_value(request.arguments)
-            .and_then(serde_json::from_value)
-            .map_err(|error| LocalToolError::Failed(error.to_string()))?;
-        match tool.handler.call(&arguments, &context).await {
+            .map_err(|error| local_auth_error(request.server, error))?;
+        match tool.handler.call(&request.arguments, &context).await {
             Ok(OpenApiToolOutput::Text(text)) => Ok(ToolOutcome::Text(TextResult { text })),
             Ok(OpenApiToolOutput::Json {
                 value,

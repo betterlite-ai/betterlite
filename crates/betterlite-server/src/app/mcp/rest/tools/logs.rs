@@ -1,5 +1,6 @@
 mod tests;
 use super::Ports;
+use super::pre_call::SECRET_FIELDS;
 use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs, ToolCallMetadata};
 use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
@@ -39,11 +40,17 @@ impl Log {
             .take()
     }
 }
+pub(super) fn callback_data(data: &RequestData) -> RequestData {
+    let mut safe = sanitized_request_data(data);
+    safe.shift_remove(SECRET_FIELDS);
+    safe
+}
+
 fn call_handle(ports: &Ports, state: Option<LoggingState>, data: &RequestData) -> Box<dyn CallLog> {
     Box::new(Log {
         server: Arc::clone(&ports.state),
         pending: Mutex::new(state),
-        data: sanitized_request_data(data),
+        data: callback_data(data),
         failed: OnceLock::new(),
     })
 }
@@ -148,7 +155,7 @@ impl ToolCallLog for Log {
         route: &str,
     ) -> Result<(), LogError> {
         let step = HookStep {
-            data: &convert(request)?,
+            data: &convert(&callback_data(request))?,
             error: &ProxyHookError::Other(failure.message.clone()),
             key: auth,
             route: Some(route),

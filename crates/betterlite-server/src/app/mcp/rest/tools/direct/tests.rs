@@ -95,3 +95,47 @@ fn stamps_execution_details() {
         matches!(values.get("mcp_tool_call_metadata"),Some(Json::Object(fields)) if fields.get("name")==Some(&Json::Text("serialize".to_owned())))
     );
 }
+
+#[tokio::test]
+async fn post_call_omits_intake_secrets() {
+    use super::{Details, RequestData, ToolCallLog as _};
+    use crate::app::inference::pre_call::pre_call_step;
+    use crate::management_effects::wrapper::default_management_auth;
+    use crate::pre_call::{route_type::RouteType, step_port::PreCallInput};
+    use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+    use http::{Request, header::AUTHORIZATION};
+
+    let ports = super::super::tests::ports();
+    let (parts, ()) = Request::post("/mcp-rest/tools/call")
+        .header(AUTHORIZATION, "Bearer fixture-key")
+        .body(())
+        .unwrap()
+        .into_parts();
+    let key = default_management_auth(None).unwrap();
+    let output = pre_call_step(&ports.state)
+        .pre_call(PreCallInput {
+            data: serde_json::from_str(r#"{"model":"MCP: echo","name":"echo"}"#).unwrap(),
+            request: &parts,
+            key: &key,
+            route_type: RouteType::CallMcpTool,
+            version: None,
+            model: None,
+            skip_guardrails: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        output.data["secret_fields"]["raw_headers"]["authorization"],
+        "Bearer fixture-key"
+    );
+    let request: RequestData = convert(&output.data).unwrap();
+    let details = Details::from(&request);
+    let contents = details.call_details().unwrap();
+    assert!(!contents.contains_key("secret_fields"));
+    assert!(
+        !serde_json::to_string(contents)
+            .unwrap()
+            .contains("fixture-key")
+    );
+    assert_eq!(contents.get("name"), request.get("name"));
+}

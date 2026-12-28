@@ -1,6 +1,7 @@
 mod tests;
 use super::catalog::{catalog, denial, request, scope};
 use super::direct::{Invocation, execute};
+use super::logs::callback_data;
 use super::tokens::{database, rows};
 use super::{Ports, call, guard::Guard};
 use crate::api::{request_intake::IntakeCaller, request_setup::prepare};
@@ -207,9 +208,10 @@ impl GatewayBackend for Ports {
                 HeaderValue::try_from(value.expose_secret()).map_err(failure)?,
             );
         }
+        self.filter_headers(&mut caller.headers).await;
         let body = serde_json::to_vec(&call.body).map_err(failure)?;
         let result =
             prepare(&self.state, &caller, &body).map_err(|error| failure(error.message))?;
-        Ok(result.data)
+        Ok(callback_data(&result.data))
     }
 }

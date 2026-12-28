@@ -584,3 +584,52 @@ async fn local_openapi_uses_server_credentials() {
     let outcome = LocalTools::call(&executor, request).await.unwrap();
     assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "\"authorized\""));
 }
+
+#[tokio::test]
+async fn local_openapi_relays_oauth_challenge() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {master_key: sk-mcp-master}")
+    .unwrap();
+    let state = state_for(&config);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let registry = &state.shared.mcp_registry;
+    let server = serde_json::from_str(r#"{"server_id":"inventory","name":"shop","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *registry.servers.write().await = ServerRegistry::new(settings, vec![server], Vec::new());
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("get_stock".to_owned(), "shop".to_owned());
+    registry.tools.register_tool(
+        "shop-get_stock",
+        "Check stock",
+        Object::new(),
+        Arc::new(Echo(OpenApiCallContext::default())),
+    );
+    let request = Request::post("/mcp-rest/tools/call")
+        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"server_id":"inventory","name":"shop-get_stock","arguments":{"obj":"stock"}}"#,
+        ))
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.headers()[header::WWW_AUTHENTICATE],
+        "Bearer resource_metadata=\"/.well-known/oauth-protected-resource/mcp/shop\""
+    );
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&body).unwrap(),
+        serde_json::json!({"detail":"Unauthorized"})
+    );
+}

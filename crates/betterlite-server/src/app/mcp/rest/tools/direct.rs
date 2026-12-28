@@ -1,4 +1,5 @@
 mod tests;
+use super::logs::callback_data;
 use super::tokens::{database, rows};
 use super::{Ports, call, execution::byok};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
@@ -16,7 +17,7 @@ use betterlite_server_mcp::mcp::ops_execution::execute::Operations;
 use betterlite_server_mcp::mcp::ops_execution::logging::{LogError, ToolCallLog};
 use betterlite_server_mcp::mcp::ops_execution::route::RegistryRouting;
 use betterlite_server_mcp::mcp::ops_execution::types::{
-    Call, RequestData, StandardLoggingMcpToolCall, sanitized_request_data,
+    Call, RequestData, StandardLoggingMcpToolCall,
 };
 use std::mem;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -54,7 +55,7 @@ impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
 pub(super) struct Details(Mutex<RequestData>, OnceLock<RequestData>);
 impl From<&RequestData> for Details {
     fn from(data: &RequestData) -> Self {
-        Self(Mutex::new(sanitized_request_data(data)), OnceLock::new())
+        Self(Mutex::new(callback_data(data)), OnceLock::new())
     }
 }
 impl ToolCallLog for Details {

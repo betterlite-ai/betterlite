@@ -8,12 +8,14 @@ mod guard;
 mod list;
 pub mod listing;
 mod logs;
+mod pre_call;
 pub mod search;
 mod startup;
 mod subjects;
 mod tests;
 mod tokens;
 mod virtual_tools;
+use self::pre_call::RestPreCall;
 use super::McpState;
 use crate::api::mcp_rest_tool_execution::{self, ToolCallState};
 use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
@@ -127,7 +129,10 @@ pub(super) fn router(services: Ports) -> Router {
     let calls = ToolCallState {
         ports: Arc::clone(&ports),
         logs: Arc::clone(&ports),
-        pre_call: pre_call_step(state),
+        pre_call: Arc::new(RestPreCall {
+            ports: Arc::clone(&ports),
+            step: pre_call_step(state),
+        }),
         registry: Arc::clone(&registry.servers),
         network: network.clone(),
     };
