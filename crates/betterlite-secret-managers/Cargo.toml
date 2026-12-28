@@ -27,6 +27,7 @@ soft-canonicalize = "0.5.6"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
+typewit = { version = "1.15.2", default-features = false }
 uuid = { workspace = true }
 
 [dev-dependencies]
