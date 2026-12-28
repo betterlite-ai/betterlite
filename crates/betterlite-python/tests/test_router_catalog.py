@@ -1,0 +1,280 @@
+import asyncio
+import importlib
+import inspect
+from collections.abc import Iterator
+from copy import deepcopy
+from types import FunctionType
+from typing import Final, Protocol
+
+import pytest
+import test_native_router_cooldown as cooldown
+from batch_server import parameter_rows
+from completion_server import GOOD_KEY, GOOD_MODEL, CompletionServer
+from fastapi.encoders import jsonable_encoder
+from pydantic import JsonValue
+from test_model_info import REFERENCE_COST
+from test_router_calls import reply
+
+from betterlite import Router
+from betterlite.types.router import (
+    CustomRoutingStrategyBase,
+    Deployment,
+    ModelGroupInfo,
+    RetryPolicy,
+    RoutingStrategy,
+)
+
+provider = cooldown.provider
+METHODS: Final = (
+    "set_model_list", "add_deployment", "upsert_deployment", "delete_deployment",
+    "get_deployment", "get_model_info", "get_model_group_info", "get_model_ids", "has_model_id",
+    "get_model_names", "get_model_list", "get_model_access_groups", "get_settings",
+    "update_settings", "get_available_deployment", "async_get_available_deployment",
+    "set_custom_routing_strategy",
+)
+
+
+class Dumpable(Protocol):
+    def __init__(self, **fields: JsonValue) -> None: ...
+    def model_dump(self) -> dict[str, JsonValue]: ...
+
+
+class Peer(Protocol):
+    model_names: set[str]
+    model_list: list[dict[str, JsonValue]]
+
+    def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
+    def discard(self) -> None: ...
+    def get_model_names(self, team_id: str | None = None) -> list[str]: ...
+    def get_model_ids(self, model_name: str | None = None, **options: bool) -> list[str]: ...
+    def has_model_id(self, candidate_id: str) -> bool: ...
+    def get_model_list(
+        self, model_name: str | None = None, team_id: str | None = None,
+    ) -> list[dict[str, JsonValue]]: ...
+    def get_model_info(self, key: str) -> dict[str, JsonValue] | None: ...
+    def get_deployment(self, model_id: str) -> Dumpable | None: ...
+    def get_model_group_info(self, model_group: str) -> Dumpable | None: ...
+    def get_model_access_groups(self, **filters: str) -> dict[str, list[str]]: ...
+    def set_model_list(self, model_list: list[dict[str, JsonValue]]) -> None: ...
+    def add_deployment(self, deployment: Dumpable) -> Dumpable | None: ...
+    def upsert_deployment(self, deployment: Dumpable) -> Dumpable | None: ...
+    def delete_deployment(self, key: str) -> dict[str, JsonValue] | None: ...
+    def get_settings(self) -> dict[str, JsonValue | Dumpable]: ...
+    def update_settings(self, **settings: JsonValue) -> None: ...
+
+
+class Reference(Protocol):
+    def __getattr__(self, name: str) -> type[Peer]: ...
+
+
+class Models(Protocol):
+    def __getattr__(self, name: str) -> type[Dumpable]: ...
+
+
+REFERENCE: Final[Reference] = importlib.import_module("litellm")
+MODELS: Final[Models] = importlib.import_module("litellm.types.router")
+
+
+@pytest.fixture
+def routers() -> Iterator[tuple[Router, Peer]]:
+    entries: list[dict[str, JsonValue]] = [
+        {
+            "model_name": "red", "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY},
+            "model_info": {"id": "red-1", "access_groups": ["staff", "free"]},
+        },
+        {
+            "model_name": "blue",
+            "litellm_params": {"model": "openai/gpt-4o-mini", "api_key": GOOD_KEY},
+            "model_info": {"id": "blue-1", "access_groups": ["staff"]},
+        },
+        {
+            "model_name": "blue",
+            "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY},
+            "model_info": {
+                "id": "blue-2", "team_id": "team", "team_public_model_name": "public",
+            },
+        },
+    ]
+    prices = deepcopy(REFERENCE_COST.model_cost)
+    reference = REFERENCE.Router(deepcopy(entries))
+    try:
+        yield Router(entries), reference
+    finally:
+        reference.discard()
+        REFERENCE_COST.model_cost.clear()
+        REFERENCE_COST.model_cost.update(prices)
+
+
+@pytest.mark.parametrize("name", METHODS)
+def test_signature(name: str) -> None:
+    ours: dict[str, FunctionType] = dict(inspect.getmembers(Router, inspect.isfunction))
+    theirs: dict[str, FunctionType] = dict(inspect.getmembers(REFERENCE.Router, inspect.isfunction))
+    assert parameter_rows(inspect.signature(ours[name])) == parameter_rows(
+        inspect.signature(theirs[name])
+    )
+    assert inspect.iscoroutinefunction(ours[name]) == inspect.iscoroutinefunction(theirs[name])
+
+
+def test_read_lists(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    assert router.get_model_names() == reference.get_model_names()
+    assert router.get_model_names(team_id="team") == reference.get_model_names("team")
+    assert router.get_model_ids() == reference.get_model_ids()
+    assert router.get_model_ids("blue") == reference.get_model_ids("blue")
+    assert router.get_model_ids(exclude_team_models=True) == reference.get_model_ids(
+        exclude_team_models=True
+    )
+    assert router.get_model_ids("blue", exclude_team_models=True) == ["blue-1"]
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_list("blue") == reference.get_model_list("blue")
+    assert router.get_model_list("public", "team") == reference.get_model_list("public", "team")
+    assert router.get_model_list("missing") == []
+
+
+def test_read_lookup(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    assert router.has_model_id(candidate_id="red-1") == reference.has_model_id("red-1")
+    assert router.get_model_info(id="red-1") == reference.get_model_info("red-1")
+    row, other = router.get_deployment("blue-2"), reference.get_deployment("blue-2")
+    assert row is not None and other is not None
+    assert row.__class__ is Deployment
+    assert row.model_dump() == other.model_dump()
+    group, expected = router.get_model_group_info("red"), reference.get_model_group_info("red")
+    assert group is not None and expected is not None
+    assert group.__class__ is ModelGroupInfo
+    assert group.model_dump() == expected.model_dump()
+    assert not router.has_model_id("red")
+    assert router.get_deployment("missing") is None
+    assert router.get_model_info("missing") is None
+    assert router.get_model_group_info("missing") is None
+
+
+def test_read_access_groups(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    assert router.get_model_access_groups() == reference.get_model_access_groups()
+    assert router.get_model_access_groups("red", "staff") == reference.get_model_access_groups(
+        model_name="red", model_access_group="staff"
+    )
+    assert router.get_model_access_groups(model_access_group="free") == {"free": ["red"]}
+
+
+def compare_catalog(router: Router, reference: Peer) -> None:
+    assert router.model_list == reference.model_list
+    assert router.model_names == reference.model_names
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_ids() == reference.get_model_ids()
+    assert router.get_model_access_groups() == reference.get_model_access_groups()
+
+
+def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionServer) -> None:
+    router, reference = routers
+    compare_catalog(router, reference)
+    params = {"model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY}
+    new = Deployment(
+        model_name="green", litellm_params=params, model_info={"id": "live", "access_groups": ["x"]},
+    )
+    peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
+    added, expected = router.add_deployment(new), reference.add_deployment(peer)
+    assert added is not None and expected is not None
+    assert added.model_dump() == expected.model_dump()
+    assert router.add_deployment(new) is reference.add_deployment(peer) is None
+    assert router.upsert_deployment(new) is reference.upsert_deployment(peer) is None
+    compare_catalog(router, reference)
+    answer = asyncio.run(router.acompletion("green", [{"role": "user", "content": "hi"}]))
+    assert reply(answer).model == GOOD_MODEL
+    assert [call["body"].get("model") for call in provider.calls] == [GOOD_MODEL]
+    new.model_name = "moved"
+    updated = router.upsert_deployment(new)
+    changed = reference.upsert_deployment(MODELS.Deployment(**new.model_dump(exclude_none=True)))
+    assert updated is not None and changed is not None
+    assert updated.model_dump() == changed.model_dump()
+    compare_catalog(router, reference)
+    removed = router.delete_deployment(id="live")
+    assert removed is not None
+    assert removed.model_dump(exclude_none=True) == reference.delete_deployment("live")
+    assert router.delete_deployment("live") is reference.delete_deployment("live") is None
+    compare_catalog(router, reference)
+
+
+def test_write_replace(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    rows: list[dict[str, JsonValue]] = [
+        {"model_name": "new", "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY}}
+    ]
+    router.set_model_list(rows)
+    reference.set_model_list(rows)
+    compare_catalog(router, reference)
+    assert not router.has_model_id("red-1")
+    router.set_model_list([])
+    reference.set_model_list([])
+    compare_catalog(router, reference)
+
+
+def test_settings(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    router.update_settings(num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2})
+    reference.update_settings(
+        num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2}
+    )
+    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    assert router.get_settings()["retry_policy"] == RetryPolicy(RateLimitErrorRetries=2)
+    assert router.retry_policy == router.get_settings()["retry_policy"]
+    assert router.num_retries == router.get_settings()["num_retries"]
+    router.update_settings(
+        retry_policy=RetryPolicy(DefaultRetries=1), fallbacks=[{"blue": ["red"]}],
+        context_window_fallbacks=[{"red": ["blue"]}],
+    )
+    assert router.retry_policy == RetryPolicy(DefaultRetries=1)
+    assert router.fallbacks == [{"blue": ["red"]}]
+    assert router.context_window_fallbacks == [{"red": ["blue"]}]
+    router.update_settings(retry_policy=None)
+    assert router.retry_policy is None
+
+
+def test_settings_order(routers: tuple[Router, Peer]) -> None:
+    router, _ = routers
+    with pytest.raises(ValueError, match="timeout"):
+        router.update_settings(num_retries=0, timeout="bad", retry_after=1)
+    assert router.num_retries == 0
+    assert router.get_settings()["retry_after"] == 0
+    with pytest.raises(ValueError, match="retry_policy"):
+        router.update_settings(retry_policy={"RateLimitErrorRetries": "bad"})
+
+
+def test_settings_groups(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    groups: list[JsonValue] = [
+        {"group_name": "pool", "models": ["red"], "routing_strategy": "simple-shuffle"}
+    ]
+    router.update_settings(routing_groups=groups, model_group_alias={"alias": "red"})
+    reference.update_settings(routing_groups=groups, model_group_alias={"alias": "red"})
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_names() == reference.get_model_names()
+    assert router.model_list == reference.model_list
+    router.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED)
+    reference.update_settings(routing_strategy="latency-based-routing")
+    assert router.routing_strategy == "latency-based-routing"
+    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+
+
+def test_select(routers: tuple[Router, Peer]) -> None:
+    router, _ = routers
+    direct = router.get_available_deployment("red", input="hello")
+    assert direct["model_name"] == "red"
+    assert direct["model_info"]["id"] == "red-1"
+    result = asyncio.run(router.async_get_available_deployment(
+        "blue", {}, messages=[{"role": "user", "content": "hi"}],
+    ))
+    assert result["model_name"] == "blue"
+    assert result["model_info"]["id"] in ("blue-1", "blue-2")
+
+
+def test_select_custom(routers: tuple[Router, Peer]) -> None:
+    router, _ = routers
+    with pytest.raises(NotImplementedError) as error:
+        router.set_custom_routing_strategy(CustomRoutingStrategyBase())
+    assert str(error.value) == (
+        "set_custom_routing_strategy is not supported by betterlite: "
+        "custom routing strategies written in Python cannot run inside the native router"
+    )
