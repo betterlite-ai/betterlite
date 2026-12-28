@@ -166,9 +166,12 @@ impl ToolHandler for Echo {
     fn call<'call>(
         &'call self,
         args: &'call Object,
-        _context: &'call OpenApiCallContext,
+        input: &'call OpenApiCallContext,
     ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
         Box::pin(async move {
+            if args.contains_key("needs_header") {
+                assert_eq!(input.auth_header.as_deref(), Some("caller-token"));
+            }
             let value = args
                 .get("obj")
                 .ok_or_else(|| ToolHandlerError::Failed("missing obj".to_owned()))?;
@@ -201,10 +204,15 @@ async fn registered_local_tool() {
     let executor = &ports;
     assert!(executor.exposes("serialize"));
     assert!(!executor.exposes("absent"));
+    use secrecy::SecretString;
+    let header = SecretString::from("caller-token");
     let request = LocalCall {
-        context: context(),
+        context: CallContext {
+            mcp_auth_header: Some(header),
+            ..context()
+        },
         name: "serialize",
-        arguments: serde_json::from_str(r#"{"obj":{"answer":42}}"#).unwrap(),
+        arguments: serde_json::from_str(r#"{"obj":{"answer":42},"needs_header":true}"#).unwrap(),
         server: None,
     };
     let outcome = LocalTools::call(&executor, request).await.unwrap();
@@ -365,5 +373,46 @@ async fn outcome_status_and_count() {
     assert_eq!(
         (fault.status, fault.tool_count, fault.http_status),
         ("forbidden", None, Some(403))
+    );
+}
+
+#[tokio::test]
+async fn oauth_resolution() {
+    use betterlite_db::{
+        mcp_user_credentials::types::OAuthCredentialPayload,
+        oauth_token_resolution::ports::{TokenEndpointPost as _, TokenRequestBuilder as _},
+    };
+    use betterlite_mcp::rest_access::user_tokens::UserTokenReads as _;
+    use secrecy::{ExposeSecret as _, SecretString};
+    let ports = ports();
+    let server:MCPServer=serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"https://example.invalid/mcp","client_id":"test-client","token_endpoint_auth_method":"client_secret_post","client_secret":"abc"}"#).unwrap();
+    let request = ports.token_request(&server).unwrap();
+    assert_eq!(
+        request.body.get("client_id").unwrap().expose_secret(),
+        "test-client"
+    );
+    assert!(
+        ports
+            .post_token("not a url", &request.headers, &request.body)
+            .await
+            .is_err()
+    );
+    let credential = OAuthCredentialPayload {
+        access_token: Some(SecretString::from("valid")),
+        expires_at: Some("2099-01-01T00:00:00Z".to_owned()),
+        ..OAuthCredentialPayload::default()
+    };
+    let selected = ports
+        .valid_token("user", &server, Some(credential))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.access_token.unwrap().expose_secret(), "valid");
+    assert!(
+        ports
+            .valid_token("user", &server, None)
+            .await
+            .unwrap()
+            .is_none()
     );
 }

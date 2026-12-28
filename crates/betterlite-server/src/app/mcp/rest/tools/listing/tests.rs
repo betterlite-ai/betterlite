@@ -41,13 +41,22 @@ use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::startup;
+use super::super::{Ports, startup};
 use super::ServerListing;
+use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
 use crate::api::mcp_rest_tools::{
     error::ToolFetchError,
     ports::{FaultTag, ServerToolsRequest},
 };
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+use betterlite_server_mcp::mcp::{
+    ops_gateway::{
+        backend::{GatewayBackend as _, ListingCall, context_headers},
+        context::OperationContext,
+    },
+    ops_listing::backend::DiscoveryKind,
+};
+use rmcp::model::ListPromptsResult;
 
 struct Logging;
 
@@ -198,6 +207,7 @@ async fn check_session_ids(mut request: Request, next: Next) -> Response {
         match packet.method.as_str() {
             "initialize" => assert_eq!(packet.id, Some(1)),
             "tools/list" => assert_eq!(packet.id, Some(2)),
+            "prompts/list" => assert!(packet.id.is_some()),
             _ => assert!(packet.id.is_none()),
         }
         *request.body_mut() = Body::from(bytes);
@@ -209,8 +219,24 @@ struct Catalog;
 
 impl ServerHandler for Catalog {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+    }
+
+    fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListPromptsResult, ErrorData>> {
+        let result =
+            serde_json::from_str(r#"{"prompts":[{"name":"explain","description":"Explain"}]}"#)
+                .unwrap();
+        ready(Ok(result))
     }
 
     fn list_tools(
@@ -276,6 +302,34 @@ async fn rest_keeps_unprefixed_names() {
     for name in ["serialize", "toolsrv-serialize"] {
         assert_eq!(names.get(name).unwrap(), "toolsrv");
     }
+    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"]}}"#).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
+    let rest = ServerToolsRequest {
+        server: &server,
+        server_auth_header: None,
+        extra_headers: None,
+        raw_headers: &raw,
+        client_ip: None,
+        user_auth: Some(&caller),
+        guardrails: false,
+    };
+    let catalog = Box::pin(ports.list_server_tools(rest)).await.unwrap();
+    assert_eq!(catalog.first().unwrap().name, "serialize");
+    let context = OperationContext {
+        user_api_key_auth: Some(caller),
+        ..OperationContext::default()
+    };
+    let request = || ListingCall {
+        headers: context_headers(&context),
+        names: None,
+        client_ip: None,
+        proxy_mode: false,
+    };
+    let prompts = ports.discover(DiscoveryKind::Prompts, request()).await;
+    assert_eq!(prompts.prompts.len(), 1);
+    let aggregate = ports.list_tools(request(), false).await.unwrap();
+    assert_eq!(aggregate.tools.len(), 1);
     tasks.shutdown().await;
     assert_eq!(tools.len(), 1);
     let tool = tools.first().unwrap();

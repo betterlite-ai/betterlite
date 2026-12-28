@@ -580,3 +580,155 @@ async fn catalog_grants() {
     assert!(ports.stored_credential("user", "toolsrv").await.is_err());
     assert!(ports.user_credentials("user").await.is_err());
 }
+
+#[tokio::test]
+async fn key_permissions_and_client_checks() {
+    use crate::api::{
+        mcp_rest_tool_execution::ports::ToolCallPorts, mcp_rest_tools::ports::ToolListPorts,
+    };
+    use betterlite_mcp::{
+        request_headers::raw_headers::RawHeaders, rest_access::acting::ActingPorts as _,
+    };
+    use betterlite_server_mcp::mcp::tool_precheck::checks::KeyTeamToolAccess as _;
+    let ports = ports();
+    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_permissions":{"toolsrv":["serialize"]}}}"#).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
+    let bad = RawHeaders::from_pairs(&[(b"bad header", b"x")]).unwrap();
+    assert!(ToolListPorts::reject_client(&ports, &bad, &key).is_err());
+    assert!(ToolCallPorts::reject_client(&ports, &bad, &key).is_err());
+    let valid = RawHeaders::from_pairs(&[(b"trace", b"abc")]).unwrap();
+    ToolCallPorts::reject_client(&ports, &valid, &key).unwrap();
+    assert!(ports.apply_toolset_scope(&key, "missing").await.is_err());
+    assert!(
+        ports
+            .is_tool_allowed_for_server("serialize", "toolsrv", &key)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !ports
+            .is_tool_allowed_for_server("other", "toolsrv", &key)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn gateway_errors() {
+    use betterlite_server_mcp::mcp::ops_auth::{PreparedHeaders, ServerAuth};
+    use betterlite_server_mcp::mcp::ops_gateway::backend::RequestCredentials;
+    let ports = ports();
+    let user = auth();
+    let context = OperationContext {
+        user_api_key_auth: Some(user),
+        ..OperationContext::default()
+    };
+    let data = RequestData::new();
+    let call = ToolCall {
+        name: "absent",
+        arguments: None,
+        allowed_servers: &[],
+        credentials: RequestCredentials::from_context(&context),
+        request_data: &data,
+        wire_compat: WireCompat::Legacy,
+        start_time: Utc::now().fixed_offset(),
+    };
+    assert!(ports.call_tool(call, None).await.is_err());
+    let execute = ExecuteCall {
+        name: "absent",
+        arguments: &data,
+        allowed_servers: &[],
+        requested_server_id: None,
+        credentials: RequestCredentials::from_context(&context),
+        guardrail_context: None,
+        request_data: &data,
+        wire_compat: WireCompat::Legacy,
+        start_time: Utc::now().fixed_offset(),
+    };
+    assert!(ports.execute_tool(execute, None).await.is_err());
+    let server =
+        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+            .unwrap();
+    let detail = || DetailCall {
+        server: &server,
+        headers: PreparedHeaders {
+            auth: Some(ServerAuth::Token(SecretString::from("token"))),
+            extra: None,
+        },
+        auth: context.user_api_key_auth.as_ref(),
+        raw_headers: &[],
+        client_ip: None,
+    };
+    let prompt = GetPromptRequestParams {
+        name: "absent".to_owned(),
+        arguments: None,
+    };
+    assert!(ports.get_prompt(detail(), prompt).await.is_err());
+    assert!(
+        ports
+            .read_resource(detail(), Url::parse("file:///missing").unwrap())
+            .await
+            .is_err()
+    );
+    let headers = [("invalid header".to_owned(), SecretString::from("bad"))];
+    let input = EnrichCall {
+        body: data,
+        auth: context.user_api_key_auth.as_ref().unwrap(),
+        raw_headers: &headers,
+        client_ip: None,
+    };
+    assert!(ports.enrich_logging(input).await.is_err());
+}
+
+#[tokio::test]
+async fn subject_grants() {
+    use super::super::{
+        McpState, Ports,
+        subjects::{Subjects, identity},
+    };
+    use crate::routes::tests::state_for;
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
+    use tokio::sync::OnceCell;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings: {disable_agents_for_internal_users: true}")
+    .unwrap();
+    let state = state_for(&config);
+    let mcp = McpState::shared(&state);
+    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let key = auth();
+    let service = Subjects {
+        ports: &ports,
+        key: &key,
+        settings: RequestSearch::for_caller(&state, &key, &ports.index).unwrap(),
+        agents: OnceCell::new(),
+        skills: OnceCell::new(),
+    };
+    let caller = user_scope();
+    assert!(
+        service
+            .check_feature_access_for_user(&caller, FeatureName::Agents)
+            .await
+            .is_err()
+    );
+    let owner = identity(&key);
+    assert!(owner.principal.source_key.0.is_some());
+    assert!(service.embedder_for("embedding", &owner).is_none());
+    assert!(service.accessible_skills(&caller).await.is_err());
+    service.skills.set(Vec::new()).unwrap();
+    let result = service
+        .search_skills(
+            SkillSearchRequest {
+                query: "find",
+                top_k: 2,
+            },
+            &[],
+            None,
+            &caller,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, SearchOutcome::NotConfigured { .. }));
+}
