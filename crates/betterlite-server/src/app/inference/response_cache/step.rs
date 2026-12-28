@@ -146,10 +146,6 @@ fn attempt_kwargs(
 
 impl ResponseCacheStep {
     pub(crate) fn new(state: &ServerState) -> Result<Self, ResponseCacheError> {
-        if let Some(router) = state.shared.router_completion.get() {
-            let slot = &state.shared.cache_reinit.deps.routing;
-            let _previous = slot.set(Arc::downgrade(&router.completion.parts.routing));
-        }
         let memory = LocalMemoryOps::new(MEMORY_ITEM_KIB, Arc::new(epoch_now))
             .map_err(|source| ResponseCacheError::Memory { source })?;
         let counter = CollectedCounter::bundled().ok_or(ResponseCacheError::Counter)?;

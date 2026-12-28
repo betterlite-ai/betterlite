@@ -15,12 +15,15 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::handler::retrieve::ReplacedRead;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::{CatalogSnapshot, merged_model_info};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_ops::semantic_cache::tokenizer::selector;
-use betterlite_server_ops::semantic_cache::{EmbeddingRouter, SemanticBackend, SemanticDeps};
+use betterlite_server_ops::semantic_cache::{
+    EmbeddingRouter, SemanticBackend, SemanticDeps, SystemClock,
+};
 
 use crate::cache_routes::live::LiveCache;
 use crate::cache_settings_update::manager::CacheSettingsManager;
@@ -178,11 +181,17 @@ impl CacheRuntimeEnv {
     #[must_use]
     pub fn semantic_deps(&self, client: ProxiedClient, config: Option<&Config>) -> SemanticDeps {
         SemanticDeps {
+            signing_clock: Arc::new(SystemClock),
             routing: Arc::default(),
             selector: selector(&client, config),
             sdk: config
                 .map(|settings| settings.sections.resource_sdk_settings.clone())
                 .unwrap_or_default(),
+            family: config.map(|settings| FamilySettings {
+                provider: settings.sections.embedding_provider_settings.clone(),
+                host: settings.sections.embedding_host_settings.clone(),
+                voyage: settings.sections.voyage_credentials.clone(),
+            }),
             router: Arc::<RouterHandle>::clone(&self.router),
             factory: Arc::clone(&self.wiring.factory),
             cloud_target: None,

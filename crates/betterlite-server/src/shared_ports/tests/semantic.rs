@@ -67,6 +67,16 @@ async fn gateway() -> Gateway {
     let router = Router::new().fallback(record).with_state(seen.clone());
     let mut servers = JoinSet::new();
     servers.spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let state = installed_router(&base);
+    Gateway {
+        state,
+        seen,
+        base,
+        _servers: servers,
+    }
+}
+
+fn installed_router(base: &str) -> Arc<ServerState> {
     let source = format!(
         "
 model_list:
@@ -98,12 +108,7 @@ router_settings:
             .unwrap()
     );
     router_calls(&state).unwrap();
-    Gateway {
-        state,
-        seen,
-        base,
-        _servers: servers,
-    }
+    state
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

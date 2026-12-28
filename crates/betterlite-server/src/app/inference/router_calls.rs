@@ -22,6 +22,8 @@ use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_sdk::router_call_types::RouterCallTypes;
+use betterlite_server_ops::semantic_cache::dispatch::Providers;
+use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -71,6 +73,8 @@ pub struct RouterCalls {
     pub generic: Arc<RouterGeneric>,
     pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
+    // The cache has a single-text executor and shares the live router's clients and limits.
+    semantic: Arc<dyn RoutedEmbeddings>,
 }
 
 // built once per process, so every route shares one router with its counters and scheduler
@@ -80,7 +84,13 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
         return Ok(kept.clone());
     }
     let built = calls_over(state, &proxy_seam(state)?, completion_parts(state)?)?;
-    Ok(slot.get_or_init(|| built).clone())
+    Ok(slot
+        .get_or_init(|| {
+            let binding = &state.shared.cache_reinit.deps.routing;
+            let _previous = binding.set(Arc::downgrade(&built.semantic));
+            built
+        })
+        .clone())
 }
 
 // one router's calls over its seam: the slot passes config.yaml's router and its shared completion, a user_config build its own
@@ -130,6 +140,8 @@ fn assemble(
     summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
+    let executor = Arc::new(Providers::new(&state.shared.cache_reinit.deps));
+    let semantic = single_calls(&ports, vec![(String::from("aembedding"), executor)])?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
@@ -141,15 +153,14 @@ fn assemble(
         generic,
         call_types: table,
         single,
+        semantic,
     })
 }
 
-fn single_and_table(
-    state: &Arc<ServerState>,
-    ports: CallPorts,
-    generic: Arc<RouterGeneric>,
+fn single_calls(
+    ports: &CallPorts,
     executors: CallExecutors,
-) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+) -> Result<Arc<RouterSingleCalls>, RouterCallsError> {
     let calls = RouterSingleCalls::new(
         ports.generic.completion.clone(),
         Arc::new(BlockingFallbacksAdapter {
@@ -160,10 +171,19 @@ fn single_and_table(
             source: Arc::clone(&ports.source),
             config: Arc::new(PreCallConfig::default()),
         }),
-        executors.clone(),
+        executors,
     )
     .map_err(RouterCallsError::Executors)?;
-    let single = Arc::new(calls);
+    Ok(Arc::new(calls))
+}
+
+fn single_and_table(
+    state: &Arc<ServerState>,
+    ports: CallPorts,
+    generic: Arc<RouterGeneric>,
+    executors: CallExecutors,
+) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+    let single = single_calls(&ports, executors.clone())?;
     let weak = Arc::downgrade(state);
     let owners = Owners {
         fallbacks: ports.fallbacks,
