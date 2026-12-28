@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,7 +61,7 @@ fn gateway(
     shared.live_secrets.environment = Arc::new(Mutex::new(environment));
     if let Some(address) = resolve {
         let clients = Arc::make_mut(&mut executor.client.deployments);
-        clients.get_mut("embedding:1").unwrap().client = base_builder()
+        clients.get_mut("\0embedding:1").unwrap().client = base_builder()
             .no_proxy()
             .tls_danger_accept_invalid_certs(true)
             .resolve(SAGEMAKER, address)
@@ -212,13 +213,13 @@ fn paired(params: [&str; 2]) -> ServerState {
     ServerState::new(&config, Arc::new(chat), Arc::new(shared))
 }
 fn select_row(state: &ServerState, index: usize) -> &str {
-    let executor = &state.embeddings.executor;
+    let executor = &state.embedding_executor;
     let row = &executor.deployments[index];
     // Replay the seeded draw that selects this row without changing its credentials or weight.
     let draw = (0_u32..100)
         .find_map(|_| {
             let random = executor.random.lock().unwrap().clone();
-            (pick_deployment(executor, "emb").unwrap().model_id == row.model_id).then_some(random)
+            ptr::eq(pick_deployment(executor, "emb").unwrap(), row).then_some(random)
         })
         .unwrap();
     *executor.random.lock().unwrap() = draw;
@@ -248,13 +249,14 @@ async fn identical_hub_rows_follow_live_key_rotation() {
     let state = Arc::new(paired([&params, &params]));
     let live = &state.shared.live_secrets.environment;
     let router = routes(Arc::clone(&state));
-    let ask = async |key: &str| {
+    let ask = async |index, key: &str| {
+        select_row(&state, index);
         live.lock().await.insert(KEY.to_owned(), key.to_owned());
         let answer = post(router.clone(), FEATURE, StatusCode::OK).await;
         check_reply(&answer, (1, 1, 1));
     };
-    ask("first").await;
-    ask("second").await;
+    ask(0, "first").await;
+    ask(1, "second").await;
     let requests = service.finish().unwrap();
     assert!(requests[0].head.contains("authorization: Bearer first"));
     assert!(requests[1].head.contains("authorization: Bearer second"));
@@ -363,12 +365,12 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
 fn sagemaker_rows_keep_distinct_clients(#[case] first: &str, #[case] second: &str) {
     let params = [first, second].map(|field| format!("model: sagemaker/endpoint, {field}"));
     let state = paired(params.each_ref().map(String::as_str));
-    let executor = &state.embeddings.executor;
+    let executor = &state.embedding_executor;
     let rows = &executor.deployments;
     assert_ne!(rows[0].model_id, rows[1].model_id);
     let clients = &executor.client.deployments;
-    assert!(clients.contains_key("embedding:0"));
-    assert!(clients.contains_key("embedding:1"));
+    assert!(clients.contains_key("\0embedding:0"));
+    assert!(clients.contains_key("\0embedding:1"));
 }
 
 #[tokio::test]
@@ -981,7 +983,7 @@ fn explicit_embedding_deployment_ids_survive_credential_binding(
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
-    let executor = &state.embeddings.executor;
+    let executor = &state.embedding_executor;
     assert_eq!(executor.deployments[0].model_id, "pinned");
     assert!(executor.client.deployments.contains_key("pinned"));
 }

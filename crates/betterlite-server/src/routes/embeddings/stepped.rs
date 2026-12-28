@@ -1,6 +1,6 @@
-use std::mem;
 use std::sync::Arc;
 use std::time::Instant;
+use std::{mem, ptr};
 
 use axum::Json;
 use axum::http::request::Parts;
@@ -25,12 +25,13 @@ use crate::routes::chat::call_hooks::failure::{
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::provider_fields::provider_body;
+use crate::routing::router_weights::scope;
 use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
-use super::vertex::Bound;
+use super::{Dispatch, NoRules, TracingCallLog, vertex::Bound};
 use super::{EmbeddingState, StepParts, execute, internal_message, read_through, render};
 
 pub(super) struct StepRequest<'req> {
@@ -70,15 +71,29 @@ pub(super) async fn stepped_embedding(
         skip_guardrails: false,
     };
     let outcome = step.pre_call(input).await;
-    let mut bound = state.clone();
-    let view = &server.embeddings;
-    bound.executor = Arc::clone(&view.executor);
-    bound.dispatch = Arc::clone(&view.dispatch);
-    bound.calls = Arc::new(Bound(Arc::clone(server), bound.calls));
     match outcome {
-        Ok(output) => Box::pin(routed_embedding(&bound, request, hooks, output, caller)).await,
+        Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
         Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
     }
+}
+
+async fn selected(
+    state: &mut EmbeddingState,
+    server: &Arc<ServerState>,
+    model: Option<&str>,
+    caller: &IntakeCaller,
+) -> Result<ChatDeployment, read_through::NotFound> {
+    let rows = &server.embedding_executor;
+    if let Ok(row) = scope(caller, model).await.pick(rows)
+        && let Some(index) = rows.deployments.iter().position(|v| ptr::eq(v, row))
+    {
+        let log = Arc::new(TracingCallLog);
+        let dispatch = Dispatch::new(vec![row.clone()], Arc::new(NoRules), log);
+        state.dispatch = Arc::new(dispatch);
+        state.calls = Arc::new(Bound(Arc::clone(server), Arc::clone(&state.calls), index));
+        return Ok(row.clone());
+    }
+    read_through::route(state, model, caller).await
 }
 
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
@@ -103,7 +118,8 @@ async fn routed_embedding(
     };
     strip_untrusted_root_controls(&mut parsed.passthrough);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
-    let deployment = match read_through::route(state, model, caller).await {
+    let mut bound = state.clone();
+    let deployment = match selected(&mut bound, &request.server, model, caller).await {
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
@@ -125,7 +141,7 @@ async fn routed_embedding(
         exit,
     };
     let parts = StepParts { attempt, failure };
-    execute(state, parsed, &deployment, call, parts).await
+    execute(&bound, parsed, &deployment, call, parts).await
 }
 
 // the embedding answer under the model the client named; a stepped request's body is what post_call_success_hook hands back

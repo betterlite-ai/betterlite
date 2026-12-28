@@ -1,8 +1,7 @@
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
-use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_models::decisions::Json;
-use betterlite_provider::provider::embedding::{Adapter, Workers};
+use betterlite_provider::provider::embedding::Adapter;
 use betterlite_reporting::safe_proxy_config::ConfigValue as Value;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
@@ -146,50 +145,36 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-pub(crate) struct Bindings {
-    pub executor: Arc<ChatExecutor>,
-    pub dispatch: Arc<Dispatch>,
-    pub workers: Workers,
-}
-impl Bindings {
-    pub(crate) fn new(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Self {
-        let mut deployments = chat.deployments.clone();
-        let catalog = &chat.model_cost.load().catalog;
-        let models = deployments.iter_mut().zip(&config.model_list);
-        for (pos, (row, model)) in models.enumerate() {
-            if model.model_info.id.is_none()
-                && Adapter::select(row, catalog).is_some()
-                && let Some(Value::List(rows)) = config.document.values.get("model_list")
-                && let Some(Value::Object(entry)) = rows.get(pos)
-                && let Some(params) = entry.get("litellm_params")
-                && let Json::Object(fields) = resolved(params, Some(shared))
-            {
-                row.model_id = generate_model_id(&row.model_group, &fields);
-            }
+pub(crate) fn for_embeddings(cfg: &Config, chat: &ChatExecutor, env: &Shared) -> ChatExecutor {
+    let mut deployments = chat.deployments.clone();
+    let catalog = &chat.model_cost.load().catalog;
+    let models = deployments.iter_mut().zip(&cfg.model_list);
+    for (pos, (row, model)) in models.enumerate() {
+        if model.model_info.id.is_none()
+            && Adapter::select(row, catalog).is_some()
+            && let Some(Value::List(rows)) = cfg.document.values.get("model_list")
+            && let Some(Value::Object(entry)) = rows.get(pos)
+            && let Some(params) = entry.get("litellm_params")
+            && let Json::Object(fields) = resolved(params, Some(env))
+        {
+            row.model_id = generate_model_id(&row.model_group, &fields);
         }
-        let log = Arc::new(TracingCallLog);
-        let dispatch = Dispatch::new(deployments.clone(), Arc::new(NoRules), log);
-        let rng = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
-        let executor = Arc::new(ChatExecutor {
-            deployments,
-            client: chat.client.clone(),
-            vertex_dispatch_settings: chat.vertex_dispatch_settings.clone(),
-            vertex_chat: None,
-            model_cost: Arc::clone(&chat.model_cost),
-            catalog: chat.catalog.clone(),
-            random: Mutex::new(rng.clone()),
-            clock: chat.clock,
-            next_id: chat.next_id,
-            mock: chat.mock.clone(),
-            mock_chat: chat.mock_chat,
-            mock_embedding: chat.mock_embedding,
-            redactor: chat.redactor.clone(),
-        });
-        Self {
-            executor,
-            dispatch: Arc::new(dispatch),
-            workers: Workers::default(),
-        }
+    }
+    let rng = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
+    ChatExecutor {
+        deployments,
+        client: chat.client.clone(),
+        vertex_dispatch_settings: chat.vertex_dispatch_settings.clone(),
+        vertex_chat: None,
+        model_cost: Arc::clone(&chat.model_cost),
+        catalog: chat.catalog.clone(),
+        random: Mutex::new(rng.clone()),
+        clock: chat.clock,
+        next_id: chat.next_id,
+        mock: chat.mock.clone(),
+        mock_chat: chat.mock_chat,
+        mock_embedding: chat.mock_embedding,
+        redactor: chat.redactor.clone(),
     }
 }
 fn resolved(value: &Value, env: Option<&Shared>) -> Json {

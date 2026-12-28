@@ -19,34 +19,30 @@ use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
 
-type Next = Arc<dyn EmbeddingCall>;
-pub(super) struct Bound(pub(super) Arc<ServerState>, pub(super) Next);
+pub(super) struct Bound(pub Arc<ServerState>, pub Arc<dyn EmbeddingCall>, pub usize);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 #[async_trait]
 impl EmbeddingCall for Bound {
     async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
-        let Self(server, other) = self;
-        let view = &server.embeddings;
-        let row = &call.deployment;
-        let catalog = &view.executor.model_cost.load().catalog;
-        let rows = &view.executor.deployments;
-        if let Some((adapter, model)) = Adapter::select(row, catalog)
-            && let Some(index) = rows.iter().position(|entry| entry.model_id == row.model_id)
-            && let Some(original) = server.executor.deployments.get(index)
+        let Self(server, other, index) = self;
+        let executor = &server.embedding_executor;
+        let catalog = &executor.model_cost.load().catalog;
+        if let Some((adapter, model)) = Adapter::select(&call.deployment, catalog)
+            && let Some(original) = server.executor.deployments.get(*index)
         {
             if embedding_mocks_resolve(&server.executor, original, call.request)? {
                 call.deployment.model_id.clone_from(&original.model_id);
                 return other.embed(call).await;
             }
-            let client = &view.executor.client;
-            let key = format!("embedding:{index}");
+            let client = &executor.client;
+            let key = format!("\0embedding:{index}");
             let runtimes = server.embedding_runtimes();
             let context = Context {
                 client: client.deployments.get(&key).unwrap_or(client),
                 shared: runtimes.anthropic.map(Arc::as_ref),
                 azure: runtimes.azure,
-                workers: &view.workers,
-                index,
+                workers: &server.embedding_workers,
+                index: *index,
                 config: &server.config,
             };
             return Ok(Box::pin(adapter.embed(model, &call, context)).await?);

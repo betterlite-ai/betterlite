@@ -244,8 +244,8 @@ fn outbound_client(
     for (index, (resolved, entry)) in deployments.iter().zip(&config.model_list).enumerate() {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
         let pooled = pool.client(&tls, &policy)?;
-        // Chat IDs can coincide across rows with different certificate verification policies.
-        by_deployment.insert(format!("embedding:{index}"), pooled.clone());
+        // A NUL separates private TLS slots from public model IDs, which must fit in an HTTP header.
+        by_deployment.insert(format!("\0embedding:{index}"), pooled.clone());
         by_deployment.insert(resolved.model_id.clone(), pooled);
     }
     client.deployments = Arc::new(by_deployment);
