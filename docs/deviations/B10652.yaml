@@ -12,6 +12,9 @@ deviations:
   - what: Only UTF-8 JSON token replies are parsed. A non-UTF-8 charset, text/plain, XML, conflicting media types or malformed body produces a typed rejection with the HTTP status and Content-Type.
     why: Entra returns UTF-8 JSON. This avoids guessing between conflicting declarations or interpreting an unsupported reply as an OAuth grant.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L186
+  - what: Betterlite treats a missing gzip trailer as a read failure and can retry the grant. urllib3 returns the decoded body when the payload is complete.
+    why: The HTTP decoder requires the trailer to verify the checksum and uncompressed size before accepting the reply.
+    link: https://github.com/urllib3/urllib3/blob/2.8.0/src/urllib3/response.py#L172-L208
   - what: A cached grant reply takes precedence over expired realm discovery. A cached 429 can delay a new realm 403 until the grant entry expires.
     why: Betterlite checks its single token cache before discovery. It does not reproduce the order of MSAL's throttled HTTP requests.
     link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/application.py#L1969-L1982
@@ -24,4 +27,7 @@ deviations:
   - what: When entries expire at the same time, betterlite evicts the one inserted first.
     why: Betterlite orders its single token cache by expiry and insertion order. It does not reproduce the creation time and key comparisons in MSAL's individual cache.
     link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/individual_cache.py#L94-L103
+  - what: At capacity, betterlite evicts an incoming throttle reply if it expires before every cached entry. MSAL keeps the reply even when its heap returns the incoming key.
+    why: Betterlite enforces the 1024-entry limit by dropping the earliest expiry after insertion. MSAL stores the reply after heap eviction.
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/individual_cache.py#L99-L105
 kept_bugs: []

@@ -245,13 +245,15 @@ fn reject_federated(
             source: PasswordTokenError::Http(reply.status),
         });
     }
-    let body = Arc::new(reply.body);
-    if (200..300).contains(&reply.status) {
+    let result = check_realm(&reply.body);
+    let empty = reply.body.expose_secret().is_empty();
+    let decoded = !matches!(result, Err(UsernamePasswordError::Realm(_)));
+    if (200..300).contains(&reply.status) && (empty || decoded) {
         let now = clock.now_unix_seconds();
-        let realm = Cached::Realm(request.url, Some(Arc::clone(&body)));
+        let realm = Cached::Realm(request.url, Some(Arc::new(reply.body)));
         throttle.insert(now..now.saturating_add(86_400), realm);
     }
-    check_realm(&body)
+    result
 }
 
 pub fn request_token(

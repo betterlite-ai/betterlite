@@ -786,7 +786,6 @@ async fn broken_reply(response_bytes: &[u8]) -> TransportError {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 1024];
             assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            socket.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
             socket.write_all(response_bytes).await.unwrap();
             socket.shutdown().await.unwrap();
         },
@@ -798,12 +797,17 @@ async fn broken_reply(response_bytes: &[u8]) -> TransportError {
     TransportError::reading(failure)
 }
 
-const TRUNCATED: &[u8] = b"Content-Length: 99\r\n\r\nsecret";
-const BAD_CHUNK: &[u8] = b"Transfer-Encoding: chunked\r\n\r\nX\r\nsecret";
-const OVERFLOW: &[u8] = b"Transfer-Encoding: chunked\r\n\r\n10000000000000000\r\nsecret";
+const TRUNCATED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nsecret";
+const BAD_CHUNK: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nX\r\nsecret";
+const OVERFLOW: &[u8] =
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\nsecret";
 // gzip of {} with the low bit of the CRC flipped so only decompression fails.
-const BAD_GZIP: &[u8] = b"Content-Encoding: gzip\r\nContent-Length: 22\r\n\r\n\
+const BAD_GZIP: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 22\r\n\r\n\
     \x1f\x8b\x08\0\0\0\0\0\0\x03\xab\xae\x05\0\x42\xbf\xa6\xa3\x02\0\0\0";
+// The stored DEFLATE block is complete so only the gzip trailer is missing.
+const MISSING_TRAILER: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Encoding: gzip\r\n\
+    Content-Type: application/json\r\nContent-Length: 40\r\n\r\n\
+    \x1f\x8b\x08\0\0\0\0\0\0\x03\x01\x19\0\xe6\xff{\"error\":\"invalid_grant\"}";
 
 fn check_framing_warning(capture: &Capture, warning: Option<&str>) {
     let events = capture.events();
@@ -825,6 +829,7 @@ fn check_framing_warning(capture: &Capture, warning: Option<&str>) {
 #[case::chunk_history(2, &[0, 1600, 1600], BAD_CHUNK, Some("Unable to stream download."))]
 #[case::chunk_overflow(3, &[0, 1600, 3200], OVERFLOW, Some("Unable to stream download."))]
 #[case::gzip_checksum(3, &[0, 1600, 3200, 6400], BAD_GZIP, None)]
+#[case::gzip_missing_trailer(3, &[0, 1600, 3200, 6400], MISSING_TRAILER, None)]
 #[tokio::test]
 async fn incomplete_grant_budget(
     #[case] throttles: usize,

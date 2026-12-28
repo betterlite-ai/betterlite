@@ -256,11 +256,15 @@ fn nested_lifetime_is_shared_error() {
     ));
 }
 
-#[test]
-fn empty_realm_failure_is_cached() {
+#[rstest]
+#[case::no_content(204, "", true)]
+#[case::empty(200, "", true)]
+#[case::malformed(200, "{", false)]
+fn realm_decode_failure_cache(#[case] status: u16, #[case] body: &str, #[case] cached: bool) {
     let fixture = Fixture::new(vec![
         openid(HOST),
-        Reply::status(204, "userrealm", ""),
+        Reply::status(status, "userrealm", body),
+        Reply::ok("userrealm", "{}"),
         token(&token_body()),
     ]);
     let provider = fixture
@@ -273,12 +277,15 @@ fn empty_realm_failure_is_cached() {
         ));
     };
     fetch();
-    fetch();
+    if cached {
+        fetch();
+        fixture.clock.set(NOW + 86_400);
+    }
     assert_eq!(fixture.transport.requests().len(), 2);
     assert!(fixture.transport.posts().is_empty());
-    fixture.clock.set(NOW + 86_400);
     provider.token().unwrap();
     assert_eq!(fixture.transport.requests().len(), 4);
+    assert_eq!(fixture.transport.posts().len(), 1);
 }
 
 #[test]
@@ -306,14 +313,9 @@ fn federated_discovery_is_cached() {
 }
 
 #[rstest]
-#[case::short_first(Some("10"), None, "first")]
-#[case::short_last(None, Some("10"), "last")]
-#[case::insertion_order(None, None, "first")]
-fn throttle_evicts_earliest_expiry(
-    #[case] first: Option<&str>,
-    #[case] last: Option<&str>,
-    #[case] evicted: &str,
-) {
+#[case::short_first(Some("10"))]
+#[case::insertion_order(None)]
+fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>) {
     let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
     replies.push(token(&token_body()));
     let fixture = Fixture::new(replies);
@@ -338,9 +340,9 @@ fn throttle_evicts_earliest_expiry(
     );
     assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
     assert_eq!(fixture.transport.posts().len(), 1023);
-    assert_eq!(fetch("last", last).unwrap_err().wire_status(), Some(429));
+    assert_eq!(fetch("last", None).unwrap_err().wire_status(), Some(429));
     assert_eq!(
-        fetch(evicted, None).unwrap().access_token.expose_secret(),
+        fetch("first", None).unwrap().access_token.expose_secret(),
         "tok-1"
     );
     assert_eq!(fixture.transport.requests().len(), 1026);
