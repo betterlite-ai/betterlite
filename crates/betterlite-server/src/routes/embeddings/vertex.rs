@@ -1,11 +1,15 @@
 use crate::state::ServerState;
 use axum::http::HeaderMap;
 use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
+use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::tls::TlsError;
 use betterlite_provider::provider::embedding::{Adapter, Context};
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::OnceCell;
+use tokio::task::JoinError;
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
@@ -26,6 +30,7 @@ use super::EmbeddingState;
 use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::chat_setup::policy_key;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
 
@@ -43,10 +48,7 @@ struct EmbeddingCalls {
 
 #[async_trait]
 impl EmbeddingCall for EmbeddingCalls {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
         let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)
             .map_err(EmbeddingFailure::Route)?;
         if let Some(installed) = self.vertex_call(&call, mocked) {
@@ -62,23 +64,18 @@ impl EmbeddingCall for EmbeddingCalls {
             )
             .await
         } else {
-            provider_embedding_with(
-                &self.executor,
-                &call.deployment,
-                call.request,
-                None,
-                Runtimes {
-                    anthropic: self.anthropic.as_ref(),
-                    regional: self.regional.as_ref(),
-                    self_hosted: self.self_hosted.as_ref(),
-                    subscription: self.subscription.as_ref(),
-                    azure: &self.azure,
-                    logging: None,
-                    legacy: self.legacy.as_ref(),
-                    system_messages_first: false,
-                },
-            )
-            .await
+            let runtimes = Runtimes {
+                anthropic: self.anthropic.as_ref(),
+                regional: self.regional.as_ref(),
+                self_hosted: self.self_hosted.as_ref(),
+                subscription: self.subscription.as_ref(),
+                azure: &self.azure,
+                logging: None,
+                legacy: self.legacy.as_ref(),
+                system_messages_first: false,
+            };
+            let row = &call.deployment;
+            provider_embedding_with(&self.executor, row, call.request, None, runtimes).await
         };
         let (response, upstream_headers, upstream_time) =
             answered.map_err(embedding_port_failure)?;
@@ -142,6 +139,41 @@ pub(crate) fn calls(
     })
 }
 
+pub(super) type Policies = [OnceCell<ProxiedClient>; 2];
+
+pub(super) fn policies(chat: &ChatExecutor) -> Policies {
+    [false, true].map(|verify| {
+        let key = policy_key(&chat.deployments, verify);
+        OnceCell::new_with(chat.client.deployments.get(&key).cloned())
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ClientError {
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+    #[error("the TLS client worker failed")]
+    Worker(#[from] JoinError),
+}
+
+async fn override_client(server: &ServerState, verify: bool) -> Result<ProxiedClient, ClientError> {
+    let base = &server.executor.client;
+    let environment = &server.shared.environment;
+    let tls =
+        TlsPolicy::resolve(&server.config, environment, Some(verify)).map_err(TlsError::from)?;
+    if tls == TlsPolicy::resolve(&server.config, environment, None).map_err(TlsError::from)? {
+        return Ok(base.clone());
+    }
+    let policy = Arc::clone(&base.policy);
+    // A catalog refresh can introduce a policy that startup never needed to validate.
+    let mut client = base
+        .tracker
+        .spawn_blocking(move || ProxiedClient::outbound_with_tls(&policy, &tls))
+        .await??;
+    client.tracker = base.tracker.clone();
+    Ok(client)
+}
+
 pub(super) struct Settings {
     pub verify: Option<bool>,
     pub mock: Option<MockResponse>,
@@ -174,11 +206,16 @@ impl EmbeddingCall for Selected {
             return vertex.embed(call).await;
         }
         let client = match settings.verify {
-            Some(verify) if !chat.client.network_mock => state
-                .policies
-                .get(usize::from(verify))
-                .and_then(|key| chat.client.deployments.get(key))
-                .ok_or(EmbeddingFailure::Mismatched)?,
+            Some(verify) if !chat.client.network_mock => {
+                let [disabled, enabled] = state.policies.as_ref();
+                let policy = if verify { enabled } else { disabled };
+                policy
+                    .get_or_try_init(|| override_client(server, verify))
+                    .await
+                    .map_err(|error| EmbeddingFailure::Internal {
+                        message: error.to_string(),
+                    })?
+            }
             Some(_) | None => &chat.client,
         };
         self.send(call, client).await

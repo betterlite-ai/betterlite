@@ -65,25 +65,7 @@ pub fn chat_executor_over(
     accepted(strategy_from_config(
         config.router_settings.routing_strategy,
     ))?;
-    let defaults = openai_defaults(config);
-    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
-    let snapshot = model_cost.load();
-    let known_names = BTreeSet::new();
-    // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
-    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
-    let custom_providers = custom_map
-        .iter()
-        .map(|item| item.provider.clone())
-        .collect();
-    let resolution = resolution_context(
-        GlobalCredentials::from(config),
-        &snapshot.catalog,
-        environment,
-        &known_names,
-        &custom_providers,
-    );
-    let azure = Arc::new(azure_runtime::build(config));
-    let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
+    let mut deployments = startup_deployments(config, environment, &model_cost)?;
     let mock = mock_settings(config, &mut deployments);
     Ok(ChatExecutor {
         vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
@@ -105,6 +87,32 @@ pub fn chat_executor_over(
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         model_cost,
     })
+}
+
+fn startup_deployments(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    model_cost: &CatalogStore,
+) -> Result<Vec<ChatDeployment>, ChatSetupError> {
+    let defaults = openai_defaults(config);
+    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
+    let snapshot = model_cost.load();
+    let known_names = BTreeSet::new();
+    // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
+    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
+    let custom_providers = custom_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect();
+    let resolution = resolution_context(
+        GlobalCredentials::from(config),
+        &snapshot.catalog,
+        environment,
+        &known_names,
+        &custom_providers,
+    );
+    let azure = Arc::new(azure_runtime::build(config));
+    chat_deployments(config, &defaults, &resolution, &azure)
 }
 
 fn openai_defaults(config: &Config) -> OpenAiDefaults {
@@ -227,7 +235,7 @@ fn outbound_client(
         &config.litellm_settings.proxy_trust,
         environment,
     )?);
-    // A reloaded row can require either override even if startup rows all use the default.
+    // At most the default policy and the two explicit verification settings can differ.
     let pool = ClientPool::new(3, TransportLimits::DEFAULT);
     let default_tls = TlsPolicy::resolve(config, environment, None)?;
     let network_mock = config.sections.openai_mock_transport.network_mock;
@@ -240,13 +248,15 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    for verify in [false, true] {
-        let tls = TlsPolicy::resolve(config, environment, Some(verify))?;
-        by_deployment.insert(policy_key(deployments, verify), pool.client(&tls, &policy)?);
-    }
+    let keys = [false, true].map(|verify| policy_key(deployments, verify));
     for (resolved, entry) in deployments.iter().zip(&config.model_list) {
-        let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
+        let override_tls = entry.litellm_params.ssl_verify;
+        let tls = TlsPolicy::resolve(config, environment, override_tls)?;
+        let outbound = pool.client(&tls, &policy)?;
+        if let Some(key) = override_tls.and_then(|verify| keys.get(usize::from(verify))) {
+            by_deployment.insert(key.clone(), outbound.clone());
+        }
+        by_deployment.insert(resolved.model_id.clone(), outbound);
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

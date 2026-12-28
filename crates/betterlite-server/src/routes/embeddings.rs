@@ -1,5 +1,4 @@
 use crate::api::request_intake::IntakeCaller;
-use crate::server::chat_setup::policy_key;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -63,7 +62,7 @@ pub(crate) fn embedding_routes(
     runtimes: Runtimes<'_>,
 ) -> Router {
     let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
-    let policies = [false, true].map(|verify| policy_key(&executor.deployments, verify));
+    let policies = vertex::policies(&executor);
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
@@ -88,7 +87,7 @@ struct EmbeddingState {
     calls: Arc<dyn EmbeddingCall>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     workers: Arc<Workers>,
-    policies: Arc<[String; 2]>,
+    policies: Arc<vertex::Policies>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     step: StepSlot,
     cache: CacheStepSlot,
@@ -97,6 +96,7 @@ struct EmbeddingState {
 }
 
 // what a stepped request adds to its call: the cache lookup its data asked for and the route's failure exit
+#[derive(Default)]
 struct StepParts {
     attempt: Option<Box<CacheAttempt>>,
     failure: Option<StepFailure>,
@@ -117,8 +117,7 @@ async fn embeddings(
 ) -> Response {
     let started = Instant::now();
     let path_model = model_in_path.map(|Path(model)| model);
-    let step_inputs = (caller.server.clone(), request_data(&body));
-    if let (Some(server), Some(data)) = step_inputs {
+    if let (Some(server), Some(data)) = (caller.server.clone(), request_data(&body)) {
         let request = StepRequest {
             server,
             parts: &parts,
@@ -138,7 +137,7 @@ async fn embeddings(
     let model = path_model.or_else(|| request.model.clone());
     let deployment = match read_through::route(&mut state, model.as_deref(), &caller, None).await {
         Ok(deployment) => deployment,
-        Err(not_found) => return read_through::not_found_response(not_found, &call_id),
+        Err(error) => return Box::pin(stepped::refused(&state, None, error, &call_id)).await,
     };
     let call = RouteCall {
         id: &call_id,
@@ -147,11 +146,7 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    let bare = StepParts {
-        attempt: None,
-        failure: None,
-    };
-    execute(&state, request, &deployment, call, bare).await
+    execute(&state, request, &deployment, call, StepParts::default()).await
 }
 
 async fn execute(
@@ -164,11 +159,9 @@ async fn execute(
     let requested = request.model.clone();
     let redactor = &state.executor.redactor;
     let pending = match Box::pin(looked_up(parts.attempt, &mut request)).await {
-        Lookup::Answered(hit) => {
-            let served = Served {
-                answer: hit,
-                logged: Logged::CacheHit,
-            };
+        Lookup::Answered(answer) => {
+            let logged = Logged::CacheHit;
+            let served = Served { answer, logged };
             return Box::pin(answered(served, requested, deployment, call, redactor)).await;
         }
         Lookup::Call(kept) => kept,

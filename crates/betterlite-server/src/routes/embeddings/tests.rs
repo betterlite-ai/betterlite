@@ -10,32 +10,34 @@ use betterlite_http::proxy::{UpstreamResponse, pool::PoolError};
 use betterlite_http::tls::TlsError;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::{operation::OperationError, transform_retry::TransformRetryError};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_server_base::auth_context::{AuthContext, testing::caller_through_key_stage};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
+use std::cell::Cell;
 use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
-use std::{collections::BTreeMap, ffi::CStr, time::Duration};
+use std::{collections::BTreeMap, ffi::CStr, mem, time::Duration};
 use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
 use super::provider_route::embed;
 use super::read_through::resolve;
+use super::vertex::policies;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::api::request_intake::IntakeCaller;
+use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::{executor_and_shared, state_for};
 use crate::routing::router_weights::scope;
 use crate::server::chat_setup::entry::RowError;
-use crate::server::chat_setup::provider_call::{CallError, Runtimes};
+use crate::server::chat_setup::provider_call::CallError;
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
-use crate::server::shared_state::shared;
-use crate::state::{ServerState, azure_runtime, regional_runtime};
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult, route_error,
@@ -249,28 +251,77 @@ async fn only_eligible_embeddings_receive_weight(#[case] denied: &str, #[case] i
     let router = adapters::routes(Arc::new(state)).layer(Extension(key));
     assert_mock(router, adapters::TEXT, "kept", &[1.0]).await;
 }
-#[rstest]
-#[case::blocked(
-    "blocked: true",
-    "/embeddings: Invalid model name passed in model=emb."
-)]
-#[case::reserved(RESERVED, "Deployment emb is reserved for another team until ")]
-#[tokio::test]
-async fn unavailable_pool_refuses_embeddings(#[case] info: &str, #[case] message: &str) {
-    let state = adapters::paired([HUB; 2], [info; 2]);
-    let router = adapters::routes(Arc::new(state));
-    let body = post(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
-    let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
-    assert!(reply.error.message.starts_with(message));
+fn with_refresh(state: ServerState, port: Arc<dyn ModelReadThrough>) -> Router {
+    let chat = Arc::clone(&state.executor);
+    embedding_routes(chat, None, Some(port), state.embedding_runtimes())
+        .layer(Extension(Arc::new(state)))
 }
+
+#[tokio::test]
+async fn blocked_model_skips_refresh() {
+    let state = adapters::paired([HUB; 2], ["blocked: true"; 2]);
+    let recorder = RecordingReadThrough::new(true);
+    let router = with_refresh(state, Arc::<RecordingReadThrough>::clone(&recorder));
+    let body = post(router, adapters::TEXT, StatusCode::FORBIDDEN).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+    assert_eq!(reply.error.error_type, "permission_error");
+    assert_eq!(reply.error.code, "403");
+    assert!(recorder.asked().is_empty());
+}
+
+#[tokio::test]
+async fn reserved_model_keeps_call_id() {
+    let mut state = adapters::paired([HUB; 2], [RESERVED; 2]);
+    let settings = &mut state.config.sections.error_body_call_id;
+    settings.include_call_id_in_error_body = true;
+    let router = adapters::routes(Arc::new(state));
+    let (headers, body) = exchange(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
+    let ErrorEnvelope { error } = serde_json::from_slice(&body).unwrap();
+    let prefix = "Deployment emb is reserved for another team until ";
+    assert!(error.message.starts_with(prefix));
+    assert_eq!(error.error_type, "invalid_request_error");
+    assert_eq!(error.code, "400");
+    assert_eq!(error.param, None);
+    assert!(error.provider_specific_fields.is_none());
+    assert_eq!(headers["x-litellm-call-id"], error.litellm_call_id.unwrap());
+}
+
+thread_local! {
+    static SECONDS: Cell<u64> = const { Cell::new(43_199) };
+}
+struct Refresh(Arc<ProxyRouter>, Arc<DeploymentCatalog>);
+
+#[async_trait]
+impl ModelReadThrough for Refresh {
+    async fn attempt_model(&self, model: &str) -> bool {
+        assert_eq!(model, "emb");
+        SECONDS.set(43_200);
+        *self.0.catalog.write().unwrap() = Arc::clone(&self.1);
+        true
+    }
+}
+
+#[tokio::test]
+async fn refresh_crosses_window_start() {
+    let window =
+        "access_windows: [{start: '12:00', end: '13:00', timezone: UTC, team_ids: [blue]}]";
+    let mut state = adapters::paired([HUB; 2], [window; 2]);
+    Arc::get_mut(&mut state.executor).unwrap().clock = || SECONDS.take();
+    let router = state.shared.router.get().unwrap();
+    let rows = mem::take(&mut *router.catalog.write().unwrap());
+    let app = with_refresh(state, Arc::new(Refresh(router, rows)));
+    let body = post(app, adapters::TEXT, StatusCode::BAD_REQUEST).await;
+    assert_eq!(SECONDS.get(), 0);
+    let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+    let expected = "Deployment emb is reserved for another team until 13:00 UTC";
+    assert_eq!(reply.error.message, expected);
+}
+
 #[tokio::test]
 async fn skipped_group_stays_absent_on_read_through() {
     let state = adapters::paired([REJECTED_HUB; 2], [""; 2]);
-    let chat = Arc::clone(&state.executor);
     let recorder = RecordingReadThrough::new(true);
-    let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
-    let router = embedding_routes(chat, None, Some(port), state.embedding_runtimes())
-        .layer(Extension(Arc::new(state)));
+    let router = with_refresh(state, Arc::<RecordingReadThrough>::clone(&recorder));
     let answer = post(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
     assert_eq!(recorder.asked(), ["emb"]);
     let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
@@ -293,22 +344,29 @@ fn embedding_reuses_the_startup_client_pool() {
     let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     file.close().unwrap();
-    let costs = Arc::clone(&chat.model_cost);
-    let services = shared(costs, chat.client.clone(), environment).unwrap();
-    let state = ServerState::new(&config, Arc::new(chat), Arc::new(services));
-    assert!(state.executor.client.tracker.close());
-    let key = super::policy_key(&state.executor.deployments, true);
-    assert!(state.executor.client.deployments[&key].tracker.is_closed());
+    let [_, verified] = policies(&chat);
+    assert!(chat.client.tracker.close());
+    assert!(verified.get().unwrap().tracker.is_closed());
+}
+
+fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
+    let folder = tempdir().unwrap();
+    let missing = folder.path().join("missing.pem").display().to_string();
+    let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
+    chat_executor(&config_for(source), &environment, StdRng::seed_from_u64(1))
+}
+
+#[test]
+fn unused_ca_does_not_block_chat() {
+    let config = "litellm_settings: {ssl_verify: false}\nmodel_list:\n- model_name: chat\n  litellm_params: {model: openai/gpt-4}";
+    let chat = missing_ca(config).unwrap();
+    let [_, verified] = policies(&chat);
+    assert!(verified.get().is_none());
 }
 
 #[test]
 fn embedding_ca_read_error_stays_typed_at_startup() {
-    let config = config_for(STRICT);
-    let folder = tempdir().unwrap();
-    let missing = folder.path().join("missing.pem").display().to_string();
-    let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
-    let result = chat_executor(&config, &environment, StdRng::seed_from_u64(1));
-    assert!(matches!(result, Err(ChatSetupError::Client {
+    assert!(matches!(missing_ca(STRICT), Err(ChatSetupError::Client {
         source: PoolError::Client(TlsError::ReadCa(source))
     }) if source.kind() == ErrorKind::NotFound));
 }
@@ -321,6 +379,7 @@ struct ErrorFields {
     param: Option<String>,
     code: String,
     provider_specific_fields: Option<RouterFields>,
+    litellm_call_id: Option<String>,
 }
 
 #[test]
@@ -332,10 +391,7 @@ fn embedding_failure_returns_bad_request() {
     let route = route_error(&error, &redactor);
     let response = render(route, "embedding-test", None, None);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        response.headers().get("x-litellm-call-id").unwrap(),
-        "embedding-test"
-    );
+    assert_eq!(response.headers()["x-litellm-call-id"], "embedding-test");
 }
 
 #[tokio::test]
@@ -351,9 +407,7 @@ async fn embedding_provider_failure_preserves_message() {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let route = route_error(&error, &redactor);
     let response = render(route, "embedding-provider", None, None);
-    let body = to_bytes(response.into_body(), 4096)
-        .await
-        .expect("error body");
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
     assert!(body.windows(12).any(|window| window == b"upstream bad"));
     let parsed: ErrorEnvelope = serde_json::from_slice(&body).expect("error JSON");
     assert_eq!(parsed.error.error_type, "throttling_error");
@@ -369,7 +423,7 @@ async fn embedding_provider_failure_preserves_message() {
 async fn embedding_route_rejects_malformed_body(#[case] path: &str) {
     let executor = executor_for("model_list:\n");
     let request = embedding_request(path, "not-json");
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None)
         .oneshot(request)
         .await
         .expect("response");
@@ -409,11 +463,9 @@ async fn embedding_error_classification(
             .into_bytes(),
         }),
     };
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let response = render(
-        route_error(
-            &error,
-            &Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor"),
-        ),
+        route_error(&error, &redactor),
         "embedding-error",
         None,
         None,
@@ -459,7 +511,7 @@ async fn mock_calls_behavior_tests_behavior() {
     let executor = executor_for(
         "model_list:\n  - {model_name: embed, litellm_params: {model: openai/embed, api_base: 'http://127.0.0.1:1', timeout: 0.1, mock_response: [0.1, 0.2]}}\n",
     );
-    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let router = embedding_router(Arc::new(executor), None, None);
     let input = r#"{"model":"embed","input":"hello"}"#;
     let body = post(router, input, StatusCode::OK).await;
     let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("reply");
@@ -486,7 +538,7 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
     ]
     .concat();
     let executor = executor_for(&source);
-    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let router = embedding_router(Arc::new(executor), None, None);
     let input = r#"{"model":"embed","input":"hello","mock_timeout":true}"#;
     let body = post(router, input, StatusCode::BAD_REQUEST).await;
     let envelope: ErrorEnvelope = serde_json::from_slice(&body).expect("error JSON");
@@ -494,15 +546,16 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
     assert_eq!(envelope.error.code, "400");
 }
 
-async fn path_mock_model(input: &'static str) -> String {
+fn mocked_router() -> Router {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
     );
+    embedding_router(Arc::new(executor), None, None)
+}
+
+async fn path_mock_model(input: &'static str) -> String {
     let request = embedding_request("/openai/deployments/emb/embeddings", input);
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
-        .oneshot(request)
-        .await
-        .expect("response");
+    let response = mocked_router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8192).await.expect("body");
     let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("reply");
@@ -558,18 +611,11 @@ async fn an_undispatchable_embedding_answers_internal_server_error(
 #[case::empty_id("", false)]
 #[tokio::test]
 async fn an_embedding_answer_echoes_the_callers_call_id(#[case] sent: &str, #[case] echoed: bool) {
-    let executor = executor_for(
-        "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
-    );
-    let request = Request::post("/embeddings")
-        .header("content-type", "application/json")
-        .header("x-litellm-call-id", sent)
-        .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
-        .expect("request");
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
-        .oneshot(request)
-        .await
-        .expect("response");
+    let mut request = embedding_request("/embeddings", adapters::TEXT);
+    request
+        .headers_mut()
+        .insert("x-litellm-call-id", sent.parse().unwrap());
+    let response = mocked_router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let answered = response.headers().get("x-litellm-call-id").unwrap();
     if echoed {
@@ -588,7 +634,7 @@ async fn sent_to_provider(body: &str) -> String {
         "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
     );
     let executor = executor_for(&source);
-    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let router = embedding_router(Arc::new(executor), None, None);
     let _answer = post(router, body, StatusCode::OK).await;
     let sent = service.finish().unwrap();
     format!("{}{}", sent.head, sent.body)
@@ -651,13 +697,13 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: nlp_cloud/embed, api_base: 'http://127.0.0.1:1', api_key: k}}\n",
     );
-    let azure = azure_composition();
+    let azure = Arc::default();
     let request = super::parse_request(adapters::TEXT.as_bytes()).unwrap();
     let row = &executor.deployments[0];
     let direct = embed(&executor, row, &request, &azure, None)
         .await
         .unwrap_err();
-    let router = embedding_router(Arc::new(executor), None, None, &azure);
+    let router = embedding_router(Arc::new(executor), None, None);
     let body = post(router, adapters::TEXT, StatusCode::NOT_IMPLEMENTED).await;
     let envelope: ErrorEnvelope = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(direct.to_string(), envelope.error.message);
@@ -676,22 +722,20 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
         "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\nmodel_list:\n  - {{model_name: emb, litellm_params: {{model: azure/embed-up}}, model_info: {{id: dep-1}}}}\n"
     );
     let config = config_for(&source);
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
-    let group = shared(
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .expect("shared");
-    group
+    let state = state_for(&config);
+    state
+        .shared
         .live_secrets
         .environment
         .lock()
         .await
         .insert("AZURE_API_KEY".to_owned(), "live-key".to_owned());
-    let azure = azure_runtime::Slot::new(&config, &group);
-    let router = embedding_router(Arc::new(executor), None, None, &azure.composition);
+    let router = embedding_routes(
+        Arc::clone(&state.executor),
+        None,
+        None,
+        state.embedding_runtimes(),
+    );
     let _answer = post(router, adapters::TEXT, StatusCode::OK).await;
     let sent = service.finish().unwrap().head;
     let lowered = sent.to_lowercase();
@@ -723,16 +767,10 @@ async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
     let vertex = Arc::new(CountingVertex {
         calls: AtomicUsize::new(0),
     });
-    let router = embedding_router(
-        executor,
-        Some(Arc::<CountingVertex>::clone(&vertex)),
-        None,
-        &azure_composition(),
-    );
-    let response = router
-        .oneshot(embedding_request("/embeddings", adapters::TEXT))
-        .await
-        .unwrap();
+    let port: Arc<dyn EmbeddingCall> = Arc::<CountingVertex>::clone(&vertex);
+    let router = embedding_router(executor, Some(port), None);
+    let request = embedding_request("/embeddings", adapters::TEXT);
+    let response = router.oneshot(request).await.unwrap();
     (response.status(), vertex.calls.load(Ordering::SeqCst))
 }
 
@@ -781,7 +819,7 @@ async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
         "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
     );
     let vertex: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
-    let router = embedding_router(Arc::new(executor), Some(vertex), None, &azure_composition());
+    let router = embedding_router(Arc::new(executor), Some(vertex), None);
     let body = post(router, adapters::TEXT, StatusCode::OK).await;
     let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(reply.model, "emb");
@@ -824,41 +862,13 @@ fn litellm_text(model: &str) -> String {
     )
 }
 
-// the composition a server builds at startup; these routes never reach Azure, so it stays empty
-fn azure_composition() -> Arc<Composition> {
-    Arc::new(Composition::default())
-}
-
-// the embeddings router over one executor, whose regional slot an empty configuration builds so no test reaches a member
 fn embedding_router(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
-    azure: &Arc<Composition>,
 ) -> Router {
-    let config = config_for("model_list:\n");
-    let shared = shared(
-        Arc::clone(&executor.model_cost),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .expect("shared");
-    let regional = regional_runtime::Slot::new(&config, &shared);
-    embedding_routes(
-        executor,
-        vertex,
-        read_through,
-        Runtimes {
-            anthropic: None,
-            regional: regional.runtime.as_ref().ok(),
-            self_hosted: None,
-            subscription: None,
-            azure,
-            logging: None,
-            legacy: None,
-            system_messages_first: false,
-        },
-    )
+    let state = state_for(&config_for("model_list:\n"));
+    embedding_routes(executor, vertex, read_through, state.embedding_runtimes())
 }
 
 fn embedding_executor() -> Arc<ChatExecutor> {
@@ -882,15 +892,8 @@ async fn ask(
     read_through: Option<Arc<dyn ModelReadThrough>>,
 ) -> (StatusCode, ErrorEnvelope) {
     let request = embedding_request(path, body);
-    let response = embedding_router(
-        embedding_executor(),
-        None,
-        read_through,
-        &azure_composition(),
-    )
-    .oneshot(request)
-    .await
-    .expect("response");
+    let app = embedding_router(embedding_executor(), None, read_through);
+    let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
     (status, serde_json::from_slice(&bytes).expect("error body"))
@@ -905,13 +908,7 @@ async fn unknown_model_answers_litellm_text_on_the_v1_path() {
     assert_eq!(reply.error.error_type, "invalid_request_error");
     assert_eq!(reply.error.param, None);
     assert_eq!(reply.error.code, "400");
-    assert_eq!(
-        reply
-            .error
-            .provider_specific_fields
-            .map(|fields| fields.error),
-        Some(text)
-    );
+    assert_eq!(reply.error.provider_specific_fields.unwrap().error, text);
 }
 
 #[tokio::test]
@@ -959,11 +956,8 @@ async fn unknown_model_redacts_a_key_like_model() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let repeated = reply
-        .error
-        .provider_specific_fields
-        .map(|fields| fields.error);
-    assert_eq!(repeated.as_deref(), Some(reply.error.message.as_str()));
+    let repeated = reply.error.provider_specific_fields.unwrap();
+    assert_eq!(repeated.error, reply.error.message);
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
 
