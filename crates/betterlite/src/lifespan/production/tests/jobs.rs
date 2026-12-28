@@ -1,7 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use tokio::task::yield_now;
+use tokio::time::{Instant, timeout};
 
 use super::super::shutdown_ports::gateway_buffer;
 use super::lifespan_cases::{
@@ -9,6 +12,8 @@ use super::lifespan_cases::{
     startup_database_environment,
 };
 use super::support::{detached_startup, environment_map, provision};
+use crate::background_jobs::heartbeat::PostgresHeartbeat;
+use crate::background_jobs::ports::WorkerHeartbeat as _;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::startup;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, start_handoff};
@@ -131,4 +136,63 @@ async fn production_jobs_share_only_enabled_transaction_buffers() {
     assert!(gateway_buffer(other, redis).is_none());
     disabled.stop().await;
     enabled.stop().await;
+}
+
+const LOCK_WRITES: &str = r#"LOCK TABLE "LiteLLM_ProxyWorkerHeartbeat" IN SHARE MODE"#;
+
+#[tokio::test]
+async fn production_jobs_bound_start_and_stop_with_heartbeat_writes_locked() {
+    let fixture = provision().await;
+    let env = startup_database_environment(&fixture);
+    let observer = open_seeded_database(&env).await;
+    let mut blocker = observer.handle.store.session().await.unwrap();
+    let lock = blocker.transaction().await.unwrap();
+    lock.batch_execute(LOCK_WRITES).await.unwrap();
+    let mut inputs = lifespan_inputs(base_config(), env, Arc::new(detached_startup()));
+    let start = Instant::now();
+    let started = timeout(Duration::from_secs(10), startup::start(&mut inputs))
+        .await
+        .unwrap()
+        .unwrap()
+        .started;
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert_eq!(workers(&observer.handle.store).await, 0);
+    let stop = Instant::now();
+    timeout(Duration::from_secs(10), run_shutdown(&inputs, started))
+        .await
+        .unwrap();
+    assert!(stop.elapsed() >= Duration::from_secs(5));
+    lock.rollback().await.unwrap();
+    drop(blocker);
+    close_database(observer).await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn production_jobs_discard_a_blocked_heartbeat_and_bound_pool_waits() {
+    let fixture = provision().await;
+    let env = startup_database_environment(&fixture);
+    let observer = open_seeded_database(&env).await;
+    let heartbeat =
+        PostgresHeartbeat::new(observer.handle.clone(), None, &SystemWorkerIdentity).unwrap();
+    let pool = observer.handle.store.pool.as_ref().unwrap();
+    pool.resize(2);
+    let mut blocker = observer.handle.store.session().await.unwrap();
+    let lock = blocker.transaction().await.unwrap();
+    lock.batch_execute(LOCK_WRITES).await.unwrap();
+    timeout(Duration::from_secs(8), heartbeat.beat())
+        .await
+        .unwrap();
+    assert_eq!(pool.status().size, 1);
+    pool.resize(1);
+    let waiting = Instant::now();
+    timeout(Duration::from_secs(8), heartbeat.deregister())
+        .await
+        .unwrap();
+    assert!(waiting.elapsed() >= Duration::from_secs(5));
+    lock.rollback().await.unwrap();
+    drop(blocker);
+    drop(heartbeat);
+    close_database(observer).await;
+    fixture.close_async().await.unwrap();
 }

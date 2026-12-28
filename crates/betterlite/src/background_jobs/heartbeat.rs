@@ -1,10 +1,25 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::worker_heartbeat::{
     HostnameError, PostgresDatabase, ProxyWorkerHeartbeat, WorkerIdentity,
 };
 
+use deadpool_postgres::Client;
+use tokio::time::timeout;
+
 use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::deployment_sync::ports::DatabaseHandle;
+
+// An interrupted query must not outlive its checkout on a pooled connection.
+struct Pending(Option<Client>);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        drop(self.0.take().map(Client::take));
+    }
+}
 
 enum HeartbeatOp {
     Beat,
@@ -29,23 +44,35 @@ impl PostgresHeartbeat {
         })
     }
 
+    async fn execute(&self, op: HeartbeatOp) -> Result<(), DbError> {
+        let mut pending = Pending(None);
+        let client = pending.0.insert(self.database.store.session().await?);
+        let transaction = client.transaction().await.map_err(backend)?;
+        transaction
+            .batch_execute("SET LOCAL statement_timeout = '10s'")
+            .await
+            .map_err(backend)?;
+        let database = PostgresDatabase {
+            client: transaction,
+        };
+        match op {
+            HeartbeatOp::Beat => self.heartbeat.beat(&database).await,
+            HeartbeatOp::Deregister => self.heartbeat.deregister(&database).await,
+        }
+        database.client.commit().await.map_err(backend)?;
+        pending.0 = None;
+        Ok(())
+    }
+
     async fn run(&self, op: HeartbeatOp) {
-        match self.database.store.session().await {
-            Ok(client) => {
-                let database = PostgresDatabase { client };
-                match op {
-                    HeartbeatOp::Beat => self.heartbeat.beat(&database).await,
-                    HeartbeatOp::Deregister => self.heartbeat.deregister(&database).await,
-                }
-            }
-            Err(error) => match op {
-                HeartbeatOp::Beat => {
-                    tracing::debug!("Proxy worker heartbeat write failed: {error}");
-                }
-                HeartbeatOp::Deregister => {
-                    tracing::debug!("Proxy worker heartbeat deregister failed: {error}");
-                }
-            },
+        let action = match op {
+            HeartbeatOp::Beat => "write",
+            HeartbeatOp::Deregister => "deregister",
+        };
+        match timeout(Duration::from_secs(5), self.execute(op)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!("Proxy worker heartbeat {action} failed: {error}"),
+            Err(error) => tracing::debug!("Proxy worker heartbeat {action} failed: {error}"),
         }
     }
 }
