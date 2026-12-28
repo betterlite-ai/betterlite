@@ -7,7 +7,6 @@ use betterlite_config::sections::{Section as _, azure_credentials, bedrock_setti
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::provider::embedding::{Adapter, Workers};
-use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -192,15 +191,15 @@ struct Entry<'row> {
 
 type Candidate = (ChatDeployment, Option<EmbeddingSettings>);
 
-fn model_entry(name: &str, id: &str, raw: &[u8]) -> Result<ModelDeployment, RowError> {
+fn model_entry(spec: &DeploymentSpec, raw: &[u8]) -> Result<ModelDeployment, RowError> {
     // Serde's flatten buffers fractional timeouts as maps under arbitrary_precision.
     let params = Params::deserialize(&mut Deserializer::from_slice(raw))?;
     let model_info = ModelInfo {
-        id: Some(id.to_owned()),
+        id: spec.id().map(str::to_owned),
         access_groups: Vec::new(),
     };
     Ok(ModelDeployment {
-        model_name: name.to_owned(),
+        model_name: spec.model_name.clone(),
         model_info,
         litellm_params: params,
     })
@@ -215,21 +214,20 @@ fn admitted(
 ) -> Result<Option<Candidate>, RowError> {
     let raw = serde_json::to_vec(&spec.litellm_params)?;
     let params: EmbeddingAdmission = serde_json::from_slice(&raw)?;
-    let Some((source, original)) = startup.iter().copied().find(|(index, row)| {
-        row.model_group == spec.model_name
-            && row.litellm_model == litellm_model(spec)
-            && params.matches(config, *index, spec.id())
-    }) else {
-        return Ok(None);
-    };
-    if Adapter::select(original, &inputs.model_cost.load().catalog).is_none() {
+    let entry = model_entry(spec, &raw)?;
+    let deployment = inputs.resolve(&entry, &spec.litellm_params)?;
+    if Adapter::select(&deployment, &inputs.model_cost.load().catalog).is_none() {
         // Startup has already pinned the mock, client and Vertex credentials to this deployment ID.
+        let Some((source, original)) = startup.iter().copied().find(|(index, row)| {
+            row.model_group == deployment.model_group
+                && row.litellm_model == deployment.litellm_model
+                && params.matches(config, *index, spec.id())
+        }) else {
+            return Ok(None);
+        };
         startup.retain(|(index, _)| *index != source);
         return Ok(Some((original.clone(), None)));
     }
-    let id = spec.id().unwrap_or(&original.model_id);
-    let entry = model_entry(&spec.model_name, id, &raw)?;
-    let deployment = inputs.resolve(&entry, &spec.litellm_params)?;
     let row = Entry {
         litellm_params: &spec.litellm_params,
     };
