@@ -446,11 +446,11 @@ async fn embedder_unprefixed_models_never_use_unrelated_openai_credentials(#[cas
 }
 
 #[rstest]
-#[case::invalid("!", "invalid base64 embedding")]
-#[case::partial_float("AAAA", "incomplete FLOAT32 embedding")]
-fn embedder_rejects_malformed_vectors(#[case] encoded: &str, #[case] message: &str) {
-    let response = format!(r#"{{"data":[{{"embedding":"{encoded}"}}]}}"#);
-    let Err(error) = serde_json::from_str::<Reply>(&response) else {
+#[case::invalid(r#"{"data":[{"embedding":"!"}]}"#, "invalid base64 embedding")]
+#[case::partial_float(r#"{"data":[{"embedding":"AAAA"}]}"#, "incomplete FLOAT32 embedding")]
+#[case::overflow(r#"{"data":[{"embedding":[1e999]}]}"#, "invalid embedding number")]
+fn embedder_rejects_malformed_vectors(#[case] response: &str, #[case] message: &str) {
+    let Err(error) = serde_json::from_str::<Reply>(response) else {
         panic!("malformed vector was accepted")
     };
     assert!(error.to_string().starts_with(message));
@@ -508,6 +508,14 @@ async fn embedder_resolves_cohere_by_catalog() {
         cache.embedder.embed("hello", None).await.unwrap(),
         [0.75_f32]
     );
+}
+
+#[test]
+fn embedder_uses_current_time_for_signing() {
+    let clock = deps(&[]).signing_clock;
+    let start = SystemTime::now();
+    let signed_at = clock.now();
+    assert!((start..=SystemTime::now()).contains(&signed_at));
 }
 
 struct Fixed;
