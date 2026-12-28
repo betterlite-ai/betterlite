@@ -219,6 +219,9 @@ fn log_pre_call(
 fn complete_input(data: &AudioTranscriptionData) -> Result<Option<RawBody>, serde_json::Error> {
     match data {
         AudioTranscriptionData::Object(fields) => Ok(Some(RawBody::Object(logged_object(fields)?))),
+        AudioTranscriptionData::Pairs(fields) => {
+            Ok(Some(RawBody::Object(fields.iter().cloned().collect())))
+        }
         AudioTranscriptionData::Bytes(bytes) if bytes.is_empty() => {
             Ok(Some(RawBody::Object(IndexMap::new())))
         }
@@ -235,6 +238,19 @@ fn logged_object(fields: &Object) -> Result<IndexMap<String, Json>, serde_json::
         logged.insert(name.clone(), converted);
     }
     Ok(logged)
+}
+
+#[test]
+fn logs_form_pairs_in_order() {
+    let pairs = vec![
+        (String::from("temperature"), Json::Null),
+        (String::from("model"), Json::Text(String::from("whisper-1"))),
+    ];
+    let data = AudioTranscriptionData::Pairs(pairs.clone());
+    let Some(RawBody::Object(record)) = complete_input(&data).unwrap() else {
+        panic!("the pre-call log needs a form object");
+    };
+    assert_eq!(record.into_iter().collect::<Vec<_>>(), pairs);
 }
 
 mod tests;

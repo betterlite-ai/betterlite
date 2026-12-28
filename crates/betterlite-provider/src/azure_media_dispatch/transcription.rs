@@ -153,11 +153,21 @@ fn content_type_header(text: Option<String>) -> Result<HeaderValue, AzureMediaEr
     })
 }
 
-// the native transform always produces the audio bytes; the other variant cannot come out of process_audio_file
+#[test]
+fn native_rejects_form_pairs() {
+    assert!(matches!(
+        native_bytes(AudioTranscriptionData::Pairs(Vec::new())),
+        Err(AzureMediaError::NativeRequest)
+    ));
+}
+
+// The native endpoint accepts only the raw audio bytes.
 pub(super) fn native_bytes(data: AudioTranscriptionData) -> Result<Vec<u8>, AzureMediaError> {
     match data {
         AudioTranscriptionData::Bytes(bytes) => Ok(bytes),
-        AudioTranscriptionData::Object(_) => Err(AzureMediaError::NativeRequest),
+        AudioTranscriptionData::Object(_) | AudioTranscriptionData::Pairs(_) => {
+            Err(AzureMediaError::NativeRequest)
+        }
     }
 }
 

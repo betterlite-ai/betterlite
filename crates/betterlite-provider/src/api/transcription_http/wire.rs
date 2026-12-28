@@ -130,10 +130,7 @@ fn wire_body(
         (AudioTranscriptionData::Pairs(pairs), Some(files)) if !files.is_empty() => {
             multipart(headers, &form_values(pairs)?, files)
         }
-        (AudioTranscriptionData::Pairs(pairs), None) if pairs.is_empty() => {
-            Ok(TranscriptionBody::Encoded(RequestBody::Empty))
-        }
-        (AudioTranscriptionData::Pairs(pairs), Some(_)) if pairs.is_empty() => {
+        (AudioTranscriptionData::Pairs(pairs), _) if pairs.is_empty() => {
             Ok(TranscriptionBody::Encoded(RequestBody::Empty))
         }
         (AudioTranscriptionData::Pairs(pairs), _) => form(&form_values(pairs)?),
