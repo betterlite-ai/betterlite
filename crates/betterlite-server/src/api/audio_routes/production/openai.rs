@@ -109,13 +109,16 @@ async fn connection(
     })
 }
 
-pub(super) async fn run_speech<Context: AudioContext>(
+pub(super) async fn run_speech<Context>(
     context: &Context,
     request: SpeechRequest<'_>,
     deployment: &ChatDeployment,
     index: Option<usize>,
     call: &SpeechCallInput<'_>,
-) -> Result<SpeechResponse, AudioFailure> {
+) -> Result<SpeechResponse, AudioFailure>
+where
+    Context: AudioContext,
+{
     let (executor, state) = context.resources();
     let key = call.api_key.as_ref();
     let scopes = [call.organization.as_deref(), call.project.as_deref()];
@@ -162,13 +165,16 @@ fn transcription_request<'model>(
     }
 }
 
-pub(super) async fn serve_transcription<Context: AudioContext>(
+pub(super) async fn serve_transcription<Context>(
     context: &Context,
     deployment: &ChatDeployment,
     model: &str,
     call: TranscriptionCallInput<'_>,
     key: Option<&SecretString>,
-) -> Result<ServedTranscription, AudioFailure> {
+) -> Result<ServedTranscription, AudioFailure>
+where
+    Context: AudioContext,
+{
     let (executor, state) = context.resources();
     let request = transcription_request(model, &call);
     let rows = &executor.deployments;

@@ -156,7 +156,7 @@ fn request(
         api_version: None,
         organization: call
             .organization
-            .or_else(|| connection.and_then(|entry| entry.organization.clone())),
+            .or_else(|| connection?.organization.clone()),
         project: call.project,
         custom_llm_provider: call.custom_llm_provider,
         base_url: None,

@@ -29,7 +29,7 @@ use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::request::SpeechRequest;
