@@ -13,15 +13,15 @@ use crate::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 type Slot = Option<Box<dyn DeploymentSlot>>;
 
 impl DeploymentClients for TestLookup {
-    fn update(&self, picked: &Deployment, call: &mut RequestMap) -> Result<(), RouterError> {
-        let base = picked.litellm_params["api_base"].clone();
-        merge_metadata(call, "metadata", object(&[("api_base", base)]))
+    fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
+        let base = deployment.litellm_params["api_base"].clone();
+        merge_metadata(request, "metadata", object(&[("api_base", base)]))
     }
-    fn sync_client(&self, _: &Deployment, call: &RequestMap) -> Json {
-        Json::Object(call.clone())
+    fn sync_client(&self, _: &Deployment, request: &RequestMap) -> Json {
+        Json::Object(request.clone())
     }
-    fn async_client(&self, _: &Deployment, call: &RequestMap) -> Json {
-        Json::Object(call.clone())
+    fn async_client(&self, _: &Deployment, request: &RequestMap) -> Json {
+        Json::Object(request.clone())
     }
     fn slot(&self, _: &Deployment, _: &RequestMap) -> Result<Slot, RouterError> {
         Ok(None)
