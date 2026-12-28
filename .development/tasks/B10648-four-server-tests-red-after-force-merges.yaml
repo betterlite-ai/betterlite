@@ -1,0 +1,65 @@
+id: B10648
+title: "Four server tests are red on main after the 12-27 merges"
+description: >-
+  Main's run 52172830271 at fdf47ace241 found four betterlite-server tests red. Each is a test defect; the production
+  code follows its owning task's DoD and pinned LiteLLM.
+
+
+  api::cursor_responses_compat::tests::model_routes::case_2_versioned: B10491 (44c41aa004e, #4714) made the listing
+  carry live model information, and LiteLLM adds the token limits and mode before it checks include_metadata
+  (proxy/utils.py:8808-8842). Update the shared expectation at api/cursor_responses_compat/tests.rs:334-337 to
+  max_input_tokens 128000, max_output_tokens 16384 and mode "chat".
+
+
+  api::responses_ws_auth::tests::network::tls_policy_failure: the test from 9c6b2179c8d (#4319) builds the full router
+  with an invalid TLS setting, which router decisions refuse at startup since 19f8ba0b5d7 (#4452,
+  app/inference/router_calls/decisions.rs:61). Exercise the WebSocket gateway on its own, the way
+  api/responses_ws_auth/tests/wiring.rs:284-299 does, and keep the 500 frame and the 1011 close that B941 requires.
+
+
+  app::inference::utility::tests::filter_failure_stops_listing: configured() installs no live router, and B10491
+  requires an empty listing without one, so the failing filter never runs. Install the configured router the way
+  model_list/tests.rs:152-162 does, keep the 500 assertion, and update the sibling success expectation at
+  utility/tests.rs:193 for the enriched rows.
+
+
+  proxy_logging::adapters::skills::tests::continuation::skills_continuation_tool_use_routes_through_server_state:
+  B10473 (350936227da, #4756) reads keys per call from LiveSecrets, and the fixture gives the mock key and base only
+  to ConfigLoader. Put them in state.shared.live_secrets.environment before build_ports, in the sibling fixtures with
+  the same pattern too.
+
+
+  A test changes only where the owning task's DoD or the pinned LiteLLM source shows that the test is wrong; name that
+  source in the report. A security fix or a LiteLLM bug fixed on the way gets a docs/deviations/B10648.yaml entry with
+  a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/cursor_responses_compat/tests.rs
+    - crates/betterlite-server/src/api/responses_ws_auth/tests/network.rs
+    - crates/betterlite-server/src/app/inference/utility/tests.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/**
+    - docs/deviations/B10648.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52172830271
+    why: The red main run at fdf47ace241 with these four failures.
+dod:
+  - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
+    proof: [red-betterlite-server]
+checks:
+  optional: []
+  commands:
+    - id: red-betterlite-server
+      why: four tests of betterlite-server that main's run 52172830271 reported red still fail
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::cursor_responses_compat::tests::model_routes::case_2_versioned$/) | test(/^api::responses_ws_auth::tests::network::tls_policy_failure$/) | test(/^app::inference::utility::tests::filter_failure_stops_listing$/) | test(/^proxy_logging::adapters::skills::tests::continuation::skills_continuation_tool_use_routes_through_server_state$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other red tests of run 52172830271, which B10640 already covers."
+pitfalls:
+  - Several causes sit in one task; fix each at its cause, one commit per cause, and keep the other tests in those files green.
+review_level: standard
+budget:
+  max_changed_lines: 150
+  max_new_expects: 0
