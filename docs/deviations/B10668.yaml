@@ -1,0 +1,6 @@
+task: B10668
+deviations:
+  - what: A late provider 401 leaves a newer cached bearer intact when the rejected bearer has already been replaced.
+    why: The SDK clears the current token unconditionally. Checking the rejected bearer prevents a delayed response from discarding a successful concurrent refresh and starting a redundant exchange.
+    link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229
+kept_bugs: []

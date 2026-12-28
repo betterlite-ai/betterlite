@@ -82,14 +82,16 @@ class AuthenticationError(APIStatusError):
 
 
 class OAuthError(AuthenticationError):
-    error: JsonValue
+    error: str | None
 
     def __init__(self, *, response: Response, body: JsonValue | bytes | None) -> None:
         message = "OAuth authentication error."
         self.error = None
         match body:
             case dict() as fields:
-                self.error = fields.get("error")
+                match fields.get("error"):
+                    case str() as name:
+                        self.error = name
                 match fields.get("error_description"):
                     case str() as description if description:
                         message = description

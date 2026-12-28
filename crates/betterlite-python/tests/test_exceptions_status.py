@@ -449,10 +449,29 @@ def test_bare_request_raises() -> None:
     ("status", "body"),
     [
         pytest.param(400, {**_BODY, "error": "invalid_grant", "error_description": "expired"}),
-        pytest.param(401, {**_BODY, "error": "invalid_client", "error_description": "unknown"}),
-        pytest.param(403, {**_BODY, "error": "invalid_scope", "error_description": "denied"}),
+        pytest.param(
+            401,
+            {
+                "error": "invalid_client",
+                "error_description": "unknown",
+                "type": "client_error",
+                "param": "service_account_id",
+                "code": "unknown_account",
+            },
+        ),
+        pytest.param(
+            403,
+            {
+                "error": "invalid_scope",
+                "error_description": "denied",
+                "type": "grant_error",
+                "param": "subject_token",
+                "code": "revoked",
+            },
+        ),
         pytest.param(401, {"error": "invalid_subject_token"}, id="missing-fields"),
         pytest.param(403, {"error_description": ""}, id="empty-description"),
+        pytest.param(400, {"error": "", "type": "", "param": "", "code": ""}, id="empty-fields"),
         pytest.param(400, {"error": None, "error_description": None}, id="null-fields"),
         pytest.param(401, None, id="empty-body"),
     ],

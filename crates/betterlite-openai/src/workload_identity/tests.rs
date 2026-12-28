@@ -40,7 +40,7 @@ mod secrets;
 #[tokio::test]
 async fn oauth_exchange_fields(#[case] status: u16, #[case] name: &str) {
     let body = format!(
-        r#"{{"error":"{name}","error_description":"denied","type":"oauth","param":"subject_token","code":"revoked"}}"#
+        r#"{{"error":"{name}","error_description":"denied","type":"oauth_{status}","param":"subject_{status}","code":"revoked_{status}"}}"#
     );
     let fixture = Fixture::new(vec![answer(status, &body), token_reply("unused", "3600")]);
     let config = fixture.config("oauth", "subject");
@@ -60,15 +60,40 @@ async fn oauth_exchange_fields(#[case] status: u16, #[case] name: &str) {
     assert_eq!(actual, status);
     assert_eq!(message, "denied");
     assert_eq!(error.name.as_deref(), Some(name));
-    assert_eq!(error.error_type.as_deref(), Some("oauth"));
-    assert_eq!(error.param.as_deref(), Some("subject_token"));
-    assert_eq!(error.code.as_deref(), Some("revoked"));
+    assert_eq!(error.error_type, Some(format!("oauth_{status}")));
+    assert_eq!(error.param, Some(format!("subject_{status}")));
+    assert_eq!(error.code, Some(format!("revoked_{status}")));
     assert_eq!(
         serde_json::to_string(&error).unwrap(),
         format!(r#""{name}""#)
     );
     assert_eq!(fixture.script.sent(), 1);
     assert_eq!(provider.sent(), 0);
+}
+
+#[tokio::test]
+async fn refresh_denied() {
+    let fixture = Fixture::new(vec![
+        token_reply("first", "3600"),
+        answer(401, r#"{"error":"invalid_grant","code":"expired"}"#),
+        token_reply("next", "3600"),
+    ]);
+    let config = fixture.config("one", "subject");
+    let provider = Script::replying(vec![answer(401, "{}")]);
+    let result = fixture
+        .credentials
+        .send_with_auth_retry(Some(&config), provider.as_ref(), moderation())
+        .await;
+    let Err(WorkloadIdentityError::OAuth { status, error, .. }) = result else {
+        panic!("expected an OAuth failure during refresh");
+    };
+    assert_eq!(status, 401);
+    assert_eq!(error.name.as_deref(), Some("invalid_grant"));
+    assert_eq!(error.code.as_deref(), Some("expired"));
+    assert_eq!(provider.sent(), 1);
+    assert_eq!(fixture.script.sent(), 2);
+    assert_eq!(fixture.token(&config).await, "next");
+    assert_eq!(fixture.script.sent(), 3);
 }
 
 #[tokio::test]
