@@ -667,12 +667,22 @@ fn endpoint_moderation_multipart(#[case] content_type: &str, #[case] expected: O
 
 #[test]
 fn endpoint_moderation_redirect() {
+    let headers = [
+        ("Location", "/next"),
+        ("Set-Cookie", "route=x; Path=/"),
+        ("Set-Cookie", "scope=private; Path=/v1"),
+        ("Set-Cookie", "expired=old; Max-Age=0; Path=/"),
+    ];
     let server = serve_each(vec![
-        reply("307 Temporary Redirect", &[("Location", "/next")], ""),
+        reply("307 Temporary Redirect", &headers, ""),
         reply("200 OK", &[], MODERATION),
     ])
     .unwrap();
-    send_moderation(server.address, &[("DEFAULT_MAX_RETRIES", "0")]).unwrap();
+    let env = [
+        ("DEFAULT_MAX_RETRIES", "0"),
+        ("OPENAI_CUSTOM_HEADERS", "Cookie: caller=first"),
+    ];
+    send_moderation(server.address, &env).unwrap();
     let requests = server.finish().unwrap();
     let [first, redirected] = requests.as_slice() else {
         panic!("expected one redirect");
@@ -683,11 +693,52 @@ fn endpoint_moderation_redirect() {
     assert_eq!(arguments(&redirected.body), arguments(r#"{"input":"hi"}"#));
     assert!(redirected.head.contains("authorization: Bearer sk-test"));
     assert!(redirected.head.contains("x-stainless-retry-count: 0"));
+    assert!(
+        first
+            .head
+            .lines()
+            .any(|line| line == "cookie: caller=first")
+    );
+    assert!(
+        redirected
+            .head
+            .lines()
+            .any(|line| line == "cookie: route=x")
+    );
+}
+
+#[test]
+fn endpoint_redirect_isolated() {
+    let headers = [("Location", "/next"), ("Set-Cookie", "route=x; Path=/")];
+    let server = serve_each(vec![
+        reply("307 Temporary Redirect", &headers, ""),
+        reply("429 Rate Limited", &[("retry-after-ms", "1")], "{}"),
+        reply("200 OK", &[], MODERATION),
+    ])
+    .unwrap();
+    send_moderation(server.address, &[("DEFAULT_MAX_RETRIES", "1")]).unwrap();
+    let requests = server.finish().unwrap();
+    let [first, redirected, retry] = requests.as_slice() else {
+        panic!("expected a redirect and an ordinary retry");
+    };
+    assert!(!first.head.contains("cookie:"));
+    assert!(
+        redirected
+            .head
+            .lines()
+            .any(|line| line == "cookie: route=x")
+    );
+    assert!(!retry.head.contains("cookie:"));
 }
 
 #[test]
 fn endpoint_redirect_credentials() {
-    let target = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
+    let remote_headers = [("Location", "/final"), ("Set-Cookie", "remote=y; Path=/")];
+    let target = serve_each(vec![
+        reply("307 Temporary Redirect", &remote_headers, ""),
+        reply("200 OK", &[], MODERATION),
+    ])
+    .unwrap();
     let location = format!("http://{}/next", target.address);
     let headers = [
         ("Location", location.as_str()),
@@ -698,7 +749,10 @@ fn endpoint_redirect_credentials() {
     let settings = [("OPENAI_CUSTOM_HEADERS", "X-Secret: only-first")];
     send_moderation(source.address, &settings).unwrap();
     let original = source.finish().unwrap();
-    let forwarded = target.finish().unwrap();
+    let hops = target.finish().unwrap();
+    let [forwarded, final_hop] = hops.as_slice() else {
+        panic!("expected two requests to the new origin");
+    };
     assert!(original.head.contains("only-first"));
     assert!(forwarded.line.starts_with("POST /next "));
     assert!(forwarded.head.contains("accept: application/json"));
@@ -706,6 +760,12 @@ fn endpoint_redirect_credentials() {
     assert!(!forwarded.head.contains("authorization:"));
     assert!(!forwarded.head.contains("cookie:"));
     assert!(!forwarded.head.contains("only-first"));
+    assert!(
+        final_hop
+            .head
+            .lines()
+            .any(|line| line == "cookie: remote=y")
+    );
 }
 
 #[test]

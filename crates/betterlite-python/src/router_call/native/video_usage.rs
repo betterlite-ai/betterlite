@@ -83,14 +83,13 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
         let GenericOutcome::Json(Json::Object(page)) = result else {
             return Ok(result);
         };
-        let usage = self.1.as_ref();
-        let Usage(router, _, clock) = usage;
+        let usage @ Usage(router, _, clock) = self.1.as_ref();
         let snapshot = router.catalog_snapshot();
-        let found = router
+        let rows = router
             .catalog_queries(&snapshot)
             .lookup
-            .get_model_list(model_group, None);
-        let rows = found.map_err(|error| plain_error(&error.to_string()))?;
+            .get_model_list(model_group, None)
+            .map_err(|error| plain_error(&error.to_string()))?;
         let headers = usage_headers::ResponseHeadersRequest {
             response: Response::Object(page),
             model_group,
@@ -107,16 +106,9 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
         Ok(GenericOutcome::Json(Json::Object(body)))
     }
 }
-#[derive(Debug, thiserror::Error)]
-enum MetadataError {
-    #[error("pending local group lookup")]
-    Pending,
-    #[error("video model group lookup failed: {0}")]
-    Group(#[from] GroupInfoError<ResolutionError>),
-}
 #[async_trait]
 impl GroupMetadata for Usage {
-    type Error = MetadataError;
+    type Error = GroupInfoError<ResolutionError>;
     async fn cached_group_info(&self, model_group: &str) -> Result<Option<GroupInfo>, Self::Error> {
         let installed = InstalledRouter::new(&self.0);
         let snapshot = &installed.snapshot;
@@ -137,7 +129,7 @@ impl GroupMetadata for Usage {
         let mut keys = ModelCostKeys::default();
         // The Python router uses only the local cost map. Its registry lock cannot cross an await.
         let read = queries.cached_model_group_info(&sources, model_group, &mut keys);
-        Ok(read.now_or_never().ok_or(MetadataError::Pending)??)
+        read.now_or_never().unwrap_or(Ok(None))
     }
 }
 #[async_trait]

@@ -38,17 +38,16 @@ pub(super) fn body(input: &Input, headers: &HeaderMap, state: &Session) -> Check
         return Ok(RequestBody::Json(json));
     };
     let mime: Mime = header.to_str().map_err(Invalid)?.parse().map_err(Invalid)?;
-    let form_data = convert(input)?;
-    let fields = multipart::serialize_multipart_fields(&form_data, DEPTH).map_err(Invalid)?;
-    let mut parts = Vec::with_capacity(fields.len());
-    for field in fields {
-        parts.push(MultipartPart {
+    let parts: Vec<_> = multipart::serialize_multipart_fields(&convert(input)?, DEPTH)
+        .map_err(Invalid)?
+        .into_iter()
+        .map(|field| MultipartPart {
             name: field.name,
             data: field.value.into_bytes(),
             file_name: None,
             content_type: None,
-        });
-    }
+        })
+        .collect();
     if let Some(boundary) = mime.get_param("boundary") {
         let data = encode(boundary.as_str(), &parts).map_err(transport)?;
         let content_type = header.clone();
@@ -82,13 +81,13 @@ pub(super) fn finish(result: Reply, model: &str, state: &Session, mut url: Url) 
         };
         GenericError::from(class)
     })?;
-    let result_body = if (200..300).contains(&response.status) {
+    if (200..300).contains(&response.status) {
         ModerationResponse::parse(&response.body).map_err(ModerationError::Response)
     } else {
-        let rejected = Box::new(response);
-        Err(ModerationError::Provider { response: rejected })
-    };
-    result_body.map_err(|error| moderation_failure(error, model, state))
+        let response = Box::new(response);
+        Err(ModerationError::Provider { response })
+    }
+    .map_err(|error| moderation_failure(error, model, state))
 }
 pub(super) fn headers(state: &Session, target: &Route, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
@@ -149,14 +148,13 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
 ) -> Option<Duration> {
     if let Ok(response) = result {
         let headers = ResponseHeaders::from(&response.headers);
-        let hint = headers.get("x-should-retry");
-        let directive = hint.and_then(|text| text.parse::<bool>().ok());
+        let [hint, millis, standard] =
+            ["x-should-retry", "retry-after-ms", "retry-after"].map(|name| headers.get(name));
         let code = response.status;
+        let directive = hint.and_then(|text| text.parse().ok());
         if (200..300).contains(&code) || !directive.unwrap_or_else(|| should_retry(code)) {
             return None;
         }
-        let standard = headers.get("retry-after");
-        let millis = headers.get("retry-after-ms");
         let seconds = millis
             .and_then(|text| text.parse::<f64>().ok())
             .map(|value| value.div(1_000.0_f64))

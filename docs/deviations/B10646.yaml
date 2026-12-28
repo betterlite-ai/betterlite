@@ -3,4 +3,7 @@ deviations:
   - what: Model-free moderation rejects negative DEFAULT_MAX_RETRIES before sending a request and names the invalid setting.
     why: The pinned OpenAI client makes no requests and reaches an assertion after an empty retry loop. A configuration error tells the operator which value to correct.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L381-L422
+  - what: Model-free moderation scopes response cookies to the redirect chain and issuing origin.
+    why: The cached AsyncOpenAI client's HTTPX jar can share cookies across calls, retries and different ports on the same host. Scoping prevents a provider's cookies from reaching another origin or caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L323-L331
 kept_bugs: []

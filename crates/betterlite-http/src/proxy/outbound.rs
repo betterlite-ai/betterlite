@@ -1,14 +1,19 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use http::Request as HttpRequest;
+use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
 use reqwest::{Body, Client, Method, Request, Url};
+use url::Origin;
 
 use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
 use crate::proxy::transport_error::TransportError;
+use crate::proxy::{ProxiedClient, UpstreamResponse, base_builder, policy_builder};
 
 const SECRET_HEADERS: [HeaderName; 4] = [
     AUTHORIZATION,
@@ -41,6 +46,23 @@ pub struct OutboundRequest {
     pub deadline: Duration,
 }
 
+#[derive(Default)]
+struct RedirectCookies(Mutex<HashMap<Origin, Jar>>);
+
+impl CookieStore for RedirectCookies {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        CookieStore::set_cookies(jars.entry(url.origin()).or_default(), headers, url);
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut value = jars.get(&url.origin())?.cookies(url)?;
+        value.set_sensitive(true);
+        Some(value)
+    }
+}
+
 // A key in the URL beats the same key in the explicit params; repeats stay inside their own source.
 pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
     if explicit.is_empty() {
@@ -70,6 +92,22 @@ struct Encoded {
 }
 
 impl OutboundRequest {
+    pub async fn send_with_redirect_cookies(
+        self,
+        client: &ProxiedClient,
+        body_limit: usize,
+    ) -> Result<UpstreamResponse, TransportError> {
+        // A pooled jar would carry provider cookies into unrelated requests and retries.
+        let mut scoped = client.clone();
+        let builder = base_builder().http1_only();
+        scoped.client = policy_builder(builder, &client.policy, client.limits)
+            .cookie_provider(Arc::new(RedirectCookies::default()))
+            .build()
+            .map_err(TransportError::Build)?;
+        let response = scoped.send_following(self).await?;
+        response.buffered(body_limit).await
+    }
+
     fn encoded(self) -> Result<Encoded, TransportError> {
         let mut url = self.url;
         merge_query(&mut url, &self.query);

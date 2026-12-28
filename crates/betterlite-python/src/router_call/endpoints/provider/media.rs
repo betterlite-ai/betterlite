@@ -282,18 +282,14 @@ where
             Ok(token) => token,
             Err(error) => return Ok(Err(error)),
         };
-        let bearer = HeaderValue::try_from(format!("Bearer {}", token.expose_secret()));
-        let field = bearer.map_err(Invalid)?;
-        request.headers.insert(AUTHORIZATION, field);
+        let value = format!("Bearer {}", token.expose_secret());
+        let bearer = HeaderValue::try_from(value).map_err(Invalid)?;
+        request.headers.insert(AUTHORIZATION, bearer);
     }
     if let Some(value) = &deployment.authorization {
         let field = HeaderValue::from_str(value.expose_secret()).map_err(Invalid)?;
         request.headers.insert(AUTHORIZATION, field);
     }
-    let http = &state.executor.client;
-    let response = match http.send_following(request).await {
-        Ok(stream) => stream.buffered(0x0200_0000).await,
-        Err(error) => Err(error),
-    };
-    Ok(response.map_err(IdentityError::Transport))
+    let response = request.send_with_redirect_cookies(&state.executor.client, 0x0200_0000);
+    Ok(response.await.map_err(IdentityError::Transport))
 }
