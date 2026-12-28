@@ -79,6 +79,20 @@ pub(super) async fn stepped_embedding(
     }
 }
 
+fn adapter_group(server: &ServerState, model: Option<&str>) -> bool {
+    let groups = &server.embeddings.groups;
+    let name = model.unwrap_or("None");
+    let settings = &server.config.sections;
+    let aliases = &settings.deployment_catalog.model_group_alias;
+    let teams = &settings.model_info_v1.deployments;
+    !groups.is_empty()
+        && (groups.contains_key(name)
+            || aliases.contains_key(name)
+            || teams
+                .iter()
+                .any(|row| row.team_public_model_name.as_deref() == Some(name)))
+}
+
 async fn selected(
     state: &mut EmbeddingState,
     server: &Arc<ServerState>,
@@ -86,33 +100,35 @@ async fn selected(
     caller: &IntakeCaller,
     call_id: &str,
 ) -> Result<ChatDeployment, Box<Response>> {
-    let rows = &server.embeddings.executor;
-    let selection = scope(caller, model).await.pick(rows);
-    if let Ok(row) = selection
-        && let Some(index) = rows.deployments.iter().position(|item| addr_eq(item, row))
-    {
-        let log = Arc::new(TracingCallLog);
-        state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
-        state.calls = Arc::new(Bound(Arc::clone(server), Arc::clone(&state.calls), index));
-        return Ok(row.clone());
+    let embeddings = &server.embeddings;
+    let rows = &embeddings.executor;
+    if adapter_group(server, model) {
+        let selection = scope(caller, model).await.pick(rows);
+        if let Ok(row) = selection
+            && let Some(index) = rows.deployments.iter().position(|item| addr_eq(item, row))
+        {
+            if embeddings.rows.get(index).is_some_and(Option::is_some) {
+                let log = Arc::new(TracingCallLog);
+                state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
+                state.calls = Arc::new(Bound(Arc::clone(server), index));
+            }
+            return Ok(row.clone());
+        }
+        if let Err(ChatError::UnknownModel { model: group }) = selection
+            && let Some(errors) = embeddings.groups.get(&group)
+        {
+            state.executor = Arc::clone(rows);
+            if let Some(source) = errors.first() {
+                let message = match source {
+                    RowError::Encode(_) => "the embedding deployment could not be decoded",
+                    RowError::Section(_) => "the embedding deployment settings are invalid",
+                    RowError::Setup(_) => "the embedding deployment could not be resolved",
+                };
+                let error = internal_message(message, call_id, None, &rows.redactor);
+                return Err(Box::new(error));
+            }
+        }
     }
-    if let Err(ChatError::UnknownModel { model: group }) = selection
-        && let Some(errors) = server.embeddings.failures.get(&group)
-        && let Some(source) = errors.first()
-    {
-        let message = match source {
-            RowError::Encode(_) => "the embedding deployment could not be decoded",
-            RowError::Section(_) => "the embedding deployment settings are invalid",
-            RowError::Setup(_) => "the embedding deployment could not be resolved",
-        };
-        return Err(Box::new(internal_message(
-            message,
-            call_id,
-            None,
-            &rows.redactor,
-        )));
-    }
-    state.executor = Arc::clone(rows);
     read_through::route(state, model, caller)
         .await
         .map_err(|missing| Box::new(read_through::not_found_response(missing, call_id)))

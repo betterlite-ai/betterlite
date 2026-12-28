@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, net::SocketAddr, ptr, sync::Arc, time::Duration};
 
-use crate::proxy_router::tests::router_over;
+use crate::proxy_router::tests::{router_from_config, router_over};
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
@@ -15,12 +16,15 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::future::join;
+use pyo3::types::{PyAnyMethods as _, PyModule, PyModuleMethods as _};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use std::path::Path;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -32,6 +36,8 @@ use crate::routes::tests::executor_and_shared;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
 
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+const THROTTLED: StatusCode = StatusCode::TOO_MANY_REQUESTS;
 const SAGEMAKER: &str = "runtime.sagemaker.eu-west-1.amazonaws.com";
 const AWS: &str = "aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret";
 const FEATURE: &str = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
@@ -117,18 +123,10 @@ async fn foundry_text_uses_deployment_and_projects_token_header() {
         "model: azure_ai/org/embed, api_key: own, api_base: http://{}/v1",
         service.address
     );
-    let router = gateway(
-        &params,
-        "api_key: other, api_base: http://127.0.0.1:1",
-        BTreeMap::new(),
-        None,
-    );
-    let (headers, answer) = exchange(
-        router,
-        r#"{"model":"emb","input":"hello","dimensions":2,"input_type":"query","user":null,"custom":null,"_litellm_private":"ignored","aws_access_key_id":"ignored","api_key":"ignored","azure_ad_token":"ignored"}"#,
-        StatusCode::OK,
-    )
-    .await;
+    let settings = "api_key: other, api_base: http://127.0.0.1:1";
+    let router = gateway(&params, settings, BTreeMap::new(), None);
+    let request = r#"{"model":"emb","input":"hello","dimensions":2,"input_type":"query","user":null,"custom":null,"_litellm_private":"ignored","aws_access_key_id":"ignored","api_key":"ignored","azure_ad_token":"ignored"}"#;
+    let (headers, answer) = exchange(router, request, StatusCode::OK).await;
     check_reply(&answer, (7, 0, 4));
     check_projected(&headers);
     let sent = service.finish().unwrap();
@@ -162,18 +160,10 @@ async fn foundry_image_uses_environment_and_image_adapter() {
         ),
         ("AZURE_AI_API_KEY".to_owned(), "environment".to_owned()),
     ]);
-    let router = gateway(
-        "model: azure_ai/embed, azure_ad_token: ignored",
-        "",
-        environment,
-        None,
-    );
-    let answer = post(
-        router,
-        r#"{"model":"emb","input":["data:image/png;base64,aGVsbG8="],"truncate":"END"}"#,
-        StatusCode::OK,
-    )
-    .await;
+    let params = "model: azure_ai/embed, azure_ad_token: ignored";
+    let router = gateway(params, "", environment, None);
+    let request = r#"{"model":"emb","input":["data:image/png;base64,aGVsbG8="],"truncate":"END"}"#;
+    let answer = post(router, request, StatusCode::OK).await;
     check_reply(&answer, (4, 0, 4));
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /images/embeddings HTTP/1.1");
@@ -418,12 +408,8 @@ async fn bedrock_multimodal_maps_the_embedding_length() {
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
     let model = "bedrock/amazon.titan-embed-image-v1";
     let router = endpoint(service.address, model, REGION_KEY);
-    let answer = post(
-        router,
-        r#"{"model":"emb","input":"hello","dimensions":2}"#,
-        StatusCode::OK,
-    )
-    .await;
+    let request = r#"{"model":"emb","input":"hello","dimensions":2}"#;
+    let answer = post(router, request, StatusCode::OK).await;
     check_reply(&answer, (3, 0, 3));
     let sent = service.finish().unwrap();
     check_body(
@@ -438,12 +424,9 @@ async fn bedrock_cohere_keeps_batch_and_bearer() {
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
     let bearer = "aws_region_name: eu-west-1, api_key: bedrock-key";
     let router = endpoint(service.address, COHERE, bearer);
-    let answer = post(
-        router,
-        r#"{"model":"emb","input":["one","two"],"input_type":"search_query","dimensions":2}"#,
-        StatusCode::OK,
-    )
-    .await;
+    let request =
+        r#"{"model":"emb","input":["one","two"],"input_type":"search_query","dimensions":2}"#;
+    let answer = post(router, request, StatusCode::OK).await;
     let sent = service.finish().unwrap();
     assert!(sent.head.contains("authorization: Bearer bedrock-key"));
     check_body(
@@ -555,11 +538,8 @@ async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
     let response = reply("200 OK", &[], VECTOR);
     let serve = sagemaker_request(listener, response);
     let upstream = timeout(Duration::from_secs(10), serve);
-    let call = post(
-        router,
-        r#"{"model":"emb","input":["two words"],"normalize":true}"#,
-        StatusCode::OK,
-    );
+    let request = r#"{"model":"emb","input":["two words"],"normalize":true}"#;
+    let call = post(router, request, StatusCode::OK);
     let (received, answer) = join(upstream, call).await;
     check_reply(&answer, (2, 0, 2));
     let (head, body) = received.unwrap();
@@ -591,11 +571,7 @@ async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'stat
 
 #[rstest]
 #[case::denied("403 Forbidden", StatusCode::FORBIDDEN, "permission_error")]
-#[case::unavailable(
-    "500 Internal Server Error",
-    StatusCode::SERVICE_UNAVAILABLE,
-    "internal_server_error"
-)]
+#[case::unavailable("500 Internal Server Error", UNAVAILABLE, "internal_server_error")]
 #[tokio::test]
 async fn sagemaker_refusal_keeps_status(
     #[case] status: &str,
@@ -648,7 +624,7 @@ async fn shared_id_keeps_live_and_mock_rows_separate() {
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
 
-async fn managed_key() -> String {
+pub(super) async fn managed_key() -> String {
     let reader = Arc::new(RecordingReader::default());
     let entry = ("EMBED_KEY".to_owned(), "managed".to_owned());
     *reader.answers.lock().unwrap() = BTreeMap::from([entry]);
@@ -686,7 +662,7 @@ async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Ve
     let catalog = shared.router.get().unwrap().catalog_snapshot();
     let id = catalog.models[0].id().unwrap();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
-    assert_eq!(state.embeddings.executor.deployments.len(), 2);
+    assert_eq!(state.embeddings.executor.deployments.len(), 1);
     let answer = exchange(routes(Arc::new(state)), body, StatusCode::OK).await;
     assert_eq!(answer.0["x-litellm-model-id"], id);
     answer
@@ -745,10 +721,7 @@ async fn foundry_malformed_body_does_not_expose_the_upstream_text(#[case] mocked
 }
 
 #[rstest]
-#[case::scalar(
-    r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#,
-    r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#
-)]
+#[case::scalar(FEATURE, r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#)]
 #[case::list(
     r#"{"model":"emb","input":["hello"],"top_p":0.3,"input_type":"feature-extraction"}"#,
     r#"{"inputs":["hello"],"parameters":{"top_p":0.3}}"#
@@ -855,25 +828,10 @@ async fn bedrock_inference_and_parameters(
 }
 
 #[rstest]
-#[case::refusal(
-    "500 Internal Server Error",
-    0,
-    StatusCode::SERVICE_UNAVAILABLE,
-    "internal_server_error"
-)]
-#[case::retry(
-    "429 Too Many Requests",
-    0,
-    StatusCode::TOO_MANY_REQUESTS,
-    "throttling_error"
-)]
+#[case::refusal("500 Internal Server Error", 0, UNAVAILABLE, "internal_server_error")]
+#[case::retry("429 Too Many Requests", 0, THROTTLED, "throttling_error")]
 #[case::timeout("200 OK", 500, StatusCode::REQUEST_TIMEOUT, "invalid_request_error")]
-#[case::throttled(
-    "400 Bad Request",
-    0,
-    StatusCode::TOO_MANY_REQUESTS,
-    "throttling_error"
-)]
+#[case::throttled("400 Bad Request", 0, THROTTLED, "throttling_error")]
 #[tokio::test]
 async fn bedrock_error_details(
     #[case] status: &str,
@@ -995,4 +953,47 @@ fn unknown_unqualified_embeddings_do_not_select_bedrock() {
         model: "absent-from-the-catalog".to_owned(),
     };
     assert!(Adapter::select(&row, &executor.model_cost.load().catalog).is_none());
+}
+
+const CUSTOM_PROVIDER: &str = "model_list:
+- {model_name: emb, litellm_params: {model: my-llm/my-model}}
+- {model_name: other, litellm_params: {model: huggingface/org/embed}}
+litellm_settings:
+  custom_provider_map:
+  - {provider: my-llm, custom_handler: legacy_settings_handler.handler}";
+
+#[tokio::test]
+async fn installed_router_keeps_the_custom_embedding_handler() {
+    let config = super::config_for(CUSTOM_PROVIDER);
+    let (chat, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let router = router_from_config(&config, false);
+    assert_eq!(router.catalog_snapshot().models.len(), 1);
+    assert!(shared.router.install(router));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/oracle/fixtures/legacy-settings/config.yaml");
+    let hooks = PythonHooks::new(Some(path));
+    let legacy = LegacyProviders::load(&config, &chat.deployments, &shared.environment, &hooks)
+        .await
+        .unwrap();
+    let host = legacy.handler("my-llm").unwrap().host.clone();
+    let name = "betterlite.types.utils";
+    let modules = host.attach(|py| {
+        let utils = PyModule::new(py, name).unwrap();
+        utils.add_class::<super::EmbeddingResponse>().unwrap();
+        let modules = py.import("sys").unwrap().getattr("modules").unwrap();
+        if modules.contains(name).unwrap() {
+            return None;
+        }
+        modules.set_item(name, utils).unwrap();
+        Some(modules.unbind())
+    });
+    shared.legacy_providers = Arc::new(legacy);
+    shared.python_hooks = Arc::new(hooks);
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    let body = post(routes(Arc::clone(&state)), TEXT, StatusCode::OK).await;
+    if let Some(loaded) = modules {
+        host.attach(|py| loaded.bind(py).del_item(name).unwrap());
+    }
+    state.shared.python_hooks.shutdown().await;
+    check_reply(&body, (1, 0, 1));
 }

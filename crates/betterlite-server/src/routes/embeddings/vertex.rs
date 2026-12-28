@@ -22,20 +22,20 @@ use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
 
-pub(super) struct Bound(pub Arc<ServerState>, pub Arc<dyn EmbeddingCall>, pub usize);
+pub(super) struct Bound(pub Arc<ServerState>, pub usize);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 #[async_trait]
 impl EmbeddingCall for Bound {
     async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
-        let Self(server, other, index) = self;
+        let Self(server, index) = self;
         let chat = &server.executor;
         let catalog = &chat.model_cost.load().catalog;
-        let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) else {
-            return other.embed(call).await;
-        };
+        let (adapter, model) =
+            Adapter::select(&call.deployment, catalog).ok_or(EmbeddingFailure::Mismatched)?;
         let embeddings = &server.embeddings;
-        let rows = &embeddings.rows;
-        let row = rows.get(*index).ok_or(EmbeddingFailure::Mismatched)?;
+        let Some(Some(row)) = embeddings.rows.get(*index) else {
+            return Err(EmbeddingFailure::Mismatched);
+        };
         let (requested, _) = client_mock(&call.request.passthrough, chat.mock.permission)
             .map_err(|source| EmbeddingError::Body { source })?;
         if let Some(mock) = requested.as_ref().or(row.mock.as_ref()) {

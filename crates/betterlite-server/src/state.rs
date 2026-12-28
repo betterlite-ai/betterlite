@@ -97,8 +97,8 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct Embeddings {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) workers: Workers,
-    pub(crate) rows: Vec<EmbeddingSettings>,
-    pub(crate) failures: BTreeMap<String, Vec<RowError>>,
+    pub(crate) rows: Vec<Option<EmbeddingSettings>>,
+    pub(crate) groups: BTreeMap<String, Vec<RowError>>,
 }
 
 pub(crate) struct EmbeddingSettings {
@@ -106,26 +106,6 @@ pub(crate) struct EmbeddingSettings {
     pub(crate) mock: Option<mock_response::MockResponse>,
     pub(crate) aws: bedrock_settings::AwsSettings,
     pub(crate) token: Option<SecretString>,
-}
-
-impl EmbeddingSettings {
-    pub(crate) fn configured(config: &Config) -> Vec<Self> {
-        let sections = &config.sections;
-        let rows = config
-            .model_list
-            .iter()
-            .zip(&sections.mock_response.deployments);
-        let aws = &sections.bedrock_settings.deployments;
-        let credentials = aws.iter().zip(&sections.azure_credentials.deployments);
-        rows.zip(credentials)
-            .map(|((row, mock), (settings, azure))| Self {
-                verify: row.litellm_params.ssl_verify,
-                mock: mock.clone(),
-                aws: settings.clone(),
-                token: azure.azure_ad_token.clone(),
-            })
-            .collect()
-    }
 }
 
 pub struct ServerState {
@@ -342,5 +322,43 @@ impl ServerState {
             legacy: Some(&self.shared.legacy_providers),
             system_messages_first: false,
         }
+    }
+}
+
+impl EmbeddingSettings {
+    pub(crate) fn configured(config: &Config, index: usize) -> Option<Self> {
+        let sections = &config.sections;
+        let azure = sections.azure_credentials.deployments.get(index)?;
+        Some(Self {
+            verify: config.model_list.get(index)?.litellm_params.ssl_verify,
+            mock: sections.mock_response.deployments.get(index)?.clone(),
+            aws: sections.bedrock_settings.deployments.get(index)?.clone(),
+            token: azure.azure_ad_token.clone(),
+        })
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct EmbeddingAdmission {
+    pub(crate) custom_llm_provider: Option<String>,
+    pub(crate) tag_regex: Option<Vec<String>>,
+    pub(crate) weight: Option<u32>,
+    pub(crate) mock_response: Option<mock_response::MockResponse>,
+}
+
+impl EmbeddingAdmission {
+    pub(crate) fn matches(&self, config: &Config, index: usize, id: Option<&str>) -> bool {
+        let sections = &config.sections;
+        let Some(entry) = config.model_list.get(index) else {
+            return false;
+        };
+        let tags = sections.tag_matchers.deployments.get(index);
+        let provider = sections.provider_resolution.deployments.get(index);
+        let declared = entry.model_info.id.as_deref();
+        declared.is_none_or(|value| Some(value) == id)
+            && entry.litellm_params.weight == self.weight
+            && provider == Some(&self.custom_llm_provider)
+            && tags.is_some_and(|tag| tag.tag_regex == self.tag_regex)
+            && sections.mock_response.deployments.get(index) == Some(&self.mock_response)
     }
 }

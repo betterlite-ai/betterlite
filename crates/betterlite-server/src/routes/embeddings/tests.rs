@@ -10,12 +10,14 @@ use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::{UpstreamResponse, pool::PoolError};
 use betterlite_http::tls::TlsError;
+use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_base::auth_context::{AuthContext, testing::master_caller};
+use pyo3::types::{PyDict, PyDictMethods as _};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
@@ -24,9 +26,6 @@ use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::{NamedTempFile, tempdir};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
-use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
@@ -49,6 +48,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(serde::Deserialize)]
 struct ErrorEnvelope {
     error: ErrorFields,
+}
+
+#[tokio::test]
+async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
+    let upstream = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb
+  litellm_params: {{model: openai/embed, weight: 1, api_base: http://{}, api_key: os.environ/EMBED_KEY, mock_response: [9]}}
+- model_name: emb
+  litellm_params: {{model: huggingface/org/embed, mock_response: [1]}}", upstream.address);
+    let installed = list.replace("os.environ/EMBED_KEY", &adapters::managed_key().await);
+    let lookup = BTreeMap::from([("EMBED_KEY".to_owned(), "loader".to_owned())]);
+    let loader = ConfigLoader { lookup };
+    let config = loader.load(&format!("model_list:\n{list}")).unwrap();
+    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
+    let entries = serde_saphyr::from_str(&installed).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    let id = chat.deployments[0].model_id.clone();
+    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
+    let router = adapters::routes(Arc::new(state));
+    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-model-id"], id.as_str());
+    let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(result.data[0].embedding, [9.0_f64]);
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -105,7 +129,7 @@ async fn installed_embedding_keeps_the_normalized_drop_policy() {
 #[tokio::test]
 async fn invalid_installed_embedding_retains_its_typed_cause() {
     let state = installed_hub(", timeout: private-value");
-    let errors = &state.embeddings.failures["emb"];
+    let errors = &state.embeddings.groups["emb"];
     assert!(matches!(errors.as_slice(), [RowError::Encode(error)] if error.is_data()));
     let router = adapters::routes(state);
     let body = post(router, adapters::TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
@@ -175,7 +199,7 @@ async fn skipped_group_stays_absent_on_read_through() {
         .layer(Extension(Arc::new(state)));
     let answer = post(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
     assert_eq!(recorder.asked(), ["emb"]);
-    let reply: NotFoundReply = serde_json::from_slice(&answer).unwrap();
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
     assert_eq!(reply.error.message, litellm_text("emb"));
 }
 
@@ -226,6 +250,7 @@ struct ErrorFields {
     error_type: String,
     param: Option<String>,
     code: String,
+    provider_specific_fields: Option<RouterFields>,
 }
 
 #[test]
@@ -285,10 +310,7 @@ async fn embedding_provider_failure_preserves_message() {
 #[tokio::test]
 async fn embedding_route_rejects_malformed_body(#[case] path: &str) {
     let executor = executor_for("model_list:\n");
-    let request = Request::post(path)
-        .header("content-type", "application/json")
-        .body(Body::from("not-json"))
-        .expect("request");
+    let request = embedding_request(path, "not-json");
     let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
@@ -418,10 +440,7 @@ async fn path_mock_model(input: &'static str) -> String {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
     );
-    let request = Request::post("/openai/deployments/emb/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(input))
-        .expect("request");
+    let request = embedding_request("/openai/deployments/emb/embeddings", input);
     let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
@@ -504,38 +523,17 @@ async fn an_embedding_answer_echoes_the_callers_call_id(#[case] sent: &str, #[ca
 
 const EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
-async fn provider(listener: TcpListener) -> String {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(1), listener.accept()).await else {
-        return String::new();
-    };
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-        received.push(stream.read_u8().await.unwrap());
-    }
-    let mut body = vec![0_u8; 4096];
-    let read = stream.read(&mut body).await.unwrap();
-    body.truncate(read);
-    received.extend(body);
-    let head = format!(
-        "HTTP/1.1 200 X\r\ncontent-length: {}\r\n\r\n",
-        EMBEDDING_ANSWER.len()
-    );
-    let _written = stream
-        .write_all(format!("{head}{EMBEDDING_ANSWER}").as_bytes())
-        .await;
-    String::from_utf8(received).unwrap()
-}
-
 async fn sent_to_provider(body: &str) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let service = serve(reply("200 OK", &[], EMBEDDING_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", service.address);
     let source = format!(
         "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
     );
     let executor = executor_for(&source);
     let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
-    let (sent, _answer) = tokio::join!(provider(listener), post(router, body, StatusCode::OK));
-    sent
+    let _answer = post(router, body, StatusCode::OK).await;
+    let sent = service.finish().unwrap();
+    format!("{}{}", sent.head, sent.body)
 }
 
 #[tokio::test]
@@ -614,8 +612,8 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
 // the embeddings route hands the server's composition to the adapter, so the configured version and the live key reach Azure
 #[tokio::test]
 async fn azure_embedding_reads_the_key_from_the_live_environment() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let service = serve(reply("200 OK", &[], EMBEDDING_ANSWER), Duration::ZERO).unwrap();
+    let base = format!("http://{}", service.address);
     let source = format!(
         "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\nmodel_list:\n  - {{model_name: emb, litellm_params: {{model: azure/embed-up}}, model_info: {{id: dep-1}}}}\n"
     );
@@ -636,8 +634,8 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
         .insert("AZURE_API_KEY".to_owned(), "live-key".to_owned());
     let azure = azure_runtime::Slot::new(&config, &group);
     let router = embedding_router(Arc::new(executor), None, None, &azure.composition);
-    let call = post(router, adapters::TEXT, StatusCode::OK);
-    let (sent, _answer) = tokio::join!(provider(listener), call);
+    let _answer = post(router, adapters::TEXT, StatusCode::OK).await;
+    let sent = service.finish().unwrap().head;
     let lowered = sent.to_lowercase();
     assert!(
         lowered.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-06-01 "),
@@ -662,30 +660,21 @@ impl EmbeddingCall for CountingVertex {
 }
 
 async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
-    // a loaded Config is large, so it drops here instead of sitting in this future across the await
-    let (call, vertex) = {
-        let yaml =
-            format!("model_list:\n  - {{model_name: emb, litellm_params: {{{deployment}}}}}\n");
-        let executor = executor_for(&yaml);
-        let vertex = Arc::new(CountingVertex {
-            calls: AtomicUsize::new(0),
-        });
-        let handle = Arc::clone(&vertex);
-        let installed: Arc<dyn EmbeddingCall> = handle;
-        let request = Request::post("/embeddings")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
-            .expect("request");
-        let call = embedding_router(
-            Arc::new(executor),
-            Some(installed),
-            None,
-            &azure_composition(),
-        )
-        .oneshot(request);
-        (call, vertex)
-    };
-    let response = call.await.expect("response");
+    let yaml = format!("model_list:\n  - {{model_name: emb, litellm_params: {{{deployment}}}}}\n");
+    let executor = Arc::new(executor_for(&yaml));
+    let vertex = Arc::new(CountingVertex {
+        calls: AtomicUsize::new(0),
+    });
+    let router = embedding_router(
+        executor,
+        Some(Arc::<CountingVertex>::clone(&vertex)),
+        None,
+        &azure_composition(),
+    );
+    let response = router
+        .oneshot(embedding_request("/embeddings", adapters::TEXT))
+        .await
+        .unwrap();
     (response.status(), vertex.calls.load(Ordering::SeqCst))
 }
 
@@ -737,28 +726,15 @@ impl EmbeddingCall for ModelingVertex {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct AnsweredEmbedding {
-    model: String,
-}
-
 #[tokio::test]
 async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
-    // a loaded Config is large, so it drops here instead of sitting in this future across the await
-    let router = {
-        let executor = executor_for(
-            "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
-        );
-        let installed: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
-        embedding_router(
-            Arc::new(executor),
-            Some(installed),
-            None,
-            &azure_composition(),
-        )
-    };
+    let executor = executor_for(
+        "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
+    );
+    let vertex: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
+    let router = embedding_router(Arc::new(executor), Some(vertex), None, &azure_composition());
     let body = post(router, adapters::TEXT, StatusCode::OK).await;
-    let reply: AnsweredEmbedding = serde_json::from_slice(&body).expect("JSON");
+    let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(reply.model, "emb");
 }
 
@@ -786,21 +762,6 @@ impl ModelReadThrough for RecordingReadThrough {
         self.asked.lock().unwrap().push(model.to_owned());
         self.answer
     }
-}
-
-#[derive(serde::Deserialize)]
-struct NotFoundReply {
-    error: NotFoundFields,
-}
-
-#[derive(serde::Deserialize)]
-struct NotFoundFields {
-    message: String,
-    #[serde(rename = "type")]
-    error_type: String,
-    param: Option<String>,
-    code: String,
-    provider_specific_fields: Option<RouterFields>,
 }
 
 #[derive(serde::Deserialize)]
@@ -873,11 +834,8 @@ async fn ask(
     path: &str,
     body: &str,
     read_through: Option<Arc<dyn ModelReadThrough>>,
-) -> (StatusCode, NotFoundReply) {
-    let request = Request::post(path)
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_owned()))
-        .expect("request");
+) -> (StatusCode, ErrorEnvelope) {
+    let request = embedding_request(path, body);
     let response = embedding_router(
         embedding_executor(),
         None,
@@ -981,11 +939,15 @@ async fn unknown_model_redacts_a_key_like_model() {
 
 mod adapters;
 
-async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMap, Vec<u8>) {
-    let request = Request::post("/v1/embeddings")
+fn embedding_request(path: &str, body: &str) -> Request<Body> {
+    Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
-        .unwrap();
+        .unwrap()
+}
+
+async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMap, Vec<u8>) {
+    let request = embedding_request("/v1/embeddings", body);
     let response = router.oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
@@ -1003,3 +965,30 @@ mod call_hooks;
 mod regional;
 mod subscription;
 mod success_log;
+
+// The handler fills this response in place, without importing the SDK's native extension.
+#[pyo3::pyclass(module = "betterlite.types.utils")]
+#[derive(Default)]
+struct EmbeddingResponse {
+    #[pyo3(set)]
+    data: Option<pyo3::Py<pyo3::PyAny>>,
+}
+
+#[pyo3::pymethods]
+impl EmbeddingResponse {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn model_dump<'py>(&self, py: pyo3::Python<'py>) -> pyo3::PyResult<pyo3::Bound<'py, PyDict>> {
+        let reply = PyDict::new(py);
+        reply.set_item("object", "list")?;
+        reply.set_item("data", &self.data)?;
+        reply.set_item(
+            "usage",
+            BTreeMap::from([("prompt_tokens", 1_u32), ("total_tokens", 1)]),
+        )?;
+        Ok(reply)
+    }
+}

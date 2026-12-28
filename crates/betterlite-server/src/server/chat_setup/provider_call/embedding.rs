@@ -1,18 +1,18 @@
 use crate::server::chat_setup::entry::{RowError, RowInputs};
-use crate::server::chat_setup::{mock::mock_model_id, selection_executor, vertex_embedding};
-use crate::state::{EmbeddingSettings, Embeddings, azure_runtime, shared::Shared};
-use betterlite_config::sections::{
-    Section as _, azure_credentials, bedrock_settings, mock_response, vertex_embedding_dispatch,
+use crate::server::chat_setup::selection_executor;
+use crate::state::{
+    EmbeddingAdmission, EmbeddingSettings, Embeddings, azure_runtime, shared::Shared,
 };
+use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::provider::embedding::{Adapter, Workers};
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::Deserializer;
-use std::collections::{BTreeMap, BTreeSet};
-use std::slice;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -152,43 +152,6 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Box<Embeddings> {
-    let mut failures = BTreeMap::<String, Vec<RowError>>::new();
-    let (deployments, rows) = if let Some(router) = shared.router.get() {
-        let declared = config
-            .model_list
-            .iter()
-            .filter_map(|row| row.model_info.id.as_deref())
-            .collect();
-        let inputs = installed_inputs(config, chat, shared);
-        router
-            .catalog_snapshot()
-            .models
-            .iter()
-            .filter_map(|spec| match installed(spec, &inputs, &declared) {
-                Ok(row) => Some(row),
-                Err(source) => {
-                    tracing::warn!(model = spec.model_name, "invalid embedding row");
-                    let errors = failures.entry(spec.model_name.clone()).or_default();
-                    errors.push(source);
-                    None
-                }
-            })
-            .unzip()
-    } else {
-        (
-            chat.deployments.clone(),
-            EmbeddingSettings::configured(config),
-        )
-    };
-    Box::new(Embeddings {
-        executor: Arc::new(selection_executor(chat, deployments)),
-        workers: Workers::default(),
-        rows,
-        failures,
-    })
-}
-
 fn installed_inputs(config: &Config, chat: &ChatExecutor, shared: &Shared) -> RowInputs {
     let mut environment = shared.environment.clone();
     // RowInputs takes the loader's global policy from openai_defaults(config).
@@ -227,67 +190,101 @@ struct Entry<'row> {
     litellm_params: &'row JsonObject,
 }
 
-fn model_entry(
-    spec: &DeploymentSpec,
-    declared: &BTreeSet<&str>,
-) -> Result<ModelDeployment, RowError> {
+type Candidate = (ChatDeployment, Option<EmbeddingSettings>);
+
+fn model_entry(name: &str, id: &str, raw: &[u8]) -> Result<ModelDeployment, RowError> {
     // Serde's flatten buffers fractional timeouts as maps under arbitrary_precision.
-    let encoded = serde_json::to_vec(&spec.litellm_params)?;
-    let params = Params::deserialize(&mut Deserializer::from_slice(&encoded))?;
+    let params = Params::deserialize(&mut Deserializer::from_slice(raw))?;
     let model_info = ModelInfo {
-        id: spec
-            .id()
-            .filter(|id| declared.contains(*id))
-            .map(str::to_owned),
+        id: Some(id.to_owned()),
         access_groups: Vec::new(),
     };
     Ok(ModelDeployment {
-        model_name: spec.model_name.clone(),
+        model_name: name.to_owned(),
         model_info,
         litellm_params: params,
     })
 }
 
 // The catalog has already removed invalid entries and expanded organizations. Keep each surviving row intact.
-fn installed(
+fn admitted(
     spec: &DeploymentSpec,
+    config: &Config,
     inputs: &RowInputs,
-    declared: &BTreeSet<&str>,
-) -> Result<(ChatDeployment, EmbeddingSettings), RowError> {
-    let entry = model_entry(spec, declared)?;
-    let mut deployment = inputs.resolve(&entry, &spec.litellm_params)?;
+    startup: &mut Vec<(usize, &ChatDeployment)>,
+) -> Result<Option<Candidate>, RowError> {
+    let raw = serde_json::to_vec(&spec.litellm_params)?;
+    let params: EmbeddingAdmission = serde_json::from_slice(&raw)?;
+    let Some((source, original)) = startup.iter().copied().find(|(index, row)| {
+        row.model_group == spec.model_name
+            && row.litellm_model == litellm_model(spec)
+            && params.matches(config, *index, spec.id())
+    }) else {
+        return Ok(None);
+    };
+    if Adapter::select(original, &inputs.model_cost.load().catalog).is_none() {
+        // Startup has already pinned the mock, client and Vertex credentials to this deployment ID.
+        startup.retain(|(index, _)| *index != source);
+        return Ok(Some((original.clone(), None)));
+    }
+    let id = spec.id().unwrap_or(&original.model_id);
+    let entry = model_entry(&spec.model_name, id, &raw)?;
+    let deployment = inputs.resolve(&entry, &spec.litellm_params)?;
     let row = Entry {
         litellm_params: &spec.litellm_params,
     };
     let document = serde_json::to_vec(&Document { model_list: [row] })?;
     let env = &inputs.environment;
-    let mut mocks = serde_json::from_slice::<mock_response::Raw>(&document)?.convert(env)?;
-    let mock = mocks.deployments.pop().flatten();
-    // Legacy dispatch still indexes its mocks, clients and Vertex settings by the chat ID.
-    if Adapter::select(&deployment, &inputs.model_cost.load().catalog).is_some() {
-        if let Some(id) = spec.id() {
-            id.clone_into(&mut deployment.model_id);
-        }
-    } else {
-        let timeout = mocks.mock_timeouts.pop().unwrap_or_default();
-        if (mock.is_some() || timeout)
-            && let Some(id) = mock_model_id(&entry, mock.as_ref(), timeout)
-        {
-            deployment.model_id = id;
-        }
-        let pins =
-            serde_json::from_slice::<vertex_embedding_dispatch::Raw>(&document)?.convert(env)?;
-        vertex_embedding::apply_pins(slice::from_mut(&mut deployment), &pins);
-    }
     let mut aws = serde_json::from_slice::<bedrock_settings::Raw>(&document)?.convert(env)?;
     let mut azure = serde_json::from_slice::<azure_credentials::Raw>(&document)?.convert(env)?;
     let settings = EmbeddingSettings {
         verify: entry.litellm_params.ssl_verify,
-        mock,
+        mock: params.mock_response,
         aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
     };
-    Ok((deployment, settings))
+    Ok(Some((deployment, Some(settings))))
+}
+
+pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Box<Embeddings> {
+    let catalog = &chat.model_cost.load().catalog;
+    let mut startup = chat.deployments.iter().enumerate().collect::<Vec<_>>();
+    let mut groups: BTreeMap<_, Vec<RowError>> = startup
+        .iter()
+        .filter(|(_, row)| Adapter::select(row, catalog).is_some())
+        .map(|(_, row)| (row.model_group.clone(), Vec::new()))
+        .collect();
+    let (models, rows) = if let Some(router) = shared.router.get().filter(|_| !groups.is_empty()) {
+        let inputs = installed_inputs(config, chat, shared);
+        let specs = &router.catalog_snapshot().models;
+        specs
+            .iter()
+            .filter_map(|spec| {
+                let errors = groups.get_mut(&spec.model_name)?;
+                admitted(spec, config, &inputs, &mut startup).unwrap_or_else(|source| {
+                    tracing::warn!(model = spec.model_name, "invalid embedding row");
+                    errors.push(source);
+                    None
+                })
+            })
+            .unzip()
+    } else {
+        startup
+            .into_iter()
+            .filter(|(_, row)| groups.contains_key(&row.model_group))
+            .map(|(index, row)| {
+                let adapter = Adapter::select(row, catalog);
+                let settings = adapter.and_then(|_| EmbeddingSettings::configured(config, index));
+                (row.clone(), settings)
+            })
+            .unzip()
+    };
+    Box::new(Embeddings {
+        executor: Arc::new(selection_executor(chat, models)),
+        workers: Workers::default(),
+        rows,
+        groups,
+    })
 }
 
 mod tests;
