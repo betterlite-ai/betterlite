@@ -51,8 +51,6 @@ use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::started::Started;
 use crate::lifespan::startup;
 
-mod finops;
-
 const CONFIG: &str = "
 general_settings:
   master_key: sk-config-master
@@ -142,7 +140,6 @@ impl Gateway {
     async fn request(&self, from: &str, path: &str, payload: &str, status: StatusCode) -> Bytes {
         let method = match path {
             FLAGS => Method::PATCH,
-            "/vantage/delete" => Method::DELETE,
             GET_ALLOWED_IPS_PATH | PLUGINS | GET_UI_SETTINGS_PATH | CALLBACKS => Method::GET,
             REDIS if payload.is_empty() => Method::GET,
             _ => Method::POST,
@@ -726,6 +723,8 @@ async fn oneshot_storage_guard_changes_before_the_next_config_operation() {
     pending_sync.await;
     app.stop().await;
 }
+
+mod finops;
 
 // proxy_server.py:6053-6061,7951-7961 reads the flag last published by general settings.
 #[tokio::test]

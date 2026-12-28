@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Path;
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use axum::{Extension, Router};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -93,6 +93,14 @@ impl Destinations {
     }
 }
 
+async fn delete(app: &Gateway) {
+    let request = Request::delete(DELETE_PATH)
+        .header(header::AUTHORIZATION, "Bearer sk-config-master")
+        .body(Body::empty())
+        .unwrap();
+    send(&app.router, request).await;
+}
+
 fn assert_events(loggers: &VantageLoggers, present: bool) {
     assert_eq!(
         loggers.has_registered_in(VantageCallbackList::Success),
@@ -121,7 +129,7 @@ async fn scalar_skips_event_callbacks() {
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
     assert_events(loggers, false);
     targets.export(&app, "stored").await;
-    app.request(FIRST, DELETE_PATH, "", StatusCode::OK).await;
+    delete(&app).await;
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(loggers.snapshot().is_empty());
@@ -139,7 +147,7 @@ async fn stored_precedes_db_events() {
     assert_events(loggers, true);
     assert_eq!(loggers.snapshot().len(), 2);
     targets.export(&app, "stored").await;
-    app.request(FIRST, DELETE_PATH, "", StatusCode::OK).await;
+    delete(&app).await;
     assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
     assert_eq!(loggers.snapshot().len(), 1);
     targets.export(&app, "environment").await;
@@ -158,7 +166,7 @@ async fn yaml_logger_survives_delete() {
     assert_events(loggers, true);
     assert_eq!(loggers.snapshot().len(), 1);
     targets.export(&app, "environment").await;
-    app.request(FIRST, DELETE_PATH, "", StatusCode::OK).await;
+    delete(&app).await;
     targets.export(&app, "environment").await;
     app.stop().await;
     targets.server.shutdown().await;
