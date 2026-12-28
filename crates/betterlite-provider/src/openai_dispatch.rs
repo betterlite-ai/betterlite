@@ -1,4 +1,5 @@
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
@@ -8,8 +9,9 @@ use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
 use crate::operation::{
@@ -23,7 +25,6 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest,
 use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::transform_retry::{TransformRetry, send_with_retry};
-use betterlite_models::controls::json_value::JsonValue;
 
 pub mod call;
 pub mod compose;
@@ -130,9 +131,23 @@ impl Adapter for OpenAi {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum ReportedCost {
+    Text(String),
+    Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
+    Breakdown(Box<CostBreakdown>),
+}
+
+#[derive(Deserialize)]
+struct ReportedUsage {
+    cost: Option<ReportedCost>,
+}
+
 #[derive(Deserialize)]
 struct ReplyExtras {
     choices: Vec<ChoiceExtras>,
+    usage: Option<ReportedUsage>,
 }
 
 #[derive(Deserialize)]
@@ -146,8 +161,12 @@ struct MessageExtras {
 }
 
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
-    let reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
+    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
     let extras: ReplyExtras = serde_json::from_slice(body)?;
+    if let Some(cost) = extras.usage.and_then(|usage| usage.cost) {
+        let value = serde_json::to_value(cost)?;
+        reply.usage.passthrough.insert(String::from("cost"), value);
+    }
     let key = "provider_specific_fields";
     let supplied = |row: &ChoiceExtras| row.message.provider_specific_fields.is_some();
     if !extras.choices.iter().any(supplied) {

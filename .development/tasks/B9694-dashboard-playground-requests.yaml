@@ -24,7 +24,7 @@ description: >-
   x-litellm-cache-key header.
   The stream reader uses delta.content, delta.reasoning_content,
   delta.provider_specific_fields.search_results and mcp_list_tools/mcp_tool_calls/
-  mcp_call_results, and the last chunk's usage including completion_tokens_details (B10656 owns the provider-reported cost).
+  mcp_call_results, and the last chunk's usage including completion_tokens_details (B9694 keeps the reported cost on stream:false replies; B10656 owns the streamed relay).
   The on-disk chat/openai-stream-usage case sends a plain body without litellm_trace_id or
   tags, so add a streamed and a non-streamed playground body with tags, a vector store, a
   guardrail and temperature, and a mock_testing_fallbacks request.
