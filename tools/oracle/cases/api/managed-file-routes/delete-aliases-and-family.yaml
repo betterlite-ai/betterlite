@@ -1,7 +1,10 @@
 kind: http_scenario
 name: delete-aliases-and-family
 config: |-
-  general_settings: {master_key: sk-test}
+  general_settings:
+    master_key: sk-test
+    database_url: "{{postgres}}"
+    disable_prisma_schema_update: true
   router_settings: {num_retries: 0}
   model_list:
     - model_name: m
@@ -10,12 +13,7 @@ config: |-
   files_settings:
     - {custom_llm_provider: openai, api_base: "{{upstream}}/v1", api_key: sk-openai}
 env: {}
-setup:
-  users: [{user_id: user}, {user_id: viewer}, {user_id: admin}]
-  keys:
-    - {token: sk-user, user_id: user, role: internal_user, models: [other]}
-    - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
-    - {token: sk-admin, user_id: admin, role: proxy_admin}
+setup: {}
 steps:
   - name: upload
     request:
