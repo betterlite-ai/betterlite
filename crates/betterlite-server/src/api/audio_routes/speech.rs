@@ -119,6 +119,7 @@ async fn provider_call(
             voice,
             api_key,
             headers_supplied,
+            format_supplied: text_field(data, "response_format").is_some(),
             options,
         })
         .await
@@ -214,7 +215,7 @@ fn missing_argument(argument: &str) -> AudioFailure {
         None,
     ))
 }
-fn speech_format(text: &str) -> Option<SpeechFormat> {
+pub(super) fn speech_format(text: &str) -> Option<SpeechFormat> {
     let lowered = text.to_lowercase();
     match lowered.as_str() {
         "aac" => Some(SpeechFormat::Aac),

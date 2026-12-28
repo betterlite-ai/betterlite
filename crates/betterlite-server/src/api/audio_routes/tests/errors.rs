@@ -3,9 +3,13 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::ProxyTrust;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use rstest::rstest;
+use url::Url;
 
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
 use crate::api::audio_routes::{render, transcription};
@@ -24,6 +28,44 @@ pub(super) async fn run() {
     speech_provider_failure().await;
     filename_none().await;
     empty_filename().await;
+}
+
+#[rstest]
+#[case::openai_chat("openai/gpt-4o")]
+#[case::minimax_chat("minimax/MiniMax-M2")]
+#[test]
+fn chat_deployment_rejects_audio_format(#[case] model: &str) {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let source = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: '{model}', response_format: wav}}"
+    );
+    let Err(ConfigError::InvalidScalar { path, .. }) = loader.load(&source) else {
+        panic!("chat deployment response formats must be objects");
+    };
+    assert_eq!(path, "model_list.0.litellm_params.response_format");
+}
+
+#[rstest]
+#[case::exact_host("all://*.example.test", "https://example.test", true)]
+#[case::subdomain("all://*.example.test", "https://speech.example.test", false)]
+#[case::unrelated("all://*.example.test", "https://other.test", true)]
+#[case::legacy_dot(".example.test", "https://example.test", false)]
+#[test]
+fn speech_proxy_host_matching(#[case] bypass: &str, #[case] target: &str, #[case] proxied: bool) {
+    let environment = BTreeMap::from([
+        (
+            String::from("HTTPS_PROXY"),
+            String::from("http://127.0.0.1:8080"),
+        ),
+        (String::from("NO_PROXY"), bypass.to_owned()),
+    ]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
+    assert_eq!(
+        policy.route(&Url::parse(target).unwrap()).is_some(),
+        proxied
+    );
 }
 
 struct SpeechBodyCase {

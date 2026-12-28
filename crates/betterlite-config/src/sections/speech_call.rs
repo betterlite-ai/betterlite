@@ -3,6 +3,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::mem;
 
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -34,6 +35,8 @@ struct RawDeployment {
 pub struct DeploymentOptions {
     pub voice: Option<DeploymentVoice>,
     pub extra_headers: Option<IndexMap<String, String>>,
+    // The chat view validates object formats. Speech consumes the text form.
+    pub response_format: Option<Json>,
     #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
     pub speed: Option<Decimal>,
 }

@@ -20,6 +20,8 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+
+use super::speech::speech_format;
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AudioCallType {
@@ -31,6 +33,7 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) input: &'call str,
     pub(crate) voice: Option<SpeechVoice>,
     pub(crate) headers_supplied: bool,
+    pub(crate) format_supplied: bool,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) options: SpeechOptions,
 }
@@ -83,6 +86,11 @@ impl SpeechCallInput<'_> {
 
     pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {
         self.options.speed = self.options.speed.or(defaults.speed);
+        if !self.format_supplied
+            && let Some(Json::Text(format)) = &defaults.response_format
+        {
+            self.options.response_format = speech_format(format);
+        }
         if self.voice.is_none() {
             self.voice = serde_json::to_value(&defaults.voice)
                 .and_then(serde_json::from_value)

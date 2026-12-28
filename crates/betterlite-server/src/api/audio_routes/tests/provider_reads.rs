@@ -833,7 +833,7 @@ async fn speech_tls_task_errors(
     let address = proxy.local_addr().unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{RUNWAY}', api_base: 'http://{base}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{ssl_verify: false, request_timeout: 0.5}}\nenvironment_variables:\n  DISABLE_AIOHTTP_TRUST_ENV: 'true'\n  HTTPS_PROXY: 'http://{address}'\n  NO_PROXY: '127.0.0.1'"
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{RUNWAY}', api_base: 'http://{base}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{ssl_verify: false, request_timeout: 0.5}}\nenvironment_variables:\n  DISABLE_AIOHTTP_TRUST_ENV: 'true'\n  HTTPS_PROXY: 'http://{address}'\n  NO_PROXY: '127.0.0.1,.{TASK_HOST}'"
     );
     let mut state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let hooks = FakeHooks::new();
@@ -887,7 +887,7 @@ async fn speech_tls_task_errors(
 #[case::replace_minimax(
     MINIMAX,
     "nova",
-    r#","voice":"echo","extra_headers":{"X-Provider":"caller"}"#,
+    r#","voice":"echo","response_format":"mp3","extra_headers":{"X-Provider":"caller"}"#,
     "male-qn-jingying",
     Some("caller")
 )]
@@ -909,8 +909,11 @@ async fn speech_deployment_defaults(
 ) {
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
     let base = server.address;
+    let response_format = (model == MINIMAX)
+        .then_some("\n      response_format: wav")
+        .unwrap_or("");
     let source = format!(
-        "model_list:\n  - model_name: unrelated\n    litellm_params: {{model: '{MINIMAX}', voice: alloy}}\n  - model_name: tts\n    litellm_params:\n      model: '{model}'\n      api_base: 'http://{base}'\n      api_key: deployed\n      voice: {voice}\n      extra_headers: {{X-Provider: inherited, X-Deployment: present}}"
+        "model_list:\n  - model_name: unrelated\n    litellm_params: {{model: '{MINIMAX}', voice: alloy}}\n  - model_name: tts\n    litellm_params:\n      model: '{model}'\n      api_base: 'http://{base}'\n      api_key: deployed\n      voice: {voice}\n      extra_headers: {{X-Provider: inherited, X-Deployment: present}}{response_format}"
     );
     let config = config_with(&source, &[("DEPLOYED_VOICE", "nova")]);
     let state = configured_routes(config, None, &Arc::default(), None);
@@ -921,6 +924,17 @@ async fn speech_deployment_defaults(
     let payload: JsonValue = serde_json::from_str(&sent.body).unwrap();
     let field = if model == MINIMAX {
         assert_eq!(body_bytes(response).await, b"ID3");
+        let expected_format = if fields.contains("response_format") {
+            "mp3"
+        } else {
+            "wav"
+        };
+        assert_eq!(
+            payload
+                .pointer("/audio_setting/format")
+                .and_then(JsonValue::as_str),
+            Some(expected_format)
+        );
         "/voice_setting/voice_id"
     } else {
         assert_envelope(response, 500, &JsonValue::Null).await;

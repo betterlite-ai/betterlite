@@ -219,9 +219,11 @@ fn bypasses(no_proxy: &str, host: &str) -> bool {
         .filter(|entry| !entry.is_empty())
         .any(|entry| {
             let name = entry.trim_start_matches('.').to_lowercase();
-            let suffix = format!(".{name}");
+            let subdomains = name.strip_prefix("all://*.");
+            let suffix = format!(".{}", subdomains.unwrap_or(&name));
             // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
-            host_only == name || lowered == name || lowered.ends_with(&suffix)
+            lowered.ends_with(&suffix)
+                || subdomains.is_none() && (host_only == name || lowered == name)
         })
 }
 

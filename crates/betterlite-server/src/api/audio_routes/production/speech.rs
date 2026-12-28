@@ -106,9 +106,18 @@ fn httpx_proxy(environment: &BTreeMap<String, String>) -> Result<Arc<ProxyPolicy
         .collect();
     let mut policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &proxies).map_err(client_failure)?;
-    if policy.no_proxy.split(',').any(|entry| entry.trim() == "*") {
-        "*".clone_into(&mut policy.no_proxy);
-    }
+    let entries = policy.no_proxy.split(',').map(str::trim);
+    policy.no_proxy = if entries.clone().any(|entry| entry == "*") {
+        String::from("*")
+    } else {
+        entries
+            .map(|entry| match entry.strip_prefix('.') {
+                Some(domain) => format!("all://*.{domain}"),
+                None => entry.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     Ok(Arc::new(policy))
 }
 
