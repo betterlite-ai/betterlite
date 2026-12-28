@@ -1,8 +1,4 @@
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
-use std::ptr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::BTreeMap, net::SocketAddr, ptr, sync::Arc, time::Duration};
 
 use crate::proxy_router::tests::router_over;
 use axum::http::{HeaderMap, StatusCode};
@@ -225,8 +221,7 @@ pub(super) fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
     let list = rows.join("\n");
     let source =
         format!("router_settings: {{ignore_invalid_deployments: true}}\nmodel_list:\n{list}");
-    let lookup = BTreeMap::new();
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let config = super::config_for(&source);
     let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let entries = serde_saphyr::from_str(&list).unwrap();
     assert!(shared.router.install(router_over(&config, entries)));
@@ -262,10 +257,8 @@ async fn call_pair(server: ServerState, body: &str, tokens: (u64, u64, u64)) {
 #[tokio::test]
 async fn identical_hub_rows_follow_live_key_rotation() {
     let service = serve_each(vec![reply("200 OK", &[], VECTOR); 2]).unwrap();
-    let params = format!(
-        "model: huggingface/org/embed, api_base: http://{}",
-        service.address
-    );
+    let address = service.address;
+    let params = format!("model: huggingface/org/embed, api_base: http://{address}");
     let state = Arc::new(paired([params.as_str(); 2], [""; 2]));
     let live = &state.shared.live_secrets.environment;
     let router = routes(Arc::clone(&state));
@@ -357,10 +350,8 @@ fn check_foundry_request(sent: &CapturedRequest, token: &str) {
         .head
         .lines()
         .filter_map(|line| line.strip_prefix("authorization: "));
-    assert_eq!(
-        authorization.collect::<Vec<_>>(),
-        [format!("Bearer {token}")]
-    );
+    let values = authorization.collect::<Vec<_>>();
+    assert_eq!(values, [format!("Bearer {token}")]);
     check_body(&sent.body, r#"{"model":"embed","input":["hello"]}"#);
 }
 
@@ -469,11 +460,9 @@ async fn bedrock_cohere_keeps_batch_and_bearer() {
 
 #[test]
 fn hub_embedding_key_does_not_replace_the_chat_key() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("model_list:\n - model_name: emb\n   litellm_params: {model: huggingface/org/embed}\nlitellm_settings: {huggingface_key: hub}\n")
-    .unwrap();
+    let config = super::config_for(
+        "model_list:\n - model_name: emb\n   litellm_params: {model: huggingface/org/embed}\nlitellm_settings: {huggingface_key: hub}\n",
+    );
     let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
     assert!(executor.deployments[0].api_key.is_none());
 }
@@ -673,8 +662,9 @@ async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Ve
     let lookup = BTreeMap::from(vars.map(|(key, value)| (key.to_owned(), value.to_owned())));
     // The catalog omits the first group even though it shares the Bedrock backend.
     let skipped = format!("model_name: other\n   litellm_params: {{model: {TITAN_V1}}}");
+    let openai = "{model_name: extra, litellm_params: {model: openai/other}}";
     let source = format!(
-        "model_list:\n - {skipped}\n - {raw}\nenvironment_variables: {{EMBED_KEY: changed}}"
+        "model_list:\n - {skipped}\n - {raw}\n - {openai}\nenvironment_variables: {{EMBED_KEY: changed}}"
     );
     let key = if managed {
         managed_key().await
@@ -691,14 +681,14 @@ async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Ve
     let environment = boot_environment(&config, loader.lookup);
     assert_eq!(environment["EMBED_KEY"], "changed");
     let (chat, shared) = executor_and_shared(&config, environment, None);
-    assert!(shared.router.install(router_over(&config, vec![row])));
+    let entries = vec![row, serde_saphyr::from_str(openai).unwrap()];
+    assert!(shared.router.install(router_over(&config, entries)));
     let catalog = shared.router.get().unwrap().catalog_snapshot();
+    let id = catalog.models[0].id().unwrap();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
+    assert_eq!(state.embeddings.executor.deployments.len(), 2);
     let answer = exchange(routes(Arc::new(state)), body, StatusCode::OK).await;
-    assert_eq!(
-        answer.0["x-litellm-model-id"],
-        catalog.models[0].id().unwrap()
-    );
+    assert_eq!(answer.0["x-litellm-model-id"], id);
     answer
 }
 
@@ -731,16 +721,27 @@ async fn bedrock_without_an_installed_runtime_is_unavailable() {
     assert!(parsed.error.message.contains(TITAN_V1));
 }
 
+#[rstest]
+#[case::live(false)]
+#[case::network_mock(true)]
 #[tokio::test]
-async fn foundry_malformed_body_does_not_expose_the_upstream_text() {
+async fn foundry_malformed_body_does_not_expose_the_upstream_text(#[case] mocked: bool) {
     let service = serve(reply("200 OK", &[], "private data"), Duration::ZERO).unwrap();
-    let router = endpoint(service.address, "azure_ai/embed", "api_key: key");
+    let settings = format!("network_mock: {mocked}");
+    let base = service.address;
+    let params =
+        format!("model: azure_ai/embed, api_key: own, ssl_verify: true, api_base: http://{base}");
+    let router = gateway(&params, &settings, BTreeMap::new(), None);
     let answer = post(router, TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
     let result: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
-    let message = &result.error.message;
+    let message = result.error.message;
     assert!(message.contains("the embedding adapter failed"));
-    assert!(!result.error.message.contains("private data"));
-    assert!(service.finish().unwrap().line.starts_with("POST "));
+    assert!(!message.contains("private data"));
+    if mocked {
+        assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
+    } else {
+        assert!(service.finish().unwrap().line.starts_with("POST "));
+    }
 }
 
 #[rstest]
