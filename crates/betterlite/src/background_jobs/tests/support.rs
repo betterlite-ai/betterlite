@@ -959,7 +959,7 @@ async fn capture_and_cleanup_use_settings_changed_during_the_first_fallback_requ
 }
 
 #[tokio::test(start_paused = true)]
-async fn cleanup_rechecks_settings_after_ptu_setup() {
+async fn capture_and_cleanup_refresh_after_async_setup() {
     let setup = harness();
     let mut inputs = setup.inputs();
     let events = setup.events.clone();
@@ -969,8 +969,13 @@ async fn cleanup_rechecks_settings_after_ptu_setup() {
                 "maximum_spend_logs_retention_period",
                 JsonValue::String("2d".to_owned()),
             )])
-        } else {
+        } else if events.position("insert:mavvrik_focus_export_job").is_some() {
             store(&[])
+        } else {
+            store(&[(
+                "spend_capture_rate_check",
+                serde_json::from_str(r#"{"threshold":2}"#).unwrap(),
+            )])
         };
         Box::pin(ready(current))
     });
@@ -978,6 +983,9 @@ async fn cleanup_rechecks_settings_after_ptu_setup() {
     register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
         .await
         .unwrap();
+    let capture = "insert:spend_capture_rate_check_job";
+    assert_before(&setup.events, "insert:mavvrik_focus_export_job", capture);
+    assert_before(&setup.events, capture, "ptu:registration");
     assert_before(
         &setup.events,
         "ptu:registration",

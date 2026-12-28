@@ -36,9 +36,8 @@ where
     inputs.general_settings = (inputs.current_general_settings)().await;
     inputs.slack_alerting = (inputs.current_alerting)();
     alerting::register(scheduler, inputs, &mut *rng).await?;
-    inputs.general_settings = (inputs.current_general_settings)().await;
     spend::register(scheduler, inputs).await?;
-    // The subscriber can update retention while the first fallback report or PTU setup runs.
+    // The subscriber can update retention while PTU setup runs.
     inputs.general_settings = (inputs.current_general_settings)().await;
     finish::register(scheduler, inputs, &mut *rng)
 }

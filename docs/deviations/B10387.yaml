@@ -1,0 +1,9 @@
+task: B10387
+deviations:
+  - what: Heartbeat writes and deregistration have a five-second deadline that includes connection checkout.
+    why: A locked table or exhausted pool must allow startup and shutdown to complete. An interrupted checked-out connection is discarded before the pool can reuse it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/proxy_worker_heartbeat.py#L66-L76
+  - what: A startup failure after job registration begins stops the startup jobs and deregisters the worker before closing the database.
+    why: The worker must leave the census and started tasks must release their resources when startup fails after the initial heartbeat.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1503-L1515
+kept_bugs: []
