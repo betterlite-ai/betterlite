@@ -28,8 +28,8 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use super::access::RouteAccess;
 use super::state::RouteState;
 use crate::model_list::Grants;
-use crate::model_list::live::Live;
 use crate::proxy_router::source::model_group_info as router_model_group_info;
+use crate::state::auth_model_lists::deployments::RouterListing;
 
 // The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {
@@ -79,7 +79,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         let Some(router) = self.router.as_ref() else {
             return Ok(Vec::new());
         };
-        let listing = Live::groups(router);
+        let listing = RouterListing::groups(router);
         let deployments: Option<&dyn DeploymentLookup> = Some(&listing);
         let context = ExpansionContext {
             providers: &*self.state.providers,
@@ -103,7 +103,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let listing = self.router.as_ref().map(Live::groups);
+        let listing = self.router.as_ref().map(RouterListing::groups);
         let access = RouteAccess { state: self.state };
         let sources = ListingSources {
             router: listing

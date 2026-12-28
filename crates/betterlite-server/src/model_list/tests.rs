@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::live::{Live, Sources};
+use super::live::Sources;
 use super::model_routes;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -7,11 +7,11 @@ use crate::guardrails::callback_caps::traits::{
     StreamingHooks,
 };
 use crate::proxy_logging::state::CallbackEntry;
-use crate::routes::tests::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, router, state_for};
 use crate::routing::routing_value_store::wall_clock;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::tests::{config as database_config, database};
+use crate::state::auth_model_lists::deployments::RouterListing;
 use crate::state::shared::routed_stores;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -201,6 +201,28 @@ async fn lists_openai_catalog(#[case] path: &str, #[case] literal: bool) {
             format!("openai/{model}")
         }
     }));
+    assert_eq!(ids(body.as_bytes()), expected);
+}
+
+#[rstest]
+#[case::ordinary("/models", &["azure/Azure-LLM"])]
+#[case::expanded("/v1/models?scope=expand&return_wildcard_routes=true", &["*", "azure/Azure-LLM"])]
+#[tokio::test]
+async fn lists_bare_wildcard_rows(#[case] path: &str, #[case] expected: &[&str]) {
+    let state = state_for(&empty_config());
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts
+        .entries
+        .push(stored("*", "azure/*", r#"{"id":"wildcard"}"#));
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let call = request(path, r#"{"user_role":"proxy_admin"}"#);
+    let (status, body) = answer(state, call).await;
+    assert_eq!(status, 200);
     assert_eq!(ids(body.as_bytes()), expected);
 }
 
@@ -484,7 +506,7 @@ async fn full_listing_no_router() {
 #[tokio::test]
 async fn full_listing_configured_mode_overrides_base_model() {
     let state = live_state();
-    let live = Live::current(&state).unwrap();
+    let live = RouterListing::current(&state.shared.router).unwrap();
     let info = live.listing_info("stored").unwrap();
     assert_eq!(info.cost_map_keys, ["gpt-4o-mini"]);
     let sources = Sources {
@@ -630,11 +652,11 @@ async fn full_listing_live_catalog() {
     let lookup = BTreeMap::<String, String>::new();
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let state = installed(&config);
-    let live = Live::current(&state).unwrap();
-    let groups = Live::groups(&live.router);
+    let live = RouterListing::current(&state.shared.router).unwrap();
+    let groups = RouterListing::groups(&live.router);
     let deployments = groups.model_rows("oracle-shared", None).unwrap();
     assert_eq!(deployments.len(), 2);
-    assert!(live.model_rows("oracle-shared", None).unwrap().is_empty());
+    assert_eq!(live.model_rows("oracle-shared", None).unwrap(), deployments);
     assert_eq!(
         live.model_group_alias("shortcut").as_deref(),
         Some("oracle-bare")
@@ -665,7 +687,11 @@ async fn full_listing_live_catalog() {
 #[tokio::test]
 async fn full_listing_routing_names() {
     let state = live_state();
-    let live = Live::current(&state).unwrap();
+    let live = RouterListing::current(&state.shared.router).unwrap();
+    let rows = live.model_rows("chat", Some("red")).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].model(), "azure/chat");
+    assert!(live.model_rows("chat", Some("blue")).unwrap().is_empty());
     assert!(live.has_model_id("five"));
     assert!(!live.has_model_id("absent"));
     assert_eq!(live.candidate_model_ids_for_route("stored", None), ["four"]);

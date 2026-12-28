@@ -21,6 +21,7 @@ use crate::state::shared::Shared;
 
 use self::endpoint::{EndpointCall, ProviderEndpointListing, ollama_catalog};
 
+pub(crate) mod deployments;
 mod endpoint;
 mod tests;
 
