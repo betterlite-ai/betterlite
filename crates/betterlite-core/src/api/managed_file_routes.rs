@@ -1,10 +1,9 @@
-use std::future::Future;
-
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_context::cloud_storage::is_managed_cloud_storage_uri;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
+use futures_util::{Future, FutureExt as _};
 
 use super::batch_create_route::text_of;
 use super::file_content_route::{ContentLifecycleError, ErrorEnvelope};
@@ -22,16 +21,16 @@ pub fn admit(
     principal: &Principal,
     required: bool,
 ) -> impl Future<Output = Result<(), ErrorEnvelope>> + Send {
-    async move {
-        validate_managed_id(required, Some(file_id), ResourceKind::File, None, principal)
-            .await
-            .map_err(|error| ErrorEnvelope::new(error.status(), error.to_string()))?;
+    let validation =
+        validate_managed_id(required, Some(file_id), ResourceKind::File, None, principal);
+    validation.map(move |result| {
+        result.map_err(|error| ErrorEnvelope::new(error.status(), error.to_string()))?;
         let key = principal.source_key.0.as_ref();
         if is_managed_cloud_storage_uri(file_id) && !key.is_some_and(auth_is_proxy_admin) {
             return Err(ErrorEnvelope::new(403, "Raw cloud storage file ids can only be deleted by a proxy admin key. Use the LiteLLM managed file id returned when the file was created.".to_owned()));
         }
         Ok(())
-    }
+    })
 }
 
 #[derive(Debug)]
