@@ -1,18 +1,28 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_context::owned_parameter_names::{INTERNAL_KWARG_PREFIX, owned_names};
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
+use betterlite_error::parse::extract_facts;
+use betterlite_error::status::status_error_class;
 use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_redact::secret::Redactor;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 
 use super::embedding_mocks_resolve;
 use super::provider_route::embed as provider_embed;
+use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
@@ -94,7 +104,7 @@ impl EmbeddingCalls {
     }
 }
 
-pub(super) fn calls(
+pub(crate) fn calls(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     runtimes: Runtimes<'_>,
@@ -108,4 +118,75 @@ pub(super) fn calls(
         legacy: runtimes.legacy.cloned(),
         vertex,
     })
+}
+
+struct SemanticExecutor {
+    calls: Arc<dyn EmbeddingCall>,
+    deployments: Arc<dyn DeploymentPick>,
+    redactor: Redactor,
+}
+
+pub(crate) fn semantic_executor(
+    gateway: Arc<dyn EmbeddingCall>,
+    deployments: Arc<dyn DeploymentPick>,
+    redactor: Redactor,
+) -> Arc<dyn GenericCallExecutor> {
+    Arc::new(SemanticExecutor {
+        calls: gateway,
+        deployments,
+        redactor,
+    })
+}
+
+#[async_trait]
+impl GenericCallExecutor for SemanticExecutor {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        let deployment = self
+            .deployments
+            .pick(&request.args)
+            .map_err(|error| GenericError::from(error.class))?;
+        let body = embedding_request(request.args)?;
+        let result = self
+            .calls
+            .embed(EmbeddingCallInput {
+                deployment,
+                request: &body,
+            })
+            .await
+            .map_err(|error| embedding_failure(error, &self.redactor))?;
+        let reply = serde_json::to_value(result.response)
+            .and_then(serde_json::from_value)
+            .map_err(|_error| GenericError::from(plain_error("invalid gateway embedding reply")))?;
+        Ok(GenericOutcome::Json(reply))
+    }
+}
+
+fn embedding_request(mut args: RequestMap) -> Result<EmbeddingRequest, GenericError> {
+    let owned = owned_names();
+    args.retain(|name, _| {
+        let key = name.as_str();
+        matches!(
+            key,
+            "metadata"
+                | "litellm_metadata"
+                | "headers"
+                | "extra_headers"
+                | "allowed_openai_params"
+                | "mock_response"
+        ) || (!key.starts_with(INTERNAL_KWARG_PREFIX) && !owned.contains(name) && key != "timeout")
+    });
+    let body = serde_json::to_vec(&args)
+        .map_err(|_error| GenericError::from(plain_error("invalid gateway embedding request")))?;
+    EmbeddingRequest::parse(&body)
+        .map_err(|_error| GenericError::from(plain_error("invalid gateway embedding request")))
+}
+
+fn embedding_failure(error: EmbeddingFailure, redactor: &Redactor) -> GenericError {
+    let route = error.route(redactor);
+    let facts = extract_facts(&[], Some(route.failure.status));
+    let message = redactor.redact_internal_details(&route.message);
+    GenericError::from(
+        status_error_class(&facts, &message, "", None, None)
+            .unwrap_or_else(|| plain_error(&message)),
+    )
 }

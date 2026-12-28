@@ -6,6 +6,7 @@ use betterlite_http::hub_oauth::clock::SystemHubClock;
 use betterlite_http::hub_token::{HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_tokenizer::engine::Engine;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::fetch::TiktokenFetcher;
 use betterlite_tokenizer::engine::hub::HubDownloader;
@@ -13,85 +14,34 @@ use betterlite_tokenizer::engine::limits::{
     BlockingCounter, BuildJob, ConvertJob, CountJob, CountingService, EncodeLimits,
 };
 use betterlite_tokenizer::engine::selection::Selector;
-use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
-use betterlite_tokenizer::engine::{Engine, assets};
-use tokio::sync::{OnceCell, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use super::embedder::CallError;
+pub(super) struct Worker;
 
-pub(super) enum Worker {
-    Limited(Arc<Semaphore>),
-    Counting,
-}
-
-pub struct EmbeddingTokens {
-    pub(super) worker: Worker,
-    cached: OnceCell<Engine>,
-}
-
-impl Default for EmbeddingTokens {
-    fn default() -> Self {
-        Self {
-            worker: Worker::Limited(Arc::new(Semaphore::new(4))),
-            cached: OnceCell::new(),
-        }
+async fn run_job<T, Job>(job: Job) -> Result<T, EngineError>
+where
+    T: Send + 'static,
+    Job: FnOnce() -> T + Send + 'static,
+{
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(job);
+    match tasks.join_next().await {
+        Some(Ok(answer)) => Ok(answer),
+        Some(Err(_)) | None => Err(EngineError::PoolClosed),
     }
-}
-
-impl Worker {
-    pub(super) async fn run<T, Job>(&self, job: Job) -> Result<T, EngineError>
-    where
-        T: Send + 'static,
-        Job: FnOnce() -> T + Send + 'static,
-    {
-        let permit = match self {
-            Self::Limited(limit) => Arc::clone(limit)
-                .acquire_owned()
-                .await
-                .map(Some)
-                .map_err(|_error| EngineError::PoolClosed)?,
-            Self::Counting => None,
-        };
-        let mut jobs = JoinSet::new();
-        // Hold the permit until the blocking job returns, even if its caller cancels.
-        jobs.spawn_blocking(move || {
-            let _held = permit;
-            job()
-        });
-        match jobs.join_next().await {
-            Some(Ok(result)) => Ok(result),
-            Some(Err(_)) | None => Err(EngineError::PoolClosed),
-        }
-    }
-}
-
-impl EmbeddingTokens {
-    pub(super) async fn encoding(&self) -> Result<&Engine, CallError> {
-        self.cached
-            .get_or_try_init(|| async { self.worker.run(build_encoding).await.map_err(Box::new)? })
-            .await
-    }
-}
-
-fn build_encoding() -> Result<Engine, CallError> {
-    let encoding = Encoding::Cl100kBase;
-    let data = assets::bundled(encoding).ok_or(CallError::Vocabulary)?;
-    let engine = TiktokenEngine::from_bpe_file(encoding, &data).map_err(Box::new)?;
-    Ok(Engine::Tiktoken(Arc::new(engine)))
 }
 
 #[async_trait]
 impl BlockingCounter for Worker {
     async fn count(&self, job: CountJob) -> Result<usize, EngineError> {
-        self.run(job).await?
+        run_job(job).await?
     }
     async fn build(&self, job: BuildJob) -> Result<Engine, EngineError> {
-        self.run(job).await?
+        run_job(job).await?
     }
     async fn convert(&self, job: ConvertJob) -> Result<Vec<u8>, EngineError> {
-        self.run(job).await?
+        run_job(job).await?
     }
 }
 
@@ -117,7 +67,7 @@ pub fn selector(client: &ProxiedClient, config: Option<&Config>) -> Arc<Selector
     let downloader = HubDownloader::new(Arc::new(hub), Arc::new(resolver), Arc::new(Instant::now));
     let service = Arc::new(CountingService::new(
         engine.max_concurrent_counts,
-        Arc::new(Worker::Counting),
+        Arc::new(Worker),
         EncodeLimits::default(),
     ));
     let fetch = TiktokenFetcher::new(http, engine.custom_tiktoken_cache_dir, Arc::clone(&service));

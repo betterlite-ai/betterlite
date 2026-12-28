@@ -14,6 +14,7 @@ use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_env::EnvError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
@@ -31,7 +32,6 @@ use betterlite_server_inference::routing_plugins::PluginResolveError;
 use betterlite_server_ops::cache_settings_update::manager::CacheReinitError;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
-use betterlite_server_ops::semantic_cache::dispatch::vertex::VertexRuntime;
 use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -42,7 +42,7 @@ use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
 
 pub struct CacheBootInputs<'inputs> {
-    pub vertex: Option<Arc<VertexRuntime>>,
+    pub vertex: Option<Arc<dyn EmbeddingCall>>,
     pub client: &'inputs ProxiedClient,
     pub config: &'inputs Config,
     pub secrets: &'inputs SecretLookup,

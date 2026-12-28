@@ -22,6 +22,7 @@ use betterlite_router::semantic_embeddings::{
     EmbeddingCalls, EmbeddingMode, EmbeddingRequest, EmbeddingRoute, SemanticEmbeddingService,
     SemanticEmbeddingSettings,
 };
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_tokenizer::engine::selection::Selector;
 use rust_decimal::prelude::ToPrimitive as _;
@@ -29,7 +30,6 @@ use serde_json::Number;
 use thiserror::Error;
 
 use super::EmbeddingRouter;
-use super::dispatch::Providers;
 use super::reply::Reply;
 use super::routed::RoutedEmbeddings;
 
@@ -40,7 +40,7 @@ pub(super) struct RouterEmbedder {
     pub(super) timeout: f64,
     pub(super) routing: Arc<OnceCell<Weak<dyn RoutedEmbeddings>>>,
     pub(super) selector: Arc<Selector>,
-    pub(super) providers: Providers,
+    pub(super) embedding: Arc<OnceCell<Arc<dyn GenericCallExecutor>>>,
 }
 
 pub(super) struct QdrantEmbedder(pub(super) RouterEmbedder);
@@ -72,6 +72,22 @@ impl RouterEmbedder {
         };
         SemanticEmbeddingService::new(settings, router, list, self, Arc::clone(&self.selector))
     }
+
+    async fn direct(&self, args: Extra) -> Result<Reply, CallError> {
+        let executor = self.embedding.get().ok_or(CallError::Unavailable)?;
+        let answer = executor
+            .call(GenericRequest {
+                call_type: String::from("aembedding"),
+                args,
+                logging: None,
+                caller: None,
+            })
+            .await?;
+        let GenericOutcome::Json(body) = answer else {
+            return Err(CallError::Unexpected);
+        };
+        Ok(serde_json::from_value(serde_json::to_value(body)?)?)
+    }
 }
 
 impl EmbeddingCalls for &RouterEmbedder {
@@ -92,7 +108,7 @@ impl EmbeddingCalls for &RouterEmbedder {
                     ("input".to_owned(), input),
                     ("timeout".to_owned(), timeout),
                 ]);
-                self.providers.embed(fields).await
+                self.direct(fields).await
             }
             EmbeddingRoute::Router => {
                 let router = self

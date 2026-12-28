@@ -1,35 +1,30 @@
 pub mod backend;
 mod build;
-pub mod dispatch;
 mod embedder;
 mod reply;
 pub mod routed;
 mod tests;
 pub mod tokenizer;
 
-use betterlite_bedrock::embedding_call::Clock;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
-use std::time::SystemTime;
 use tokio::sync::OnceCell;
 
-use self::dispatch::{AdapterRuntimes, vertex::VertexRuntime};
 use self::routed::RoutedEmbeddings;
-use self::tokenizer::EmbeddingTokens;
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::configuration::callback_registration::CacheCallbacks;
 use betterlite_cache::configuration::settings::{CacheDependencies, CacheSettings};
-use betterlite_config::sections::resource_sdk_settings::Settings;
+use betterlite_core::operation::embedding::EmbeddingCall;
 use betterlite_env::EnvError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::{QdrantSemanticCache, error::QdrantSemanticError};
 use betterlite_prompts::redis_semantic_cache::{RedisSemanticCache, error::RedisSemanticError};
 use betterlite_prompts::valkey_semantic_cache::{ValkeySemanticCache, error::ValkeySemanticError};
-use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_tokenizer::engine::selection::Selector;
 use thiserror::Error;
 use url::Origin;
@@ -42,23 +37,11 @@ pub trait EmbeddingRouter: Send + Sync {
     fn deployment(&self, model: &str) -> Option<DeploymentSpec>;
 }
 
-pub struct SystemClock;
-impl Clock for SystemClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::now()
-    }
-}
-
 pub struct SemanticDeps {
-    pub signing_clock: Arc<dyn Clock>,
+    pub embedding: Arc<OnceCell<Arc<dyn GenericCallExecutor>>>,
     pub routing: Arc<OnceCell<Weak<dyn RoutedEmbeddings>>>,
     pub selector: Arc<Selector>,
-    pub tokens: Arc<EmbeddingTokens>,
-    pub sdk: Settings,
-    pub family: Option<FamilySettings>,
-    pub runtimes: Arc<OnceCell<AdapterRuntimes>>,
-    pub vertex: Option<Arc<VertexRuntime>>,
-    pub drop_params: bool,
+    pub vertex: Option<Arc<dyn EmbeddingCall>>,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
     pub cloud_target: Option<Origin>,

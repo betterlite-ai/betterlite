@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use axum::{
     Router,
     http::HeaderMap,
-    routing::{get, post, put},
+    routing::{get, put},
     serve,
 };
 use betterlite_cache::backend::CacheBackend as _;
@@ -26,11 +26,9 @@ use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::redis_failure_policy::Settings;
-use betterlite_config::sections::resource_sdk_settings::Settings as SdkSettings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::qdrant_semantic_cache::error::QdrantSemanticError;
 use betterlite_prompts::qdrant_semantic_cache::ports::{
@@ -63,7 +61,7 @@ use super::embedder::{CallError, metadata_map};
 use super::tokenizer::{Worker, selector};
 use super::{
     EmbeddingRouter, QdrantSemanticCache, RedisSemanticCache, SemanticBackend, SemanticDeps,
-    SystemClock, build_response_cache, build_semantic_backend,
+    build_response_cache, build_semantic_backend,
 };
 use crate::cache_settings_update::manager::CacheParams;
 
@@ -99,13 +97,10 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SemanticDeps {
-        signing_clock: Arc::new(SystemClock),
+        embedding: Arc::new(tokio::sync::OnceCell::new_with(Some(Arc::new(
+            embedder_dispatch::Gateway::default(),
+        )))),
         routing: Arc::default(),
-        sdk: SdkSettings::default(),
-        runtimes: Arc::default(),
-        tokens: Arc::default(),
-        drop_params: false,
-        family: None,
         vertex: None,
         selector: selector(&client, None),
         router: Arc::new(Models::default()),
@@ -292,46 +287,6 @@ fn build_errors(#[case] text: &str, #[case] message: &str) {
     assert!(!format!("{error:?}").contains("hide"));
 }
 
-async fn provider() -> (String, JoinSet<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let route = post(|headers: HeaderMap, body: String| async move {
-        let request: BTreeMap<String, String> = serde_json::from_str(&body).unwrap();
-        let key = if request["model"] == "actual" {
-            "Bearer routed"
-        } else {
-            "Bearer key"
-        };
-        assert_eq!(headers["authorization"], key);
-        assert!(!request.contains_key("encoding_format"));
-        let vector = match (request["model"].as_str(), request["input"].as_str()) {
-            (_, "empty reply") => return r#"{"data":[]}"#.to_owned(),
-            (_, "empty vector") => {
-                return r#"{"data":[{"embedding":[]},{"embedding":[5]}]}"#.to_owned();
-            }
-            (_, "wide vector") => return r#"{"data":[{"embedding":[0.5,1.0e40]}]}"#.to_owned(),
-            (_, "float32 bounds") => {
-                let bounds = [f64::from(f32::MIN), f64::from(f32::MAX)];
-                let values = serde_json::to_string(&bounds).unwrap();
-                return format!(r#"{{"data":[{{"embedding":{values}}}]}}"#);
-            }
-            ("actual", "hello there") => 1_i32,
-            (DEFAULT_MODEL, "hello there world") => 2_i32,
-            ("actual", "hello") => 3_i32,
-            ("llama-3", "hello") => 4_i32,
-            _ => 0_i32,
-        };
-        format!(r#"{{"data":[{{"embedding":[{vector}]}},{{"embedding":[3]}}]}}"#)
-    });
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        serve(listener, Router::new().route("/embeddings", route))
-            .await
-            .unwrap();
-    });
-    (base, tasks)
-}
-
 fn redis_and_qdrant(inputs: &SemanticDeps) -> (Arc<RedisSemanticCache>, Arc<QdrantSemanticCache>) {
     let SemanticBackend::Redis(redis, _) = build(REDIS, inputs) else {
         panic!("expected Redis");
@@ -344,8 +299,7 @@ fn redis_and_qdrant(inputs: &SemanticDeps) -> (Arc<RedisSemanticCache>, Arc<Qdra
 
 #[tokio::test]
 async fn embedder_redis_float32_range_preserves_qdrant_precision() {
-    let (base, _server) = provider().await;
-    let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
+    let inputs = deps(&[]);
     let (redis, qdrant) = redis_and_qdrant(&inputs);
     let bounds = redis.embedder.embed("float32 bounds", None).await.unwrap();
     assert_eq!(bounds, [f32::MIN, f32::MAX]);
@@ -358,8 +312,7 @@ async fn embedder_redis_float32_range_preserves_qdrant_precision() {
 
 #[tokio::test]
 async fn embedder_missing_vector_keeps_each_error() {
-    let (base, _server) = provider().await;
-    let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
+    let inputs = deps(&[]);
     let (redis, qdrant) = redis_and_qdrant(&inputs);
     let prompt = "empty reply";
     let redis_error = redis.embedder.embed(prompt, None).await.unwrap_err();
@@ -576,8 +529,7 @@ async fn backend_qdrant_failure_keeps_embedding_cause(#[case] operation: Operati
 
 #[tokio::test]
 async fn backend_qdrant() {
-    let (base, _server) = provider().await;
-    let inputs = deps(&[("OPENAI_API_BASE", &base), ("OPENAI_API_KEY", "key")]);
+    let inputs = deps(&[]);
     let mut backend = build(QDRANT, &inputs);
     let probe = Arc::new(Probe::default());
     let SemanticBackend::Qdrant(cache, _) = &mut backend else {
@@ -633,10 +585,10 @@ async fn response_cache_injection(#[case] text: &str, #[case] kind: LiteLlmCache
     }
 }
 
-fn install(models: &Models, base: &str) {
+fn install(models: &Models) {
     *models.0.lock().unwrap() = Some(DeploymentSpec {
         model_name: DEFAULT_MODEL.to_owned(),
-        litellm_params: embedder_dispatch::deployment("openai/actual", base, Some("routed")),
+        litellm_params: serde_json::from_str(r#"{"model":"actual"}"#).unwrap(),
         model_info: serde_json::from_str(r#"{"max_input_tokens":2}"#).unwrap(),
         extra: CacheParams::new(),
     });
@@ -651,16 +603,14 @@ fn embedder_metadata_and_status() {
         r#"{"tenant":"alpha"}"#
     );
     assert_eq!(metadata_map(None).unwrap(), None);
-    let error = CallError::from(Box::new(EmbeddingError::Status {
-        status: 429,
-        text: String::new(),
-    }));
-    assert_eq!(error.status_code(), Some(429));
+    let status = embedder_dispatch::rate_limit();
+    let error = CallError::from(status);
+    assert_eq!(error.status_code(), Some(429_u16));
 }
 
 #[tokio::test]
 async fn embedder_counting_jobs() {
-    let worker = Worker::Counting;
+    let worker = Worker;
     assert_eq!(worker.count(Box::new(|| Ok(37))).await.unwrap(), 37);
     let bytes = worker.convert(Box::new(|| Ok(vec![9, 8]))).await.unwrap();
     assert_eq!(bytes, [9, 8]);
@@ -688,9 +638,8 @@ fn build_redis_direct_and_null_options() {
 
 #[tokio::test]
 async fn embedder_explicit_input_limit_overrides_deployment() {
-    let (base, _server) = provider().await;
     let models = Arc::new(Models::default());
-    install(&models, &base);
+    install(&models);
     let mut inputs = deps(&[]);
     let _routing = embedder_dispatch::attach(&mut inputs, &models);
     let backend = build(
@@ -930,15 +879,9 @@ async fn handshake(
 #[case::offline(false, "1")]
 #[tokio::test]
 async fn embedder_respects_hub_policy(#[case] disabled: bool, #[case] offline: &str) {
-    let (base, _server) = provider().await;
     let hub = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", hub.local_addr().unwrap());
-    let mut inputs = deps(&[
-        ("OPENAI_BASE_URL", &base),
-        ("OPENAI_API_KEY", "key"),
-        ("HF_ENDPOINT", &endpoint),
-        ("HF_HUB_OFFLINE", offline),
-    ]);
+    let mut inputs = deps(&[("HF_ENDPOINT", &endpoint), ("HF_HUB_OFFLINE", offline)]);
     let config = ConfigLoader {
         lookup: inputs.env.clone(),
     }
@@ -964,23 +907,6 @@ async fn embedder_respects_hub_policy(#[case] disabled: bool, #[case] offline: &
     timeout(Duration::from_millis(50), hub.accept())
         .await
         .unwrap_err();
-}
-
-#[tokio::test]
-async fn embedder_omits_disabled_encoding() {
-    let (base, _server) = provider().await;
-    let inputs = deps(&[
-        ("OPENAI_BASE_URL", &base),
-        ("OPENAI_API_KEY", "key"),
-        ("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT", " None "),
-    ]);
-    let (redis, _) = redis_and_qdrant(&inputs);
-    let reply = redis
-        .embedder
-        .embed("hello there world", None)
-        .await
-        .unwrap();
-    assert_eq!(reply, [2.0_f32]);
 }
 
 #[rstest]

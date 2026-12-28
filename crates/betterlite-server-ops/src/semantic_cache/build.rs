@@ -19,7 +19,6 @@ use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use url::{Origin, Url};
 
-use super::dispatch::Providers;
 use super::embedder::{QdrantEmbedder, RouterEmbedder};
 use super::{
     CacheParams, Prompt, QdrantSemanticCache, RedisSemanticCache, SemanticBackend,
@@ -100,7 +99,7 @@ impl Options<'_> {
             timeout: resolve_embedding_timeout(timeout, default),
             router: Arc::clone(&self.deps.router),
             routing: Arc::clone(&self.deps.routing),
-            providers: Providers::new(self.deps),
+            embedding: Arc::clone(&self.deps.embedding),
             selector: Arc::clone(&self.deps.selector),
         })
     }

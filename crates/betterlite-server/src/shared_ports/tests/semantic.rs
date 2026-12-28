@@ -4,13 +4,15 @@ use std::sync::{Arc, Mutex};
 use axum::{
     Router,
     extract::State,
-    http::{HeaderMap, Uri},
+    http::{HeaderMap, StatusCode, Uri},
 };
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::caching::lookup::json::cache_value_json;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_sdk::call_wrapper::error::class_status;
+use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_completion::types::Selection;
 use betterlite_server_ops::semantic_cache::SemanticBackend;
 use tokio::net::TcpListener;
@@ -33,7 +35,7 @@ async fn record(
     uri: Uri,
     headers: HeaderMap,
     body: String,
-) -> &'static str {
+) -> (StatusCode, &'static str) {
     let path = uri.path();
     if path == "/embeddings" {
         assert_eq!(headers["authorization"], "Bearer healthy");
@@ -43,14 +45,33 @@ async fn record(
         assert_eq!(headers["authorization"], "Bearer backup-key");
         assert!(body.contains("spare"));
     }
+    if path == "/direct/embeddings" {
+        assert_eq!(headers["authorization"], "Bearer direct-key");
+        assert!(body.contains("text-embedding-3-small"));
+        assert!(!body.contains("direct-key"));
+        if body.contains("reject direct") {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                r#"{"error":{"message":"embedding capacity reached","type":"rate_limit_error"}}"#,
+            );
+        }
+    }
     seen.0.lock().unwrap().push((path.to_owned(), body));
-    match path {
-        "/backup/embeddings" => r#"{"data":[{"embedding":[1.25]}]}"#,
-        "/embeddings" => r#"{"data":[{"embedding":[0.5]}]}"#,
+    let response = match path {
+        "/backup/embeddings" => {
+            r#"{"object":"list","model":"spare","data":[{"object":"embedding","index":0,"embedding":[1.25]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
+        }
+        "/embeddings" => {
+            r#"{"object":"list","model":"actual","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
+        }
+        "/direct/embeddings" => {
+            r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[2.5]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
+        }
         "/collections/books/exists" => r#"{"result":{"exists":true}}"#,
         "/collections/books/points/search" => r#"{"result":[]}"#,
         _ => "{}",
-    }
+    };
+    (StatusCode::OK, response)
 }
 
 struct Gateway {
@@ -92,6 +113,9 @@ model_list:
 router_settings:
   routing_strategy: simple-shuffle
   fallbacks: [{{embed: [backup]}}]
+litellm_settings:
+  api_base: '{base}/direct'
+  api_key: direct-key
 "
     );
     let config = ConfigLoader {
@@ -193,6 +217,54 @@ fn init_redis(gateway: &Gateway) -> Arc<SemanticBackend> {
     );
     shared.cache_reinit.init_cache(&params).unwrap();
     shared.response_cache.snapshot().unwrap().1.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_embeds_a_direct_model_through_the_gateway() {
+    let gateway = gateway().await;
+    let shared = &gateway.state.shared;
+    let params = cache_params(
+        r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
+        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"text-embedding-3-small"}"#,
+    );
+    shared.cache_reinit.init_cache(&params).unwrap();
+    let backend = shared.response_cache.snapshot().unwrap().1.unwrap();
+    let SemanticBackend::Redis(cache, _) = backend.as_ref() else {
+        panic!("expected Redis")
+    };
+    assert_eq!(
+        cache.embedder.embed("direct prompt", None).await.unwrap(),
+        [2.5_f32]
+    );
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, "/direct/embeddings");
+    assert!(seen[0].1.contains("direct prompt"));
+}
+
+#[tokio::test]
+async fn cache_executor_preserves_gateway_failure_status_and_text() {
+    let gateway = gateway().await;
+    let executor = gateway
+        .state
+        .shared
+        .cache_reinit
+        .deps
+        .embedding
+        .get()
+        .unwrap();
+    let request = GenericRequest {
+        call_type: "aembedding".to_owned(),
+        args: serde_json::from_str(r#"{"model":"text-embedding-3-small","input":"reject direct"}"#)
+            .unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let Err(error) = executor.call(request).await else {
+        panic!("expected gateway rate limit")
+    };
+    assert_eq!(class_status(&error.class()), Some(429_u16));
+    assert!(error.to_string().contains("embedding capacity reached"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
