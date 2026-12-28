@@ -51,7 +51,7 @@ deviations:
   - what: Buffered text streams reject output beyond 4096 chunks or 16 MiB of serialized chunk data.
     why: An event size limit alone leaves retained stream output unbounded.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1826-L1830
-  - what: Text completion bounds scoped headers and drop paths at 256 entries, 1024 JSON values and 64 KiB per collection. The final header budget includes affinity.
+  - what: Text completion caps the native request at 16 MiB before decoding and bounds scoped headers and drop paths at 256 entries, 1024 JSON values and 64 KiB per collection. The final header budget includes affinity.
     why: Nonmatching provider scopes and generated affinity headers can otherwise bypass the final caller-header limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5723-L5740
 kept_bugs:
