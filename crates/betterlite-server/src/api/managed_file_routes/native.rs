@@ -37,12 +37,14 @@ pub(in crate::api) const fn native_name(provider: Provider, content: bool) -> Op
 pub(in crate::api) struct Runtime {
     pub(super) clock: fn() -> DateTime<FixedOffset>,
     pub(super) now: fn() -> SystemTime,
+    pub(super) unix_seconds: fn() -> i64,
     pub(super) id: fn() -> Uuid,
     pub(super) zone: fn() -> TimeZone,
 }
 pub(in crate::api) const SYSTEM: Runtime = Runtime {
     clock: || Utc::now().fixed_offset(),
     now: SystemTime::now,
+    unix_seconds: || Utc::now().timestamp(),
     id: Uuid::new_v4,
     zone: TimeZone::system,
 };
@@ -94,7 +96,7 @@ impl NativeFiles<'_> {
             content_type: data.file.content_type,
         };
         if let Some((studio, local)) = self.studio() {
-            let now = DateTime::<Utc>::from((self.runtime.now)()).timestamp();
+            let now = (self.runtime.unix_seconds)();
             return Ok(studio.upload(&file, &self.params, now, &local).await?);
         }
         let upload = FileUploadRequest {

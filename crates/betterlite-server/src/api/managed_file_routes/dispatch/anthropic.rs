@@ -3,10 +3,12 @@ use betterlite_anthropic::files::request::{FileCall, FilesClient};
 use betterlite_anthropic::files::{api::FilesApi, error::FilesError};
 use betterlite_core::messages_host_binding::live::{AnthropicReads, anthropic_settings};
 use betterlite_openai::files::records::FileDeleted;
-use chrono::{DateTime, Utc};
 use http::HeaderMap;
 
-pub(super) async fn delete(resource: &Resource<'_>) -> Result<FileDeleted, Failure> {
+pub(super) async fn delete(
+    resource: &Resource<'_>,
+    clock: fn() -> i64,
+) -> Result<FileDeleted, Failure> {
     let shared = &resource.server.shared;
     let reads = AnthropicReads {
         key: resource.params.api_key.is_none(),
@@ -23,7 +25,7 @@ pub(super) async fn delete(resource: &Resource<'_>) -> Result<FileDeleted, Failu
     };
     let service = FilesApi {
         transport: shared.client.clone(),
-        clock: || DateTime::<Utc>::from((resource.now)()).timestamp(),
+        clock,
     };
     let call = FileCall {
         file_id: resource.id,

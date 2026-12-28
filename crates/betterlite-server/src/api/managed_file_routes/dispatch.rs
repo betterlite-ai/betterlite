@@ -131,7 +131,9 @@ impl Providers<'_> {
             }
             FileProviderConfig::VertexAi => cloud::vertex(&resource).await,
             FileProviderConfig::Bedrock => cloud::bedrock(&resource).await,
-            FileProviderConfig::Anthropic => anthropic::delete(&resource).await,
+            FileProviderConfig::Anthropic => {
+                anthropic::delete(&resource, self.1.unix_seconds).await
+            }
             FileProviderConfig::Manus => resource.manus().await,
         }
     }
