@@ -25,16 +25,17 @@ use betterlite_sdk::router_call_types::RouterCallTypes;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::tls::TlsPolicy;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_container::container_executors;
 use betterlite_sdk::router_container::sdk::ContainerSdk;
+use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::VideoClient;
+use betterlite_sdk::router_video::client::pool::Pool;
 use betterlite_sdk::router_video::executor::video_executors;
 
 use self::batch_calls::batch_calls;
@@ -189,11 +190,12 @@ fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
     let shared = &state.shared;
     let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
     catalog.environment.clone_from(&shared.environment);
-    let tls = TlsPolicy::resolve(&state.config, &shared.environment, None)
+    let pool = Pool::new(&state.config, &shared.environment, &shared.client, true)
         .map_err(RouterCallsError::Videos)?;
     Ok(VideoClient {
-        client: shared.client.clone(),
-        tls,
+        pool,
+        clock: Box::new(SessionClock::start()),
+        ids: Box::new(SessionIds),
         catalog,
         redactor: Arc::clone(&state.redactor),
         timeout_seconds: sections.routing_timeouts.global.seconds,

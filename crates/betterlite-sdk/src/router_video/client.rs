@@ -9,7 +9,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_router_calls::types::{
@@ -18,7 +17,6 @@ use betterlite_core::api::video_router_calls::types::{
 use betterlite_core::operation::video_edit::Job;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
@@ -30,15 +28,17 @@ use betterlite_redact::secret::Redactor;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use self::pool::{Pool, Transport};
 use super::executor::{VideoEntries, VideoEntry};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
-use crate::call_wrapper::ports::WrapperClock as _;
-use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
+use crate::router_container::stack::logging_state;
 
 pub struct VideoClient {
-    pub client: ProxiedClient,
-    pub tls: TlsPolicy,
+    pub pool: Pool,
+    pub ids: Box<dyn IdSource>,
+    pub clock: Box<dyn WrapperClock>,
     pub catalog: CatalogTables,
     pub redactor: Arc<Redactor>,
     pub settings: Settings,
@@ -92,13 +92,18 @@ pub(super) struct EditLog<'call, 'sdk> {
 }
 
 pub(super) struct Provider<'sdk> {
-    pub(super) sdk: &'sdk VideoClient,
+    pub(super) settings: &'sdk Settings,
+    pub(super) clients: &'sdk Transport,
     pub(super) upload: Option<VideoUpload>,
 }
 
 #[async_trait]
 impl VideoEntry for Entry {
-    async fn call(&self, args: VideoCallArgs) -> Answer {
+    async fn call(&self, mut args: VideoCallArgs) -> Answer {
+        // The transport reapplies extra headers after OpenAI validates the deployment key.
+        if let Some(JsonValue::Object(headers)) = args.fields.get_mut("extra_headers") {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        }
         let session = self.prepare(args)?;
         match self.kind {
             VideoCallKind::Generation | VideoCallKind::List => {
@@ -125,13 +130,11 @@ impl VideoEntry for Entry {
 impl Entry {
     fn prepare(&self, mut args: VideoCallArgs) -> Result<Session<'_>, ErrorClass> {
         let sdk = self.sdk.as_ref();
-        let clock = SessionClock::start();
-        let call_id = args
-            .fields
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str);
+        let clock = sdk.clock.as_ref();
+        let fields = args.fields;
+        let call_id = fields.get("litellm_call_id").and_then(JsonValue::as_str);
         let kind = self.kind.name();
-        let logging = logging_state(kind, call_id, &sdk.redactor, &SessionIds, &clock)
+        let logging = logging_state(kind, call_id, &sdk.redactor, sdk.ids.as_ref(), clock)
             .map_err(|error| plain_error(&error.to_string()))?;
         let env = PrePostEnv {
             debug: DebugSettings::default(),
@@ -150,13 +153,16 @@ impl Entry {
         let timeout = Duration::try_from_secs_f64(sdk.timeout_seconds)
             .map_err(|_| invalid("request_timeout"))?;
         let provider = Provider {
-            sdk,
+            settings: &sdk.settings,
+            clients: sdk
+                .pool
+                .select(fields.get("ssl_verify").and_then(JsonValue::as_bool))?,
             upload: args.uploads.pop(),
         };
         Ok(Session {
             sdk,
             provider,
-            fields: Fields(args.fields),
+            fields: Fields(fields),
             logging,
             env,
             timeout,
@@ -170,18 +176,15 @@ pub(super) struct Fields(pub(super) VideoOptions);
 impl Fields {
     fn take<T: DeserializeOwned>(&mut self, key: &'static str) -> Result<Option<T>, ErrorClass> {
         match self.0.remove(key) {
-            None | Some(JsonValue::Null) => Ok(None),
-            Some(value) => serde_json::from_value(value)
-                .map(Some)
-                .map_err(|_| invalid(key)),
+            None => Ok(None),
+            Some(value) => serde_json::from_value(value).map_err(|_| invalid(key)),
         }
     }
 
     fn required(&mut self, key: &'static str) -> Result<String, ErrorClass> {
-        if let Some(JsonValue::String(text)) = self.0.remove(key) {
-            Ok(text)
-        } else {
-            Err(invalid(key))
+        match self.take(key)? {
+            Some(value) => Ok(value),
+            None => Err(invalid(key)),
         }
     }
 

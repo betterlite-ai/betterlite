@@ -1,6 +1,7 @@
 use std::io::{self, Cursor};
 
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
+use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
 use betterlite_core::api::video_content_call::providers::{Selection, VideoContentProviders};
 use betterlite_core::api::video_edit_call::VideoEditConfigLookup;
 use betterlite_core::api::video_edit_transport::config::BaseVideoConfig;
@@ -18,27 +19,42 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
+use betterlite_openai::video_edits::error::VideoEditError;
 use betterlite_openai::videos::config::{VideoCredentials, validate_environment};
+use betterlite_openai::videos::error::VideoError;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{Provider, VideoClient};
+use super::{Provider, Transport};
 
-// Three transports use distinct environment types but the same credentials and base URL.
+macro_rules! base_url {
+    ($method:ident, $failure:ty) => {
+        fn $method(&self, _: &str, base: Option<&str>, _: &Params) -> Result<String, $failure> {
+            Ok(complete_url(base))
+        }
+    };
+}
+
 macro_rules! environment {
     ($failure:ty) => {
         fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
             self.headers(request.headers, request.api_key, request.litellm_params)
         }
-
-        fn get_complete_url(
-            &self,
-            _model: &str,
-            api_base: Option<&str>,
-            _params: &Params,
-        ) -> Result<String, $failure> {
-            Ok(complete_url(api_base))
-        }
+        base_url!(get_complete_url, $failure);
     };
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TransformError {
+    #[error(transparent)]
+    Video(#[from] VideoError),
+    #[error("{message}")]
+    Response { status: u16, message: String },
+    #[error(transparent)]
+    Media(#[from] io::Error),
+    #[error(transparent)]
+    Character(#[from] VideoEditError),
+    #[error(transparent)]
+    Conversion(#[from] ResponseRewriteError),
 }
 
 mod character;
@@ -48,7 +64,7 @@ mod retrieve;
 
 impl Provider<'_> {
     fn credentials(&self, key: Option<&SecretString>, param: Option<&str>) -> VideoCredentials {
-        let settings = &self.sdk.settings;
+        let settings = self.settings;
         VideoCredentials {
             api_key: key.cloned(),
             params_api_key: param.map(|value| SecretString::from(value.to_owned())),
@@ -64,14 +80,12 @@ impl Provider<'_> {
         key: Option<&SecretString>,
         params: Option<&Params>,
     ) -> Headers {
-        let param = params
-            .and_then(|fields| fields.get("api_key"))
-            .and_then(|value| {
-                if let Json::Text(text) = value {
-                    return Some(text.as_str());
-                }
-                None
-            });
+        let param = if let Some(Json::Text(text)) = params.and_then(|fields| fields.get("api_key"))
+        {
+            Some(text.as_str())
+        } else {
+            None
+        };
         let credentials = self.credentials(key, param);
         let input = given
             .iter()
@@ -88,13 +102,18 @@ impl Provider<'_> {
         value: &'a SuppliedMedia,
         reader: &'a mut Cursor<&'a [u8]>,
     ) -> MediaBody<'a> {
-        let Some(upload) = &self.upload else {
-            return media(value);
-        };
-        *reader = Cursor::new(&upload.bytes);
-        MediaBody::Stream {
-            name: Some(&upload.filename),
-            reader,
+        match value {
+            SuppliedMedia::Text(text) => MediaBody::Text(text),
+            SuppliedMedia::Bytes(data) => {
+                *reader = Cursor::new(data);
+                let name = self.upload.as_ref().map(|file| file.filename.as_str());
+                MediaBody::Stream { name, reader }
+            }
+            SuppliedMedia::File(file) => MediaBody::Bytes(&file.content),
+            SuppliedMedia::List(items) => match items.first() {
+                Some(first) => self.video(first, reader),
+                None => MediaBody::Text(""),
+            },
         }
     }
 
@@ -108,46 +127,35 @@ impl Provider<'_> {
     }
 }
 
-fn media(value: &SuppliedMedia) -> MediaBody<'_> {
-    match value {
-        SuppliedMedia::Bytes(data) => MediaBody::Bytes(data),
-        SuppliedMedia::File(file) => MediaBody::Bytes(&file.content),
-        SuppliedMedia::Text(text) => MediaBody::Text(text),
-        SuppliedMedia::List(items) => items.first().map_or(MediaBody::Text(""), media),
-    }
-}
-
 impl VideoGenerationProviders for Provider<'_> {
     type Config = Self;
-    type Source = VideoClient;
+    type Source = Transport;
 
-    fn video_config(&self, tag: &VideoConfigTag) -> Option<(&Self, &VideoClient)> {
-        matches!(tag, VideoConfigTag::OpenAi).then_some((self, self.sdk))
+    fn video_config(&self, tag: &VideoConfigTag) -> Option<(&Self, &Transport)> {
+        matches!(tag, VideoConfigTag::OpenAi).then_some((self, self.clients))
     }
 }
 
 impl VideoContentProviders for Provider<'_> {
     type Config = Self;
-    type Source = VideoClient;
+    type Source = Transport;
 
     fn video_config(
         &self,
         provider: ProviderId,
     ) -> Result<Selection<'_, Self>, VideoSelectionError> {
         let tag = get_provider_video_config(None, provider)?;
-        Ok(tag
-            .as_ref()
-            .and_then(|found| VideoGenerationProviders::video_config(self, found)))
+        Ok(matches!(tag, Some(VideoConfigTag::OpenAi)).then_some((self, self.clients)))
     }
 }
 
 impl VideoStatusProviders for Provider<'_> {
-    type Factories = VideoClient;
+    type Factories = Transport;
 
     fn video_config(
         &self,
         provider: ProviderId,
-    ) -> Result<Option<&StatusConfig<'_, VideoClient>>, VideoSelectionError> {
+    ) -> Result<Option<&StatusConfig<'_, Transport>>, VideoSelectionError> {
         let tag = get_provider_video_config(None, provider)?;
         Ok(matches!(tag, Some(VideoConfigTag::OpenAi)).then_some(self))
     }

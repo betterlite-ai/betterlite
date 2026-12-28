@@ -1,14 +1,12 @@
 #![cfg(test)]
 
 mod executor_calls_media;
+mod executor_calls_setup;
+use self::executor_calls_setup::provider_client;
 
-use super::client::{EditLog, Fields, Provider, VideoClient};
+use super::client::{EditLog, Fields, Provider};
 use crate::call_wrapper::ports::WrapperClock as _;
 use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
-use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::resource_sdk_settings::Settings;
-use betterlite_config::tls::{TlsPolicy, Verification};
-use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
 use betterlite_core::api::video_character_calls::error::CharacterProviderFailure as _;
 use betterlite_core::api::video_edit_transport::config::{
@@ -26,10 +24,7 @@ use betterlite_core::api::video_status_transport::config::VideoStatusConfig as _
 use betterlite_core::api::video_status_transport::records::{
     StatusMethod, StatusRequest, VideoReply as StatusReply,
 };
-use betterlite_core::api::videos_http_transport::client::{ClientRequest, ClientSource as _};
-use betterlite_http::client_kind::ClientKind;
 use betterlite_http::interactions::base::ErrorClasses;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -40,10 +35,6 @@ use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::resolution::CatalogTables;
-use betterlite_models::source::{CatalogSnapshot, CatalogStore};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::{HeaderMap, Method};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -562,28 +553,6 @@ async fn wrapper_errors_keep_an_sdk_failure(#[case] kind: VideoCallKind) {
     assert_eq!(message, "the video id is not valid");
 }
 
-fn provider_client() -> VideoClient {
-    let policy =
-        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::<String, String>::new()).unwrap();
-    let snapshot = CatalogSnapshot::from(BundledCatalog::default().get());
-    VideoClient {
-        client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
-        catalog: CatalogTables::new(Arc::new(CatalogStore::from(Arc::new(snapshot)))),
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
-        settings: Settings::default(),
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: String::from("router-video-tests"),
-        },
-        timeout_seconds: 30.0,
-        drop_params: false,
-    }
-}
-
 const OBJECT: &str = r#"{"object":"video","id":"video_1","status":"completed","created_at":1,"seconds":"4","model":"sora-2"}"#;
 const CHARACTER: &str = r#"{"object":"character","id":"char_1","name":"hero","created_at":1}"#;
 
@@ -595,7 +564,8 @@ const CHARACTER: &str = r#"{"object":"character","id":"char_1","name":"hero","cr
 fn executor_calls_generation_options(#[case] timeout: Option<JsonValue>, #[case] seconds: u64) {
     let sdk = provider_client();
     let provider = Provider {
-        sdk: &sdk,
+        settings: &sdk.settings,
+        clients: sdk.pool.select(None).unwrap(),
         upload: None,
     };
     let mut fields = options(&[("prompt", "dawn"), ("user", "author"), ("tag", "keep")]);
@@ -669,7 +639,6 @@ async fn executor_calls_provider(
     let received = provider_request(name, body, fields).await;
     assert_eq!(received.line, format!("{target} HTTP/1.1"));
     if name == "avideo_list" {
-        assert!(!received.head.contains("Bearer stale"));
         assert!(received.head.contains("x-test: retained"));
     }
     assert!(
@@ -689,6 +658,10 @@ async fn provider_request(name: &str, body: &str, fields: &[(&str, Json)]) -> Re
         ("custom_llm_provider", text("openai")),
         ("api_base", text(&format!("http://{}/v1", server.address))),
         ("api_key", text("router-key")),
+        (
+            "extra_headers",
+            Json::Object(request(&[("authorization", text("Bearer stale"))])),
+        ),
     ]);
     args.extend(request(fields));
     let outcome = executor
@@ -702,6 +675,7 @@ async fn provider_request(name: &str, body: &str, fields: &[(&str, Json)]) -> Re
         .unwrap();
     let received = server.finish().unwrap();
     assert!(received.head.contains("Bearer router-key"));
+    assert!(!received.head.contains("Bearer stale"));
     check_reply(name, reply_of(outcome), body);
     received
 }
@@ -777,7 +751,8 @@ async fn executor_calls_reject_invalid_fields(#[case] name: &str, #[case] field:
 fn executor_calls_keep_provider_errors() {
     let sdk = provider_client();
     let provider = Provider {
-        sdk: &sdk,
+        settings: &sdk.settings,
+        clients: sdk.pool.select(None).unwrap(),
         upload: None,
     };
     let headers = Headers::new();
@@ -801,25 +776,6 @@ fn executor_calls_keep_provider_errors() {
     assert_eq!(
         provider.get_video_edit_prefetch_params("video_1", context),
         None
-    );
-}
-
-#[rstest]
-#[case::configured(None, true)]
-#[case::verified(Some(true), true)]
-#[case::explicit_override(Some(false), false)]
-fn executor_calls_share_the_router_pool(#[case] ssl_verify: Option<bool>, #[case] shared: bool) {
-    let sdk = provider_client();
-    let client = sdk
-        .client(ClientRequest {
-            kind: ClientKind::Asynchronous,
-            ssl_verify,
-            custom_llm_provider: "openai",
-        })
-        .unwrap();
-    assert_eq!(
-        Arc::ptr_eq(&client.deployments, &sdk.client.deployments),
-        shared
     );
 }
 
@@ -874,8 +830,9 @@ async fn executor_calls_keep_http_failures(#[case] name: &str, #[case] path: &st
 #[rstest]
 fn executor_calls_do_not_start_blocking_http() {
     let sdk = provider_client();
-    let client = EditSource::sync_client(&sdk, None).unwrap();
-    assert!(Arc::ptr_eq(&client.deployments, &sdk.client.deployments));
+    let source = sdk.pool.select(None).unwrap();
+    let client = EditSource::sync_client(source, None).unwrap();
+    assert!(Arc::ptr_eq(&client.deployments, &source.http.deployments));
     let url = "https://example.test/videos";
     let status = StatusRequest {
         method: StatusMethod::Get,
@@ -883,7 +840,7 @@ fn executor_calls_do_not_start_blocking_http() {
         headers: Headers::new(),
         body: None,
     };
-    let read = ClientFactories::sync_client(&sdk, None).unwrap();
+    let read = ClientFactories::sync_client(source, None).unwrap();
     assert!(matches!(
         SyncClient::send(&read, &status),
         Err(TransportError::Closed)
@@ -896,7 +853,6 @@ fn executor_calls_do_not_start_blocking_http() {
         body: RequestBody::Empty,
         timeout: None,
     };
-    let source = &sdk;
     let list = VideoClientSource::sync_client(&source, None).unwrap();
     assert!(matches!(
         VideoSyncClient::send(&list, request),
@@ -908,7 +864,8 @@ fn executor_calls_do_not_start_blocking_http() {
 fn executor_calls_share_the_status_decoder() {
     let sdk = provider_client();
     let provider = Provider {
-        sdk: &sdk,
+        settings: &sdk.settings,
+        clients: sdk.pool.select(None).unwrap(),
         upload: None,
     };
     let mut log = logging_state(

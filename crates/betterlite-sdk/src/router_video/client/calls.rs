@@ -1,7 +1,6 @@
 use std::sync::PoisonError;
 
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::video_content_call::error::VideoContentCallError;
+use betterlite_core::api::video_content_call::error::VideoContentCallError as ContentError;
 use betterlite_core::api::video_content_call::handler::ContentTransportHandler;
 use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentRequest};
 use betterlite_core::api::video_generation_call::VideoGenerationRequest;
@@ -49,10 +48,6 @@ macro_rules! retrieve {
 
 macro_rules! page_call {
     ($session:ident, $ty:ident, $wrapper:ident, $call:ident $(, $context:expr)?; $($key:ident: $value:expr),+ $(,)?) => {{
-        // The transport reapplies extra headers after OpenAI validates the deployment key.
-        if let Some(JsonValue::Object(headers)) = $session.fields.0.get_mut("extra_headers") {
-            headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-        }
         let call = $ty {
             $($key: $value,)+
             custom_llm_provider: $session.fields.take("custom_llm_provider")?,
@@ -76,7 +71,7 @@ macro_rules! page_call {
             redactor: &$session.sdk.redactor,
             request_timeout_seconds: $session.sdk.timeout_seconds,
         };
-        let transport = VideoRemixListTransport { source: $session.sdk };
+        let transport = VideoRemixListTransport { source: $session.provider.clients };
         let request = $wrapper { transport: &transport, deps, call: &call, client: None };
         let object = $call(request $(, $context)?).await.map_err(|failure| failure.class)?;
         json(&object)
@@ -138,14 +133,14 @@ impl Session<'_> {
             return match content {
                 Ok(bytes) => Ok(VideoReply::Bytes(bytes)),
                 Err(
-                    VideoContentCallError::Mapped { class, .. }
-                    | VideoContentCallError::MappedWithHeaders { class, .. },
+                    ContentError::Mapped { class, .. }
+                    | ContentError::MappedWithHeaders { class, .. },
                 ) => Err(class),
                 Err(error) => Err(plain_error(&error.to_string())),
             };
         }
         let handler = VideoStatusHandler {
-            factories: self.sdk,
+            factories: self.provider.clients,
             logging: &self.env,
             converter: &StatusConverter,
         };

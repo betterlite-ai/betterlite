@@ -1,0 +1,162 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::resource_sdk_settings::Settings;
+use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::video_character_transport::clients::CharacterClients as _;
+use betterlite_core::api::videos_http_transport::client::{ClientRequest, ClientSource as _};
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::interactions::base::Params;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::resolution::CatalogTables;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use chrono::{DateTime, FixedOffset};
+use rstest::rstest;
+
+use super::{JsonValue, OBJECT, class_message, plain_args};
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
+use crate::router_container::stack::{SessionClock, SessionIds};
+use crate::router_video::client::VideoClient;
+use crate::router_video::client::pool::Pool;
+
+fn clients(environment: &BTreeMap<String, String>) -> (ProxiedClient, Pool) {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment).unwrap();
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list: []")
+    .unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let pool = Pool::new(&config, environment, &client, true).unwrap();
+    (client, pool)
+}
+
+pub(super) fn provider_client() -> VideoClient {
+    let snapshot = CatalogSnapshot::from(BundledCatalog::default().get());
+    VideoClient {
+        pool: clients(&BTreeMap::new()).1,
+        catalog: CatalogTables::new(Arc::new(CatalogStore::from(Arc::new(snapshot)))),
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+        settings: Settings::default(),
+        clock: Box::new(SessionClock::start()),
+        ids: Box::new(SessionIds),
+        timeout_seconds: 30.0,
+        drop_params: false,
+    }
+}
+
+#[rstest]
+#[case::configured("true", None, true)]
+#[case::verified("true", Some(true), true)]
+#[case::explicit_override("true", Some(false), false)]
+#[case::enable_verification("false", Some(true), false)]
+#[case::disabled("false", Some(false), true)]
+fn executor_calls_share_the_router_pool(
+    #[case] global: &str,
+    #[case] ssl_verify: Option<bool>,
+    #[case] shared: bool,
+) {
+    let (base, pool) = clients(&BTreeMap::from([(
+        "SSL_VERIFY".to_owned(),
+        global.to_owned(),
+    )]));
+    let source = pool.select(ssl_verify).unwrap();
+    let client = source
+        .client(ClientRequest {
+            kind: ClientKind::Asynchronous,
+            ssl_verify,
+            custom_llm_provider: "openai",
+        })
+        .unwrap();
+    assert_eq!(Arc::ptr_eq(&client.deployments, &base.deployments), shared);
+    assert!(Arc::ptr_eq(&client.policy, &base.policy));
+    assert!(Arc::ptr_eq(
+        &client.deployments,
+        &pool.select(ssl_verify).unwrap().http.deployments
+    ));
+    let mut characters = source;
+    let Err(failure) = characters.select_sync(&Params::new(), None) else {
+        panic!("unexpected blocking client")
+    };
+    assert!(failure.to_string().contains("async client"));
+}
+
+#[rstest]
+#[case::status(false)]
+#[case::character(true)]
+#[tokio::test]
+async fn executor_calls_override_disabled_tls(#[case] character: bool) {
+    let mut sdk = provider_client();
+    sdk.pool = clients(&BTreeMap::from([
+        ("SSL_VERIFY".to_owned(), "false".to_owned()),
+        (
+            "SSL_CERT_FILE".to_owned(),
+            "missing-video-ca.pem".to_owned(),
+        ),
+    ]))
+    .1;
+    sdk.pool.select(None).unwrap();
+    sdk.pool.select(Some(false)).unwrap();
+    let entries = sdk.entries();
+    let entry = if character {
+        entries.get_character
+    } else {
+        entries.status
+    };
+    let mut args = plain_args(&[
+        ("video_id", "video_1"),
+        ("character_id", "char_1"),
+        ("custom_llm_provider", "openai"),
+        ("api_base", "http://127.0.0.1:1"),
+    ]);
+    args.fields
+        .insert("ssl_verify".to_owned(), JsonValue::Bool(true));
+    let failure = entry.call(args).await.unwrap_err();
+    assert!(class_message(&failure).contains("SSL_CERT_FILE"));
+}
+
+#[derive(Default)]
+struct LogSources {
+    ids: AtomicUsize,
+    clock: AtomicUsize,
+}
+
+impl WrapperClock for Arc<LogSources> {
+    fn now(&self) -> DateTime<FixedOffset> {
+        self.clock.fetch_add(1, Ordering::Relaxed);
+        DateTime::parse_from_rfc3339("2023-01-01T00:00:00Z").unwrap()
+    }
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+impl IdSource for Arc<LogSources> {
+    fn next_call_id(&self) -> String {
+        self.ids.fetch_add(1, Ordering::Relaxed);
+        "test-call".to_owned()
+    }
+}
+
+#[tokio::test]
+async fn executor_calls_use_injected_logging_sources() {
+    let sources = Arc::new(LogSources::default());
+    let mut sdk = provider_client();
+    sdk.clock = Box::new(Arc::clone(&sources));
+    sdk.ids = Box::new(Arc::clone(&sources));
+    let args = plain_args(&[
+        ("model", "openai/sora-2"),
+        ("prompt", "rain"),
+        ("mock_response", OBJECT),
+    ]);
+    sdk.entries().generation.call(args).await.unwrap();
+    assert_eq!(sources.clock.load(Ordering::Relaxed), 2);
+    assert!(sources.ids.load(Ordering::Relaxed) > 0);
+}

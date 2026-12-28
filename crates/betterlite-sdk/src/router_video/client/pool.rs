@@ -1,7 +1,12 @@
+use crate::call_wrapper::error::plain_error;
 use async_trait::async_trait;
-use betterlite_config::tls::Verification;
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
+use betterlite_config::types::Config;
 use betterlite_core::api::vector_store_http_write::service::WriteRequest;
-use betterlite_core::api::video_edit_transport::error::VideoClientError;
+use betterlite_core::api::video_character_transport::clients::{
+    AsyncSender, CharacterClients, SyncSender,
+};
+use betterlite_core::api::video_edit_transport::error::VideoClientError as EditError;
 use betterlite_core::api::video_edit_transport::seams::VideoClientSource as EditSource;
 use betterlite_core::api::video_remix_list_transport::client::{
     VideoClientSource, VideoSyncClient,
@@ -13,75 +18,124 @@ use betterlite_core::api::video_status_transport::records::StatusRequest;
 use betterlite_core::api::videos_http_transport::client::{
     ClientError, ClientRequest, ClientSource,
 };
+use betterlite_error::error::ErrorClass;
+use betterlite_http::interactions::base::clients::HttpClients;
+use betterlite_http::interactions::base::{ClientError as BuildError, Params};
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use super::VideoClient;
+pub struct Transport {
+    pub(in crate::router_video) http: ProxiedClient,
+    characters: AsyncSender,
+}
 
-impl VideoClient {
-    fn pooled(&self, verify: Option<bool>) -> Result<ProxiedClient, PoolError> {
-        if verify == Some(false) {
-            let mut tls = self.tls.clone();
-            tls.verification = Verification::Disabled;
-            return ProxiedClient::outbound_with_tls(&self.client.policy, &tls)
-                .map_err(PoolError::Client);
+type Built<T> = Result<T, BuildError>;
+
+pub struct Pool {
+    default: Built<Transport>,
+    overrides: BTreeMap<bool, Built<Transport>>,
+}
+
+impl Pool {
+    pub fn new(
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+        client: &ProxiedClient,
+        shared: bool,
+    ) -> Result<Self, TlsPolicyError> {
+        let policy = TlsPolicy::resolve(config, environment, None)?;
+        let build = |tls: TlsPolicy| -> Built<Transport> {
+            let http = if shared && tls == policy {
+                client.clone()
+            } else {
+                ProxiedClient::outbound_with_tls(&client.policy, &tls)?
+            };
+            let mut source = HttpClients::new(tls, Arc::clone(&client.policy));
+            let characters = source.select_async(&Params::new(), None)?;
+            Ok(Transport { http, characters })
+        };
+        let mut overrides = BTreeMap::new();
+        for verify in [true, false] {
+            let tls = TlsPolicy::resolve(config, environment, Some(verify))?;
+            if tls != policy {
+                overrides.insert(verify, build(tls));
+            }
         }
-        Ok(self.client.clone())
-    }
-}
-
-impl ClientSource for VideoClient {
-    type Client = ProxiedClient;
-    fn client(&self, request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
-        self.pooled(request.ssl_verify).map_err(ClientError::Pool)
-    }
-}
-
-impl EditSource for VideoClient {
-    type Client = ProxiedClient;
-    fn sync_client(&self, verify: Option<bool>) -> Result<Self::Client, VideoClientError> {
-        self.pooled(verify).map_err(VideoClientError::Pool)
+        Ok(Self {
+            default: build(policy.clone()),
+            overrides,
+        })
     }
 
-    fn async_client(
+    pub(in crate::router_video) fn select(
         &self,
-        _provider: &str,
         verify: Option<bool>,
-    ) -> Result<Self::Client, VideoClientError> {
-        self.pooled(verify).map_err(VideoClientError::Pool)
+    ) -> Result<&Transport, ErrorClass> {
+        let custom = verify.and_then(|key| self.overrides.get(&key));
+        custom
+            .unwrap_or(&self.default)
+            .as_ref()
+            .map_err(|error| plain_error(&error.to_string()))
     }
 }
 
-impl VideoClientSource for &VideoClient {
+impl CharacterClients for &Transport {
+    type AsyncClient = AsyncSender;
+    type SyncClient = SyncSender;
+
+    fn select_async(&mut self, _: &Params, _: Option<&AsyncSender>) -> Built<AsyncSender> {
+        Ok(self.characters.clone())
+    }
+    fn select_sync(&mut self, _: &Params, _: Option<&SyncSender>) -> Built<SyncSender> {
+        Err(BuildError::FieldType {
+            field: "client",
+            expected: "an async client",
+        })
+    }
+}
+
+impl ClientSource for Transport {
+    type Client = ProxiedClient;
+    fn client(&self, _request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
+        Ok(self.http.clone())
+    }
+}
+
+impl EditSource for Transport {
+    type Client = ProxiedClient;
+    fn sync_client(&self, _: Option<bool>) -> Result<Self::Client, EditError> {
+        Ok(self.http.clone())
+    }
+
+    fn async_client(&self, _: &str, _: Option<bool>) -> Result<Self::Client, EditError> {
+        Ok(self.http.clone())
+    }
+}
+
+impl VideoClientSource for &Transport {
     type AsyncClient = ProxiedClient;
     type SyncClient = NoBlocking;
     type Error = PoolError;
-    fn sync_client(&self, _verify: Option<bool>) -> Result<NoBlocking, PoolError> {
+    fn sync_client(&self, _: Option<bool>) -> Result<NoBlocking, PoolError> {
         Ok(NoBlocking)
     }
-    fn async_client(
-        &self,
-        _provider: ProviderId,
-        verify: Option<bool>,
-    ) -> Result<ProxiedClient, PoolError> {
-        self.pooled(verify)
+    fn async_client(&self, _: ProviderId, _: Option<bool>) -> Result<ProxiedClient, PoolError> {
+        Ok(self.http.clone())
     }
 }
 
-impl ClientFactories for VideoClient {
+impl ClientFactories for Transport {
     type Asynchronous = StatusClient;
     type Synchronous = NoBlocking;
-    fn sync_client(&self, _verify: Option<bool>) -> Result<NoBlocking, PoolError> {
+    fn sync_client(&self, _: Option<bool>) -> Result<NoBlocking, PoolError> {
         Ok(NoBlocking)
     }
-    fn async_client(
-        &self,
-        _provider: ProviderId,
-        verify: Option<bool>,
-    ) -> Result<StatusClient, PoolError> {
-        self.pooled(verify).map(StatusClient)
+    fn async_client(&self, _: ProviderId, _: Option<bool>) -> Result<StatusClient, PoolError> {
+        Ok(StatusClient(self.http.clone()))
     }
 }
 

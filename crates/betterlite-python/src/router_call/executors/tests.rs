@@ -5,11 +5,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
-use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_sdk::router_call_contract::executors::GenericExecutors;
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use rstest::rstest;
+use std::fs;
+use std::time::Duration;
+use tempfile::NamedTempFile;
 
 use super::{generic_executors, video_entries};
 use crate::completion::setup::outbound_client;
@@ -71,4 +76,53 @@ async fn video_sdk_failure_keeps_class_and_message() {
     assert_eq!(native.status_code, Some(400));
     assert_eq!(native.message, "bad video");
     assert_eq!(native.llm_provider.as_deref(), Some("openai"));
+}
+
+fn ca_environment(setting: &str, file: &NamedTempFile) -> BTreeMap<String, String> {
+    let ca = include_bytes!("../../../../betterlite-http/fuzz/corpus/http_policy/trusted-ca.pem");
+    fs::write(file.path(), ca).unwrap();
+    BTreeMap::from([
+        (setting.to_owned(), file.path().to_str().unwrap().to_owned()),
+        ("LITELLM_USER_AGENT".to_owned(), "router-video".to_owned()),
+    ])
+}
+
+#[rstest]
+#[case::content("SSL_VERIFY", "video")]
+#[case::character(
+    "SSL_CERT_FILE",
+    r#"{"object":"character","id":"char_1","name":"hero","created_at":1}"#
+)]
+#[tokio::test]
+async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[case] response: &str) {
+    let file = NamedTempFile::new().unwrap();
+    let mut messages = MessagesCore::build("{}").unwrap();
+    messages.host.environment = ca_environment(setting, &file);
+    let client = outbound_client(&messages.host.environment).unwrap();
+    let entries = video_entries(&client, &messages).unwrap();
+    file.close().unwrap();
+    let invalid = video_entries(&client, &messages).unwrap();
+    let (entry, missing) = if setting == "SSL_VERIFY" {
+        (entries.content, invalid.content)
+    } else {
+        (entries.get_character, invalid.get_character)
+    };
+    let server = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
+    let args = VideoCallArgs {
+        fields: serde_json::from_str(&format!(
+            r#"{{"custom_llm_provider":"openai","video_id":"v","character_id":"char_1","api_base":"http://{}/v1"}}"#,
+            server.address
+        )).unwrap(),
+        uploads: Vec::new(),
+        specific_deployment: false,
+    };
+    let answer = entry.call(args.clone()).await.unwrap();
+    match answer {
+        VideoReply::Bytes(bytes) => assert_eq!(bytes, response.as_bytes()),
+        VideoReply::Json(value) => assert_eq!(value["id"], "char_1"),
+    }
+    let request = server.finish().unwrap();
+    assert!(request.head.contains("user-agent: router-video"));
+    let error = missing.call(args).await.unwrap_err();
+    assert!(class_message(&error).contains("SSL_CERT_FILE"));
 }

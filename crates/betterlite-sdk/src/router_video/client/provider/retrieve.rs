@@ -82,14 +82,7 @@ impl VideoStatusConfig for Provider<'_> {
         Ok(self.headers(env.headers, env.api_key, env.litellm_params))
     }
 
-    fn get_complete_url(
-        &self,
-        _model: &str,
-        base: Option<&str>,
-        _params: &Params,
-    ) -> Result<String, ProviderFailure> {
-        Ok(complete_url(base))
-    }
+    base_url!(get_complete_url, ProviderFailure);
 
     // ast-grep-ignore: no-long-names
     fn transform_video_status_retrieve_request(

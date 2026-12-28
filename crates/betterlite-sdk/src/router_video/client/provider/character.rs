@@ -1,7 +1,5 @@
-use std::io;
-
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_character_calls::error::CharacterProviderFailure;
 use betterlite_core::api::video_character_transport::config::{
     CharacterConfig, CharacterContext, CharacterEnvironment, LookupRequest,
@@ -17,26 +15,13 @@ use betterlite_openai::video_edits::character::CharacterPart;
 use betterlite_openai::video_edits::character::transform_video_create_character_request as create;
 // ast-grep-ignore: no-long-names
 use betterlite_openai::video_edits::character::transform_video_get_character_request as get;
-use betterlite_openai::video_edits::error::VideoEditError;
 use betterlite_openai::video_edits::response::decode_character_reply;
 use betterlite_openai::videos::config::{complete_url, validate_environment};
 
-use super::Provider;
+use super::{Provider, TransformError};
 use std::io::Cursor;
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum CharacterError {
-    #[error("{message}")]
-    Response { status: u16, message: String },
-    #[error(transparent)]
-    Media(#[from] io::Error),
-    #[error(transparent)]
-    Character(#[from] VideoEditError),
-    #[error(transparent)]
-    Conversion(#[from] ResponseRewriteError),
-}
-
-impl CharacterProviderFailure for CharacterError {
+impl CharacterProviderFailure for TransformError {
     fn status_code(&self) -> Option<u16> {
         if let Self::Response { status, .. } = self {
             return Some(*status);
@@ -50,14 +35,14 @@ impl CharacterProviderFailure for CharacterError {
 }
 
 impl ErrorClasses for Provider<'_> {
-    type Error = CharacterError;
+    type Error = TransformError;
     fn get_error_class(
         &self,
         message: &str,
         status: u16,
         _headers: &ResponseHeaders,
     ) -> Self::Error {
-        CharacterError::Response {
+        TransformError::Response {
             status,
             message: message.to_owned(),
         }
@@ -75,14 +60,7 @@ impl CharacterConfig for Provider<'_> {
         validate_environment(env.headers, &credentials)
     }
 
-    fn complete_url(
-        &self,
-        _model: &str,
-        base: Option<&str>,
-        _params: &Params,
-    ) -> Result<String, Self::Error> {
-        Ok(complete_url(base))
-    }
+    base_url!(complete_url, Self::Error);
 
     fn transform_create_request(
         &self,

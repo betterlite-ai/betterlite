@@ -1,6 +1,6 @@
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_character_calls::error::{CharacterCallError, failure};
@@ -20,7 +20,6 @@ use betterlite_core::api::video_extension_call::{
 };
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
 use betterlite_core::operation::video_edit::Job;
-use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -49,7 +48,7 @@ macro_rules! character {
             let error = CharacterCallError::$unsupported { provider: provider.clone() };
             return Err(failure(error, provider, &$session.sdk.redactor).class);
         }
-        let mut clients = HttpClients::new($session.sdk.tls.clone(), Arc::clone(&$session.sdk.client.policy));
+        let mut clients = $session.provider.clients;
         let state = $session.logging.get_mut().unwrap_or_else(PoisonError::into_inner);
         let mut handler = CharacterTransport::with_generated_boundary(
             &$session.provider, &mut clients, state, &$session.env,
@@ -114,15 +113,14 @@ impl Session<'_> {
             state: &self.logging,
             env: &self.env,
         };
-        let transport = VideoTransport::new(self.sdk, &log, &SharedErrorConvert);
+        let transport = VideoTransport::new(self.provider.clients, &log, &SharedErrorConvert);
         let mut fields = self.fields;
-        let extra_body = match fields.0.get("extra_body") {
-            Some(JsonValue::String(raw)) => {
-                let body = serde_json::from_str(raw).map_err(|_| invalid("extra_body"))?;
-                fields.0.remove("extra_body");
-                body
-            }
-            _ => fields.take("extra_body")?,
+        let extra_body = if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
+            let body = serde_json::from_str(raw).map_err(|_| invalid("extra_body"))?;
+            fields.0.remove("extra_body");
+            body
+        } else {
+            fields.take("extra_body")?
         };
         fields
             .0

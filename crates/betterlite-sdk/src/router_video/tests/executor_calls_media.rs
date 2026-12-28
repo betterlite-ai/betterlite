@@ -42,7 +42,25 @@ async fn executor_calls_edit_media_or_id(#[case] video: Option<Json>, #[case] mu
         let body: Json = serde_json::from_str(&received.body).unwrap();
         assert_eq!(
             body,
-            serde_json::from_str(r#"{"video":{"id":"v1"},"prompt":"snow"}"#).unwrap()
+            serde_json::from_str::<Json>(r#"{"video":{"id":"v1"},"prompt":"snow"}"#).unwrap()
         );
     }
+}
+
+#[tokio::test]
+async fn executor_calls_preserve_explicit_video_type() {
+    let video = file("clip.webm", Some("video/quicktime"), "YWJj");
+    let received = provider_request(
+        "avideo_edit",
+        OBJECT,
+        &[
+            ("video_id", text("v1")),
+            ("prompt", text("snow")),
+            ("video", video),
+        ],
+    )
+    .await;
+    assert!(received.body.contains("clip.webm"));
+    assert!(received.body.contains("video/quicktime"));
+    assert!(!received.body.contains("video/webm"));
 }
