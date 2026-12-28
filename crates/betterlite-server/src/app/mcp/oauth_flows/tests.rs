@@ -142,7 +142,7 @@ async fn config_only_root_uses_live_slots_and_one_guard() {
     let state = state_for(&empty_config());
     let mcp = McpState::shared(&state);
     let oauth = &mcp.oauth;
-    let root = oauth.root.lock().unwrap().take().unwrap().server;
+    let root = oauth.root.lock().unwrap().take().unwrap();
     assert!(Arc::ptr_eq(&root.registry, &mcp.core.registry.servers));
     assert!(Arc::ptr_eq(&root.signer.slot, &state.shared.jwt_signer));
     assert_eq!(root.signer.jwks(), None);
@@ -216,7 +216,7 @@ async fn browser_uses_os_tokens_and_renders_the_client() {
     };
     let base = oauth.flows.request_base_url(&request);
     assert_eq!(base, "https://gateway.test");
-    let root = oauth.root.lock().unwrap().take().unwrap().server;
+    let root = oauth.root.lock().unwrap().take().unwrap();
     assert!((root.exchange_context)().is_none());
     let auth = &root.subject_tokens.authorizer;
     let proof = auth.authorize("invalid", &root.exchange_context).await;

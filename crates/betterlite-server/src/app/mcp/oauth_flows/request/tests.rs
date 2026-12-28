@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::take_router;
 use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
 use crate::auth::failures::stage_failure_response;
@@ -59,8 +60,22 @@ struct Discovery {
 
 fn app(state: &Arc<ServerState>) -> Router {
     let area = McpState::shared(state);
-    let root = area.oauth.root.lock().unwrap().take().unwrap();
-    root.router()
+    take_router(&area.oauth).unwrap()
+}
+
+#[tokio::test]
+async fn shared_state_yields_one_authorization_router() {
+    let state = state_for(&empty_config());
+    let area = McpState::shared(&state);
+    let router = app(&state);
+    assert!(take_router(&area.oauth).is_none());
+    let request = Request::get(format!("https://gateway.test{DOCUMENT}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        discovery(&router, request).await.issuer,
+        "https://gateway.test"
+    );
 }
 
 async fn discovery(router: &Router, request: Request<Body>) -> Discovery {
@@ -195,13 +210,13 @@ fn exchange_app(
     assert!(!state.shared.proxy_logging.premium_user());
     let area = McpState::shared(&state);
     assert!(area.oauth.token_exchange_available);
-    let root = area.oauth.root.lock().unwrap().take().unwrap();
+    let cipher = &area.oauth.flows.0.dcr.decryptor;
     let client = GatewayDcrClient {
         redirect_uris: vec!["https://app.test/callback".to_owned()],
         iat: 1_600_000_000,
     };
-    let id = seal(GATEWAY_DCR_CLIENT_ID_PREFIX, &client, &root.server.cipher).unwrap();
-    (state, root.router(), id)
+    let id = seal(GATEWAY_DCR_CLIENT_ID_PREFIX, &client, cipher).unwrap();
+    (state, take_router(&area.oauth).unwrap(), id)
 }
 
 async fn exchange(router: &Router, client: &str, team: &str, resource: &str) -> Response {

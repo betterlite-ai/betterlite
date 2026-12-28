@@ -39,7 +39,7 @@ use self::{
         OsEntropy, RedisClaims, SlotSigner, claim_authority,
         ports::{Access, Consent, Exchange},
     },
-    request::{Base, Current, Root, current},
+    request::{Base, Current, current},
     shared_flows::Flows,
     store::{Clients, Discovery, Tokens},
     upstream::{Faults, UpstreamOauthClient as Client},
@@ -69,7 +69,7 @@ type ServerRoot =
 
 pub struct McpOauth {
     // OauthRoot::router consumes the state when B8624 mounts it.
-    pub root: Mutex<Option<Root>>,
+    root: Mutex<Option<ServerRoot>>,
     pub flows: Flows,
     pub route_auth: Access,
     pub base: Arc<Base>,
@@ -111,8 +111,8 @@ impl McpOauth {
         Self {
             token_exchange_available: server.subject_tokens.inputs.0.refusal().is_none(),
             route_auth: server.route_auth.clone(),
-            base: Arc::clone(&base),
-            root: Mutex::new(Some(Root { server, base })),
+            base,
+            root: Mutex::new(Some(server)),
             flows,
             redirect_allowlists,
             redis,

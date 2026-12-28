@@ -1,5 +1,6 @@
 mod tests;
-use super::ServerRoot;
+
+use super::McpOauth;
 use crate::auth::{
     body_buffering::{BufferError, max_body_bytes, read_body},
     failures::{body_too_large_response, unreadable_body_response},
@@ -20,18 +21,17 @@ use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_mcp::mcp::{auth_flows::RequestBase, oauth_routes::ports::RequestParts};
 use opentelemetry::{Context, context::FutureExt as _};
 use std::net::SocketAddr;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use tokio::time::{Duration, timeout};
 
-pub struct Root {
-    pub(super) server: ServerRoot,
-    pub(super) base: Arc<Base>,
-}
-impl Root {
-    pub fn router(self) -> Router {
-        let context = from_fn_with_state(self.base, with_request_context);
-        self.server.router().layer(context)
-    }
+// The token authorizer needs the request layer to see the caller's team and trusted origin.
+pub fn take_router(oauth: &McpOauth) -> Option<Router> {
+    let server = {
+        let mut slot = oauth.root.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.take()?
+    };
+    let context = from_fn_with_state(Arc::clone(&oauth.base), with_request_context);
+    Some(server.router().layer(context))
 }
 
 pub struct Facts {
