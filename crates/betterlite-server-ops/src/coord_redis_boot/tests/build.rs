@@ -1,9 +1,15 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_test_ports::refused_port::RefusedPort;
+use futures_util::future::join;
 use secrecy::ExposeSecret as _;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
 
 use super::support::{environment, live, no_environment, params, wiring};
 use crate::coord_redis_boot::build::{
@@ -149,15 +155,43 @@ async fn build_usage_redis_builds_a_plain_client() {
     assert_eq!(cache.transport.settings.port, Some(i64::from(port)));
 }
 
+async fn withhold_auth_reply(listener: &TcpListener) {
+    let (stream, _peer) = listener.accept().await.unwrap();
+    let mut setup = String::new();
+    stream.take(4096).read_to_string(&mut setup).await.unwrap();
+    assert!(setup.lines().any(|line| line == "AUTH"));
+}
+
+#[tokio::test]
+async fn build_usage_redis_closes_both_stalled_tcp_setup_connections() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let block = params(&format!(
+        r#"{{"host":"127.0.0.1","port":{port},"password":"test-only","socket_connect_timeout":0.2,"socket_timeout":5}}"#
+    ));
+    let wire = wiring();
+    let secrets = live(no_environment());
+    let build = build_usage_redis(&block, &wire, &secrets);
+    let stalled = async {
+        withhold_auth_reply(&listener).await;
+        withhold_auth_reply(&listener).await;
+    };
+    let (cache, ()) = timeout(Duration::from_secs(2), join(build, stalled))
+        .await
+        .expect("INFO and health setup must each release their socket");
+    assert_eq!(
+        cache.unwrap().redis_major_version,
+        wire.default_major_version
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn build_usage_redis_bounds_a_full_unix_accept_queue() {
     use std::io::ErrorKind;
-    use std::time::Duration;
 
     use tempfile::tempdir;
     use tokio::net::{UnixSocket, UnixStream};
-    use tokio::time::timeout;
 
     let directory = tempdir().unwrap();
     let path = directory.path().join("redis.sock");

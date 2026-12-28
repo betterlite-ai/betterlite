@@ -600,6 +600,7 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
     let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
     assert!(cache.transport.cluster_client.initialized());
+    assert!(cache.admin.ping(None).await.unwrap());
     tasks.shutdown().await;
 }
 
