@@ -5,7 +5,9 @@ use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::responses_read_routes::error::internal;
-use crate::cost_service::deployment::{calculate, text};
+use crate::cost_service::deployment::{
+    CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request, text,
+};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
@@ -19,19 +21,15 @@ use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
-use betterlite_core::cost::recording::CostRequest;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_core::routes::CallType;
-use betterlite_core::{cost::special::request::LoggingView, operation::responses::ResponsesResult};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
-use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
-
-const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
+use betterlite_openai::openai_base_config::Object;
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -120,7 +118,7 @@ pub(crate) async fn priced(
     }
     if let Some(slot) = index
         && let Some(deployment) = server.executor.deployments.get(slot)
-        && let Ok(inputs) = CostInputs::read(data, &stamped.response, hidden)
+        && let Ok(inputs) = cost_inputs(data, &stamped.response, hidden)
     {
         let empty = JsonObject::new();
         let request = cost_request(deployment, hidden, &inputs, &empty, CallType::Aresponses);
@@ -131,82 +129,21 @@ pub(crate) async fn priced(
     created
 }
 
-// Pricing reads requested options and the tool calls that actually completed from different objects.
-pub(crate) struct CostInputs<'reply> {
-    params: JsonObject,
-    tools: JsonObject,
-    body: Json,
-    view: ResponseView<'reply>,
-}
-
-impl<'reply> CostInputs<'reply> {
-    fn read(
-        data: &Object,
-        response: &'reply ResponsesApiResponse,
-        hidden: &'reply JsonObject,
-    ) -> Result<Self, ResponseRewriteError> {
-        let params = transcode(data)?;
-        let usage = response.usage.as_ref();
-        let view = ResponseView::Typed(TypedResponse {
-            kind: ResponseKind::Responses,
-            model: response.model.as_deref(),
-            usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
-            service_tier: text(response.extra.get("service_tier")),
-            hidden_params: Some(hidden),
-        });
-        Ok(Self::new(params, transcode(response)?, view))
-    }
-
-    pub(crate) fn new(params: JsonObject, body: Json, view: ResponseView<'reply>) -> Self {
-        let mut tools = JsonObject::new();
-        if let Ok(Some(web)) = get_web_search_options(&params) {
-            tools.insert("web_search_options".to_owned(), Json::Object(web.fields));
-        }
-        if let Ok(Some(file)) = get_file_search_tool_call(&params) {
-            tools.insert("file_search".to_owned(), Json::Object(file.fields));
-        }
-        Self {
-            params,
-            tools,
-            body,
-            view,
-        }
-    }
-}
-
-pub(crate) fn cost_request<'call>(
-    deployment: &'call ChatDeployment,
-    hidden: &'call JsonObject,
-    inputs: &'call CostInputs<'_>,
-    empty: &'call JsonObject,
-    call_type: CallType,
-) -> CostRequest<'call> {
-    let model = deployment.litellm_model.as_str();
-    // A replay resets optional parameters but keeps the original tool settings.
-    let replay = matches!(hidden.get("cache_hit"), Some(Json::Bool(true)));
-    CostRequest {
-        model,
-        // LiteLLM prices the replay for the header before recording the cache hit for spend.
-        cache_hit: Some(false),
-        custom_llm_provider: text(hidden.get(CUSTOM_LLM_PROVIDER)),
-        base_model: None,
-        call_type: <&str>::from(call_type),
-        optional_params: if replay { empty } else { &inputs.params },
-        custom_pricing: false,
-        prompt: "",
-        standard_built_in_tools_params: &inputs.tools,
-        router_model_id: Some(&deployment.model_id),
-        data_residency: None,
-        vertex_location: None,
-        region_name: None,
-        body: Some(&inputs.body),
-        logging: LoggingView {
-            model: Some(model),
-            params: Some(&inputs.params),
-            timing: None,
-        },
-        response: &inputs.view,
-    }
+fn cost_inputs<'reply>(
+    data: &Object,
+    response: &'reply ResponsesApiResponse,
+    hidden: &'reply JsonObject,
+) -> Result<CostInputs<'reply>, ResponseRewriteError> {
+    let params = transcode(data)?;
+    let usage = response.usage.as_ref();
+    let view = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Responses,
+        model: response.model.as_deref(),
+        usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
+        service_tier: text(response.extra.get("service_tier")),
+        hidden_params: Some(hidden),
+    });
+    Ok(CostInputs::new(params, transcode(response)?, view))
 }
 
 pub(super) async fn answered(

@@ -8,10 +8,13 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::cost::recording::identity::resolve_vertex_location;
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest as Bill, PortFailure};
+use betterlite_core::cost::special::request::LoggingView;
+use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::ptu_pricing::{PtuModelInfo, spillover::is_spilled_over_ptu_request};
+use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
 use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
 use betterlite_models::{price_lookup::PriceLookup as _, tiered_pricing::Scalar};
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -199,4 +202,67 @@ fn deployment_service(
         shared.database.clone(),
         Arc::clone(&shared.overrides),
     )?)
+}
+
+pub(crate) const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
+
+// Pricing reads requested options and the tool calls that actually completed from different objects.
+pub(crate) struct CostInputs<'reply> {
+    params: JsonObject,
+    tools: JsonObject,
+    body: Json,
+    view: ResponseView<'reply>,
+}
+
+impl<'reply> CostInputs<'reply> {
+    pub(crate) fn new(params: JsonObject, body: Json, view: ResponseView<'reply>) -> Self {
+        let mut tools = JsonObject::new();
+        if let Ok(Some(web)) = get_web_search_options(&params) {
+            tools.insert("web_search_options".to_owned(), Json::Object(web.fields));
+        }
+        if let Ok(Some(file)) = get_file_search_tool_call(&params) {
+            tools.insert("file_search".to_owned(), Json::Object(file.fields));
+        }
+        Self {
+            params,
+            tools,
+            body,
+            view,
+        }
+    }
+}
+
+pub(crate) fn cost_request<'call>(
+    deployment: &'call ChatDeployment,
+    hidden: &'call JsonObject,
+    inputs: &'call CostInputs<'_>,
+    empty: &'call JsonObject,
+    call_type: CallType,
+) -> Bill<'call> {
+    let model = deployment.litellm_model.as_str();
+    // A replay resets optional parameters but keeps the original tool settings.
+    let replay = matches!(hidden.get("cache_hit"), Some(Json::Bool(true)));
+    Bill {
+        model,
+        // LiteLLM prices the replay for the header before recording the cache hit for spend.
+        cache_hit: Some(false),
+        custom_llm_provider: text(hidden.get(CUSTOM_LLM_PROVIDER)),
+        base_model: None,
+        call_type: <&str>::from(call_type),
+        optional_params: if replay { empty } else { &inputs.params },
+        custom_pricing: false,
+        prompt: "",
+        standard_built_in_tools_params: &inputs.tools,
+        router_model_id: Some(&deployment.model_id),
+        data_residency: None,
+        vertex_location: None,
+        region_name: None,
+        body: Some(&inputs.body),
+        logging: LoggingView {
+            model: Some(model),
+            params: Some(&inputs.params),
+            timing: None,
+        },
+        response: &inputs.view,
+    }
 }

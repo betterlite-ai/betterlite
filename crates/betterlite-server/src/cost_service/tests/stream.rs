@@ -75,7 +75,6 @@ use super::{
     CATALOG, Stored, bill_call, billing_args, chat_usage, clock, hf_response, hf_service,
     hidden_fields, response_cost,
 };
-use crate::api::responses_routes::processing::{CostInputs, cost_request};
 use crate::app::inference::chat_stream::assembly::{StreamBilling, priced_items};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
@@ -83,7 +82,9 @@ use crate::app::inference::chat_stream::tests::{
     final_usage, item_source, sse,
 };
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
-use crate::cost_service::deployment::{deployment_lookup, registration_key};
+use crate::cost_service::deployment::{
+    CostInputs, cost_request, deployment_lookup, registration_key,
+};
 use crate::cost_service::xai::XaiPricing;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::routes::tests::executor_and_shared;
