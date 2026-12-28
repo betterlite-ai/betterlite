@@ -1,5 +1,5 @@
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_azure::azure_arc_identity::{ArcTransport, MetadataRequest, MetadataResponse};
 use betterlite_azure::azure_client_secret::transport::{
@@ -10,7 +10,8 @@ use betterlite_azure::azure_hosted_identity::request::{
 };
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
 use betterlite_azure::azure_username_password::transport::{
-    GrantReply, HttpRequest as PasswordRequest, Transport as PasswordTransport,
+    GRANT_BACKOFFS, GrantReply, HttpRequest as PasswordRequest, Transport as PasswordTransport,
+    retry_delay,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
@@ -19,6 +20,7 @@ use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 use tokio::runtime::Handle;
+use tokio::time::sleep;
 use url::Url;
 
 use betterlite_azure::oidc_exchange::transport::{
@@ -67,19 +69,12 @@ impl<'url> TryFrom<&'url PasswordRequest> for Exchange<'url> {
     type Error = io::Error;
 
     fn try_from(request: &'url PasswordRequest) -> Result<Self, Self::Error> {
-        let PasswordRequest {
-            method,
-            url,
-            query,
-            headers,
-            form,
-        } = request;
         Ok(Self {
-            method: request_method(*method),
-            url,
-            query: query.clone(),
-            headers: header_map(headers.clone())?,
-            body: form_body(form),
+            method: request_method(request.method),
+            url: &request.url,
+            query: request.query.clone(),
+            headers: header_map(request.headers.clone())?,
+            body: form_body(&request.form),
             deadline: TOKEN_TIMEOUT,
         })
     }
@@ -145,10 +140,7 @@ fn header_map(headers: Vec<(String, String)>) -> io::Result<HeaderMap> {
 
 fn form_body(form: &[(String, String)]) -> RequestBody {
     let encoded = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(
-            form.iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-        )
+        .extend_pairs(form)
         .finish();
     RequestBody::Bytes {
         content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
@@ -163,9 +155,12 @@ fn text_reply(status: u16, body: Vec<u8>) -> io::Result<(u16, SecretString)> {
 }
 
 fn content_type(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(CONTENT_TYPE)
+    let values: Vec<String> = headers
+        .get_all(CONTENT_TYPE)
+        .iter()
         .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
 }
 
 // HTTP header bytes outside ASCII are ISO-8859-1, as http.client reads them
@@ -205,16 +200,14 @@ impl ClientSecretTransport for AzureHttp {
             HttpMethod::Get => (Method::GET, RequestBody::Empty),
             HttpMethod::Post => (Method::POST, form_body(&request.form)),
         };
-        let reply = self.exchange(Exchange {
+        self.form_exchange(Exchange {
             method,
             url: &request.url,
             query: request.query.clone(),
             headers,
             body: request_body,
             deadline: TOKEN_TIMEOUT,
-        })?;
-        let (status, body) = text_reply(reply.status, reply.body)?;
-        Ok(HttpReply { status, body })
+        })
     }
 }
 
@@ -224,7 +217,25 @@ impl PasswordTransport for AzureHttp {
     }
 
     fn send_grant(&self, request: &PasswordRequest) -> io::Result<GrantReply> {
-        let response = self.exchange(Exchange::try_from(request)?)?;
+        let timeout = io::ErrorKind::TimedOut;
+        let start = Instant::now();
+        let mut delays = GRANT_BACKOFFS.into_iter();
+        let response = loop {
+            let mut exchange = Exchange::try_from(request)?;
+            exchange.deadline = TOKEN_TIMEOUT.checked_sub(start.elapsed()).ok_or(timeout)?;
+            let reply = self.exchange(exchange)?;
+            let now = self.now_unix_seconds();
+            let Some(delay) = delays
+                .next()
+                .and_then(|base| retry_delay(reply.status, &reply.headers, now, base))
+            else {
+                break reply;
+            };
+            if delay >= TOKEN_TIMEOUT.saturating_sub(start.elapsed()) {
+                return Err(io::Error::from(timeout));
+            }
+            self.runtime.block_on(async { sleep(delay).await });
+        };
         Ok(GrantReply {
             status: response.status,
             content_type: content_type(&response.headers),

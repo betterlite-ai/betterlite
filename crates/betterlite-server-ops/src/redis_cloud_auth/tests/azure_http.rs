@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SeenHttp {
     method: String,
@@ -9,9 +11,7 @@ struct SeenHttp {
 #[derive(Clone)]
 struct HttpState {
     seen: Arc<Mutex<Vec<SeenHttp>>>,
-    status: u16,
-    body: &'static str,
-    content_type: Option<&'static str>,
+    replies: Arc<Mutex<VecDeque<Response>>>,
 }
 
 struct HttpServer {
@@ -37,9 +37,13 @@ async fn record_http(
         headers: recorded,
         body,
     });
-    let status = StatusCode::from_u16(state.status).unwrap();
-    let mut response = (status, state.body).into_response();
-    if let Some(content_type) = state.content_type {
+    state.replies.lock().unwrap().pop_front().unwrap()
+}
+
+fn http_response(status: u16, body: &'static str, media: Option<&'static str>) -> Response {
+    let code = StatusCode::from_u16(status).unwrap();
+    let mut response = (code, body).into_response();
+    if let Some(content_type) = media {
         response.headers_mut().insert(
             HeaderName::from_static("content-type"),
             HeaderValue::from_static(content_type),
@@ -59,12 +63,14 @@ async fn http_server(
     body: &'static str,
     content_type: Option<&'static str>,
 ) -> HttpServer {
+    serve_replies(vec![http_response(status, body, content_type)]).await
+}
+
+async fn serve_replies(replies: Vec<Response>) -> HttpServer {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let state = HttpState {
         seen: Arc::clone(&seen),
-        status,
-        body,
-        content_type,
+        replies: Arc::new(Mutex::new(VecDeque::from(replies))),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -183,22 +189,21 @@ async fn azure_http_the_password_transport_posts_the_form() {
 }
 
 mod azure_http {
+    use betterlite_azure::azure_username_password::UsernamePasswordError;
+    use betterlite_azure::azure_username_password::token::PasswordTokenError;
+    use betterlite_azure::azure_username_password::transport::GrantReply;
     use rstest::rstest;
     use secrecy::ExposeSecret as _;
+    use std::io;
 
     use super::{
-        HttpMethod, PasswordRequest, PasswordTransport as _, azure_http, http_server, run_blocking,
+        HeaderValue, HttpMethod, HttpServer, PasswordRequest, PasswordTransport as _, azure_http,
+        http_response, http_server, run_blocking, serve_replies,
     };
 
-    #[rstest]
-    #[case::binary(200, Some("application/octet-stream"))]
-    #[case::text(403, Some("text/plain; charset=utf-8"))]
-    #[case::json(429, Some("Application/Problem+Json"))]
-    #[case::absent(401, None)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn password_grant_reply(#[case] status: u16, #[case] media: Option<&'static str>) {
-        let body = r#"{"error":"invalid_grant"}"#;
-        let server = http_server(status, body, media).await;
+    const GRANT: &str = r#"{"access_token":"access","expires_in":900,"id_token_claims":{"aud":"client","sub":"subject","upn":"user","iss":"https://issuer/t"}}"#;
+
+    async fn post_password(server: &HttpServer) -> io::Result<GrantReply> {
         let transport = azure_http();
         let request = PasswordRequest {
             method: HttpMethod::Post,
@@ -207,9 +212,87 @@ mod azure_http {
             headers: vec![("Accept".to_owned(), "application/json".to_owned())],
             form: vec![("grant_type".to_owned(), "password".to_owned())],
         };
-        let reply = run_blocking(move || transport.send_grant(&request))
-            .await
-            .unwrap();
+        run_blocking(move || transport.send_grant(&request)).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conflicting_content_types() {
+        let mut response = http_response(200, GRANT, Some("application/json"));
+        response.headers_mut().append(
+            "content-type",
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        let server = serve_replies(vec![response]).await;
+        let reply = post_password(&server).await.unwrap();
+        let media = reply.content_type.as_deref();
+        assert_eq!(media, Some("application/json, application/octet-stream"));
+        let result = reply.decode("client", 0);
+        assert!(matches!(
+            result,
+            Err(UsernamePasswordError::Authentication {
+                status: 200,
+                sdk_status: None,
+                source: PasswordTokenError::UnsupportedMediaType
+            })
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn throttled_then_successful() {
+        let server = serve_replies(vec![
+            http_response(429, "{}", Some("application/json")),
+            http_response(200, GRANT, Some("application/json")),
+        ])
+        .await;
+        let reply = post_password(&server).await.unwrap();
+        assert_eq!(reply.status, 200);
+        let token = reply.decode("client", 0).unwrap();
+        assert_eq!(token.access_token.expose_secret(), "access");
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].body, seen[1].body);
+        assert_eq!(seen[1].method, "POST");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retry_exhaustion_preserves_last_reply() {
+        let replies = [408, 500, 503, 504].map(|status| {
+            let mut response = http_response(status, "unavailable", Some("text/plain"));
+            response
+                .headers_mut()
+                .insert("x-ms-retry-after-ms", HeaderValue::from_static("1"));
+            response
+        });
+        let server = serve_replies(Vec::from(replies)).await;
+        let reply = post_password(&server).await.unwrap();
+        assert_eq!(server.seen.lock().unwrap().len(), 4);
+        assert_eq!(reply.status, 504);
+        assert_eq!(reply.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(reply.body.expose_secret(), b"unavailable");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retry_respects_deadline() {
+        let mut response = http_response(403, "{}", None);
+        response
+            .headers_mut()
+            .insert("retry-after", HeaderValue::from_static("31"));
+        let server = serve_replies(vec![response]).await;
+        let error = post_password(&server).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(server.seen.lock().unwrap().len(), 1);
+    }
+
+    #[rstest]
+    #[case::binary(200, Some("application/octet-stream"))]
+    #[case::text(403, Some("text/plain; charset=utf-8"))]
+    #[case::json(400, Some("Application/Problem+Json"))]
+    #[case::absent(401, None)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn password_grant_reply(#[case] status: u16, #[case] media: Option<&'static str>) {
+        let body = r#"{"error":"invalid_grant"}"#;
+        let server = http_server(status, body, media).await;
+        let reply = post_password(&server).await.unwrap();
         assert_eq!(reply.status, status);
         assert_eq!(reply.content_type.as_deref(), media);
         assert_eq!(reply.body.expose_secret(), body.as_bytes());
