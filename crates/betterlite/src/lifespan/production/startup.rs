@@ -49,31 +49,6 @@ use crate::startup_checks::database_steps::{
 use crate::startup_checks::jwt::init_jwt_auth;
 use crate::verbose_levels::LevelPlan;
 
-fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
-    Box::pin(async move {
-        let mut rng = StdRng::try_from_rng(&mut SysRng)
-            .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
-        let jobs = register_background_jobs(inputs, &mut rng).await;
-        jobs.map_err(|error| StepError::new("register_jobs", error))
-    })
-}
-
-fn take_background_job_inputs(
-    startup: &ProductionStartup,
-) -> StepFuture<'_, Option<RegisteredJobs>> {
-    Box::pin(async move {
-        let pending = {
-            let slot = &startup.resources;
-            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-            held.background_jobs.take()
-        };
-        match pending {
-            Some(inputs) => register_job_inputs(inputs).await.map(Some),
-            None => Ok(None),
-        }
-    })
-}
-
 impl StartupSteps for ProductionStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         super::startup_helpers::apply_verbose_levels(self, plan);
@@ -210,10 +185,12 @@ impl StartupSteps for ProductionStartup {
         }))
     }
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
-        register_job_inputs(inputs)
-    }
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        take_background_job_inputs(self)
+        Box::pin(async move {
+            let mut rng = StdRng::try_from_rng(&mut SysRng)
+                .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
+            let jobs = register_background_jobs(inputs, &mut rng).await;
+            jobs.map_err(|error| StepError::new("register_jobs", error))
+        })
     }
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
         super::budget::update_team_budgets(self, db, cfg)
