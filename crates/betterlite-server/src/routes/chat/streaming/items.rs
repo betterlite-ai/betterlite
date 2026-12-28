@@ -10,7 +10,9 @@ use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
+use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
@@ -49,19 +51,34 @@ enum Decoded {
     Failed(StreamFailure),
 }
 
+pub(crate) type RelaySource = (UpstreamItems, Arc<Billing>);
+
+impl From<UpstreamItems> for RelaySource {
+    fn from(source: UpstreamItems) -> Self {
+        let billing = Arc::new(Billing::from(&source));
+        (source, billing)
+    }
+}
+
 // the generator writes its own [DONE], so the provider's never becomes an item
-pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
+pub(crate) fn upstream_items<Source>(input: Source, deployment: &ChatDeployment) -> ItemStream
+where
+    RelaySource: From<Source>,
+{
+    let (source, billing) = RelaySource::from(input);
     let mut reader = Reader {
+        remaining: source.executor.client.limits.body_bytes,
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
+        billing,
     };
     async_stream::stream! {
         loop {
             let read = reader.read().await;
             // only a failed read ends on an error, and the wrapper logs it before the generator sees it
             if let Some(Err(failure)) = read.items.last() {
-                Box::pin(fail_stream(&reader.source.end, failure)).await;
+                Box::pin(reader.fail(failure)).await;
             }
             for item in read.items {
                 yield item;
@@ -69,6 +86,12 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
             match read.ending {
                 Ending::Open => {}
                 Ending::Finished => {
+                    if let Some((body, _)) = Box::pin(reader.billing.finish(&reader.source.model)).await {
+                        let item = reader.logged_chunk(body);
+                        if reader.source.include_usage {
+                            yield Ok(item);
+                        }
+                    }
                     finish_stream(&reader.source.end).await;
                     return;
                 }
@@ -83,9 +106,27 @@ struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
+    billing: Arc<Billing>,
+    remaining: usize,
 }
 
 impl Reader {
+    async fn fail(&mut self, failure: &StreamFailure) {
+        if self.billing.pricing.is_some()
+            && let Some((body, cost)) = self.billing.finish(&self.source.model).await
+        {
+            let _logged = self.logged_chunk(body);
+            if let Some(exit) = &mut self.source.end.failure {
+                *exit = Arc::new(FailureExit {
+                    runtime: Arc::clone(&exit.runtime),
+                    proxy_logging: Arc::clone(&exit.proxy_logging),
+                    costs: Some(Arc::new(PartialCharge(cost))),
+                });
+            }
+        }
+        Box::pin(fail_stream(&self.source.end, failure)).await;
+    }
+
     async fn read(&mut self) -> Read {
         let events = match self.source.upstream.next().await {
             Some(Ok(bytes)) => match self.parser.push(&bytes) {
@@ -109,7 +150,7 @@ impl Reader {
         self.decoded(events)
     }
 
-    fn decoded(&self, events: Vec<Vec<u8>>) -> Read {
+    fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
         let mut items = Vec::with_capacity(events.len());
         for event in events {
             match self.decode(&event) {
@@ -136,7 +177,7 @@ impl Reader {
         }
     }
 
-    fn decode(&self, event: &[u8]) -> Decoded {
+    fn decode(&mut self, event: &[u8]) -> Decoded {
         if event == b"[DONE]" {
             return Decoded::Done;
         }
@@ -147,12 +188,16 @@ impl Reader {
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        match client_frame(
-            &sanitized,
-            &source.model,
-            source.include_usage,
-            &self.origin,
-        ) {
+        let Some(left) = self.remaining.checked_sub(sanitized.len()) else {
+            return Decoded::Failed(relay_failure(&"chat stream exceeded the body limit"));
+        };
+        self.remaining = left;
+        match self.billing.retain(&sanitized) {
+            Ok(true) => return Decoded::Skipped,
+            Ok(false) => {}
+            Err(error) => return Decoded::Failed(relay_failure(&error)),
+        }
+        match client_frame(&sanitized, &source.model, false, &self.origin) {
             Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
             Ok(
                 Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
@@ -162,7 +207,7 @@ impl Reader {
         }
     }
 
-    fn logged_chunk(&self, body: JsonObject) -> StreamItem {
+    fn logged_chunk(&self, mut body: JsonObject) -> StreamItem {
         self.source
             .end
             .log
@@ -171,6 +216,7 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner)
             .chunks
             .push(body.clone());
+        body.shift_remove("_hidden_params");
         StreamItem::Chunk(StreamChunk {
             body,
             kind: ChunkKind::ModelStream,
