@@ -1,0 +1,19 @@
+name: mcp-rest-preview-connection-view-only-admin-403
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+env: {ORACLE_CASE_GROUP: mcp-rest-preview-connection-view-only-admin-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-user}]
+    keys:
+      - {token: sk-mcp-user, user_id: mcp-user, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /mcp-rest/test/connection
+      headers: {content-type: application/json, authorization: Bearer sk-mcp-user}
+      body: {transport: http, url: "http://127.0.0.1:1/mcp"}
+    captures: [{name: denied, source: {body: {pointer: /detail/error}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
