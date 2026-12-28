@@ -4,10 +4,7 @@ use super::super::{search::RequestSearch, tests::ports};
 use super::{AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_mcp::{
-    client::tools::result::ContentBlock,
-    wire_compat::tool_outcome::{TextResult, ToolOutcome},
-};
+use betterlite_mcp::client::tools::result::ContentBlock;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server_mcp::mcp::{
@@ -17,7 +14,7 @@ use betterlite_server_mcp::mcp::{
         VirtualCall, VirtualProxyCall, VirtualTools as _, dispatch_virtual_mcp_tool,
     },
     search_handlers::{
-        ports::{McpDenial, McpOperations, SearchPortError, SearchPorts, ToolExecution},
+        ports::{McpOperations as _, SearchPortError, SearchPorts, ToolExecution},
         types::{
             AccessibleAgent, AccessibleSkill, AgentSearchOutcome, CallerScope, McpRequestScope,
             SearchOutcome, SkillSearchOutcome,
@@ -85,49 +82,158 @@ impl SearchPorts for Checks {
     }
 }
 
+use super::Gateway;
+use betterlite_core::api::mcp_client_resources::types::{
+    GetPromptRequestParams, GetPromptResult, ReadResourceResult,
+};
+use betterlite_mcp::{
+    client::tools::result::{CallToolResult, ToolCallResult},
+    faults::list_outcomes::AggregateToolListing,
+    server_record::MCPServer,
+};
+use betterlite_server_mcp::mcp::{
+    ops_execution::types::RequestData,
+    ops_gateway::{
+        backend::{
+            DetailCall, EnrichCall, ExecuteCall, GatewayBackend, ListingCall, ScopedCall, ToolCall,
+        },
+        context::OperationContext,
+        error::GatewayError,
+        operation::ProgressSink,
+    },
+    ops_listing::backend::{DiscoveryItems, DiscoveryKind},
+};
+use url::Url;
+
 #[async_trait]
-impl McpOperations for Checks {
-    async fn list_mcp_tools(
+impl GatewayBackend for Checks {
+    async fn list_tools(
         &self,
-        _caller: &CallerScope,
-        scope: &McpRequestScope,
-        proxy_mode: bool,
-    ) -> Result<Vec<MCPTool>, SearchPortError> {
-        assert_eq!(scope.client_ip.as_deref(), Some("127.0.0.1"));
-        assert_eq!(proxy_mode, scope.mcp_servers.is_some());
-        Ok(Vec::new())
+        call: ListingCall<'_>,
+        log_to_spendlogs: bool,
+    ) -> Result<AggregateToolListing<MCPTool>, GatewayError> {
+        assert_eq!(call.client_ip, Some("127.0.0.1"));
+        assert!(call.headers.auth.is_some());
+        assert_eq!(call.proxy_mode, call.names.is_some());
+        assert!(!log_to_spendlogs);
+        Ok(AggregateToolListing {
+            tools: Vec::new(),
+            outcomes: Vec::new(),
+        })
     }
-    async fn get_allowed_mcp_servers(
-        &self,
-        _caller: &CallerScope,
-        _scope: &McpRequestScope,
-    ) -> Result<Vec<String>, SearchPortError> {
-        Ok(vec!["toolsrv".to_owned()])
+    async fn request_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, GatewayError> {
+        assert_eq!(call.client_ip, Some("127.0.0.1"));
+        assert!(call.auth.is_some());
+        Ok(vec![
+            serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+                .unwrap(),
+        ])
     }
-    async fn raise_denied_scoped_mcp_access(
-        &self,
-        _caller: &CallerScope,
-        _scope: &McpRequestScope,
-        _names: &[String],
-    ) -> McpDenial {
-        panic!("allowed server")
+    async fn denial(&self, call: ScopedCall<'_>) -> GatewayError {
+        assert_eq!(call.names.unwrap(), ["private"]);
+        GatewayError::Http {
+            status: 403,
+            detail: serde_json::from_str(r#""denied""#).unwrap(),
+        }
     }
-    async fn execute_mcp_tool(
+    async fn execute_tool(
         &self,
-        call: ToolExecution<'_>,
-    ) -> Result<ToolOutcome, SearchPortError> {
-        assert_eq!(call.tool_name, "echo");
-        assert_eq!(call.allowed_servers, ["toolsrv"]);
+        call: ExecuteCall<'_>,
+        progress: Option<&dyn ProgressSink>,
+    ) -> Result<ToolCallResult, GatewayError> {
+        assert_eq!(call.name, "echo");
+        assert_eq!(
+            call.allowed_servers.first().unwrap().fields.server_id,
+            "toolsrv"
+        );
         assert_eq!(
             call.guardrail_context
                 .and_then(|guard| guard.model.as_deref()),
             Some("MCP: echo")
         );
         assert!(call.arguments.contains_key("obj"));
-        Ok(ToolOutcome::Text(TextResult {
-            text: "executed".to_owned(),
-        }))
+        assert!(call.credentials.auth.is_some());
+        assert_eq!(call.credentials.client_ip, Some("127.0.0.1"));
+        assert!(progress.is_none());
+        Ok(ToolCallResult::Complete(
+            serde_json::from_str(
+                r#"{"content":[{"type":"text","text":"executed"}],"isError":false}"#,
+            )
+            .unwrap(),
+        ))
     }
+    async fn discover(&self, _kind: DiscoveryKind, _call: ListingCall<'_>) -> DiscoveryItems {
+        panic!("no discovery for a virtual call")
+    }
+    async fn call_scope(&self, _call: ScopedCall<'_>) -> Result<Vec<MCPServer>, GatewayError> {
+        panic!("virtual calls require the client IP filter")
+    }
+    async fn get_prompt(
+        &self,
+        _call: DetailCall<'_>,
+        _params: GetPromptRequestParams,
+    ) -> Result<GetPromptResult, GatewayError> {
+        panic!("no prompt request")
+    }
+    async fn read_resource(
+        &self,
+        _call: DetailCall<'_>,
+        _url: Url,
+    ) -> Result<ReadResourceResult, GatewayError> {
+        panic!("no resource request")
+    }
+    async fn call_tool(
+        &self,
+        _call: ToolCall<'_>,
+        _progress: Option<&dyn ProgressSink>,
+    ) -> Result<ToolCallResult, GatewayError> {
+        panic!("expected an authorized execution")
+    }
+    async fn dispatch_virtual(
+        &self,
+        _call: VirtualCall<'_>,
+    ) -> Result<Option<CallToolResult>, GatewayError> {
+        panic!("must not recurse")
+    }
+    async fn enrich_logging(&self, _call: EnrichCall<'_>) -> Result<RequestData, GatewayError> {
+        panic!("REST already ran the pre-call step")
+    }
+}
+
+fn gateway(scope: &McpRequestScope) -> Gateway<'static> {
+    let context = OperationContext {
+        user_api_key_auth: Some(auth()),
+        client_ip: scope.client_ip.clone(),
+        mcp_servers: scope.mcp_servers.clone(),
+        ..OperationContext::default()
+    };
+    Gateway {
+        backend: &Checks,
+        context,
+        servers: Default::default(),
+        data: RequestData::new(),
+    }
+}
+#[tokio::test]
+async fn scoped_denial_and_missing_grant() {
+    let scope = McpRequestScope::default();
+    let caller = user_scope();
+    let operations = gateway(&scope);
+    let denial = operations
+        .raise_denied_scoped_mcp_access(&caller, &scope, &["private".to_owned()])
+        .await;
+    assert_eq!(denial.detail, "denied");
+    let call = ToolExecution {
+        scope: &scope,
+        caller: &caller,
+        tool_name: "echo",
+        arguments: &BTreeMap::new(),
+        allowed_servers: &["toolsrv".to_owned()],
+        requested_server_id: None,
+        guardrail_context: None,
+    };
+    let error = operations.execute_mcp_tool(call).await.unwrap_err();
+    assert!(error.detail.contains("not allowed"));
 }
 
 fn auth() -> UserAPIKeyAuth {
@@ -146,13 +252,14 @@ fn context<'call>(
     scope: &'call McpRequestScope,
     caller: &'call CallerScope,
     settings: &'call RequestSearch<'call>,
+    operations: &'call Gateway<'call>,
 ) -> HandlerContext<'call> {
     HandlerContext {
         scope,
         caller,
         settings,
         ports: &Checks,
-        operations: &Checks,
+        operations,
     }
 }
 
@@ -176,9 +283,10 @@ async fn dispatches_virtual_requests(
         ..McpRequestScope::default()
     };
     let caller = user_scope();
+    let operations = gateway(&scope);
     let guard: GuardrailContext = serde_json::from_str(r#"{"model":"MCP: echo"}"#).unwrap();
     let tools = Virtual {
-        context: context(&scope, &caller, &settings),
+        context: context(&scope, &caller, &settings, &operations),
         guardrails: Some(&guard),
     };
     let arguments = serde_json::from_str(
@@ -194,7 +302,7 @@ async fn dispatches_virtual_requests(
         mcp_proxy_mode: false,
         start_time: Utc::now().fixed_offset(),
     };
-    let reply = Box::pin(dispatch_virtual_mcp_tool(&tools, &tools, call)).await;
+    let reply = Box::pin(dispatch_virtual_mcp_tool(&tools, &operations, call)).await;
     let result = reply.unwrap().unwrap();
     assert_eq!(result.is_error, is_error);
     assert!(
@@ -214,8 +322,9 @@ async fn proxy_unknown_id() {
         ..McpRequestScope::default()
     };
     let caller = CallerScope::default();
+    let operations = gateway(&scope);
     let tools = Virtual {
-        context: context(&scope, &caller, &settings),
+        context: context(&scope, &caller, &settings, &operations),
         guardrails: None,
     };
     let request = VirtualProxyCall {
@@ -232,42 +341,31 @@ use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
 };
 #[tokio::test]
 async fn keeps_call_details_without_credentials() {
-    let ports = ports();
     let user = auth();
-    let index = Mutex::new(SemanticTextIndex::default());
-    let settings = RequestSearch::for_caller(&ports.state, &user, &index).unwrap();
-    let scope = McpRequestScope::default();
-    let caller = user_scope();
-    let guard: GuardrailContext = serde_json::from_str(r#"{"metadata":{"tag":"blue"}}"#).unwrap();
+    let mut operations = gateway(&McpRequestScope::default());
+    operations.data=serde_json::from_str(r#"{"name":"mcp_tool_call","arguments":{"tool_name":"echo"},"metadata":{"tag":"blue"},"raw_headers":{"authorization":"private"},"user_api_key_auth":"private"}"#).unwrap();
     let arguments = serde_json::from_str(r#"{"tool_name":"echo"}"#).unwrap();
     let raw = [("authorization".to_owned(), SecretString::from("private"))];
-    for guardrails in [None, Some(&guard)] {
-        let tools = Virtual {
-            context: context(&scope, &caller, &settings),
-            guardrails,
-        };
-        let request = VirtualLoggingRequest {
-            name: "mcp_tool_call",
-            arguments: &arguments,
-            auth: &user,
-            raw_headers: &raw,
-            client_ip: None,
-        };
-        let log = tools.build(request).await.unwrap();
-        let data = log.call_details().unwrap();
-        assert_eq!(
-            data.get("name"),
-            Some(&Json::Text("mcp_tool_call".to_owned()))
-        );
-        assert_eq!(
-            data.get("arguments"),
-            Some(&Json::Object(arguments.clone()))
-        );
-        let metadata = guardrails.map(|value| Json::Object(value.metadata.clone()));
-        assert_eq!(data.get("metadata"), metadata.as_ref());
-        assert!(!data.contains_key("raw_headers"));
-        assert!(!data.contains_key("user_api_key_auth"));
-    }
+    let request = VirtualLoggingRequest {
+        name: "mcp_tool_call",
+        arguments: &arguments,
+        auth: &user,
+        raw_headers: &raw,
+        client_ip: None,
+    };
+    let log = operations.build(request).await.unwrap();
+    let data = log.call_details().unwrap();
+    assert_eq!(
+        data.get("name"),
+        Some(&Json::Text("mcp_tool_call".to_owned()))
+    );
+    assert_eq!(
+        data.get("arguments"),
+        Some(&Json::Object(arguments.clone()))
+    );
+    assert_eq!(data.get("metadata"), operations.data.get("metadata"));
+    assert!(!data.contains_key("raw_headers"));
+    assert!(!data.contains_key("user_api_key_auth"));
 }
 
 use super::gateway_context;
@@ -305,4 +403,30 @@ fn gateway_credentials_are_separate() {
     assert_eq!(target.get("auth").unwrap().expose_secret(), "server");
     let tokens = context.oauth2_headers.unwrap();
     assert_eq!(tokens.get("token").unwrap().expose_secret(), "oauth");
+}
+
+#[tokio::test]
+async fn rejects_changed_grant() {
+    let scope = McpRequestScope {
+        client_ip: Some("127.0.0.1".to_owned()),
+        ..McpRequestScope::default()
+    };
+    let caller = user_scope();
+    let operations = gateway(&scope);
+    let allowed = operations
+        .get_allowed_mcp_servers(&caller, &scope)
+        .await
+        .unwrap();
+    assert_eq!(allowed, ["toolsrv"]);
+    let call = ToolExecution {
+        scope: &scope,
+        caller: &caller,
+        tool_name: "echo",
+        arguments: &BTreeMap::new(),
+        allowed_servers: &["other".to_owned()],
+        requested_server_id: None,
+        guardrail_context: None,
+    };
+    let failure = operations.execute_mcp_tool(call).await.unwrap_err();
+    assert_eq!(failure.detail, "User not allowed to call this tool.");
 }
