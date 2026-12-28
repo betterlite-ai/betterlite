@@ -13,12 +13,10 @@ pub(super) async fn embed(call: Call<'_>) -> Reply {
     let identity = call.credentials()?;
     let runtime = identity.runtime;
     let region = identity.settings.region_name.clone();
-    let transport = Pooled {
-        client: call.client,
-    };
-    let tokenizer = Tokenizer {
-        engine: shared.engine.clone(),
-    };
+    let client = call.client;
+    let transport = Pooled { client };
+    let engine = shared.engine.clone();
+    let tokenizer = Tokenizer { engine };
     let context = EmbeddingContext {
         env: EnvironmentSource {
             secrets: &shared.secrets.lookup,

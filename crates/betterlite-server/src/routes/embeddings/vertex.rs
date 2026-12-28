@@ -81,8 +81,8 @@ impl EmbeddingCall for EmbeddingCalls {
         if let Some(installed) = self.vertex_call(&call, mocked) {
             return installed.embed(call).await;
         }
-        if !mocked && let Some((adapter, model)) = Adapter::select(&call.deployment, &self.executor)
-        {
+        let catalog = &self.executor.model_cost.load().catalog;
+        if !mocked && let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) {
             let client = &self.executor.client;
             let id = &call.deployment.model_id;
             let context = Context {

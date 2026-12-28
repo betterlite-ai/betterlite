@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,6 +11,7 @@ use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 
 use crate::api::request_intake::IntakeCaller;
@@ -137,8 +139,11 @@ pub(super) async fn answered(
         result.response.model = model;
     }
     let elapsed = call.started.elapsed();
+    let foundry = Provider::slug(deployment) == "azure_ai";
+    let projected = foundry.then(|| mem::take(&mut result.upstream_headers));
     let upstream = &result.upstream_headers;
     let mut headers = success_headers(upstream, deployment, call.id, result.upstream_time, elapsed);
+    headers.extend(projected.unwrap_or_default());
     let (Some(mut step), Some(exit)) = (call.stepped, call.exit) else {
         return (headers, Json(result.response)).into_response();
     };

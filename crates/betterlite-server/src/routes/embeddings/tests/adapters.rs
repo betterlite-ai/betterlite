@@ -113,20 +113,13 @@ fn check_body(received: &str, expected: &str) {
 
 #[tokio::test]
 async fn foundry_text_uses_deployment_and_projects_token_header() {
-    let service = serve(
-        reply(
-            "200 OK",
-            &[
-                ("num_tokens", "7"),
-                ("x-ratelimit-remaining-tokens", "37"),
-                ("x-ratelimit-reset-tokens", "10"),
-                ("llm_provider-x-trace", "a"),
-            ],
-            FOUNDRY,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let upstream = [
+        ("num_tokens", "7"),
+        ("x-ratelimit-remaining-tokens", "37"),
+        ("x-ratelimit-reset-tokens", "10"),
+        ("llm_provider-x-trace", "a"),
+    ];
+    let service = serve(reply("200 OK", &upstream, FOUNDRY), Duration::ZERO).unwrap();
     let params = format!(
         "model: azure_ai/org/embed, api_key: own, api_base: http://{}/v1",
         service.address
@@ -161,14 +154,9 @@ fn check_projected(headers: &HeaderMap) {
     assert!(!headers.contains_key("llm_provider-llm_provider-x-trace"));
     assert_eq!(headers["llm_provider-num_tokens"], "7");
     assert_eq!(headers["x-ratelimit-remaining-tokens"], "37");
-    assert_eq!(
-        headers
-            .get_all("llm_provider-x-ratelimit-remaining-tokens")
-            .iter()
-            .count(),
-        1
-    );
-    assert_eq!(headers["llm_provider-x-ratelimit-remaining-tokens"], "37");
+    let remaining = "llm_provider-x-ratelimit-remaining-tokens";
+    assert_eq!(headers.get_all(remaining).iter().count(), 1);
+    assert_eq!(headers[remaining], "37");
 }
 
 #[tokio::test]
@@ -910,15 +898,8 @@ async fn sagemaker_decodes_token_lists() {
         Duration::from_secs(10),
         sagemaker_request(listener, response),
     );
-    let (received, answer) = join(
-        upstream,
-        post(
-            router,
-            r#"{"model":"emb","input":[[15339]]}"#,
-            StatusCode::OK,
-        ),
-    )
-    .await;
+    let request = r#"{"model":"emb","input":[[15339]]}"#;
+    let (received, answer) = join(upstream, post(router, request, StatusCode::OK)).await;
     check_reply(&answer, (1, 0, 1));
     check_body(&received.unwrap().1, r#"{"inputs":["hello"]}"#);
 }
@@ -945,24 +926,35 @@ async fn cohere_uses_the_full_response_limit_for_one_batch() {
     assert!(service.finish().unwrap().body.contains(&inputs));
 }
 
+#[rstest]
+#[case::cohere("cohere.embed-english-v3", 8192)]
+#[case::titan("amazon.titan-embed-text-v2:0", 8174)]
 #[tokio::test]
-async fn cohere_counts_the_options_once_at_the_item_limit() {
-    let inputs = serde_json::to_string(&vec!["a"; 2048]).unwrap();
-    let extra = "a".repeat(8192);
+async fn bedrock_batch_at_both_limits_reaches_the_provider(
+    #[case] model: &str,
+    #[case] size: usize,
+) {
+    let mut items = vec!["a".to_owned(); 2048];
+    items[0] = "a".repeat(2048);
+    let inputs = serde_json::to_string(&items).unwrap();
+    let extra = "a".repeat(size);
     let body = format!(r#"{{"model":"emb","input":{inputs},"custom":"{extra}"}}"#);
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
+        "model: 'bedrock/{model}', api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
         service.address
     );
-    let answer = post(
-        gateway(&params, "", BTreeMap::new(), None),
-        &body,
-        StatusCode::TOO_MANY_REQUESTS,
-    )
-    .await;
+    let router = gateway(&params, "", BTreeMap::new(), None);
+    let answer = post(router, &body, StatusCode::TOO_MANY_REQUESTS).await;
     assert_failure(&answer, "429", "throttling_error");
-    assert!(service.finish().unwrap().body.contains(&inputs));
+    let sent = service.finish().unwrap();
+    if model.starts_with("cohere") {
+        assert!(sent.body.contains(&inputs));
+    } else {
+        let options = format!(r#"{{"custom":"{extra}"}}"#);
+        assert_eq!(inputs.len() + items.len() * options.len(), 0x0100_0000);
+        assert!(sent.body.contains(&extra));
+    }
 }
 
 #[rstest]
@@ -992,5 +984,5 @@ fn unknown_unqualified_embeddings_do_not_select_bedrock() {
     row.provider = Provider::Unsupported {
         model: "absent-from-the-catalog".to_owned(),
     };
-    assert!(Adapter::select(&row, &executor).is_none());
+    assert!(Adapter::select(&row, &executor.model_cost.load().catalog).is_none());
 }

@@ -1,8 +1,7 @@
 use crate::anthropic_dispatch::gateway::{logging, runtime::AnthropicRuntime};
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
-use crate::enterprise_ml_dispatch::sagemaker::Tokenizer;
-use crate::enterprise_ml_dispatch::transport::AwsCredentials;
+use crate::enterprise_ml_dispatch::{sagemaker::Tokenizer, transport::AwsCredentials};
 use crate::prepared::body::convert;
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
@@ -14,11 +13,9 @@ use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_core::operation::embedding::{EmbeddingCallInput, EmbeddingResult};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_models::params::classification::RESERVED_PARAMETER_NAMES;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
-use betterlite_openai::chat::{
-    ChatRequest, deployment::request_params::merged_request, execution::ChatExecutor,
-};
+use betterlite_models::{catalog::ModelCatalog, params::classification::RESERVED_PARAMETER_NAMES};
+use betterlite_openai::chat::deployment::{ChatDeployment as Row, Provider as DeploymentProvider};
+use betterlite_openai::chat::{ChatRequest, deployment::request_params::merged_request};
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::embedding::{EmbeddingError as Error, EmbeddingInput, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Headers;
@@ -55,7 +52,7 @@ pub enum Adapter {
 struct Call<'call> {
     shared: &'call AnthropicRuntime,
     aws: &'call BedrockRuntime,
-    deployment: &'call ChatDeployment,
+    deployment: &'call Row,
     client: &'call ProxiedClient,
     model: &'call str,
     input: &'call EmbeddingInput,
@@ -65,11 +62,8 @@ struct Call<'call> {
 }
 impl Adapter {
     #[must_use]
-    pub fn select<'a>(
-        deployment: &'a ChatDeployment,
-        executor: &ChatExecutor,
-    ) -> Option<(Self, &'a str)> {
-        let DeploymentProvider::Unsupported { model } = &deployment.provider else {
+    pub fn select<'row>(row: &'row Row, catalog: &ModelCatalog) -> Option<(Self, &'row str)> {
+        let DeploymentProvider::Unsupported { model } = &row.provider else {
             return None;
         };
         match model.split_once('/') {
@@ -77,9 +71,7 @@ impl Adapter {
             Some(("bedrock", name)) => Some((Self::Bedrock, name)),
             Some(("sagemaker", name)) => Some((Self::Sagemaker, name)),
             Some(("huggingface", name)) => Some((Self::HuggingFace, name)),
-            None if executor.model_cost.load().catalog.metadata(model)?.provider == "bedrock" => {
-                Some((Self::Bedrock, model))
-            }
+            None if catalog.metadata(model)?.provider == "bedrock" => Some((Self::Bedrock, model)),
             _ => None,
         }
     }
@@ -113,14 +105,12 @@ impl Adapter {
             state: &mut state,
             env: &env,
         };
-        let (response, upstream_headers) = match self {
-            Self::Sagemaker => (sagemaker::embed(call).await?, HeaderMap::new()),
-            Self::Bedrock => (
-                bedrock::embed(call, context.workers, &mut log).await?,
-                HeaderMap::new(),
-            ),
-            Self::HuggingFace => (huggingface::embed(call, &mut log).await?, HeaderMap::new()),
-            Self::Foundry => foundry::embed(call, context.azure).await?,
+        let mut upstream_headers = HeaderMap::new();
+        let response = match self {
+            Self::Sagemaker => sagemaker::embed(call).await?,
+            Self::Bedrock => bedrock::embed(call, context.workers, &mut log).await?,
+            Self::HuggingFace => huggingface::embed(call, &mut log).await?,
+            Self::Foundry => foundry::embed(call, context.azure, &mut upstream_headers).await?,
         };
         Ok(EmbeddingResult {
             response,
@@ -140,10 +130,15 @@ fn prepare<'call>(
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
     let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
     let mut fields: Object = convert(merged_request(deployment, &defaults)).map_err(internal)?;
+    let body = |source| Error::Body { source };
     defaults.passthrough.clone_from(&input.request.passthrough);
-    let headers = defaults
-        .supplied_headers()
-        .map_err(|source| Error::Body { source })?;
+    let extra = "extra_headers";
+    if let Some(value) = defaults.passthrough.shift_remove(extra) {
+        defaults.supplied_headers().map_err(body)?;
+        defaults.passthrough.insert(extra.to_owned(), value);
+        defaults.extra_headers().map_err(body)?;
+    }
+    let headers = defaults.supplied_headers().map_err(body)?;
     fields.extend(convert::<_, Object>(input.request).map_err(internal)?);
     for name in owned_names() {
         fields.shift_remove(&name);
@@ -199,7 +194,7 @@ impl AwsCredentials for Identity<'_> {
             .await
     }
 }
-fn unavailable(deployment: &ChatDeployment) -> Error {
+fn unavailable(deployment: &Row) -> Error {
     Error::UnsupportedProvider {
         model: deployment.litellm_model.clone(),
     }
@@ -221,7 +216,10 @@ fn refused(status: u16, headers: HeaderMap) -> Error {
 #[derive(Debug, ThisError)]
 #[error("the embedding adapter failed")]
 struct Failure<E>(#[source] E);
-fn internal<E: Cause + Send + Sync + 'static>(error: E) -> Error {
+fn internal<E>(error: E) -> Error
+where
+    E: Cause + Send + Sync + 'static,
+{
     Error::Decode {
         source: serde_json::Error::io(io::Error::other(Failure(error))),
     }

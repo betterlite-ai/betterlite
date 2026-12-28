@@ -19,9 +19,8 @@ impl OrdinaryEncoder for Tokenizer {
 
 pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply {
     let shared = call.shared;
-    let transport = Pooled {
-        client: call.client,
-    };
+    let client = call.client;
+    let transport = Pooled { client };
     let query = call.deployment.endpoint.query();
     let endpoint = call
         .base
@@ -44,15 +43,14 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
             .filter_map(|name| Some((name.to_owned(), live.get(name)?.clone())))
             .collect::<BTreeMap<_, _>>()
     };
+    let engine = shared.engine.clone();
     let deps = EmbeddingDeps {
         globals: &globals,
         scalar: matches!(call.input, EmbeddingInput::Text(_)),
         environment: &env,
         hub: &transport,
         post: &transport,
-        encoder: &Tokenizer {
-            engine: shared.engine.clone(),
-        },
+        encoder: &Tokenizer { engine },
         timeout: call.deployment.timeout,
     };
     let reply = dispatch(&request, deps, log).await.map_err(failure)?;
@@ -60,11 +58,8 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
 }
 fn failure(error: HubDispatchError) -> Error {
     if let HubDispatchError::Embedding(HuggingfaceEmbeddingError::Huggingface(source)) = &error {
-        let status = if source.message.contains("Rate limit reached") {
-            429
-        } else {
-            source.status_code
-        };
+        let limited = source.message.contains("Rate limit reached");
+        let status = if limited { 429 } else { source.status_code };
         return header_map(&source.headers)
             .map_or_else(internal, |headers| refused(status, headers));
     }

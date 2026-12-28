@@ -126,8 +126,7 @@ async fn prepare_call(
         &*tag,
     )?;
     let mut data = body_object(&request.body)?;
-    if deps.scalar
-        && let Some(Json::List(values)) = data.get("inputs")
+    if let (true, Some(Json::List(values))) = (deps.scalar, data.get("inputs"))
         && let [single] = values.as_slice()
     {
         data.insert("inputs".to_owned(), single.clone());

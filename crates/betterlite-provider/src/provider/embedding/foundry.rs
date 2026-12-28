@@ -1,8 +1,9 @@
 use super::{
-    Call, Composition, EmbeddingInput, EmbeddingResponse, Error, Headers, Object, ProxiedClient,
+    Call, Composition, EmbeddingResponse, Error, Headers, Json, Object, ProxiedClient, Reply,
     convert, header_map, internal, refused,
 };
 use crate::foundry_dispatch::credentials::Globals;
+use crate::foundry_dispatch::embedding::DispatchError::Embedding;
 use crate::foundry_dispatch::embedding::{Call as FoundryCall, DispatchError, dispatch};
 use betterlite_azure::image_transport::{ImageRequest, ImageTransport};
 use betterlite_config::sections::foundry_credentials::{API_BASE_VAR, API_KEY_VAR};
@@ -17,9 +18,7 @@ use betterlite_foundry::embeddings::request::FoundryEmbeddingOptions;
 use betterlite_http::client_kind::ClientKind;
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
-use serde::Serialize;
 use std::{mem, time::Duration};
-type Answer = Result<(EmbeddingResponse, HeaderMap), Error>;
 
 impl EmbeddingClientFactory for Call<'_> {
     type Client = ProxiedClient;
@@ -32,13 +31,6 @@ impl EmbeddingClientFactory for Call<'_> {
         self.sync_client(timeout)
     }
 }
-#[derive(Serialize)]
-struct Text<'call> {
-    model: &'call str,
-    input: &'call EmbeddingInput,
-    #[serde(flatten)]
-    options: &'call FoundryEmbeddingOptions,
-}
 impl TextEmbedding for Call<'_> {
     async fn embed(&self, call: TextEmbeddingCall<'_>) -> Result<EmbeddingReply, Fault> {
         let base = call.api_base.ok_or(Fault::ApiBaseMissing)?;
@@ -49,20 +41,17 @@ impl TextEmbedding for Call<'_> {
             name: "authorization",
             source,
         })?;
-        let body = serde_json::to_vec(&Text {
-            model: call.model,
-            input: self.input,
-            options: call.options,
-        })
-        .map_err(|source| Fault::Encode { source })?;
+        let mut fields = call.options.passthrough.clone();
+        let input = convert(self.input).map_err(internal)?;
+        fields.insert("model".to_owned(), Json::Text(call.model.to_owned()));
+        fields.insert("input".to_owned(), input);
+        let body = serde_json::to_vec(&fields).map_err(|source| Fault::Encode { source })?;
         let request = ImageRequest::new(Method::POST, url.clone(), headers, body);
         let response = ImageTransport::send(&self.async_client(call.timeout), request)
             .await
             .map_err(|source| Fault::Transport { url, source })?;
         if !(200..300).contains(&response.status) {
-            return Err(Fault::Provider {
-                status: response.status,
-            });
+            return Err(Fault::Text(refused(response.status, response.headers)));
         }
         let mut reply = decode_foundry_embedding(&response.body)?;
         reply.additional_headers = projected_headers(&response.headers);
@@ -70,7 +59,7 @@ impl TextEmbedding for Call<'_> {
     }
 }
 
-pub(super) async fn embed(call: Call<'_>, azure: &Composition) -> Answer {
+pub(super) async fn embed(call: Call<'_>, azure: &Composition, out: &mut HeaderMap) -> Reply {
     let key = azure.secret(API_KEY_VAR);
     let credentials = EntraParams::default().deployment_settings(&azure.environment);
     let globals = Globals {
@@ -85,9 +74,9 @@ pub(super) async fn embed(call: Call<'_>, azure: &Composition) -> Answer {
         sources: &NoSources,
         token_provider: None,
     };
-    send(call, &globals).await
+    send(call, &globals, out).await
 }
-async fn send(mut call: Call<'_>, globals: &Globals<'_>) -> Answer {
+async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) -> Reply {
     let request = FoundryCall {
         model: call.model,
         input: call.texts()?,
@@ -105,28 +94,23 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>) -> Answer {
     let reply = dispatch(&request, globals, None, &call, &call)
         .await
         .map_err(failure)?;
-    let projected: Headers = convert(reply.additional_headers).map_err(internal)?;
-    let headers = projected
-        .into_iter()
-        .map(|(key, value)| (key.trim_start_matches("llm_provider-").to_owned(), value))
-        .collect();
-    Ok((
-        EmbeddingResponse {
-            data: reply.data,
-            model: reply.model.unwrap_or_else(|| call.model.to_owned()),
-            object: reply.object,
-            usage: reply.usage,
-        },
-        header_map(&headers).map_err(internal)?,
-    ))
+    let headers = convert(reply.additional_headers).map_err(internal)?;
+    *out = header_map(&headers).map_err(internal)?;
+    Ok(EmbeddingResponse {
+        data: reply.data,
+        model: reply.model.unwrap_or_else(|| call.model.to_owned()),
+        object: reply.object,
+        usage: reply.usage,
+    })
 }
 fn failure(error: DispatchError) -> Error {
-    if let DispatchError::Embedding(Fault::Provider { status } | Fault::ReplyError { status }) =
-        error
-    {
+    if let Embedding(Fault::Provider { status } | Fault::ReplyError { status }) = error {
         return refused(status, HeaderMap::new());
     }
-    if matches!(error, DispatchError::Embedding(Fault::ApiKeyMissing)) {
+    if let Embedding(Fault::Text(inner)) = error {
+        return inner;
+    }
+    if matches!(error, Embedding(Fault::ApiKeyMissing)) {
         return Error::MissingApiKey;
     }
     internal(error)
