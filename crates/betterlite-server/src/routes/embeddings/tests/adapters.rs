@@ -3,9 +3,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
+use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
@@ -70,6 +70,7 @@ fn gateway(
     let executor = Arc::new(executor);
     let state = ServerState::new(&config, Arc::clone(&executor), Arc::new(shared));
     embedding_routes(executor, None, None, state.embedding_runtimes())
+        .layer(Extension(Arc::new(state)))
 }
 
 async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMap, Vec<u8>) {
@@ -166,7 +167,12 @@ async fn foundry_image_uses_environment_and_image_adapter() {
         ),
         ("AZURE_AI_API_KEY".to_owned(), "environment".to_owned()),
     ]);
-    let router = gateway("model: azure_ai/embed", "", environment, None);
+    let router = gateway(
+        "model: azure_ai/embed, azure_ad_token: ignored",
+        "",
+        environment,
+        None,
+    );
     let answer = post(
         router,
         r#"{"model":"emb","input":["data:image/png;base64,aGVsbG8="],"truncate":"END"}"#,
@@ -227,10 +233,12 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
             service.address
         )
     });
-    let state = paired(params.each_ref().map(String::as_str));
+    let state = Arc::new(paired(params.each_ref().map(String::as_str)));
     let executor = &state.executor;
-    let router = embedding_routes(Arc::clone(executor), None, None, state.embedding_runtimes());
+    let router = embedding_routes(Arc::clone(executor), None, None, state.embedding_runtimes())
+        .layer(Extension(Arc::clone(&state)));
     for row in &executor.deployments {
+        assert!(row.api_key.is_none());
         // Replay the seeded draw that selects this row, using one router and one credential store.
         let draw = (0..100)
             .find_map(|_| {
@@ -350,6 +358,17 @@ async fn bedrock_cohere_keeps_batch_and_bearer() {
     assert_eq!(result.usage.total, 5);
 }
 
+#[test]
+fn hub_embedding_key_does_not_replace_the_chat_key() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list:\n - model_name: emb\n   litellm_params: {model: huggingface/org/embed}\nlitellm_settings: {huggingface_key: hub}\n")
+    .unwrap();
+    let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
+    assert!(executor.deployments[0].api_key.is_none());
+}
+
 #[rstest]
 #[case::deployment(", api_key: own", "huggingface_key: hub", "environment", "own")]
 #[case::provider("", "huggingface_key: hub", "environment", "hub")]
@@ -424,7 +443,7 @@ async fn sagemaker_request(listener: TcpListener, response: Vec<u8>) -> (String,
 #[tokio::test]
 async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let params = format!("model: sagemaker/hf-endpoint, {AWS}");
+    let params = format!("model: sagemaker/hf-endpoint, {AWS}, api_base: https://{SAGEMAKER}");
     let router = gateway(
         &params,
         "",
