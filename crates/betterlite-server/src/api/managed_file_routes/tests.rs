@@ -13,19 +13,15 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
-use betterlite_core::api::managed_file_routes::Target;
-use betterlite_models::controls::call_params::TrustedCredentials;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::records::{FileDeleted, FileKind};
 use betterlite_openai::openai_base_config::Object;
 use rstest::rstest;
-use secrecy::SecretString;
 use tokio::task::yield_now;
 use tower::ServiceExt as _;
 use tracing::{Level, subscriber};
 
 use super::reply::{self, Deleted};
-use super::{DeleteState, dispatch, routes};
+use super::{DeleteState, routes};
 use crate::api::batch_create_route::tests::{answer_of, routed_state, seen_lines, upstream};
 use crate::api::batch_read_routes::tests::{deployment, openai_fallback};
 use crate::api::fine_tuning_routes::ports::TuningError;
@@ -334,8 +330,7 @@ async fn native_file_delete(#[case] model: &str) {
 #[case::mistral("mistral/mistral-small-latest")]
 #[tokio::test]
 async fn native_delete_not_found(#[case] model: &str) {
-    let missing =
-        r#"{"error":{"message":"missing","type":"invalid_request_error","param":"file_id"}}"#;
+    let missing = r#"{"error":{"message":"missing","type":"other","param":"file_id"}}"#;
     let (base, seen, _tasks) = upstream(StatusCode::NOT_FOUND, missing).await;
     let settings =
         deployment("m", "d", base.trim_end_matches("/v1")).replace("openai/gpt-4o", model);
@@ -343,12 +338,12 @@ async fn native_delete_not_found(#[case] model: &str) {
     let app = router(state, Router::new(), Router::new());
     let (status, body) = answer_of(app.oneshot(delete("/files/f?model=m")).await.unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body.pointer("/error/message").unwrap(), "missing");
+    assert_eq!(body.pointer("/error/message").unwrap(), missing);
     assert_eq!(
         body.pointer("/error/type").unwrap(),
         "invalid_request_error"
     );
-    assert_eq!(body.pointer("/error/param").unwrap(), "file_id");
+    assert!(body.pointer("/error/param").unwrap().is_null());
     assert_eq!(body.pointer("/error/code").unwrap(), "404");
     assert_eq!(
         seen_lines(&seen),
@@ -495,7 +490,7 @@ async fn admin_still_needs_provider_access(
     let (status, error) = answer_of(response).await;
     assert_ne!(status, StatusCode::OK);
     let message = error.pointer("/error/message").unwrap().as_str().unwrap();
-    assert!(message.contains("bucket"), "{message}");
+    assert!(message.contains("bucket does not match"), "{message}");
     assert!(seen_lines(&seen).is_empty());
     assert_eq!(hooks.calls().failures, 1);
 }
@@ -548,29 +543,19 @@ async fn anthropic_delete_error() {
 #[tokio::test]
 async fn signed_storage_delete() {
     let (base, seen, _tasks) = upstream(StatusCode::NO_CONTENT, "").await;
-    let (server, _) = gateway("");
-    let settings = [
-        ("s3_endpoint_url", base.trim_end_matches("/v1")),
-        ("s3_bucket_name", "allowed"),
-        ("s3_region_name", "us-east-1"),
-        ("s3_access_key_id", "akid"),
-        ("s3_secret_access_key", "secret"),
-    ];
-    let values = settings
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), SecretString::from(value)))
-        .collect();
+    let endpoint = base.trim_end_matches("/v1");
+    let settings = deployment("m", "d", &base).replace(
+        "openai/gpt-4o",
+        &format!("bedrock/files\n      s3_endpoint_url: {endpoint}\n      s3_bucket_name: allowed\n      s3_region_name: us-east-1\n      s3_access_key_id: akid\n      s3_secret_access_key: secret"),
+    );
+    let (server, _) = gateway(&settings);
     let id = "s3://allowed/litellm-bedrock-files/f";
-    let target = Target {
-        file_id: id.to_owned(),
-        provider: "bedrock".to_owned(),
-        trusted: Some(TrustedCredentials { values }),
-    };
-    let result = dispatch::execute(&server, target, &JsonObject::new())
-        .await
-        .unwrap();
-    assert_eq!(result.file.id, id);
-    assert!(result.file.deleted);
+    let app = router(server, Router::new(), Router::new());
+    let request = delete(&format!("/files/{id}?model=m"));
+    let (status, result) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result.get("id").unwrap(), id);
+    assert_eq!(result.get("deleted").unwrap(), true);
     let calls = seen_lines(&seen);
     assert_eq!(calls.len(), 1);
     let line = calls.first().unwrap();
@@ -617,4 +602,42 @@ async fn debug_log_names_original_id() {
         output.contains("Deleted file using model: m, original_id: f"),
         "{output}"
     );
+}
+
+#[rstest]
+#[case::model("/files/f?model=m")]
+#[case::provider("/openai/v1/files/f")]
+#[tokio::test]
+async fn named_delete_credentials(#[case] path: &str) {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let models = deployment("m", "d", "http://127.0.0.1:1/v1").replace(
+        "openai/gpt-4o",
+        "openai/gpt-4o\n      litellm_credential_name: files",
+    );
+    let (server, _) = gateway(&format!(
+        "{models}credential_list:\n  - credential_name: files\n    credential_info: {{}}\n    credential_values: {{api_base: '{base}', api_key: sk-named}}\n"
+    ));
+    let response = router(server, Router::new(), Router::new())
+        .oneshot(delete(path))
+        .await
+        .unwrap();
+    let (status, body) = answer_of(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(seen_lines(&seen), ["DELETE /v1/files/f Bearer sk-named"]);
+}
+
+#[tokio::test]
+async fn azure_ad_only_delete() {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let models = deployment("m", "d", base.trim_end_matches("/v1"))
+        .replace(
+            "openai/gpt-4o",
+            "azure/gpt-4o\n      api_version: '2024-02-01'",
+        )
+        .replace("api_key: sk-batch-read", "azure_ad_token: ad-only");
+    let (state, _) = gateway(&models);
+    let app = router(state, Router::new(), Router::new());
+    let (status, body) = answer_of(app.oneshot(delete("/files/f?model=m")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(seen_lines(&seen), ["DELETE /openai/files/f Bearer ad-only"]);
 }
