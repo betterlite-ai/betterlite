@@ -23,7 +23,7 @@ use betterlite_provider::prepared::deployment::DeploymentError;
 use betterlite_router::semantic_embedding_inputs::{
     ConfiguredTokenLimits, MetadataMap, ModelListEntry,
 };
-use betterlite_router::semantic_embeddings::error::EmbeddingReplyError;
+use betterlite_router::semantic_embeddings::error::{EmbeddingReplyError, SemanticEmbeddingError};
 use betterlite_router::semantic_embeddings::redis::redis_embedding;
 use betterlite_router::semantic_embeddings::{
     EmbeddingCalls, EmbeddingFailure, EmbeddingMode, EmbeddingRequest, EmbeddingRoute,
@@ -209,15 +209,6 @@ where
     }
 }
 
-fn qdrant_failure<E>(error: E) -> QdrantEmbedError
-where
-    E: Display,
-{
-    QdrantEmbedError::Failed {
-        message: error.to_string(),
-    }
-}
-
 // Redis and Valkey store FLOAT32 vectors, so a finite provider value can overflow here.
 fn redis_value(number: f64) -> Result<f32, SemanticEmbedError> {
     number
@@ -246,6 +237,35 @@ impl SemanticEmbedder for RouterEmbedder {
     }
 }
 
+#[derive(Debug, Error)]
+enum QdrantFailure {
+    #[error(transparent)]
+    Metadata(#[from] serde_json::Error),
+    #[error(transparent)]
+    Service(#[from] SemanticEmbeddingError<CallError>),
+    #[error(transparent)]
+    Reply(#[from] EmbeddingReplyError),
+}
+
+impl QdrantEmbedder {
+    async fn vector(
+        &self,
+        prompt: &str,
+        metadata: Option<&Object>,
+    ) -> Result<Vec<f64>, QdrantFailure> {
+        let service = self.0.service();
+        let fields = metadata_map(metadata)?;
+        let request = service.prepare(prompt, fields.as_ref()).await?;
+        let reply = service.call(&request, EmbeddingMode::Async).await?;
+        let first = reply
+            .data
+            .into_iter()
+            .next()
+            .ok_or(EmbeddingReplyError::NoVector)?;
+        Ok(first.embedding)
+    }
+}
+
 #[async_trait]
 impl QdrantPort for QdrantEmbedder {
     async fn embed(
@@ -253,19 +273,10 @@ impl QdrantPort for QdrantEmbedder {
         prompt: &str,
         metadata: Option<&Object>,
     ) -> Result<Vec<f64>, QdrantEmbedError> {
-        let service = self.0.service();
-        let fields = metadata_map(metadata).map_err(qdrant_failure)?;
-        let request = service
-            .prepare(prompt, fields.as_ref())
+        self.vector(prompt, metadata)
             .await
-            .map_err(qdrant_failure)?;
-        let reply = service
-            .call(&request, EmbeddingMode::Async)
-            .await
-            .map_err(qdrant_failure)?;
-        let Some(first) = reply.data.into_iter().next() else {
-            return Err(qdrant_failure(EmbeddingReplyError::NoVector));
-        };
-        Ok(first.embedding)
+            .map_err(|error| QdrantEmbedError::Failed {
+                message: error.to_string(),
+            })
     }
 }

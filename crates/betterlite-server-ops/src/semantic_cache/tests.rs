@@ -300,18 +300,17 @@ async fn provider() -> (String, JoinSet<()>) {
         };
         assert_eq!(headers["authorization"], key);
         assert!(!request.contains_key("encoding_format"));
-        if request["input"] == "empty reply" {
-            return r#"{"data":[]}"#.to_owned();
-        }
-        if request["input"] == "wide vector" {
-            return r#"{"data":[{"embedding":[0.5,1.0e40]}]}"#.to_owned();
-        }
-        if request["input"] == "float32 bounds" {
-            let bounds = [f64::from(f32::MIN), f64::from(f32::MAX)];
-            let values = serde_json::to_string(&bounds).unwrap();
-            return format!(r#"{{"data":[{{"embedding":{values}}}]}}"#);
-        }
         let vector = match (request["model"].as_str(), request["input"].as_str()) {
+            (_, "empty reply") => return r#"{"data":[]}"#.to_owned(),
+            (_, "empty vector") => {
+                return r#"{"data":[{"embedding":[]},{"embedding":[5]}]}"#.to_owned();
+            }
+            (_, "wide vector") => return r#"{"data":[{"embedding":[0.5,1.0e40]}]}"#.to_owned(),
+            (_, "float32 bounds") => {
+                let bounds = [f64::from(f32::MIN), f64::from(f32::MAX)];
+                let values = serde_json::to_string(&bounds).unwrap();
+                return format!(r#"{{"data":[{{"embedding":{values}}}]}}"#);
+            }
             ("actual", "hello there") => 1_i32,
             (DEFAULT_MODEL, "hello there world") => 2_i32,
             ("actual", "hello") => 3_i32,

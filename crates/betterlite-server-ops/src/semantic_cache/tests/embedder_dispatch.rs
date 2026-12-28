@@ -95,6 +95,18 @@ pub(super) fn attach(inputs: &mut SemanticDeps, models: &Arc<Models>) -> Arc<Ava
 }
 
 #[tokio::test]
+async fn embedder_keeps_empty_first_vector() {
+    let (base, _server) = provider().await;
+    let inputs = deps(&[("OPENAI_BASE_URL", &base), ("OPENAI_API_KEY", "key")]);
+    let (redis, qdrant) = redis_and_qdrant(&inputs);
+    let prompt = "empty vector";
+    let stored = redis.embedder.embed(prompt, None).await.unwrap();
+    let original = qdrant.embedder.embed(prompt, None).await.unwrap();
+    assert!(stored.is_empty());
+    assert!(original.is_empty());
+}
+
+#[tokio::test]
 async fn embedder_live_router() {
     let (base, _server) = provider().await;
     let (target, _routed) = provider().await;
