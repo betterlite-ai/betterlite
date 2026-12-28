@@ -12,21 +12,21 @@ use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::file_provider_read::target::ReadAnswer;
 use betterlite_core::api::file_read_route::restore_file_id;
 use betterlite_core::api::file_upload_options::error::ResourceKind;
-use betterlite_core::api::file_upload_options::managed::validate_managed_id;
+use betterlite_core::api::file_upload_options::managed;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{
+    controls::call_params::TrustedCredentials, model_registration::JsonObject,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReadFailure, FileReadState, FileReply, Operation};
+use super::ports::{FileReadFailure, FileReadState, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
-
-const MANAGED_FILE_ID_PREFIX: &str = "litellm_proxy";
 
 pub(super) async fn run<Catalog, Grants>(
     start: Start<'_, Catalog, Grants>,
@@ -108,12 +108,15 @@ where
         .await;
     }
 
-    if is_base64_encoded_unified_id(file_id, MANAGED_FILE_ID_PREFIX).is_some() {
+    if is_base64_encoded_unified_id(file_id, managed::MANAGED_FILE_ID_PREFIX).is_some() {
         return Err(Failure::Refused(errors::managed_hook_missing()));
     }
 
     let selected = flow.provider(provider_path, query, Some("openai"))?;
-    unmanaged_read(flow, file_id, selected.as_deref().unwrap_or("openai")).await
+    let provider = selected.as_deref().unwrap_or("openai");
+    prepare_team_read(flow, provider)?;
+    flow.finish_retrieve(file_id.to_owned(), provider, None, None)
+        .await
 }
 
 async fn validate_managed_file<Catalog, Grants>(
@@ -125,7 +128,7 @@ where
     Catalog: Send + Sync,
     Grants: Send + Sync,
 {
-    validate_managed_id(
+    managed::validate_managed_id(
         state.require_managed_files,
         Some(file_id),
         ResourceKind::File,
@@ -157,31 +160,21 @@ where
         .get("file_id")
         .and_then(JsonValue::as_str)
         .map_or_else(|| file_id.to_owned(), str::to_owned);
-    let answer = flow::dispatch::read(
-        flow.state,
-        &flow.data,
-        flow::dispatch::ReadRequest {
-            operation: Operation::Retrieve,
-            file_id: called,
-            purpose: None,
-            provider: &provider,
-            trusted,
-        },
-    )
-    .await
-    .map_err(Failure::Refused)?;
-    flow::routed_debug(Operation::Retrieve, &model, original_file_id.as_deref());
-    finish(flow, answer, Some((file_id, original_file_id.as_deref())))
+    let routed = RoutedFile {
+        model: &model,
+        requested: file_id,
+        original: original_file_id.as_deref(),
+    };
+    flow.finish_retrieve(called, &provider, trusted, Some(routed))
+        .await
 }
 
-async fn unmanaged_read<Catalog, Grants>(
+fn prepare_team_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
-    file_id: &str,
     custom_llm_provider: &str,
-) -> Result<Response, Failure>
+) -> Result<(), Failure>
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+    Catalog: CredentialCatalog,
 {
     flow.data.remove("file_id");
     let mut data = request::typed(&flow.data);
@@ -197,36 +190,53 @@ where
     )
     .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
     flow.data = request::untyped(&data);
-    let answer = flow::dispatch::read(
-        flow.state,
-        &flow.data,
-        flow::dispatch::ReadRequest {
-            operation: Operation::Retrieve,
-            file_id: file_id.to_owned(),
-            purpose: None,
-            provider: custom_llm_provider,
-            trusted: None,
-        },
-    )
-    .await
-    .map_err(Failure::Refused)?;
-    finish(flow, answer, None)
+    Ok(())
 }
 
-fn finish<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    answer: Option<FileReply>,
-    restore: Option<(&str, Option<&str>)>,
-) -> Result<Response, Failure> {
-    let Some(mut reply) = answer else {
-        return flow.finish(&JsonValue::Null);
-    };
-    if let ReadAnswer::File(file) = &mut reply.answer
-        && let Some((requested, original)) = restore
-    {
-        restore_file_id(file.as_mut(), requested, original);
+struct RoutedFile<'route> {
+    model: &'route str,
+    requested: &'route str,
+    original: Option<&'route str>,
+}
+
+impl<Catalog, Grants> Flow<'_, Catalog, Grants>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
+    async fn finish_retrieve(
+        &mut self,
+        file_id: String,
+        provider: &str,
+        trusted: Option<TrustedCredentials>,
+        routed: Option<RoutedFile<'_>>,
+    ) -> Result<Response, Failure> {
+        let answer = flow::dispatch::read(
+            self.state,
+            &self.data,
+            flow::dispatch::ReadRequest {
+                operation: Operation::Retrieve,
+                file_id,
+                purpose: None,
+                provider,
+                trusted,
+            },
+        )
+        .await
+        .map_err(Failure::Refused)?;
+        if let Some(details) = &routed {
+            flow::routed_debug(Operation::Retrieve, details.model, details.original);
+        }
+        let Some(mut reply) = answer else {
+            return self.finish(&JsonValue::Null);
+        };
+        if let ReadAnswer::File(file) = &mut reply.answer
+            && let Some(details) = routed
+        {
+            restore_file_id(file.as_mut(), details.requested, details.original);
+        }
+        self.hidden = reply.hidden;
+        let body = flow::dispatch::listed_response(&reply.answer);
+        self.finish(&body)
     }
-    flow.hidden = reply.hidden;
-    let body = flow::dispatch::listed_response(&reply.answer);
-    flow.finish(&body)
 }
