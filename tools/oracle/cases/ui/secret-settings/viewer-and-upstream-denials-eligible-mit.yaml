@@ -71,6 +71,9 @@ steps:
       path: /config_overrides/hashicorp_vault
       headers: &vault-viewer {authorization: Bearer sk-settings-viewer}
       body: null
+    captures:
+      - name: viewer-vault-address
+        source: {body: {pointer: /values/vault_addr}}
     compare: &masked-vault
       headers: [content-type]
       headers_present: [content-type]
@@ -86,7 +89,17 @@ steps:
       method: POST
       path: /config_overrides/hashicorp_vault
       headers: &viewer {authorization: Bearer sk-settings-viewer, content-type: application/json}
-      body: {vault_login_namespace: ""}
+      body:
+        vault_addr: "{{capture:viewer-vault-address:raw}}"
+        vault_namespace: main
+        vault_login_namespace: ""
+        vault_secret_namespace: data
+        vault_mount_name: kv
+        vault_path_prefix: ""
+        approle_role_id: ""
+        approle_mount_path: ""
+        client_cert: ""
+        vault_cert_role: ""
     compare: &forbidden
       headers: [content-type]
       headers_present: [content-type]
@@ -142,6 +155,9 @@ steps:
       path: /config_overrides/cyberark
       headers: *viewer
       body: null
+    captures:
+      - name: viewer-conjur-base
+        source: {body: {pointer: /values/cyberark_api_base}}
     compare: &masked-conjur
       headers: [content-type]
       headers_present: [content-type]
@@ -157,7 +173,13 @@ steps:
       method: POST
       path: /config_overrides/cyberark
       headers: *viewer
-      body: {cyberark_username: ""}
+      body:
+        cyberark_api_base: "{{capture:viewer-conjur-base:raw}}"
+        cyberark_account: operations
+        cyberark_username: ""
+        client_cert: ""
+        ssl_verify: "true"
+        refresh_interval: "120"
     compare: *forbidden
   - request:
       method: DELETE
