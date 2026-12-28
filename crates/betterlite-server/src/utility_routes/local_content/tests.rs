@@ -18,14 +18,17 @@ async fn db_override_user_url_allowed_hosts_local_count() {
         Duration::ZERO,
     )
     .unwrap();
-    let request: TokenCountRequest = serde_json::from_value(json!({
-        "model": "gpt-4",
-        "messages": [{"role":"user", "content":[{
-            "type":"image_url",
-            "image_url":{"url":format!("http://{}/counter.png", server.address), "detail":"high"}
-        }]}]
-    }))
-    .unwrap();
+    let body = format!(
+        r#"{{
+            "model": "gpt-4",
+            "messages": [{{"role":"user", "content":[{{
+                "type":"image_url",
+                "image_url":{{"url":"http://{}/counter.png", "detail":"high"}}
+            }}]}}]
+        }}"#,
+        server.address
+    );
+    let request: TokenCountRequest = serde_json::from_str(&body).unwrap();
     assert!(matches!(
         count_local(&state, &request.model, &request).await,
         Err(UtilityRouteError::Internal { message }) if message.contains("user_url_allowed_hosts")

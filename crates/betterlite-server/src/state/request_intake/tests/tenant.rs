@@ -84,18 +84,20 @@ fn runtime(state: &ServerState) -> Arc<LoggerRuntime> {
 }
 
 fn key(host: &str) -> UserAPIKeyAuth {
-    let fields = serde_json::from_value(json!({
-        "api_key": "sk-test",
-        "metadata": {"logging": [{
-            "callback_name": "langfuse_otel",
-            "callback_vars": {
-                "langfuse_public_key": "pk",
-                "langfuse_secret_key": "sk",
-                "langfuse_host": host
-            }
-        }]}
-    }))
-    .unwrap();
+    let body = format!(
+        r#"{{
+            "api_key": "sk-test",
+            "metadata": {{"logging": [{{
+                "callback_name": "langfuse_otel",
+                "callback_vars": {{
+                    "langfuse_public_key": "pk",
+                    "langfuse_secret_key": "sk",
+                    "langfuse_host": "{host}"
+                }}
+            }}]}}
+        }}"#
+    );
+    let fields = serde_json::from_str(&body).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
