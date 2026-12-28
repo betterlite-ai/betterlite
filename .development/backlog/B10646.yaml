@@ -1,13 +1,13 @@
 id: B10646
 milestone: M12 python
 title: Python router video list metadata and model-free moderation headers and retries match LiteLLM
-status: todo
+status: done
 depends_on: [B8355]
 file: tasks/B10646-python-router-endpoint-parity.yaml
 covers: []
 parent: null
 split_from: B8355
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4817
