@@ -57,6 +57,47 @@ impl Jobs<'_> {
         config: &Config,
         database: &DatabaseHandle,
     ) -> Result<BackgroundJobInputs, StepError> {
+        let (shared, sync) = (&self.assembled.shared, &self.assembled.config_sync);
+        let missing = |name| StepError::new("register_jobs", Missing(name));
+        let Some(runtime) = self.first.spend_runtime.get() else {
+            return Err(missing("the spend runtime"));
+        };
+        let Some(reload_rows) = &sync.reload_rows else {
+            return Err(missing("the reload rows"));
+        };
+        let environment = shared.environment.lock().await.clone();
+        let reset = self.reset(config, database, &environment)?;
+        let body = JobBodyInputs {
+            database: database.clone(),
+            budget_reset_settings: reset.budget_reset_settings,
+            budget_phases: reset.phases,
+            spend_runtime: Arc::clone(&self.first.spend_runtime),
+            spend_flush: spend_flush(&self.first.spend_runtime, runtime)?,
+            current_general_settings: live_general_settings(Arc::clone(&sync.overlay)),
+            timezones: self.model.job_settings.timezones.clone(),
+            tasks: self.first.tasks.clone(),
+            periodic_reloads: Arc::clone(&shared.reloads),
+            reload_sources: self.model.reload_sources.clone(),
+            reload_rows: Arc::clone(reload_rows),
+            fallback_metric: Arc::new(PrometheusFallbackMetric {
+                query: PrometheusQuery {
+                    settings: PrometheusSettings::from_lookup(&environment),
+                    transport: HttpPrometheusTransport {
+                        client: self.assembled.chat.client.clone(),
+                    },
+                    clock: QueryClock,
+                },
+            }),
+            model_alert: Arc::new(ProxyAlertSender {
+                logging: Arc::clone(&shared.proxy_logging),
+            }),
+            cleanup: Arc::clone(&self.model.cleanup_job),
+        };
+        let parts = self.parts(config, body, environment, runtime)?;
+        Ok(self.bind(database, parts).await)
+    }
+
+    async fn bind(&self, database: &DatabaseHandle, parts: JobParts) -> BackgroundJobInputs {
         let shared = &self.assembled.shared;
         let sync = &self.assembled.config_sync;
         let ports = JobShared {
@@ -73,25 +114,18 @@ impl Jobs<'_> {
             auth_cache: &shared.auth_cache.cache,
             jobs: &self.model.job_settings,
         };
-        let environment = shared.environment.lock().await.clone();
-        let runtime = self
-            .first
-            .spend_runtime
-            .get()
-            .ok_or_else(|| StepError::new("register_jobs", Missing("the spend runtime")))?;
-        let parts = self.parts(config, database, environment, runtime)?;
-        Ok(job_inputs(&ports, parts).await)
+        job_inputs(&ports, parts).await
     }
 
     fn parts(
         &self,
         config: &Config,
-        database: &DatabaseHandle,
+        body: JobBodyInputs,
         environment: Env,
         runtime: &SpendRuntime,
     ) -> Result<JobParts, StepError> {
         let shared = &self.assembled.shared;
-        let body = self.body(config, database, &environment, runtime)?;
+        let database = &body.database;
         let heartbeat = PostgresHeartbeat::new(database.clone(), None, &SystemWorkerIdentity)
             .map_err(|error| StepError::new("register_jobs", error))?;
         let loggers = Arc::new(PrometheusLoggers {
@@ -112,13 +146,13 @@ impl Jobs<'_> {
             current_general_settings: Arc::clone(&body.current_general_settings),
             gateway_flush: gateway_flush(database, runtime, self.redis.buffer.as_deref()),
             gateway_requests: Arc::clone(&shared.gateway_requests),
-            handles: job_handles(body),
             heartbeat: Arc::new(heartbeat),
             prometheus_budget: self.budget(config, database, Arc::clone(&loggers)),
             ptu_rollup: self.ptu(config, database),
             spend_capture_rate: self.capture(database, loggers, Arc::clone(&clock)),
             clock,
             spend_exports: self.exports(database, environment),
+            handles: job_handles(body),
         })
     }
 
@@ -144,18 +178,15 @@ impl Jobs<'_> {
         database: &DatabaseHandle,
         environment: &Env,
     ) -> Result<ResetPhaseBuild, StepError> {
-        let sync = &self.assembled.config_sync;
-        let shared = &self.assembled.shared;
-        let timezones = &self.model.job_settings.timezones;
         let caches = ResetCaches {
             spend_counters: Arc::clone(&self.first.spend_counter_cache),
-            user_api_keys: Arc::clone(&shared.auth_cache.cache),
+            user_api_keys: Arc::clone(&self.assembled.shared.auth_cache.cache),
         };
         let pipeline = PipelineSlot {
             pipeline: Arc::clone(&self.model.spend_leases.events),
         };
         let rollover = rollover_reader(
-            Arc::clone(&sync.shared.runtime_overrides),
+            Arc::clone(&self.assembled.config_sync.shared.runtime_overrides),
             config.sections.budget_reset.budget_rollover,
         );
         reset_phases(ResetPhaseInputs {
@@ -165,52 +196,9 @@ impl Jobs<'_> {
             caches: &caches,
             pipeline: &pipeline,
             rollover,
-            timezones,
+            timezones: &self.model.job_settings.timezones,
         })
         .map_err(|error| StepError::new("register_jobs", error))
-    }
-
-    fn body(
-        &self,
-        config: &Config,
-        database: &DatabaseHandle,
-        environment: &Env,
-        runtime: &SpendRuntime,
-    ) -> Result<JobBodyInputs, StepError> {
-        let sync = &self.assembled.config_sync;
-        let shared = &self.assembled.shared;
-        let timezones = &self.model.job_settings.timezones;
-        let reset = self.reset(config, database, environment)?;
-        let reload_rows = sync
-            .reload_rows
-            .as_ref()
-            .ok_or_else(|| StepError::new("register_jobs", Missing("the reload rows")))?;
-        Ok(JobBodyInputs {
-            database: database.clone(),
-            budget_reset_settings: reset.budget_reset_settings,
-            budget_phases: reset.phases,
-            spend_runtime: Arc::clone(&self.first.spend_runtime),
-            spend_flush: spend_flush(&self.first.spend_runtime, runtime)?,
-            current_general_settings: live_general_settings(Arc::clone(&sync.overlay)),
-            timezones: timezones.clone(),
-            tasks: self.first.tasks.clone(),
-            periodic_reloads: Arc::clone(&shared.reloads),
-            reload_sources: self.model.reload_sources.clone(),
-            reload_rows: Arc::clone(reload_rows),
-            fallback_metric: Arc::new(PrometheusFallbackMetric {
-                query: PrometheusQuery {
-                    settings: PrometheusSettings::from_lookup(environment),
-                    transport: HttpPrometheusTransport {
-                        client: self.assembled.chat.client.clone(),
-                    },
-                    clock: QueryClock,
-                },
-            }),
-            model_alert: Arc::new(ProxyAlertSender {
-                logging: Arc::clone(&shared.proxy_logging),
-            }),
-            cleanup: Arc::clone(&self.model.cleanup_job),
-        })
     }
 }
 

@@ -10,6 +10,7 @@ use betterlite_redis::request_batch::registry::drain_post_call_redis_batches as 
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server_ops::database_startup::native::Running;
+use futures_util::FutureExt as _;
 use futures_util::future::OptionFuture;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -183,10 +184,7 @@ impl ShutdownSteps for ProductionShutdown {
         &'run self,
         heartbeat: &'run dyn WorkerHeartbeat,
     ) -> StepUnit<'run> {
-        Box::pin(async move {
-            heartbeat.deregister().await;
-            Ok::<(), StepError>(())
-        })
+        heartbeat.deregister().map(Ok).boxed()
     }
     fn flush_gateway_requests<'run>(
         &'run self,
