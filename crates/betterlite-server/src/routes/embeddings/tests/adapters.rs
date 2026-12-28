@@ -658,28 +658,37 @@ async fn shared_id_keeps_live_and_mock_rows_separate() {
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
 
-async fn catalog_call(params: &str, body: &str) -> (HeaderMap, Vec<u8>) {
-    let resolved = format!("model_name: emb\nlitellm_params: {{{params}}}");
-    let row: ModelEntry = serde_saphyr::from_str(&resolved).unwrap();
-    let raw = resolved
-        .replace("api_key: own", "api_key: os.environ/EMBED_KEY")
-        .replace("api_key: managed", "api_key: os.environ/EMBED_KEY")
-        .replace("store: true", "store: os.environ/STORE")
-        .replace('\n', "\n   ");
-    let vars = [
-        ("EMBED_KEY", "own"),
-        ("STORE", "true"),
-        ("STOP", "resolved"),
-    ];
+async fn managed_key() -> String {
+    let reader = Arc::new(RecordingReader::default());
+    let entry = ("EMBED_KEY".to_owned(), "managed".to_owned());
+    *reader.answers.lock().unwrap() = BTreeMap::from([entry]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let value = secrets.secret_if_text("os.environ/EMBED_KEY").await;
+    value.unwrap().unwrap()
+}
+async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Vec<u8>) {
+    let raw = format!("model_name: emb\n   litellm_params: {{{params}}}");
+    let vars = [("EMBED_KEY", "own"), ("STORE", "true"), ("STOP", "set")];
     let lookup = BTreeMap::from(vars.map(|(key, value)| (key.to_owned(), value.to_owned())));
     // The catalog omits the first row so matching by catalog position would miss the embedding.
     let skipped = "model_name: other\n   litellm_params: {model: openai/other}";
     let source = format!(
         "model_list:\n - {skipped}\n - {raw}\nenvironment_variables: {{EMBED_KEY: changed}}"
     );
+    let key = if managed {
+        managed_key().await
+    } else {
+        lookup["EMBED_KEY"].clone()
+    };
+    let resolved = raw
+        .replace("\n   ", "\n")
+        .replace("os.environ/EMBED_KEY", &key)
+        .replace("os.environ/STORE", "true");
+    let row: ModelEntry = serde_saphyr::from_str(&resolved).unwrap();
     let loader = ConfigLoader { lookup };
     let config = loader.load(&source).unwrap();
     let environment = boot_environment(&config, loader.lookup);
+    assert_eq!(environment["EMBED_KEY"], "changed");
     let (chat, shared) = executor_and_shared(&config, environment, None);
     assert!(shared.router.install(router_over(&config, vec![row])));
     let catalog = shared.router.get().unwrap().catalog_snapshot();
@@ -697,22 +706,12 @@ async fn catalog_call(params: &str, body: &str) -> (HeaderMap, Vec<u8>) {
 #[case::secret_manager(true)]
 #[tokio::test]
 async fn configured_mock_bypasses_bedrock(#[case] managed: bool) {
-    let key = if managed {
-        let reader = Arc::new(RecordingReader::default());
-        let entry = ("EMBED_KEY".to_owned(), "managed".to_owned());
-        *reader.answers.lock().unwrap() = BTreeMap::from([entry]);
-        let secrets = live_with_reader(reader, None, Arc::default());
-        let value = secrets.secret_if_text("os.environ/EMBED_KEY").await;
-        value.unwrap().unwrap()
-    } else {
-        "own".to_owned()
-    };
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: {key}, store: true, stop: [os.environ/STOP], mock_response: [0.25,0.5]",
+        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: os.environ/EMBED_KEY, store: os.environ/STORE, stop: [os.environ/STOP], mock_response: [0.25,0.5]",
         service.address
     );
-    let (_, answer) = catalog_call(&params, TEXT).await;
+    let (_, answer) = catalog_call(&params, TEXT, managed).await;
     check_reply(&answer, (10, 0, 0));
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
 }
@@ -746,34 +745,31 @@ async fn foundry_malformed_body_does_not_expose_the_upstream_text() {
 #[rstest]
 #[case::scalar(
     r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#,
-    r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#,
-    1
+    r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#
 )]
 #[case::list(
     r#"{"model":"emb","input":["hello"],"top_p":0.3,"input_type":"feature-extraction"}"#,
-    r#"{"inputs":["hello"],"parameters":{"top_p":0.3}}"#,
-    1
+    r#"{"inputs":["hello"],"parameters":{"top_p":0.3}}"#
 )]
 #[case::tokens(
     r#"{"model":"emb","input":[[15339]],"input_type":"feature-extraction"}"#,
-    r#"{"inputs":["hello"],"parameters":{"top_p":0.2}}"#,
-    1
+    r#"{"inputs":["hello"],"parameters":{"top_p":0.2}}"#
 )]
 #[tokio::test]
 async fn hub_preserves_input_defaults_and_private_query(
     #[case] input: &str,
     #[case] expected: &str,
-    #[case] tokens: u64,
 ) {
     let service = serve(reply("200 OK", &[], VECTOR), Duration::ZERO).unwrap();
     let base = format!("http://{}/hub", service.address);
     let params = format!(
-        "model: huggingface/org/embed, api_base: '{base}?version=1', top_p: 0.2, api_key: own"
+        "model: huggingface/org/embed, api_base: '{base}?version=1', top_p: 0.2, api_key: os.environ/EMBED_KEY"
     );
-    let (headers, answer) = catalog_call(&params, input).await;
+    let (headers, answer) = catalog_call(&params, input, false).await;
     assert_eq!(headers["x-litellm-model-api-base"], base);
-    check_reply(&answer, (tokens, tokens, tokens));
+    check_reply(&answer, (1, 1, 1));
     let sent = service.finish().unwrap();
+    assert!(sent.head.contains("authorization: Bearer own"));
     assert_eq!(sent.line, "POST /hub?version=1 HTTP/1.1");
     check_body(&sent.body, expected);
 }
