@@ -16,10 +16,10 @@ use super::{
 };
 use crate::api::audio_file_input::{AudioFile, AudioTuple, AuthorizedAudioFiles, TupleContent};
 use crate::api::transcription_contract::{
-    AudioTranscriptionData, AudioTranscriptionFile, AudioTranscriptionFileValue,
-    AudioTranscriptionFiles,
+    AudioTranscriptionFile, AudioTranscriptionFileValue, AudioTranscriptionFiles,
 };
 use crate::edenai_common::{EDENAI_API_BASE, EdenAiEnv, RESPONSE_COST_HEADER, get_error_class};
+use crate::edenai_videos::usage_with_reported_cost;
 use crate::openai_base_config::Headers;
 
 fn key(text: &str) -> SecretString {
@@ -46,13 +46,6 @@ fn json(text: &str) -> Json {
 }
 
 fn params(pairs: &[(&str, Json)]) -> IndexMap<String, Json> {
-    pairs
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
-}
-
-fn field(pairs: &[(&str, Json)]) -> Vec<(String, Json)> {
     pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
@@ -104,6 +97,12 @@ fn map_openai_params_keeps_only_the_whisper_keys_in_order() {
 
 #[test]
 fn form_fields_hold_the_optional_params_then_the_model() {
+    let optional = params(&[("temperature", Json::Null), ("language", json(r#""en""#))]);
+    let fields = form_fields("m", &optional);
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["temperature", "language", "model"]
+    );
     assert_eq!(
         form_fields(
             "whisper-1",
@@ -112,7 +111,7 @@ fn form_fields_hold_the_optional_params_then_the_model() {
                 ("prompt", json(r#""a phrase""#)),
             ])
         ),
-        field(&[
+        params(&[
             ("language", json(r#""en""#)),
             ("prompt", json(r#""a phrase""#)),
             ("model", json(r#""whisper-1""#)),
@@ -133,7 +132,7 @@ fn form_fields_apply_extra_body_after_the_optional_params() {
                 ),
             ])
         ),
-        field(&[
+        params(&[
             ("language", json(r#""fr""#)),
             ("temperature", json("0.1")),
             ("model", json(r#""m""#)),
@@ -151,7 +150,7 @@ fn form_fields_drop_an_extra_body_that_is_not_an_object() {
                 ("language", json(r#""en""#)),
             ])
         ),
-        field(&[("language", json(r#""en""#)), ("model", json(r#""m""#)),])
+        params(&[("language", json(r#""en""#)), ("model", json(r#""m""#)),])
     );
 }
 
@@ -165,7 +164,7 @@ fn form_fields_drop_an_extra_body_key_inside_the_mapping_and_at_the_top() {
                 ("extra_body", json(r#"{"extra_body": 1, "temperature": 2}"#)),
             ])
         ),
-        field(&[
+        params(&[
             ("language", json(r#""en""#)),
             ("temperature", json("2")),
             ("model", json(r#""m""#)),
@@ -183,7 +182,7 @@ fn form_fields_let_the_model_override_a_plain_and_a_nested_value() {
                 ("extra_body", json(r#"{"model": "nested"}"#)),
             ])
         ),
-        field(&[("model", json(r#""chosen""#))])
+        params(&[("model", json(r#""chosen""#))])
     );
 }
 
@@ -267,14 +266,15 @@ fn plan_uses_the_default_base_without_any_base() {
 #[test]
 fn plan_without_a_key_is_the_missing_key_error() {
     let env = environment(None, None);
-    let error = plan(&PlanInput {
+    let Err(error) = plan(&PlanInput {
         model: "m",
         headers: &Headers::new(),
         api_key: None,
         api_base: None,
         env: &env,
-    })
-    .unwrap_err();
+    }) else {
+        panic!("a missing key must fail");
+    };
     assert!(matches!(&error, EdenAiTranscriptionError::MissingKey(_)));
     assert_eq!(error.status_code(), 401);
 }
@@ -294,10 +294,10 @@ fn transform_request_sends_bytes_as_the_named_file_part() {
     assert_eq!(request.content_type, None);
     assert_eq!(
         request.data,
-        AudioTranscriptionData::Pairs(field(&[
+        params(&[
             ("language", json(r#""en""#)),
             ("model", json(r#""whisper-1""#)),
-        ]))
+        ])
     );
     let files: AudioTranscriptionFiles = request.files.unwrap();
     assert_eq!(
@@ -467,7 +467,7 @@ fn transform_response_reads_the_cost_through_the_header_alias() {
 #[case::text_value(br#""plain""#)]
 fn transform_response_rejects_a_json_body_that_is_not_an_object(#[case] body: &[u8]) {
     let error = transform_response(body, Some("application/json")).unwrap_err();
-    assert!(matches!(&error, EdenAiTranscriptionError::Reply { .. }));
+    assert!(matches!(&error, EdenAiTranscriptionError::Decode(_)));
     assert_eq!(error.status_code(), 502);
     assert!(error.to_string().contains("audio/transcriptions"));
 }
@@ -499,5 +499,5 @@ fn replays_the_edenai_media_reply_corpus(
     let body = fs::read(path).expect("the corpus fixture");
     let _json = transform_response(&body, Some("application/json"));
     let _text = transform_response(&body, Some("text/plain"));
-    let _usage = crate::edenai_videos::usage_with_reported_cost(None, &body);
+    let _usage = usage_with_reported_cost(None, &body);
 }

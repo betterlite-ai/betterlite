@@ -5,3 +5,4 @@ mod embedding;
 mod images;
 mod models;
 mod support;
+mod transcription;

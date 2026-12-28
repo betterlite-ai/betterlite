@@ -16,6 +16,7 @@ use betterlite_openai::containers::container_file_http::request::read_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::client::SharedSession;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
+use indexmap::IndexMap;
 use url::Url;
 use uuid::Uuid;
 
@@ -87,7 +88,7 @@ pub(super) fn wire_request(
     })
 }
 
-fn validated_headers(headers: &Headers) -> Result<HeaderMap, TranscriptionHttpError> {
+pub(super) fn validated_headers(headers: &Headers) -> Result<HeaderMap, TranscriptionHttpError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
@@ -125,19 +126,11 @@ fn wire_body(
         (AudioTranscriptionData::Object(fields), Some(_)) if fields.is_empty() => {
             Ok(TranscriptionBody::Encoded(RequestBody::Empty))
         }
-        (AudioTranscriptionData::Object(fields), Some(_)) => form(&form_pairs(fields)?),
-        // An ordered pair list is a form the caller already flattened, so it is never encoded as JSON.
-        (AudioTranscriptionData::Pairs(pairs), Some(files)) if !files.is_empty() => {
-            multipart(headers, &form_values(pairs)?, files)
-        }
-        (AudioTranscriptionData::Pairs(pairs), _) if pairs.is_empty() => {
-            Ok(TranscriptionBody::Encoded(RequestBody::Empty))
-        }
-        (AudioTranscriptionData::Pairs(pairs), _) => form(&form_values(pairs)?),
+        (AudioTranscriptionData::Object(fields), Some(_)) => Ok(form(&form_pairs(fields)?)),
     }
 }
 
-fn multipart(
+pub(super) fn multipart(
     headers: &Headers,
     fields: &[(String, String)],
     files: &AudioTranscriptionFiles,
@@ -231,38 +224,39 @@ fn boundary_from_content_type(declared: &str) -> Option<String> {
     None
 }
 
-fn form(fields: &[(String, String)]) -> Result<TranscriptionBody, TranscriptionHttpError> {
+pub(super) fn form(fields: &[(String, String)]) -> TranscriptionBody {
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (name, text) in fields {
         serializer.append_pair(name, text);
     }
     let encoded = serializer.finish();
-    Ok(TranscriptionBody::Encoded(RequestBody::Bytes {
+    TranscriptionBody::Encoded(RequestBody::Bytes {
         content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
         data: encoded.replace('*', "%2A").replace("%7E", "~").into_bytes(),
-    }))
+    })
 }
 
 // A list repeats its key, as httpx's _iter_fields does for both forms
 fn form_pairs(fields: &Object) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
-    let mut pairs: Vec<(String, Json)> = Vec::with_capacity(fields.len());
+    let mut pairs = IndexMap::with_capacity(fields.len());
     for (name, value) in fields {
         let converted: Json =
             serde_json::from_value(value.clone()).map_err(TranscriptionHttpError::Encode)?;
-        pairs.push((name.clone(), converted));
+        pairs.insert(name.clone(), converted);
     }
-    form_values(&pairs)
+    form_values(pairs)
 }
 
 // The same expansion over an ordered pair list, which keeps the caller's order
-fn form_values(pairs: &[(String, Json)]) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
+pub(super) fn form_values(
+    pairs: IndexMap<String, Json>,
+) -> Result<Vec<(String, String)>, TranscriptionHttpError> {
     let mut fields = Vec::new();
-    for (name, value) in pairs {
-        let converted = value.clone();
+    for (name, converted) in pairs {
         match converted {
             Json::List(items) => {
                 for item in items {
-                    fields.push((name.clone(), field_text(name, item)?));
+                    fields.push((name.clone(), field_text(&name, item)?));
                 }
             }
             item @ (Json::Null
@@ -270,7 +264,8 @@ fn form_values(pairs: &[(String, Json)]) -> Result<Vec<(String, String)>, Transc
             | Json::Number(_)
             | Json::Text(_)
             | Json::Object(_)) => {
-                fields.push((name.clone(), field_text(name, item)?));
+                let value = field_text(&name, item)?;
+                fields.push((name, value));
             }
         }
     }

@@ -1,16 +1,14 @@
 use std::collections::BTreeMap;
 
-use betterlite_models::decisions::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::openai_base_config::Object;
 
-// LiteLLM's request data is a form or JSON object, an ordered list of form pairs, or the raw audio bytes
+// LiteLLM's request data is a form or JSON object, or the raw audio bytes
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AudioTranscriptionData {
     Object(Object),
-    Pairs(Vec<(String, Json)>),
     Bytes(Vec<u8>),
 }
 
@@ -34,8 +32,8 @@ pub enum AudioTranscriptionFileValue {
 pub type AudioTranscriptionFiles = BTreeMap<String, AudioTranscriptionFileValue>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AudioTranscriptionRequestData {
-    pub data: AudioTranscriptionData,
+pub struct AudioTranscriptionRequestData<Data = AudioTranscriptionData> {
+    pub data: Data,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<AudioTranscriptionFiles>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

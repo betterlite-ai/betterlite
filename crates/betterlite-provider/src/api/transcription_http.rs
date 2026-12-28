@@ -25,7 +25,7 @@ use crate::api::transcription_contract::AudioFile;
 use self::config::{ClientSource, Headers, TranscriptionHttpConfig, UrlInput, Validation};
 use self::error::{TranscriptionHttpError, send_failure_facts, status_facts};
 use self::reply::TranscriptionReply;
-use self::wire::TranscriptionTransport as _;
+use self::wire::{TranscriptionRequest, TranscriptionTransport as _};
 
 // The arguments llm_http_handler.py's audio_transcriptions hands its two helpers
 pub struct TranscriptionCall<'call> {
@@ -219,9 +219,6 @@ fn log_pre_call(
 fn complete_input(data: &AudioTranscriptionData) -> Result<Option<RawBody>, serde_json::Error> {
     match data {
         AudioTranscriptionData::Object(fields) => Ok(Some(RawBody::Object(logged_object(fields)?))),
-        AudioTranscriptionData::Pairs(fields) => {
-            Ok(Some(RawBody::Object(fields.iter().cloned().collect())))
-        }
         AudioTranscriptionData::Bytes(bytes) if bytes.is_empty() => {
             Ok(Some(RawBody::Object(IndexMap::new())))
         }
@@ -240,17 +237,29 @@ fn logged_object(fields: &Object) -> Result<IndexMap<String, Json>, serde_json::
     Ok(logged)
 }
 
-#[test]
-fn logs_form_pairs_in_order() {
-    let pairs = vec![
-        (String::from("temperature"), Json::Null),
-        (String::from("model"), Json::Text(String::from("whisper-1"))),
-    ];
-    let data = AudioTranscriptionData::Pairs(pairs.clone());
-    let Some(RawBody::Object(record)) = complete_input(&data).unwrap() else {
-        panic!("the pre-call log needs a form object");
+// Unlike JSON objects, multipart fields are visited in the caller's insertion order.
+pub fn ordered_request(
+    url: Url,
+    mut headers: Headers,
+    request: AudioTranscriptionRequestData<IndexMap<String, Json>>,
+    timeout: Option<Duration>,
+) -> Result<TranscriptionRequest, TranscriptionHttpError> {
+    if let Some(content_type) = request.content_type {
+        headers.insert(String::from("Content-Type"), content_type);
+    }
+    let fields = wire::form_values(request.data)?;
+    let files = request.files.unwrap_or_default();
+    let body = if files.is_empty() {
+        wire::form(&fields)
+    } else {
+        wire::multipart(&headers, &fields, &files)?
     };
-    assert_eq!(record.into_iter().collect::<Vec<_>>(), pairs);
+    Ok(TranscriptionRequest {
+        url,
+        headers: wire::validated_headers(&headers)?,
+        body,
+        timeout,
+    })
 }
 
 mod tests;
