@@ -4,7 +4,7 @@ use crate::azure_dispatch::call::Composition;
 use crate::enterprise_ml_dispatch::sagemaker::Tokenizer;
 use crate::model_hub_dispatch::HubDispatchError;
 use crate::model_hub_dispatch::credentials::Globals;
-use crate::model_hub_dispatch::embedding::{self, EmbeddingCall, EmbeddingDeps};
+use crate::model_hub_dispatch::embedding::{EmbeddingCall, EmbeddingDeps, embed as dispatch};
 use crate::model_hub_dispatch::transport::Pooled;
 use crate::prepared::body::convert;
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -32,18 +32,12 @@ pub(super) async fn embed(
     let globals = Globals {
         huggingface_key: key.as_ref(),
         api_key: settings.globals.api_key.as_ref(),
-        ..Globals::default()
-    };
-    let environment = environment(shared).await;
-    let deps = EmbeddingDeps {
-        globals: &globals,
-        environment: &environment,
-        hub: &transport,
-        post: &transport,
-        encoder: &Tokenizer {
-            engine: shared.engine.clone(),
-        },
-        timeout: call.deployment.timeout,
+        replicate_key: None,
+        predibase_key: None,
+        predibase_tenant_id: None,
+        api_base: None,
+        headers: None,
+        custom_prompt_dict: None,
     };
     let request = EmbeddingCall {
         model: call.model,
@@ -53,9 +47,17 @@ pub(super) async fn embed(
         headers: &call.headers,
         optional_params: &call.options,
     };
-    let reply = embedding::embed(&request, deps, log)
-        .await
-        .map_err(failure)?;
+    let deps = EmbeddingDeps {
+        globals: &globals,
+        environment: &environment(shared).await,
+        hub: &transport,
+        post: &transport,
+        encoder: &Tokenizer {
+            engine: shared.engine.clone(),
+        },
+        timeout: call.deployment.timeout,
+    };
+    let reply = dispatch(&request, deps, log).await.map_err(failure)?;
     convert(reply).map_err(internal)
 }
 
