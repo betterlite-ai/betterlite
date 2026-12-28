@@ -24,9 +24,6 @@ use crate::transcription::error::TranscriptionError;
 mod tests;
 
 const EXTRA_BODY: &str = "extra_body";
-const FILE_FIELD: &str = "file";
-const MODEL: &str = "model";
-const TRANSCRIPTIONS_PATH: &str = "audio/transcriptions";
 
 // B515's Whisper list, unchanged; the Whisper default response_format is not applied here
 pub const FAMILY: TranscriptionFamily = TranscriptionFamily::Whisper;
@@ -66,10 +63,9 @@ pub struct TranscriptionPlan {
     pub headers: Headers,
 }
 
-// the authorized headers with no Content-Type, since the body is multipart, and Eden's transcriptions path
 pub fn plan(input: &PlanInput<'_>) -> Result<TranscriptionPlan, EdenAiTranscriptionError> {
     let headers = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
-    let url = endpoint_url(input.api_base, TRANSCRIPTIONS_PATH, input.env);
+    let url = endpoint_url(input.api_base, "audio/transcriptions", input.env);
     Ok(TranscriptionPlan { url, headers })
 }
 
@@ -78,7 +74,6 @@ pub struct TransformInput<'request> {
     pub optional_params: &'request IndexMap<String, Json>,
 }
 
-// transform_audio_transcription_request: the processed file is one named "file" part, and the form keeps its order
 pub fn transform_request(
     input: &TransformInput<'_>,
     audio_file: AudioFile<'_>,
@@ -92,7 +87,7 @@ pub fn transform_request(
     };
     let mut attachments = AudioTranscriptionFiles::new();
     attachments.insert(
-        FILE_FIELD.to_owned(),
+        "file".to_owned(),
         AudioTranscriptionFileValue::File(uploaded),
     );
     Ok(AudioTranscriptionRequestData {
@@ -113,7 +108,7 @@ pub fn form_fields(
         fields.extend(extras);
         fields.shift_remove(EXTRA_BODY);
     }
-    fields.insert(MODEL.to_owned(), Json::Text(model.to_owned()));
+    fields.insert("model".to_owned(), Json::Text(model.to_owned()));
     fields
 }
 
@@ -123,7 +118,6 @@ pub struct TranscriptionReply {
     pub hidden_params: HiddenParams,
 }
 
-// transform_audio_transcription_response: a plain-text body is the text, a JSON one goes through B004 and carries Eden's cost
 pub fn transform_response(
     body: &[u8],
     content_type: Option<&str>,

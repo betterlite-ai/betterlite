@@ -15,12 +15,6 @@ use crate::openai_base_config::{Headers, Object};
 
 mod tests;
 
-const INPUT: &str = "input";
-const MODEL: &str = "model";
-const SPEECH_PATH: &str = "audio/speech";
-const VOICE: &str = "voice";
-
-// LiteLLM's _SUPPORTED_PARAMS, in the order its get_supported_openai_params returns
 pub const SUPPORTED_PARAMS: [&str; 4] = ["voice", "response_format", "speed", "instructions"];
 
 #[derive(Debug, Error)]
@@ -29,7 +23,6 @@ pub enum EdenAiSpeechError {
     MissingKey(#[from] MissingApiKey),
 }
 
-// map_openai_params: the voice only when it is a string, and the optional params pass through unfiltered
 #[must_use]
 pub fn map_openai_params(
     voice: Option<&SpeechVoice>,
@@ -55,15 +48,13 @@ pub struct SpeechPlan {
     pub headers: Headers,
 }
 
-// json_headers and Eden's speech path in one step, so the caller only sends the plan
 pub fn plan(input: &PlanInput<'_>) -> Result<SpeechPlan, EdenAiSpeechError> {
     let authorized = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
     let headers = with_header(&authorized, CONTENT_TYPE, JSON_CONTENT_TYPE);
-    let url = endpoint_url(input.api_base, SPEECH_PATH, input.env);
+    let url = endpoint_url(input.api_base, "audio/speech", input.env);
     Ok(SpeechPlan { url, headers })
 }
 
-// transform_text_to_speech_request: model, input, voice, then every non-null optional param, a later key winning
 #[must_use]
 pub fn request_body(
     model: &str,
@@ -72,10 +63,10 @@ pub fn request_body(
     optional_params: &Object,
 ) -> IndexMap<String, Value> {
     let mut body = IndexMap::new();
-    body.insert(MODEL.to_owned(), Value::String(model.to_owned()));
-    body.insert(INPUT.to_owned(), Value::String(input.to_owned()));
+    body.insert("model".to_owned(), Value::String(model.to_owned()));
+    body.insert("input".to_owned(), Value::String(input.to_owned()));
     if let Some(name) = voice {
-        body.insert(VOICE.to_owned(), Value::String(name.to_owned()));
+        body.insert("voice".to_owned(), Value::String(name.to_owned()));
     }
     for (name, value) in optional_params {
         if !value.is_null() {

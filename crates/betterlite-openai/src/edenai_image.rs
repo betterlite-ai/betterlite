@@ -13,11 +13,6 @@ use crate::openai_base_config::{Headers, Object};
 
 mod tests;
 
-const IMAGES_PATH: &str = "images/generations";
-const MODEL: &str = "model";
-const PROMPT: &str = "prompt";
-
-// LiteLLM's _SUPPORTED_PARAMS, in the order its get_supported_openai_params returns
 pub const SUPPORTED_PARAMS: [&str; 10] = [
     "background",
     "moderation",
@@ -39,7 +34,6 @@ pub enum EdenAiImageError {
     Reply(#[from] ImageReplyError),
 }
 
-// map_openai_params: the optional params overlaid with the supported request keys; the rest are dropped silently
 #[must_use]
 pub fn map_openai_params(non_default_params: &Object, optional_params: &Object) -> Object {
     let mut mapped = optional_params.clone();
@@ -60,20 +54,18 @@ pub struct ImagePlan {
     pub headers: Headers,
 }
 
-// json_headers and Eden's image path in one step, so the caller only sends the plan
 pub fn plan(input: &PlanInput<'_>) -> Result<ImagePlan, EdenAiImageError> {
     let authorized = authorized_headers(input.headers, input.api_key, input.model, input.env)?;
     let headers = with_header(&authorized, CONTENT_TYPE, JSON_CONTENT_TYPE);
-    let url = endpoint_url(input.api_base, IMAGES_PATH, input.env);
+    let url = endpoint_url(input.api_base, "images/generations", input.env);
     Ok(ImagePlan { url, headers })
 }
 
-// transform_image_generation_request: model and prompt first, then every optional param, a later key winning
 #[must_use]
 pub fn request_body(model: &str, prompt: &str, optional_params: &Object) -> Object {
     let mut body = Object::new();
-    body.insert(MODEL.to_owned(), Value::String(model.to_owned()));
-    body.insert(PROMPT.to_owned(), Value::String(prompt.to_owned()));
+    body.insert("model".to_owned(), Value::String(model.to_owned()));
+    body.insert("prompt".to_owned(), Value::String(prompt.to_owned()));
     body.extend(optional_params.clone());
     body
 }
@@ -84,7 +76,6 @@ pub struct ImageReply {
     pub hidden_params: HiddenParams,
 }
 
-// transform_image_generation_response: B004's image reply, then Eden's cost lifted into the hidden params
 pub fn transform_response(
     body: &[u8],
     created_seconds: i64,

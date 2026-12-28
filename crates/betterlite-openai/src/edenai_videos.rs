@@ -20,11 +20,8 @@ use crate::videos::status::status_response as openai_status_response;
 
 mod tests;
 
-const COST_FIELD: &str = "provider_reported_cost_usd";
 const INPUT_REFERENCE: &str = "input_reference";
-const VIDEOS_PATH: &str = "videos";
 
-// Eden takes multipart off entirely, so a create body is always JSON
 pub const USE_MULTIPART_FORM_DATA: bool = false;
 
 #[derive(Debug, Error)]
@@ -51,7 +48,6 @@ pub struct VideoPlan {
     pub headers: Headers,
 }
 
-// validate_environment takes the explicit key, else litellm_params.api_key; get_complete_url ignores the model
 pub fn plan(input: &PlanInput<'_>) -> Result<VideoPlan, EdenAiVideoError> {
     let chosen = input
         .api_key
@@ -62,11 +58,10 @@ pub fn plan(input: &PlanInput<'_>) -> Result<VideoPlan, EdenAiVideoError> {
                 .filter(|key| !key.expose_secret().is_empty())
         });
     let headers = authorized_headers(input.headers, chosen, input.model, input.env)?;
-    let url = endpoint_url(input.api_base, VIDEOS_PATH, input.env);
+    let url = endpoint_url(input.api_base, "videos", input.env);
     Ok(VideoPlan { url, headers })
 }
 
-// transform_video_create_request: a JSON reference object stays a field, and anything else is B525's file part
 pub fn create_request<'media>(
     model: &str,
     prompt: &str,
@@ -94,7 +89,6 @@ pub fn create_request<'media>(
     }
 }
 
-// _usage_with_reported_cost: the existing usage entries plus Eden's cost, every null entry dropped
 #[must_use]
 pub fn usage_with_reported_cost(usage: Option<&Object>, body: &[u8]) -> Object {
     let mut rebuilt = usage.cloned().unwrap_or_default();
@@ -102,12 +96,14 @@ pub fn usage_with_reported_cost(usage: Option<&Object>, body: &[u8]) -> Object {
     if let Some(cost) = reported_cost_from_bytes(body)
         && let Ok(written) = Number::from_str(&cost.normalize().to_string())
     {
-        rebuilt.insert(COST_FIELD.to_owned(), Value::Number(written));
+        rebuilt.insert(
+            "provider_reported_cost_usd".to_owned(),
+            Value::Number(written),
+        );
     }
     rebuilt
 }
 
-// transform_video_create_response: B525's reply with the usage rebuilt from the body's own cost
 pub fn create_response(
     model: &str,
     body: &[u8],
@@ -118,7 +114,6 @@ pub fn create_response(
     Ok(video)
 }
 
-// LiteLLM's raise_for_status: httpx raises only on a 4xx or 5xx, and it happens before the body is read
 fn check_status(status: u16, body: &[u8], headers: &Headers) -> Result<(), EdenAiError> {
     if !(400..600).contains(&status) {
         return Ok(());
@@ -130,7 +125,6 @@ fn check_status(status: u16, body: &[u8], headers: &Headers) -> Result<(), EdenA
     Err(get_error_class(&message, status, Some(headers)))
 }
 
-// transform_video_status_retrieve_response: check the status, then B525's reply with the cost rebuilt
 pub fn status_response(
     status: u16,
     body: &[u8],
@@ -143,7 +137,6 @@ pub fn status_response(
     Ok(video)
 }
 
-// transform_video_content_response: the body bytes, once the status is known to be a success
 pub fn content_response(
     status: u16,
     body: &[u8],
@@ -153,7 +146,6 @@ pub fn content_response(
     Ok(body.to_vec())
 }
 
-// transform_video_list_response: check the status, then B525's list
 pub fn list_response(
     status: u16,
     body: &[u8],
