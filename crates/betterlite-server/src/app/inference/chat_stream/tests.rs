@@ -48,7 +48,7 @@ use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::assembly::{Charge, assembled_chunks};
+use super::assembly::{BilledCleanup, Charge, assembled_chunks, priced_items};
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
 use super::snapshot::{ChunkLog, chunk_log};
@@ -58,7 +58,7 @@ use crate::api::responses_routes::processing::priced;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::proxy_router::tests::router_over;
-use crate::routes::chat::streaming::items::{UpstreamItems, priced_items, upstream_items};
+use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
@@ -146,6 +146,16 @@ impl StreamCompletion for Counted {
             runs.fetch_add(1, Ordering::SeqCst);
         })
     }
+}
+
+pub(crate) async fn assert_invalid_content(event: &str) {
+    let chunks = [FIRST, USAGE, event].map(|frame| {
+        let data = frame.strip_prefix("data: ").unwrap();
+        serde_json::from_str(data).unwrap()
+    });
+    let _error = assembled_chunks(&chunks, None, SystemTime::now())
+        .await
+        .unwrap_err();
 }
 
 pub(crate) const USAGE: &str = concat!(
@@ -471,7 +481,7 @@ impl SlotRelease<UserAPIKeyAuth> for CountedRelease {
 
 // B8605's cleanup behind a recorder of what the generator handed it
 struct SeenCleanup {
-    inner: DisconnectCleanup<UserAPIKeyAuth>,
+    inner: BilledCleanup,
     seen: Arc<Mutex<Vec<(bool, usize)>>>,
 }
 
@@ -533,19 +543,23 @@ fn items_over(
     upstream_items(source, state.executor.deployments.first().unwrap())
 }
 
-async fn billed_stream(state: &Arc<ServerState>, slot: usize, headers: &HeaderMap) -> Usage {
+pub(crate) async fn billed_stream(
+    state: &Arc<ServerState>,
+    slot: usize,
+    headers: &HeaderMap,
+) -> Usage {
     let log = ChunkLog::default();
-    let mut source = item_source(
-        state,
-        sse(&[FIRST, LAST, USAGE, DONE]),
-        &log,
-        &TaskTracker::new(),
-    );
     let deployment = state.executor.deployments.get(slot).unwrap();
+    let model = deployment.litellm_model.split_once('/').unwrap().1;
+    let frames = [FIRST, LAST, USAGE, DONE].map(|event| event.replace("gpt-4o-mini", model));
+    let raw = frames.each_ref().map(String::as_str);
+    let mut source = item_source(state, sse(&raw), &log, &TaskTracker::new());
     source.hidden = hidden_params(deployment, headers);
     source.include_usage = true;
     let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
-    let items = priced_items(source, deployment, Arc::clone(state), &request, Some(slot));
+    let counter = Arc::clone(&state.chat_calls().unwrap().counter);
+    let selected = Some((slot, counter));
+    let (items, _billing) = priced_items(source, deployment, Arc::clone(state), &request, selected);
     let last = items.collect::<Vec<_>>().await.pop().unwrap().unwrap();
     let StreamItem::Chunk(chunk) = last else {
         panic!("missing usage chunk");
@@ -695,7 +709,7 @@ async fn unrouted_usage_keeps_cost() {
     source.include_usage = true;
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
-    let items = priced_items(source, deployment, Arc::clone(&state), &request, None);
+    let (items, _billing) = priced_items(source, deployment, Arc::clone(&state), &request, None);
     let chunks: Vec<_> = items.collect().await;
     let Some(Ok(StreamItem::Chunk(last))) = chunks.last() else {
         panic!("missing usage chunk");
@@ -718,7 +732,10 @@ async fn hidden_usage_is_billed() {
     let source = item_source(&state, upstream, &log, &TaskTracker::new());
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(br#"{"model":"chat","messages":[],"stream":true}"#).unwrap();
-    let items = priced_items(source, deployment, Arc::clone(&state), &request, Some(0));
+    let counter = Arc::clone(&state.chat_calls().unwrap().counter);
+    let selected = Some((0, counter));
+    let (items, _billing) =
+        priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let client: Vec<_> = items.collect().await;
     assert_eq!(client.len(), 2);
     let stored = log.collected();
@@ -733,33 +750,46 @@ async fn hidden_usage_is_billed() {
     assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
 }
 
+fn cleanup_for(
+    tracker: &TaskTracker,
+    released: &Arc<AtomicUsize>,
+) -> Arc<DisconnectCleanup<UserAPIKeyAuth>> {
+    Arc::new(DisconnectCleanup {
+        logging: Arc::new(ChatRequestLogging {
+            logged: None,
+            tracker: tracker.clone(),
+            now: SystemTime::now,
+        }),
+        slots: Arc::new(CountedRelease(Arc::clone(released))),
+        tracker: tracker.clone(),
+        disable_streaming_logging: true,
+    })
+}
+
 #[tokio::test]
 async fn dropped_body_cleans_up_once() {
-    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let prices = "      input_cost_per_token: 1\n      output_cost_per_token: 2\n";
+    let (_app, state) = booted(&config("127.0.0.1:1", prices)).await;
     let tracker = TaskTracker::new();
     let released = Arc::new(AtomicUsize::new(0));
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = ChunkLog::default();
+    let source = item_source(&state, sse(&[USAGE, FIRST]), &log, &tracker);
+    let deployment = state.executor.deployments.first().unwrap();
+    let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
+    let counter = Arc::clone(&state.chat_calls().unwrap().counter);
+    let selected = Some((0, counter));
+    let (items, billing) = priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let cleanup = SeenCleanup {
-        inner: DisconnectCleanup {
-            logging: Arc::new(ChatRequestLogging {
-                logged: None,
-                tracker: tracker.clone(),
-                now: SystemTime::now,
-            }),
-            slots: Arc::new(CountedRelease(Arc::clone(&released))),
-            tracker: tracker.clone(),
-            disable_streaming_logging: true,
-        },
+        inner: BilledCleanup(cleanup_for(&tracker, &released), billing),
         seen: Arc::clone(&seen),
     };
-    let log = ChunkLog::default();
-    let items = items_over(&state, sse(&[FIRST]), &log, &tracker);
     let generator = stream_generator(&state, Arc::new(cleanup), None).await;
     let mut body = generator.generate(GeneratorInput {
         response: StreamSource {
             items,
             hidden: JsonObject::new(),
-            snapshot: Some(Arc::new(log)),
+            snapshot: Some(Arc::new(log.clone())),
         },
         key: caller(),
         request_data: BTreeMap::new(),
@@ -774,6 +804,17 @@ async fn dropped_body_cleans_up_once() {
     tracker.wait().await;
     assert_eq!(*seen.lock().unwrap(), vec![(true, 1)]);
     assert_eq!(released.load(Ordering::SeqCst), 1);
+    assert_disconnect_usage(&log);
+}
+
+fn assert_disconnect_usage(log: &ChunkLog) {
+    let snapshot = log.collected();
+    let frame: UsageFrame =
+        serde_json::from_slice(&serde_json::to_vec(snapshot.chunks.last().unwrap()).unwrap())
+            .unwrap();
+    let usage = frame.usage.unwrap();
+    assert_eq!(usage.total_tokens, 5);
+    assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
 }
 
 #[tokio::test]

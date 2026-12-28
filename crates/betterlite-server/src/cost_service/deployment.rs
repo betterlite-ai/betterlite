@@ -1,23 +1,17 @@
 use std::sync::Arc;
 
-use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
+use betterlite_bedrock::mantle_inputs::region::resolve_region;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::ResponseView;
-use betterlite_core::cost::recording::identity::metadata::base_model;
-use betterlite_core::cost::recording::identity::{resolve_mantle_region, resolve_vertex_location};
-use betterlite_core::cost::recording::{CostCalculation as _, CostRequest, PortFailure};
-use betterlite_core::cost::special::request::LoggingView;
-use betterlite_core::routes::CallType;
+use betterlite_core::cost::recording::identity::resolve_vertex_location;
+use betterlite_core::cost::recording::{CostCalculation as _, CostRequest as Bill, PortFailure};
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
-use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
+use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::ptu_pricing::{PtuModelInfo, spillover::is_spilled_over_ptu_request};
-use betterlite_models::tiered_pricing::Scalar;
-use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
-use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::{DataResidency, infer_openai_data_residency};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -28,97 +22,61 @@ use rust_decimal::Decimal;
 use serde_json::value::to_raw_value;
 
 use super::{CostService, NeverCounts, Policies, calculation::ServiceCost};
+use crate::api::responses_routes::processing::{registration_key, text};
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::state::ServerState;
-
-pub(crate) struct Bill<'reply> {
-    pub(crate) params: &'reply JsonObject,
-    pub(crate) body: &'reply Json,
-    pub(crate) view: ResponseView<'reply>,
-    pub(crate) call_type: CallType,
-    pub(crate) provider: Option<&'reply str>,
-    pub(crate) replay: bool,
-}
 
 pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) -> Option<Decimal> {
     let service = state.cost_service.service.as_ref().ok()?;
     let deployment = state.executor.deployments.get(slot)?;
-    let rates =
-        pricing_for(state, deployment, slot).filter(|prices| !spillover(state, prices, &bill.view));
-    let scoped = rates
+    let overlay = pricing_for(state, deployment, slot)
+        .filter(|prices| !spillover(state, prices, bill.response))
         .as_ref()
         .map(|row| deployment_service(state, service, &deployment.model_id, row))
         .transpose()
         .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
         .ok()?;
     let ports = ServiceCost {
-        service: scoped.as_ref().unwrap_or(service),
+        service: overlay.as_ref().unwrap_or(service),
         counter: &NeverCounts,
     };
-    let context = model_context(state, slot, &bill)?;
-    let empty = JsonObject::new();
-    let model = deployment.litellm_model.as_str();
-    let request = CostRequest {
-        model,
-        cache_hit: Some(false),
-        custom_llm_provider: bill.provider,
-        base_model: context.base.as_deref(),
-        call_type: <&str>::from(bill.call_type),
-        optional_params: if bill.replay { &empty } else { bill.params },
-        custom_pricing: rates.is_some(),
-        prompt: "",
-        standard_built_in_tools_params: &tool_settings(bill.params),
-        router_model_id: Some(&deployment.model_id),
-        data_residency: context.residency,
-        vertex_location: context.vertex.as_deref(),
-        region_name: context.mantle.as_deref(),
-        body: Some(bill.body),
-        logging: LoggingView {
-            model: Some(model),
-            params: Some(bill.params),
-            timing: None,
-        },
-        response: &bill.view,
+    let sections = &state.config.sections;
+    let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
+    let info = sections.model_info_v1.deployments.get(slot);
+    let base = text(params.get("base_model")).or_else(|| info?.base_model.as_deref());
+    let provider = bill.custom_llm_provider;
+    let residency = infer_openai_data_residency(provider, Some(&deployment.api_base));
+    let catalog = service.lookup.resolution().catalog;
+    let regions = CatalogRegions { catalog };
+    let vertex = &sections.vertex_credential_sources;
+    let sources = [bill.optional_params, params];
+    let location = resolve_vertex_location(provider, sources, bill.model, vertex, &regions);
+    let region = mantle_region(state, slot, &bill);
+    let request = Bill {
+        base_model: base,
+        custom_pricing: overlay.is_some(),
+        data_residency: residency.map(|value| match value {
+            DataResidency::Eu => "eu",
+            DataResidency::Us => "us",
+        }),
+        vertex_location: location.as_deref(),
+        region_name: region.as_deref(),
+        ..bill
     };
     Some(ports.calculate(&request).await.ok()?.amount)
 }
 
-struct ModelContext {
-    base: Option<String>,
-    residency: Option<&'static str>,
-    vertex: Option<String>,
-    mantle: Option<String>,
-}
-
-fn model_context(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<ModelContext> {
-    let lookup = &state.cost_service.service.as_ref().ok()?.lookup;
+fn mantle_region(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<String> {
+    if bill.custom_llm_provider != Some("bedrock_mantle") {
+        return None;
+    }
     let sections = &state.config.sections;
-    let deployment = state.executor.deployments.get(slot)?;
+    let aws = sections.bedrock_settings.deployments.get(slot)?;
     let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
-    let info = sections.model_info_v1.deployments.get(slot);
-    let catalog = CatalogRegions {
-        catalog: lookup.resolution().catalog,
-    };
-    let globals = attempt_mantle(state);
-    let regions = MantleRegions { globals: &globals };
-    let residency = infer_openai_data_residency(bill.provider, Some(&deployment.api_base));
-    Some(ModelContext {
-        base: base_model(params)
-            .ok()?
-            .or_else(|| info?.base_model.clone()),
-        residency: residency.map(|value| match value {
-            DataResidency::Eu => "eu",
-            DataResidency::Us => "us",
-        }),
-        vertex: resolve_vertex_location(
-            bill.provider,
-            [bill.params, params],
-            &deployment.litellm_model,
-            &sections.vertex_credential_sources,
-            &catalog,
-        ),
-        mantle: resolve_mantle_region(bill.provider, bill.params, &regions).ok()?,
-    })
+    let fields = bill.logging.params.unwrap_or(bill.optional_params);
+    let region = text(fields.get("aws_region_name")).or(aws.region_name.as_deref());
+    let endpoint = text(fields.get("api_base").or_else(|| params.get("api_base")));
+    resolve_region(region, endpoint, &attempt_mantle(state)).ok()
 }
 
 fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>) -> bool {
@@ -137,17 +95,6 @@ fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>)
         );
     }
     false
-}
-
-pub(super) fn tool_settings(params: &JsonObject) -> JsonObject {
-    let mut tools = JsonObject::new();
-    if let Ok(Some(web)) = get_web_search_options(params) {
-        tools.insert("web_search_options".to_owned(), Json::Object(web.fields));
-    }
-    if let Ok(Some(file)) = get_file_search_tool_call(params) {
-        tools.insert("file_search".to_owned(), Json::Object(file.fields));
-    }
-    tools
 }
 
 // The router also registers model_info prices and inherited cache, tier and output rates.
@@ -188,18 +135,6 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
         return Some(backend);
     }
     (!rates.is_empty()).then_some(rates)
-}
-
-// A provider-prefixed alias can resolve to a different registration key.
-pub(super) fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &str) -> String {
-    if !map.entries.contains_key(id)
-        && let Some(mut info) = lookup.effective_model_info(id, None)
-        && let Some(Scalar::Text(key)) = info.remove("key")
-        && map.entries.contains_key(&key)
-    {
-        return key;
-    }
-    id.to_owned()
 }
 
 fn deployment_service(

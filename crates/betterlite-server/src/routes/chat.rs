@@ -21,9 +21,11 @@ use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequ
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
+use betterlite_models::identity::provider_id::ProviderId as Id;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::chat::{ChatRequest, RequestError, StreamOptions};
+use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 use betterlite_tokenizer::count::Counter;
 use std::sync::Arc;
@@ -230,10 +232,11 @@ async fn execute_chat(
     // Dispatch must resolve the request's routed deployment, including intake overrides.
     let log = Arc::new(TracingCallLog);
     let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
+    let request = dispatch_request(&prepared.request, deployment);
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
-        request: Box::new(prepared.request.clone()),
+        request: Box::new(request),
         first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
         logging: prepared
@@ -264,6 +267,24 @@ async fn execute_chat(
         ),
         Err(failure) => Box::pin(call_failed(failure, &prepared, call, deployment)).await,
     }
+}
+
+// These adapters shape provider chunks before the gateway applies the caller's stream options.
+pub(crate) fn dispatch_request(request: &ChatRequest, deployment: &ChatDeployment) -> ChatRequest {
+    let mut dispatched = request.clone();
+    let id = Provider::slug(deployment).parse::<Id>();
+    let wrapped = matches!(id, Ok(Id::Anthropic | Id::AnthropicText | Id::Chatgpt))
+        || matches!(id, Ok(Id::Groq | Id::Cloudflare | Id::FireworksAi))
+        || matches!(id, Ok(Id::Cohere | Id::CohereChat | Id::TogetherAi))
+        || matches!(id, Ok(Id::Gigachat | Id::NlpCloud))
+        || matches!(id, Ok(Id::Ollama | Id::OllamaChat))
+        || matches!(id, Ok(Id::Triton | Id::Petals | Id::Oobabooga));
+    if request.stream && wrapped {
+        dispatched.stream_options = Some(StreamOptions {
+            include_usage: Some(true),
+        });
+    }
+    dispatched
 }
 
 mod answer;

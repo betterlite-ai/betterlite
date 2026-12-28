@@ -1,26 +1,22 @@
 use std::fmt::Display;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use crate::app::inference::chat_stream::assembly::StreamBilling;
+use crate::app::inference::chat_stream::assembly::StreamBilling as Billing;
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
-use crate::state::ServerState;
 use crate::stream_chunks::serialize::is_usage_artifact;
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
@@ -57,51 +53,30 @@ enum Decoded {
 
 // the generator writes its own [DONE], so the provider's never becomes an item
 pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
-    let billing = StreamBilling {
+    let billing = Billing {
         pricing: None,
-        records: Vec::new(),
+        log: source.end.log.clone(),
+        hidden: source.hidden.clone(),
+        now: source.end.logging.now,
+        records: Mutex::default(),
     };
-    relay(source, deployment, billing)
+    relay(source, deployment, Arc::new(billing))
 }
 
-pub(crate) fn priced_items(
-    source: UpstreamItems,
-    deployment: &ChatDeployment,
-    server: Arc<ServerState>,
-    request: &ChatRequest,
-    selected: Option<usize>,
-) -> ItemStream {
-    let Some(slot) = selected else {
-        return upstream_items(source, deployment);
-    };
-    let params = transcode(&merged_request(deployment, request)).unwrap_or_else(|error| {
-        tracing::warn!(%error, "cannot merge streamed chat billing options");
-        source.end.request_data.clone()
-    });
-    let billing = StreamBilling {
-        pricing: Some((server, slot, params)),
-        records: Vec::new(),
-    };
-    relay(source, deployment, billing)
-}
-
-fn relay(source: UpstreamItems, deployment: &ChatDeployment, billing: StreamBilling) -> ItemStream {
+pub(crate) fn relay(source: UpstreamItems, row: &ChatDeployment, bill: Arc<Billing>) -> ItemStream {
     let mut reader = Reader {
         remaining: source.executor.client.limits.body_bytes,
         source,
-        origin: Origin::from(deployment),
+        origin: Origin::from(row),
         parser: SseParser::default(),
-        billing,
+        billing: bill,
     };
     async_stream::stream! {
         loop {
             let read = reader.read().await;
-            let UpstreamItems { end, hidden, model, .. } = &reader.source;
             // only a failed read ends on an error, and the wrapper logs it before the generator sees it
             if let Some(Err(failure)) = read.items.last() {
-                if reader.billing.pricing.is_some()
-                    && let Some(body) = Box::pin(reader.billing.finish(end, hidden, model)).await
-                {
+                if reader.billing.pricing.is_some() && let Some(body) = Box::pin(reader.billing.finish(&reader.source.model)).await {
                     let _logged = reader.logged_chunk(body);
                 }
                 Box::pin(fail_stream(&reader.source.end, failure)).await;
@@ -114,7 +89,7 @@ fn relay(source: UpstreamItems, deployment: &ChatDeployment, billing: StreamBill
             match read.ending {
                 Ending::Open => {}
                 Ending::Finished => {
-                    if let Some(body) = Box::pin(reader.billing.finish(end, hidden, model)).await {
+                    if let Some(body) = Box::pin(reader.billing.finish(&reader.source.model)).await {
                         let item = reader.logged_chunk(body);
                         if reader.source.include_usage {
                             yield Ok(item);
@@ -134,7 +109,7 @@ struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
-    billing: StreamBilling,
+    billing: Arc<Billing>,
     remaining: usize,
 }
 
@@ -200,13 +175,16 @@ impl Reader {
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        // A provider can split usage over several frames. Only the completed usage goes to the client.
         let Some(left) = self.remaining.checked_sub(sanitized.len()) else {
             return Decoded::Failed(relay_failure(&"chat stream exceeded the body limit"));
         };
         self.remaining = left;
+        let records = &self.billing.records;
         match serde_json::from_slice(&sanitized) {
-            Ok(chunk) => self.billing.records.push(chunk),
+            Ok(chunk) => {
+                let mut log = records.lock().unwrap_or_else(PoisonError::into_inner);
+                log.push(chunk);
+            }
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         }
         match client_frame(&sanitized, &source.model, false, &self.origin) {
