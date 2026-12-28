@@ -144,6 +144,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Provider embedding coverage belongs to the gateway embedding path (betterlite-server routes/embeddings.rs and server/chat_setup/provider_call/embedding.rs); a provider that path cannot embed with is not a semantic cache gap. B8651 builds no per-provider embedding adapters."
   - "Cache.__init__ for the other types, the injected backend rule and callback registration: B4299."
   - "RedisSemanticCache and its live index (B4382), ValkeySemanticCache (B8296), QdrantSemanticCache (B4383)."
   - "Embedding calls, Router lookup, truncation and timeouts: B4381 and B4310."
