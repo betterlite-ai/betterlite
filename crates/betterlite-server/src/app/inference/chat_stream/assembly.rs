@@ -17,16 +17,18 @@ use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
+use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as ShapedChunk;
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::streamed_response_assembly::cost::{
-    CostError, CostInput, StreamLogging, stamp_usage_cost,
+    CostError, CostInput, StreamLogging, XAI_PROVIDER, stamp_usage_cost,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
-use betterlite_tokenizer::count::{Counter, request::Message};
+use betterlite_tokenizer::count::Counter;
+use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 
 use super::snapshot::ChunkLog;
@@ -34,9 +36,8 @@ use crate::api::responses_routes::processing::{CostInputs, cost_request};
 use crate::cost_service::deployment::calculate;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::routes::chat::streaming::items::{UpstreamItems, relay, upstream_items};
-use crate::sse_data_generator::types::{
-    CleanupOutcome, ItemStream, StreamCleanup, StreamSnapshot as _,
-};
+use crate::sse_data_generator::types::StreamSnapshot as _;
+use crate::sse_data_generator::types::{CleanupOutcome, ItemStream, StreamCleanup};
 use crate::state::ServerState;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::CleanupError;
@@ -52,10 +53,7 @@ pub(super) async fn assembled_chunks(
         .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
         .collect::<Result<Vec<Chunk>, serde_json::Error>>()
         .map_err(|error| CleanupError::Port(error.to_string()))?;
-    let Some(response) = assemble(&records, messages, now, None).await? else {
-        return Ok(None);
-    };
-    json_response(&response).map(Some)
+    json_response(assemble(&records, messages, now, None).await?)
 }
 
 async fn assemble(
@@ -86,15 +84,18 @@ async fn assemble(
         .map_err(|error| CleanupError::Port(error.to_string()))
 }
 
-fn json_response(response: &Response) -> Result<JsonObject, CleanupError> {
-    let mut body = serde_json::to_value(response)
+fn json_response(reply: Option<Response>) -> Result<Option<JsonObject>, CleanupError> {
+    let Some(response) = reply else {
+        return Ok(None);
+    };
+    let mut body = serde_json::to_value(&response)
         .and_then(serde_json::from_value::<JsonObject>)
         .map_err(|error| CleanupError::Port(error.to_string()))?;
     // the builder's hidden params leave the dump as LiteLLM's private _hidden_params
     if let Some(hidden) = body.shift_remove("hidden_params") {
         body.insert("_hidden_params".to_owned(), hidden);
     }
-    Ok(body)
+    Ok(Some(body))
 }
 
 // a message the tokenizer cannot read is left out, as LiteLLM's counter skips what it cannot count
@@ -165,7 +166,6 @@ pub(crate) struct StreamBilling {
 }
 
 pub(crate) struct PartialCharge(pub(crate) Decimal);
-
 impl ResponseCostService for PartialCharge {
     fn completion_cost(&self, _request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
         Ok(self.0)
@@ -173,11 +173,21 @@ impl ResponseCostService for PartialCharge {
 }
 
 impl StreamBilling {
+    fn prepare(&self, first: &mut Chunk) -> Option<&Counter> {
+        let (server, slot, _, counter) = self.pricing.as_ref()?;
+        let provider = Provider::slug(server.executor.deployments.get(*slot)?);
+        let mut hidden = first.hidden_object().cloned().unwrap_or_default();
+        let name = JsonValue::String(provider.to_owned());
+        hidden.insert("custom_llm_provider".to_owned(), name);
+        first.hidden_params = Some(JsonValue::Object(hidden));
+        Some(counter)
+    }
+
     pub(crate) async fn finish(&self, model: &str) -> Option<(JsonObject, Decimal)> {
         let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
-        let counter = self.pricing.as_ref().map(|row| row.3.as_ref());
+        let counter = self.prepare(chunks.first_mut()?);
         let now = (self.now)();
         let assembled = match assemble(&chunks, messages.as_deref(), now, counter).await {
             Ok(reply) => reply,
@@ -195,7 +205,7 @@ impl StreamBilling {
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
         let price = self.cost(&reply, &usage).await;
-        if let Some(amount) = price {
+        if let Some(amount) = reply.usage.cost.or(price) {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
         let mut last = chunks.pop()?;
@@ -213,12 +223,12 @@ impl StreamBilling {
     }
 
     async fn cost(&self, reply: &ChatResponse, usage: &JsonObject) -> Option<Decimal> {
-        if let Some(reported) = reply.usage.cost {
-            return Some(reported);
-        }
         let (server, slot, params, _) = self.pricing.as_ref()?;
         let deployment = server.executor.deployments.get(*slot)?;
         let provider = Provider::slug(deployment);
+        if reply.usage.cost.is_some() && provider != XAI_PROVIDER {
+            return reply.usage.cost;
+        }
         let view = ResponseView::Typed(TypedResponse {
             kind: ResponseKind::Chat,
             model: Some(&reply.model),
@@ -232,6 +242,9 @@ impl StreamBilling {
         let mut bill = cost_request(deployment, &self.hidden, &inputs, &empty, kind);
         bill.custom_llm_provider = Some(provider);
         let amount = Box::pin(calculate(server, *slot, bill)).await?;
+        if reply.usage.cost.is_some() {
+            return Some(amount);
+        }
         let input = CostInput {
             model: &reply.model,
             usage: &reply.usage,
@@ -243,7 +256,6 @@ impl StreamBilling {
 
 // The builder's stamping port is synchronous, so await the shared calculator before invoking it.
 pub(super) struct Charge<'call>(pub(super) &'call str, pub(super) Decimal);
-
 impl StreamLogging for Charge<'_> {
     fn provider(&self) -> Option<&str> {
         Some(self.0)
@@ -258,7 +270,6 @@ pub(super) struct BilledCleanup(
     pub(super) Arc<DisconnectCleanup<UserAPIKeyAuth>>,
     pub(super) Option<Arc<StreamBilling>>,
 );
-
 impl StreamCleanup<UserAPIKeyAuth> for BilledCleanup {
     fn finalize(&self, outcome: CleanupOutcome<UserAPIKeyAuth>) {
         let billing = self.1.as_ref().map(Arc::clone);

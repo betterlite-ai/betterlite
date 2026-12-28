@@ -1,5 +1,6 @@
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Mutex;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;

@@ -154,6 +154,23 @@ pub(crate) struct CostInputs<'reply> {
 }
 
 impl<'reply> CostInputs<'reply> {
+    fn read(
+        data: &Object,
+        response: &'reply ResponsesApiResponse,
+        hidden: &'reply JsonObject,
+    ) -> Result<Self, ResponseRewriteError> {
+        let params = transcode(data)?;
+        let usage = response.usage.as_ref();
+        let view = ResponseView::Typed(TypedResponse {
+            kind: ResponseKind::Responses,
+            model: response.model.as_deref(),
+            usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
+            service_tier: text(response.extra.get("service_tier")),
+            hidden_params: Some(hidden),
+        });
+        Ok(Self::new(params, transcode(response)?, view))
+    }
+
     pub(crate) fn new(params: JsonObject, body: Json, view: ResponseView<'reply>) -> Self {
         let mut tools = JsonObject::new();
         if let Ok(Some(web)) = get_web_search_options(&params) {
@@ -168,26 +185,6 @@ impl<'reply> CostInputs<'reply> {
             body,
             view,
         }
-    }
-
-    fn read(
-        data: &Object,
-        response: &'reply ResponsesApiResponse,
-        hidden: &'reply JsonObject,
-    ) -> Result<Self, ResponseRewriteError> {
-        let params = transcode(data)?;
-        let usage = response.usage.as_ref();
-        Ok(Self::new(
-            params,
-            transcode(response)?,
-            ResponseView::Typed(TypedResponse {
-                kind: ResponseKind::Responses,
-                model: response.model.as_deref(),
-                usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
-                service_tier: text(response.extra.get("service_tier")),
-                hidden_params: Some(hidden),
-            }),
-        ))
     }
 }
 

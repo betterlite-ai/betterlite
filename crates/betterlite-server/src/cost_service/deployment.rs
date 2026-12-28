@@ -27,19 +27,18 @@ use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::state::ServerState;
 
 pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) -> Option<Decimal> {
-    let service = state.cost_service.service.as_ref().ok()?;
+    let shared = state.cost_service.service.as_ref().ok()?;
     let deployment = state.executor.deployments.get(slot)?;
     let overlay = pricing_for(state, deployment, slot)
         .filter(|prices| !spillover(state, prices, bill.response))
         .as_ref()
-        .map(|row| deployment_service(state, service, &deployment.model_id, row))
+        .map(|row| deployment_service(state, shared, &deployment.model_id, row))
         .transpose()
         .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
         .ok()?;
-    let ports = ServiceCost {
-        service: overlay.as_ref().unwrap_or(service),
-        counter: &NeverCounts,
-    };
+    let service = overlay.as_ref().unwrap_or(shared);
+    let counter = &NeverCounts;
+    let ports = ServiceCost { service, counter };
     let sections = &state.config.sections;
     let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
     let info = sections.model_info_v1.deployments.get(slot);
@@ -81,9 +80,8 @@ fn mantle_region(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<St
 
 fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>) -> bool {
     if let ResponseView::Typed(reply) = view
-        && let Some(headers) = reply
-            .hidden_params
-            .and_then(|fields| fields.get("additional_headers"))
+        && let Some(hidden) = reply.hidden_params
+        && let Some(headers) = hidden.get("additional_headers")
         && let Ok(additional) = transcode(headers)
         && let Ok(record) = transcode::<_, PriceRecord>(prices)
     {
@@ -146,14 +144,11 @@ fn deployment_service(
     let snapshot = server.shared.model_cost.load();
     let catalog = &snapshot.cost_map.entries;
     let key = registration_key(&shared.lookup, &snapshot.cost_map, id);
-    let source = catalog.get(&key).map_or("{}", |row| row.get());
-    let mut entry = serde_json::from_str(source)?;
+    let mut entry = serde_json::from_str(catalog.get(&key).map_or("{}", |row| row.get()))?;
     update_dictionary(&mut entry, rates);
     let raw = to_raw_value(&entry)?;
-    let mut entries = IndexMap::from([(key.as_str(), raw.as_ref())]);
-    for (name, price) in catalog {
-        entries.entry(name.as_str()).or_insert(price.as_ref());
-    }
+    let mut entries: IndexMap<_, _> = catalog.iter().collect();
+    entries.shift_insert(0, &key, &raw);
     let bytes = serde_json::to_vec(&entries)?;
     let defaults = shared.lookup.resolution();
     let settings = LookupSettings {

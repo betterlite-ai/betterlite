@@ -8,6 +8,8 @@ use betterlite_core::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, is_video_call, names_for, normalized_usage,
     select_prefetch_target, video_fetches_metadata,
 };
+use betterlite_core::cost::call_price::policy::error::PolicyError;
+use betterlite_core::cost::call_price::policy::{ProviderPricePolicy, TokenPriceRequest};
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::lookup::CatalogLookup;
@@ -26,8 +28,10 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::token_cost::GenericCostResult;
 use betterlite_provider::pricing::grounding::GroundingFormulas;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
+use betterlite_streaming::streamed_response_assembly::cost::XAI_PROVIDER;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use indexmap::IndexSet;
@@ -62,6 +66,16 @@ impl Future for &mut CompletionCharge<'_> {
     }
 }
 
+struct XaiReportedCost(Decimal);
+impl ProviderPricePolicy for XaiReportedCost {
+    fn token_cost(&self, _: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
+        Ok(GenericCostResult {
+            prompt_cost: Decimal::ZERO,
+            completion_cost: self.0,
+        })
+    }
+}
+
 // response_cost_calculator with every collaborator the cost service owns.
 pub async fn response_cost<Formulas, Target, Clock, Client>(
     service: &CostService<Formulas, Client>,
@@ -83,7 +97,15 @@ where
     } else {
         None
     };
-    let calculator = service.calculator(&bound, call);
+    let mut calculator = service.calculator(&bound, call);
+    let quote;
+    if call.args.billing.custom_llm_provider == Some(XAI_PROVIDER)
+        && let Some(cost) = normalized_usage(call.args).and_then(|usage| usage.cost)
+        && cost >= Decimal::ZERO
+    {
+        quote = XaiReportedCost(cost);
+        calculator.price_policy = &quote;
+    }
     let charge = response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await?;
     if let Some(fetch) = tools {
         fetch.await;

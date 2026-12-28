@@ -435,7 +435,7 @@ struct Frame {
 }
 
 #[derive(Default)]
-struct FailureCharges(Mutex<Vec<(i64, i64, Decimal)>>);
+struct FailureCharges(Mutex<Vec<(i64, i64, Decimal)>>, Mutex<Vec<Usage>>);
 
 #[async_trait]
 impl CallbackLogger for FailureCharges {
@@ -445,6 +445,9 @@ impl CallbackLogger for FailureCharges {
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let payload = &event.payload;
+        if let Some(record) = &payload.metadata.usage_object {
+            self.1.lock().unwrap().push(transcode(record).unwrap());
+        }
         self.0.lock().unwrap().push((
             payload.prompt_tokens,
             payload.completion_tokens,
@@ -495,10 +498,42 @@ async fn failure_callback_cost(#[case] price: &str, #[case] expected: Decimal) {
     assert_eq!(*charges.0.lock().unwrap(), [(2, 3, expected)]);
 }
 
+#[rstest]
+#[case::percentage(Decimal::new(42, 2), "0.5", Decimal::new(63, 2))]
+#[case::fixed(Decimal::ZERO, "{fixed_amount: 0.1}", Decimal::new(1, 1))]
+#[tokio::test]
+async fn interrupted_xai_margin(
+    #[case] quote: Decimal,
+    #[case] margin: &str,
+    #[case] charge: Decimal,
+) {
+    let reported = USAGE.replace(
+        r#""total_tokens":5"#,
+        &format!(r#""total_tokens":5,"cost":{quote}"#),
+    );
+    let frames = format!("{FIRST}{reported}data: broken\n\n").replace("gpt-4o-mini", "grok-3");
+    let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let yaml =
+        config(&upstream.address.to_string(), "").replace("openai/gpt-4o-mini", "xai/grok-3");
+    let settings = format!("litellm_settings:\n  cost_margin_config:\n    xai: {margin}\n");
+    let (app, state) = booted(&format!("{yaml}{settings}")).await;
+    let charges = failure_charges(&state);
+    let request = posted("/v1/chat/completions", WITH_USAGE);
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(exchange.body.contains("good"), "{}", exchange.body);
+    drain_tasks(&state).await;
+    assert_eq!(*charges.0.lock().unwrap(), [(2, 3, charge)]);
+    let logged = charges.1.lock().unwrap();
+    assert_eq!(logged.first().unwrap().cost, Some(quote));
+}
+
 #[tokio::test]
 async fn interrupted_anthropic_cache() {
     let events = [
         r#"{"type":"message_start","message":{"id":"msg_a","role":"assistant","model":"claude-3-haiku-20240307","usage":{"input_tokens":120,"output_tokens":1,"cache_read_input_tokens":40}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"one two three four"}}"#,
         r#"{"type":"error","error":{"type":"overloaded_error","message":"cut"}}"#,
     ];
     let frames = events.map(|event| format!("data: {event}\n\n")).concat();
@@ -512,11 +547,22 @@ async fn interrupted_anthropic_cache() {
     let charges = failure_charges(&state);
     let request = posted("/v1/chat/completions", HIDDEN);
     let exchange = exchanged(app, request, upstream).await;
+    assert!(
+        exchange.body.contains("one two three four"),
+        "{}",
+        exchange.body
+    );
     assert!(!exchange.body.contains("prompt_tokens"));
     drain_tasks(&state).await;
     assert_eq!(
         *charges.0.lock().unwrap(),
-        [(160, 1, Decimal::from(132_i32))]
+        [(160, 4, Decimal::from(138_i32))]
+    );
+    let logged = charges.1.lock().unwrap();
+    let usage = logged.first().unwrap();
+    assert_eq!(
+        usage.prompt_tokens_details.as_ref().unwrap().cached_tokens,
+        Some(40)
     );
 }
 
