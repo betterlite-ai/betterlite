@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigError;
+use betterlite_error::envelope::WireField;
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_error::openai::{OpenaiSdkBody, sdk_body};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::fallback_attempts::targets::FallbackValidationError;
@@ -10,7 +12,10 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
+use indexmap::IndexMap;
 use serde::Serialize;
+
+use super::endpoints::request::prepare_args;
 
 mod tests;
 
@@ -76,7 +81,8 @@ pub(crate) fn generic_request(text: &str) -> Result<GenericRequest, ConvertError
             expected: STRING,
         });
     };
-    let args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
+    let mut args = field::<ObjectValue>(&fields, "args")?.unwrap_or_default();
+    prepare_args(&call_type, &mut args)?;
     Ok(GenericRequest {
         call_type,
         args,
@@ -164,12 +170,24 @@ pub(crate) struct NativeErrorPayload {
     pub(crate) llm_provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) body: Option<Json>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sdk_body: Option<OpenaiSdkBody>,
     pub(crate) headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) response_headers: Option<IndexMap<String, String>>,
     pub(crate) num_retries: Option<i64>,
     pub(crate) max_retries: Option<i64>,
 }
 
 impl NativeErrorPayload {
+    pub(super) fn from_endpoint_error(error: &GenericError, direct_sdk: bool) -> Self {
+        if direct_sdk {
+            Self::from_sdk_error(error)
+        } else {
+            Self::from_generic_error(error)
+        }
+    }
+
     #[must_use]
     pub(crate) fn plain(kind: &str, message: String) -> Self {
         Self {
@@ -179,7 +197,9 @@ impl NativeErrorPayload {
             llm_provider: None,
             model: None,
             body: None,
+            sdk_body: None,
             headers: BTreeMap::new(),
+            response_headers: None,
             num_retries: None,
             max_retries: None,
         }
@@ -196,24 +216,60 @@ impl NativeErrorPayload {
     pub(crate) fn from_generic_error(error: &GenericError) -> Self {
         match error {
             GenericError::UnknownCallType(_) => Self::plain(VALUE_ERROR, error.to_string()),
-            GenericError::Failed(failure) => Self::of_class(&failure.cause.class(), None),
+            GenericError::Failed(failure) => Self {
+                response_headers: failure
+                    .response_headers
+                    .as_ref()
+                    .map(|headers| headers.0.clone()),
+                ..Self::of_class(&failure.cause.class(), None)
+            },
         }
     }
 
+    #[must_use]
+    pub(crate) fn from_sdk_error(error: &GenericError) -> Self {
+        let mut payload = Self::from_generic_error(error);
+        if payload.response_headers.is_some() {
+            payload.sdk_body = sdk_body(&error.class());
+        }
+        payload
+    }
+
     fn of_class(class: &ErrorClass, num_retries: Option<i64>) -> Self {
+        if matches!(class, ErrorClass::Unclassified(details) if details.body_type.as_deref() == Some(VALUE_ERROR))
+        {
+            return Self::plain(VALUE_ERROR, class_message(class));
+        }
         let metadata = class.metadata();
+        let mut fields = JsonObject::new();
+        if let WireField::Text(kind) = metadata.error_type {
+            fields.insert("type".to_owned(), Json::Text(kind));
+        }
+        if let WireField::Text(param) = metadata.param {
+            fields.insert("param".to_owned(), Json::Text(param));
+        }
+        if let Some(code) = metadata.openai_code {
+            fields.insert("code".to_owned(), Json::Text(code));
+        }
+        let message = class_message(class);
+        let body = (!fields.is_empty()).then(|| {
+            fields.insert("message".to_owned(), Json::Text(message.clone()));
+            Json::Object(fields)
+        });
         let mut headers = BTreeMap::new();
         if let ErrorClass::RateLimit(details) = class {
             headers.clone_from(&details.headers);
         }
         Self {
             kind: class_name(class).to_owned(),
-            message: class_message(class),
+            message,
             status_code: class_status(class),
             llm_provider: metadata.provider,
             model: metadata.model,
-            body: None,
+            body,
+            sdk_body: None,
             headers,
+            response_headers: None,
             num_retries: num_retries.or_else(|| metadata.retry.num_retries.map(i64::from)),
             max_retries: metadata.retry.max_retries.map(i64::from),
         }

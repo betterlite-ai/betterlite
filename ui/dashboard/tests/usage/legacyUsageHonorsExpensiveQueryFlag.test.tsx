@@ -1,8 +1,8 @@
 import UsagePage from "@/app/(dashboard)/old-usage/_components/usage";
-import { getSpendString } from "@/utils/dataUtils";
+import { formatNumberWithCommas, getSpendString } from "@/utils/dataUtils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, type MockInstance } from "vitest";
-import { act, chooseSelectOption, renderWithProviders, screen, waitFor, within } from "../test-utils";
+import { chooseSelectOption, renderWithProviders, screen, waitFor, within } from "../test-utils";
 import { freezeBerlinWinter, jsonReply, stubFetch, thawClock, type SeenRequest } from "./usageFetch";
 
 const SETTINGS = "/sso/get/ui_settings";
@@ -13,9 +13,28 @@ interface ProxySettings {
 }
 
 const providerSpend = [{ provider: "openai", spend: 6.75 }];
+const selectedKey = {
+  key_alias: "Alice Laptop",
+  token: "c80aac323c8eb800d2bfdd7dbfccd1944532683e5cdc526780f4a4304b6882f3",
+};
+const monthlySpend = [
+  { date: "2026-01-14", spend: 12.503 },
+  { date: "2026-01-16", spend: 4.258 },
+];
+const activity = {
+  sum_api_requests: 120,
+  sum_total_tokens: 4500,
+  daily_data: [{ date: "2026-01-14", api_requests: 120, total_tokens: 4500 }],
+};
+const modelActivity = {
+  model: "usage-gpt",
+  sum_api_requests: 37,
+  sum_total_tokens: 875,
+  daily_data: [{ date: "2026-01-14", api_requests: 37, total_tokens: 875 }],
+};
 
 const legacy: Record<string, unknown> = {
-  "/global/spend/logs": [{ date: "2026-01-14", spend: 12.5 }],
+  "/global/spend/logs": [{ date: "2025-12-29", spend: 90 }, ...monthlySpend],
   "/global/spend/keys": [{ api_key: "sk-abcdefghijk", key_alias: "prod-key", total_spend: 9.5 }],
   "/global/spend/models": [{ model: "gpt-4o-mini", total_spend: 7.25 }],
   "/global/spend/end_users": [{ end_user: "customer-alpha", total_spend: 3.5, total_count: 42 }],
@@ -27,12 +46,8 @@ const legacy: Record<string, unknown> = {
   "/global/spend/tags": { spend_per_tag: [{ name: "prod", spend: 4 }] },
   "/global/spend/all_tag_names": { tag_names: ["prod", "staging"] },
   "/global/spend/provider": providerSpend,
-  "/global/activity": {
-    sum_api_requests: 120,
-    sum_total_tokens: 4500,
-    daily_data: [{ date: "2026-01-14", api_requests: 120, total_tokens: 4500 }],
-  },
-  "/global/activity/model": [],
+  "/global/activity": activity,
+  "/global/activity/model": [modelActivity],
   "/models": { data: [] },
 };
 
@@ -40,14 +55,14 @@ const answer = (path: string, settings: ProxySettings) => jsonReply(path === SET
 
 const sent = (seen: SeenRequest[]) => seen.map((request) => `${request.method} ${request.path}`);
 
-const renderUsage = () =>
+const renderUsage = (role = "Admin") =>
   renderWithProviders(
     <UsagePage
       accessToken="sk-usage-session"
       token="tok"
-      userRole="Admin"
+      userRole={role}
       userID="u1"
-      keys={null}
+      keys={[selectedKey]}
       premiumUser={false}
     />,
   );
@@ -62,17 +77,24 @@ afterEach(() => {
   thawClock(offset);
 });
 
+it("legacyUsageHonorsExpensiveQueryFlag: internal users never fetch global spend", () => {
+  const seen = stubFetch(() => jsonReply({}));
+  renderUsage("Internal User");
+
+  expect(screen.getByText(/Proxy-wide usage is only available to admin users/)).toBeInTheDocument();
+  expect(seen).toEqual([]);
+});
+
 it("legacyUsageHonorsExpensiveQueryFlag: a proxy past its spend log limit gets no expensive query", async () => {
   const seen = stubFetch((path) => answer(path, { DISABLE_EXPENSIVE_DB_QUERIES: true, NUM_SPEND_LOGS_ROWS: 2500000 }));
   renderUsage();
 
   expect(await screen.findByText("Database Query Limit Reached")).toBeInTheDocument();
-  // the page reads the settings twice, once to render and once before the tag spend query, and both reads stop there
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(sent(seen)).toEqual([`GET ${SETTINGS}`, `GET ${SETTINGS}`]);
+  // ViewUserSpend can load its model selector while the page and tag panel await their settings.
+  expect(sent(seen).filter((request) => !request.startsWith("GET /models?"))).toEqual([
+    `GET ${SETTINGS}`,
+    `GET ${SETTINGS}`,
+  ]);
 });
 
 it("legacyUsageHonorsExpensiveQueryFlag: an open proxy loads every legacy panel and filters tags without a premium claim", async () => {
@@ -85,6 +107,8 @@ it("legacyUsageHonorsExpensiveQueryFlag: an open proxy loads every legacy panel 
 
   const row = await screen.findByRole("row", { name: /openai/ });
   expect(within(row).getByText(getSpendString(providerSpend[0].spend, 2))).toBeInTheDocument();
+  const total = Number(monthlySpend.reduce((sum, day) => sum + day.spend, 0).toFixed(2));
+  expect(await screen.findByText(`$${formatNumberWithCommas(total, 4)}`)).toBeInTheDocument();
   await waitFor(() =>
     expect(sent(seen)).toEqual(
       expect.arrayContaining([
@@ -104,6 +128,14 @@ it("legacyUsageHonorsExpensiveQueryFlag: an open proxy loads every legacy panel 
   );
   expect(seen.find((request) => request.path === "/global/spend/end_users")?.body).toEqual({});
 
+  await user.click(screen.getByRole("tab", { name: "Activity" }));
+  expect(await screen.findByText(modelActivity.model)).toBeVisible();
+  for (const record of [activity, modelActivity]) {
+    const tokens = record.sum_total_tokens.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 0 });
+    expect(screen.getByText(`API Requests ${record.sum_api_requests}`)).toBeVisible();
+    expect(screen.getByText(`Tokens ${tokens}`)).toBeVisible();
+  }
+
   await user.click(screen.getByRole("tab", { name: "Tag Based Usage" }));
   await chooseSelectOption(user, screen.getByPlaceholderText("Select tags"), "prod");
 
@@ -111,4 +143,32 @@ it("legacyUsageHonorsExpensiveQueryFlag: an open proxy loads every legacy panel 
   await waitFor(() =>
     expect(sent(seen)).toContain(`GET /global/spend/tags?start_date=${weekStart}&end_date=${now}&tags=all-tags,prod`),
   );
+});
+
+it("legacyUsageHonorsExpensiveQueryFlag: a viewer selects a key after the initial unfiltered customer read", async () => {
+  const user = userEvent.setup();
+  const filtered = { end_user: "customer-beta", total_spend: 1.75, total_count: 2 };
+  const seen = stubFetch((path, { body }) => {
+    if (path === "/global/spend/end_users" && body && typeof body === "object" && "api_key" in body) {
+      return jsonReply([filtered]);
+    }
+    return answer(path, { DISABLE_EXPENSIVE_DB_QUERIES: false, NUM_SPEND_LOGS_ROWS: 10 });
+  });
+  renderUsage("Admin Viewer");
+  await user.click(screen.getByRole("tab", { name: "Customer Usage" }));
+  expect(await screen.findByText("customer-alpha")).toBeInTheDocument();
+  await chooseSelectOption(user, screen.getByText("All Keys"), selectedKey.key_alias);
+
+  const row = await screen.findByRole("row", { name: /customer-beta/ });
+  expect(within(row).getByText(getSpendString(filtered.total_spend, 2))).toBeInTheDocument();
+  expect(within(row).getByText(String(filtered.total_count))).toBeInTheDocument();
+  expect(screen.queryByText("customer-alpha")).not.toBeInTheDocument();
+  expect(seen.filter((request) => request.path === "/global/spend/end_users").map((request) => request.body)).toEqual([
+    {},
+    {
+      api_key: selectedKey.token,
+      startTime: new Date(2026, 0, 9, 12).toISOString(),
+      endTime: new Date().toISOString(),
+    },
+  ]);
 });

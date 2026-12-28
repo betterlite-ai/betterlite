@@ -1,11 +1,11 @@
 mod bridge;
-mod convert;
-mod dispatch;
-mod error;
+pub(crate) mod convert;
+pub(crate) mod dispatch;
+pub(crate) mod error;
 mod gateway;
 mod native;
 mod search;
-mod session;
+pub(crate) mod session;
 mod stream;
 pub(crate) mod tool_calls;
 

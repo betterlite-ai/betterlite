@@ -1,13 +1,8 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::realtime_contracts::close::CloseFrame;
-use betterlite_core::api::request_principal_metadata::Metadata;
-use betterlite_core::api::request_setup_options::{
-    CallbackVarsDecryption, RequestSetupOptions, RequestSetupSettings,
-};
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingQueue;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -24,6 +19,9 @@ use uuid::Uuid;
 use self::call::{CallStart, RelayCall, RelayView};
 use self::finish::final_close;
 use self::session::{Session, VERTEX_LIVE_MARKER};
+use crate::config_overlay_port::runtime_overrides::url_policy::{
+    CallbackSetup, LiveProviderHosts, callbacks,
+};
 use crate::pass_through_lifecycle::request_prep::errors::PassThroughError;
 use crate::pass_through_lifecycle::request_prep::logging::LoggingObjectFactory;
 use crate::pass_through_lifecycle::request_prep::types::{PreCallInput, ProxyHooks};
@@ -145,26 +143,41 @@ pub enum WebSocketRelayError {
 }
 
 pub struct WebSocketRelay {
-    deps: WebSocketDeps,
-    callbacks: RequestSetupOptions<(), PlaintextDecryption, BTreeMap<String, String>>,
+    deps: Arc<WebSocketDeps>,
+    callbacks: CallbackSetup,
+    destinations: Option<LiveProviderHosts>,
 }
 
 impl WebSocketRelay {
     #[must_use]
-    pub const fn new(deps: WebSocketDeps) -> Self {
-        let callbacks = RequestSetupOptions {
-            settings: RequestSetupSettings {
-                callback_disabling: false,
-                missing_session_id: None,
-                otel_v2_enabled: false,
-                default_team_settings: Vec::new(),
-                allowed_hosts: Vec::new(),
-            },
-            session_ids: (),
-            decryption: PlaintextDecryption,
-            environment: BTreeMap::<String, String>::new(),
+    pub fn new(deps: WebSocketDeps) -> Self {
+        Self {
+            deps: Arc::new(deps),
+            callbacks: callbacks(None),
+            destinations: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_destinations(mut self, destinations: LiveProviderHosts) -> Self {
+        self.destinations = Some(destinations);
+        self
+    }
+
+    fn setup_session(
+        &self,
+        call: &RelayCall<'_>,
+        start: &CallStart,
+    ) -> Result<Session, failure::SessionFailure> {
+        let Some(destinations) = &self.destinations else {
+            return setup::setup(self, call, start);
         };
-        Self { deps, callbacks }
+        let request = Self {
+            deps: Arc::clone(&self.deps),
+            callbacks: callbacks(Some(destinations)),
+            destinations: None,
+        };
+        setup::setup(&request, call, start)
     }
 
     pub async fn relay(
@@ -189,7 +202,7 @@ impl WebSocketRelay {
             tracing::debug!("WebSocket passthrough ({endpoint}): WebSocket connection accepted");
         }
         let call = RelayCall { args, client, auth };
-        let session = match setup::setup(self, &call, &start) {
+        let session = match self.setup_session(&call, &start) {
             Ok(session) => session,
             Err(failure) => {
                 return failure::report_failure(self, &call, failure, None, endpoint).await;
@@ -234,13 +247,5 @@ impl WebSocketRelay {
                 failure::report_failure(self, call, failure, Some(&guarded), endpoint).await
             }
         }
-    }
-}
-
-struct PlaintextDecryption;
-
-impl CallbackVarsDecryption for PlaintextDecryption {
-    fn decrypt(&self, metadata: &Metadata) -> Metadata {
-        metadata.clone()
     }
 }
