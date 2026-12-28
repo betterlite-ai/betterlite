@@ -1301,13 +1301,17 @@ dependencies = [
  "pem",
  "percent-encoding",
  "pkcs8",
+ "regex",
  "rstest",
+ "rust_decimal",
  "secrecy",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "serde_with",
  "sha1 0.11.0",
  "sha2 0.11.1",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -1323,6 +1327,7 @@ version = "0.0.0"
 dependencies = [
  "betterlite-azure",
  "libfuzzer-sys",
+ "secrecy",
 ]
 
 [[package]]
@@ -5681,8 +5686,10 @@ dependencies = [
 name = "betterlite-server-ops-fuzz"
 version = "0.0.0"
 dependencies = [
+ "betterlite-azure",
  "betterlite-db",
  "betterlite-server-ops",
+ "http 1.5.0",
  "libfuzzer-sys",
  "serde_json",
 ]
