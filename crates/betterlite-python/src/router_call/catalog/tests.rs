@@ -641,6 +641,26 @@ fn catalog_fallback_weights() {
     });
 }
 
+#[rstest]
+#[case::simple_shuffle(Strategy::SimpleShuffle)]
+#[case::least_busy(Strategy::LeastBusy)]
+fn catalog_token_bypass(#[case] mode: Strategy) {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let catalog = build(&handle.borrow(), "{}").unwrap();
+        let live = &catalog.target.live;
+        let held = live.admission.try_acquire_many(4).unwrap();
+        let request: Selection = decode(r#"{"model":"red","input":"hello"}"#).unwrap();
+        let facts = request
+            .request_kwargs
+            .unwrap_or_default()
+            .inputs(None, request.input);
+        assert_eq!(count(live, &facts, mode).now_or_never(), Some(None));
+        drop(held);
+    });
+}
+
 #[test]
 fn catalog_token_admission() {
     Python::initialize();
@@ -657,15 +677,6 @@ fn catalog_token_admission() {
         let second = Picker::new(&catalog, decode(input).unwrap()).unwrap();
         get_runtime().block_on(async {
             let held = admission.acquire_many(4).await.unwrap();
-            let request: Selection = decode(input).unwrap();
-            let facts = request
-                .request_kwargs
-                .unwrap_or_default()
-                .inputs(None, request.input);
-            for mode in [Strategy::SimpleShuffle, Strategy::LeastBusy] {
-                let pending = count(&catalog.target.live, &facts, mode);
-                assert_eq!(pending.now_or_never(), Some(None));
-            }
             let mut left = pin!(first.select(false).unwrap());
             let mut right = pin!(second.select(false).unwrap());
             assert!(left.as_mut().now_or_never().is_none());

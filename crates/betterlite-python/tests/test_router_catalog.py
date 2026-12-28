@@ -4,6 +4,7 @@ import inspect
 import logging
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from http import HTTPStatus
 from threading import Event, get_ident
@@ -589,37 +590,41 @@ def test_select_fallback_weights(red_pair: Router, model: str) -> None:
     assert (direct["model_info"]["id"], awaited["model_info"]["id"]) == ("red-1", "two")
 
 
+@pytest.fixture(autouse=False)
+def router_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
+    logger = logging.getLogger("LiteLLM Router")
+    with ExitStack() as cleanup, caplog.at_level(logging.WARNING, logger=logger.name):
+        logger.addHandler(caplog.handler)
+        cleanup.callback(logger.removeHandler, caplog.handler)
+        yield caplog
+
+
+@pytest.mark.parametrize("model", ["red", "missing"])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_select_warning(
-    red_pair: Router, caplog: pytest.LogCaptureFixture, *, asynchronous: bool,
+    red_pair: Router, router_log: pytest.LogCaptureFixture, model: str, *, asynchronous: bool,
 ) -> None:
-    logger = logging.getLogger("LiteLLM Router")
     options: dict[str, JsonValue] = {"routing_strategy": "lar1"}
     caller = get_ident()
-    with caplog.at_level(logging.WARNING, logger=logger.name):
-        logger.addHandler(caplog.handler)
-        try:
-            if asynchronous:
-                asyncio.run(red_pair.async_get_available_deployment("red", options))
-            else:
-                red_pair.get_available_deployment("red", request_kwargs=options)
-            assert any(
-                record.name == logger.name and record.levelno == logging.WARNING
-                and record.thread == caller and "lar1" in record.getMessage()
-                and "simple-shuffle" in record.getMessage()
-                and "latency-based-routing" in record.getMessage()
-                for record in caplog.records
-            )
-            caplog.clear()
-            if asynchronous:
-                with pytest.raises(BadRequestError):
-                    asyncio.run(red_pair.async_get_available_deployment("missing", options))
-            else:
-                with pytest.raises(BadRequestError):
-                    red_pair.get_available_deployment("missing", request_kwargs=options)
-            assert ("lar1" in caplog.text) is asynchronous
-        finally:
-            logger.removeHandler(caplog.handler)
+    outcome = pytest.raises(BadRequestError) if model == "missing" else nullcontext()
+    with outcome:
+        if asynchronous:
+            asyncio.run(red_pair.async_get_available_deployment(model, options))
+        else:
+            red_pair.get_available_deployment(model, request_kwargs=options)
+    warnings = [
+        record for record in router_log.records
+        if record.name == "LiteLLM Router" and "lar1" in record.getMessage()
+    ]
+    if model == "missing" and not asynchronous:
+        assert not warnings
+        return
+    assert warnings
+    warning = warnings[0]
+    assert warning.levelno == logging.WARNING
+    assert warning.thread == caller
+    assert "simple-shuffle" in warning.getMessage()
+    assert "latency-based-routing" in warning.getMessage()
 
 
 @pytest.fixture(autouse=False)
