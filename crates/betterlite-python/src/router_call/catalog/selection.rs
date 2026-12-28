@@ -1,5 +1,5 @@
 use super::edits::Live;
-use super::request::{Options, Request, count, routing_error, warn};
+use super::request::{Options, Selection, choose, count, routing_error};
 use super::{NativeRouterCatalog, arguments, encode, invalid};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterFallback;
@@ -14,7 +14,7 @@ use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deploym
 use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_core::candidates::deployment_ids;
-use betterlite_router::router_core::pipeline::{self, StrategyRoute, healthy};
+use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute, healthy};
 use betterlite_router::router_core::route::{
     RouteContext as Context, RoutePolicy, RouteRequest as Query,
 };
@@ -25,18 +25,17 @@ use betterlite_router::router_core::{error::RoutingError, no_deployment::NoDeplo
 use betterlite_router::routing_groups::{index::RoutingGroupIndex, priority::prioritized};
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
-use betterlite_router::strategy_dispatch::override_resolution::resolve;
-use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
-use betterlite_router::strategy_dispatch::types::{RoutingRequest, StrategyOverride};
+use betterlite_router::strategy_dispatch::{service::StrategyDispatch, types::StrategyOverride};
 use betterlite_router::tag_routing::deployment::TagDeployment;
 use betterlite_router::tag_routing::service::{TagPolicy, TagRequest, TagRouter};
 use betterlite_router::tag_routing::{error::TagRoutingError, request::RequestKwargs};
 use pyo3::{PyResult, exceptions::PyNotImplementedError};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
+type Reply = PyResult<String>;
 type Rows = Vec<DeploymentSpec>;
+type Pool = Result<Rows, LookupError>;
 struct View {
     live: Arc<Live>,
     snapshot: Arc<DeploymentCatalog>,
@@ -54,18 +53,20 @@ struct View {
     mismatch: OnceCell<TagRoutingError>,
 }
 impl CandidateView for View {
-    fn routing_group(&self, model: &str, team: Option<&str>) -> Option<Rows> {
+    fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Rows> {
         let group = self.groups.callable_group(model)?;
         let members = group.models.iter();
-        let rows = members.flat_map(|name| get_all_deployments(&self.snapshot, name, None, team));
+        let db = &self.snapshot;
+        let rows = members.flat_map(|name| get_all_deployments(db, name, None, team_id));
         Some(rows.map(|row| prioritized(group, &row)).collect())
     }
-    fn filter_access_groups(&self, _: &str, rows: Rows, _: Option<&str>) -> Rows {
-        rows
+    fn filter_access_groups(&self, _: &str, deployments: Rows, _: Option<&str>) -> Rows {
+        deployments
     }
-    fn filter_reserved(&self, rows: Rows, team: Option<&str>) -> Result<Rows, LookupError> {
+    fn filter_reserved(&self, deployments: Rows, team_id: Option<&str>) -> Pool {
         let now = self.live.clock.now().to_utc();
-        reserved_deployments(&self.model, &rows, team, now, &self.live.timezones)
+        let zones = &self.live.timezones;
+        reserved_deployments(&self.model, &deployments, team_id, now, zones)
     }
     fn default_fallback(&self) -> Option<String> {
         let target = first_default_fallback(&self.fallbacks)?;
@@ -87,12 +88,13 @@ impl RouteServices for View {
     fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> Cooling<'read> {
         self.live.services.cooling_deployments(ids)
     }
-    fn filter_deployments(&self, rows: Rows) -> Result<Rows, Cancelled> {
-        let model = self.group();
+    fn filter_deployments(&self, deployments: Rows) -> Result<Rows, Cancelled> {
+        let resolved = self.group(true);
+        let model = if self.specific { &self.model } else { resolved };
         let kwargs = RequestKwargs::from_object(&self.options.prompt, model);
         let configured = get_all_deployments(&self.snapshot, model, None, None);
         let group: Vec<_> = configured.iter().map(TagDeployment::from_spec).collect();
-        let healthy: Vec<_> = rows.iter().map(TagDeployment::from_spec).collect();
+        let healthy: Vec<_> = deployments.iter().map(TagDeployment::from_spec).collect();
         let request = TagRequest {
             model,
             group: Some(&group),
@@ -104,7 +106,7 @@ impl RouteServices for View {
             Cancelled
         })?;
         let chosen = filtered.selected.into_iter();
-        let selected = chosen.filter_map(|index| rows.get(index).cloned());
+        let selected = chosen.filter_map(|index| deployments.get(index).cloned());
         Ok(selected.collect())
     }
 }
@@ -114,7 +116,7 @@ pub(super) struct Picker {
     view: View,
 }
 impl Picker {
-    pub(super) fn new(owner: &NativeRouterCatalog, request: Request) -> PyResult<Self> {
+    pub(super) fn new(owner: &NativeRouterCatalog, request: Selection) -> PyResult<Self> {
         let target = &owner.target;
         let settings = &owner.settings.values;
         let mut options = request.request_kwargs.unwrap_or_default();
@@ -155,12 +157,11 @@ impl Picker {
             },
         })
     }
-    pub(super) async fn select(mut self, synchronous: bool) -> PyResult<String> {
-        let view = &mut self.view;
+    pub(super) fn select(mut self, synchronous: bool) -> PyResult<impl Future<Output = Reply>> {
+        let view = &self.view;
         let names = view.snapshot.name_index.keys();
         let shadowing = &view.aliases.keys().chain(names).cloned().collect();
-        let requested = view.options.routing_strategy.take();
-        let text = requested.as_deref();
+        let text = view.options.routing_strategy.as_deref();
         let strategy = text.map_or(StrategyOverride::Absent, StrategyOverride::Text);
         let groups = &self.groups;
         let scope = RoutingScope { groups, shadowing };
@@ -179,29 +180,67 @@ impl Picker {
                 .map(|never| match never {})
                 .map_err(|error| PyNotImplementedError::new_err(error.to_string()));
         }
-        view.run(routing, sync).await
+        let (resolved, mode) = view.prepare(routing, sync)?;
+        Ok(self.run(resolved, mode, sync))
+    }
+    async fn run(mut self, resolved: Resolved, mode: Strategy, sync: bool) -> Reply {
+        let view = &mut self.view;
+        view.facts.input_token_count = count(&view.live, &view.facts, mode).await;
+        let input = view.facts.input.take();
+        view.facts.input = input.or_else(|| view.options.input.take());
+        let request = view.request(sync);
+        let context = view.context(&request, sync);
+        let failed = |error| match view.mismatch.get() {
+            Some(mismatch) => invalid(mismatch),
+            None => routing_error(&view.model, &error),
+        };
+        if mode == Strategy::Lar1 || (sync && mode == Strategy::CostBasedRouting) {
+            // Sync cost routing can return a named deployment but has no selector for a pool.
+            let rows = healthy::pool(&context, resolved).await.map_err(failed)?;
+            return view.classify(&rows, sync);
+        }
+        let mut random = (view.live.random)()?;
+        let dispatch = &mut self.dispatch;
+        let answer = pipeline::route(&context, dispatch, resolved, &mut random)
+            .await
+            .map_err(failed)?;
+        encode(&answer.deployment.to_json())
     }
 }
 impl View {
-    fn group(&self) -> &str {
-        let model = &self.model;
-        let alias = self.aliases.get(model);
-        self.fallback.get().or(alias).unwrap_or(model)
+    fn group(&self, sync: bool) -> &str {
+        if let (true, Some(group)) = (sync, self.fallback.get()) {
+            return group;
+        }
+        self.aliases.get(&self.model).unwrap_or(&self.model)
     }
-    fn resolve(&self, routing: &mut StrategyRoute<'_>) -> PyResult<Strategy> {
-        if self.strategy == Strategy::Lar1 {
-            return Ok(Strategy::Lar1);
-        }
-        let mut query = RoutingRequest {
-            resolved_model: self.group(),
-            strategy: routing.override_strategy,
-            bindings: None,
+    fn prepare(&self, mut route: StrategyRoute<'_>, sync: bool) -> PyResult<(Resolved, Strategy)> {
+        let mut mapped = BTreeMap::new();
+        let early = if sync {
+            None
+        } else {
+            let group = self.group(false);
+            // Async dispatch keeps the requested selector even when the catalog substitutes a fallback pool.
+            if let Some(target) = first_default_fallback(&self.fallbacks) {
+                mapped.insert(target_model_group(target).to_owned(), group.to_owned());
+            }
+            Some(choose(&mut route, self.strategy, group)?)
         };
-        let result = resolve(routing.dispatch, &mut query, &routing.scope);
-        if let Some(ignored) = result.ignored_override {
-            warn(ignored)?;
-        }
-        Ok(result.strategy)
+        let lookup = CatalogResolver {
+            catalog: &self.snapshot,
+            model_group_alias: &self.aliases,
+            model_alias_map: &mapped,
+            view: self,
+        };
+        let request = self.request(sync);
+        let context = self.context(&request, sync);
+        let resolved = pipeline::prepare(&lookup, &context, &mut route)
+            .map_err(|error| routing_error(&self.model, &error))?;
+        let mode = match early {
+            Some(strategy) => strategy,
+            None => choose(&mut route, self.strategy, self.group(true))?,
+        };
+        Ok((resolved, mode))
     }
     fn context<'call>(&'call self, request: &'call Query<'call>, sync: bool) -> Context<'call> {
         let services: &dyn RouteServices = if sync { &*self.live.services } else { self };
@@ -215,48 +254,7 @@ impl View {
             catalog: Some(&self.snapshot),
         }
     }
-    async fn run(&mut self, mut route: StrategyRoute<'_>, sync: bool) -> PyResult<String> {
-        let resolved = {
-            let lookup = CatalogResolver {
-                catalog: &self.snapshot,
-                model_group_alias: &self.aliases,
-                model_alias_map: &BTreeMap::new(),
-                view: self,
-            };
-            let initial = self.request();
-            let context = self.context(&initial, sync);
-            pipeline::prepare(&lookup, &context, &mut route)
-                .map_err(|error| routing_error(&self.model, &error))?
-        };
-        let mode = self.resolve(&mut route)?;
-        if matches!(
-            mode,
-            Strategy::UsageBasedRouting
-                | Strategy::UsageBasedRoutingV2
-                | Strategy::CostBasedRouting
-                | Strategy::LatencyBasedRouting
-        ) {
-            self.facts.input_token_count = count(&self.live, &self.facts).await;
-        }
-        self.facts.input = self.facts.input.take().or(self.options.input.take());
-        let request = self.request();
-        let context = self.context(&request, sync);
-        let failed = |error| match self.mismatch.get() {
-            Some(mismatch) => invalid(mismatch),
-            None => routing_error(&self.model, &error),
-        };
-        if mode == Strategy::Lar1 || (sync && mode == Strategy::CostBasedRouting) {
-            // Sync cost routing can return a named deployment but has no selector for a pool.
-            let rows = healthy::pool(&context, resolved).await.map_err(failed)?;
-            return self.classify(&rows, sync);
-        }
-        let mut random = (self.live.random)()?;
-        let answer = pipeline::route(&context, route.dispatch, resolved, &mut random)
-            .await
-            .map_err(failed)?;
-        encode(&answer.deployment.to_json())
-    }
-    fn classify(&self, rows: &[DeploymentSpec], synchronous: bool) -> PyResult<String> {
+    fn classify(&self, rows: &[DeploymentSpec], synchronous: bool) -> Reply {
         if synchronous {
             if !self.specific
                 && !self.snapshot.model_names.contains(&self.model)
@@ -277,9 +275,9 @@ impl View {
         let row = choice.ok_or_else(|| invalid("no available deployment"))?;
         encode(&row.to_json())
     }
-    fn request(&self) -> Query<'_> {
+    fn request(&self, sync: bool) -> Query<'_> {
         let options = &self.options;
-        let group = self.group();
+        let group = self.group(sync);
         Query {
             model: &self.model,
             facts: &self.facts,

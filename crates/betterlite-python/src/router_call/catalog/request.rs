@@ -4,19 +4,20 @@ use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
-use betterlite_router::router_core::error::RoutingError;
+use betterlite_router::router_core::{error::RoutingError, pipeline::StrategyRoute as Route};
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::request::RequestFacts as Facts;
-use betterlite_router::strategy_dispatch::{strategy::RoutingStrategy, types::IgnoredOverride};
+use betterlite_router::strategy_dispatch::override_resolution::resolve;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
+use betterlite_router::strategy_dispatch::types::RoutingRequest;
 use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
-use pyo3::types::PyAnyMethods as _;
-use pyo3::{PyErr, Python};
+use pyo3::{PyErr, PyResult, Python, types::PyAnyMethods as _};
 use pyo3_async_runtimes::tokio::get_runtime;
 use serde::Deserialize;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 #[derive(Deserialize)]
-pub(super) struct Request {
+pub(super) struct Selection {
     pub(super) model: String,
     pub(super) messages: Option<Vec<Json>>,
     pub(super) input: Option<Json>,
@@ -73,19 +74,34 @@ impl Options {
         }
     }
 }
-pub(super) fn warn(ignored: IgnoredOverride) -> Result<(), PyErr> {
+pub(super) fn choose(route: &mut Route<'_>, base: Strategy, model: &str) -> PyResult<Strategy> {
+    if base == Strategy::Lar1 {
+        return Ok(base);
+    }
+    let mut query = RoutingRequest {
+        resolved_model: model,
+        strategy: route.override_strategy,
+        bindings: None,
+    };
+    let result = resolve(route.dispatch, &mut query, &route.scope);
+    let Some(ignored) = result.ignored_override else {
+        return Ok(result.strategy);
+    };
     let choices = ignored.supported.into_iter();
-    let allowed: Vec<_> = choices.map(RoutingStrategy::wire_name).collect();
+    let allowed: Vec<_> = choices.map(Strategy::wire_name).collect();
     Python::attach(|py| {
         let logging = py.import("logging")?;
         let logger = logging.call_method1("getLogger", ("LiteLLM Router",))?;
         let message =
             "Ignoring per-request routing_strategy override '%s'; supported overrides: %s.";
         logger.call_method1("warning", (message, ignored.raw, allowed))?;
-        Ok(())
+        Ok(result.strategy)
     })
 }
-pub(super) async fn count(live: &Live, facts: &Facts) -> Option<usize> {
+pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Option<usize> {
+    if !mode.has_selector() || mode == Strategy::LeastBusy {
+        return None;
+    }
     let permit = Arc::clone(&live.admission).acquire_owned().await.ok()?;
     let counter = Arc::clone(&live.counter);
     let payload = serde_json::to_vec(&(&facts.input, &facts.messages)).ok()?;

@@ -5,27 +5,22 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::lar1_routing::strategy::Lar1Strategy;
-use betterlite_router::model_catalog_lookup::alias::AliasMap;
-use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
-use betterlite_router::router_runtime_settings::SettingsView;
-use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::model_catalog_lookup::{alias::AliasMap, cache::CacheClear as _};
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router::router_runtime_settings::{SettingsView, applied::AppliedSettings};
 use betterlite_router::routing_groups::group::parse_routing_groups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPreCallCheck};
-use betterlite_router::strategy_dispatch::args::SelectorArgs;
-use betterlite_router::strategy_dispatch::groups::GroupStrategy;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
-use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
-use betterlite_router::strategy_dispatch::types::ArgsUpdate;
+use betterlite_router::strategy_dispatch::{args::SelectorArgs, groups::GroupStrategy};
+use betterlite_router::strategy_dispatch::{strategy::RoutingStrategy, types::ArgsUpdate};
 use pyo3::PyResult;
 use serde::Deserialize as _;
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
-
+use std::{fmt::Display, mem::take};
 pub(super) fn failure<E>(name: &str, error: E) -> RouterSettingsError
 where
     E: Display,
@@ -35,7 +30,6 @@ where
         message: error.to_string(),
     }
 }
-
 type Update = Result<(), RouterSettingsError>;
 pub(super) struct Target {
     pub(super) live: Arc<Live>,
@@ -181,7 +175,7 @@ impl RouterSettingsTarget for Target {
         Ok(())
     }
     fn publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Update {
-        let changes = std::mem::take(&mut self.pending);
+        let changes = take(&mut self.pending);
         if changes.contains_key("model_group_alias")
             && let Some(raw) = values.get("model_group_alias")
         {

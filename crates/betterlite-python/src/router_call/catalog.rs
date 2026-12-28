@@ -26,15 +26,13 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
-use pyo3::types::{PyAnyMethods as _, PyDict, PyModule, PyModuleMethods as _, PyType};
+use pyo3::types::{PyAnyMethods as _, PyDict, PyModule, PyModuleMethods as _};
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::sync::Arc;
+use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 pub(super) fn register(module: &Bound<'_, PyModule>) -> Result<(), PyErr> {
@@ -87,60 +85,57 @@ struct NativeRouterCatalog {
     target: Target,
     settings: RouterRuntimeSettings,
 }
-impl NativeRouterCatalog {
-    fn new(router: &NativeRouter, initial: &str) -> PyResult<Self> {
-        let services = &router.endpoints;
-        let shared = services.source.current().map_err(invalid)?;
-        let mut values: BTreeMap<_, _> = decode(initial)?;
-        let retries = &services.fallbacks;
-        if values.is_empty() {
-            let count = retries.num_retries;
-            values.insert("num_retries".to_owned(), JsonValue::from(count));
-            let timeout = retries.timeouts.timeout.0;
-            values.insert("timeout".to_owned(), JsonValue::from(timeout));
-        }
-        let source = Arc::clone(&services.source);
-        let env = shared.lookup.resolution().environment;
-        let session = &router.session;
-        let client = Arc::new(session.client.clone());
-        let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
-        let live = Live {
-            config: RouterConstruction::read(&SecretLookup::environment_only(), env),
-            router: shared,
-            counter: Arc::new(counter.map_err(invalid)?),
-            admission: Arc::new(Semaphore::new(4)),
-            services: Arc::clone(&retries.services),
-            limits: RouterTokenLimits {
-                source: Arc::clone(&source),
-            },
-            params: RouterParams { source },
-            timezones: TimeZoneDatabase::from_env(),
-            new_id: || Uuid::new_v4().to_string(),
-            clock: Arc::clone(&services.parts.completion.parts.clock),
-            random: || StdRng::try_from_rng(&mut SysRng).map_err(invalid),
-        };
-        Ok(Self {
-            target: Target::new(live)?,
-            settings: RouterRuntimeSettings {
-                values,
-                routing_groups_input: None,
-            },
-        })
+fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> {
+    let services = &router.endpoints;
+    let shared = services.source.current().map_err(invalid)?;
+    let mut values: BTreeMap<_, _> = decode(initial)?;
+    let retries = &services.fallbacks;
+    if values.is_empty() {
+        let count = retries.num_retries;
+        values.insert("num_retries".to_owned(), JsonValue::from(count));
+        let timeout = retries.timeouts.timeout.0;
+        values.insert("timeout".to_owned(), JsonValue::from(timeout));
     }
+    let source = Arc::clone(&services.source);
+    let env = shared.lookup.resolution().environment;
+    let session = &router.session;
+    let client = Arc::new(session.client.clone());
+    let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
+    let live = Live {
+        config: RouterConstruction::read(&SecretLookup::environment_only(), env),
+        router: shared,
+        counter: Arc::new(counter.map_err(invalid)?),
+        admission: Arc::new(Semaphore::new(4)),
+        services: Arc::clone(&retries.services),
+        limits: RouterTokenLimits {
+            source: Arc::clone(&source),
+        },
+        params: RouterParams { source },
+        timezones: TimeZoneDatabase::from_env(),
+        new_id: || Uuid::new_v4().to_string(),
+        clock: Arc::clone(&services.parts.completion.parts.clock),
+        random: || StdRng::try_from_rng(&mut SysRng).map_err(invalid),
+    };
+    Ok(NativeRouterCatalog {
+        target: Target::new(live)?,
+        settings: RouterRuntimeSettings {
+            values,
+            routing_groups_input: None,
+        },
+    })
 }
 #[cfg_attr(test, mutants::skip)]
 #[pymethods]
 impl NativeRouterCatalog {
     #[new]
-    #[classmethod]
     #[pyo3(signature = (router, initial="{}"))]
-    fn shared(cls: &Bound<'_, PyType>, router: &NativeRouter, initial: &str) -> PyResult<Py<Self>> {
-        let cache = cls.getattr("_catalogs")?;
+    fn shared(py: Python<'_>, router: &NativeRouter, initial: &str) -> PyResult<Py<Self>> {
+        let cache = py.get_type::<Self>().getattr("_catalogs")?;
         let key = Arc::as_ptr(&router.session).addr();
         if let Some(existing) = cache.call_method1("get", (key,))?.extract()? {
             return Ok(existing);
         }
-        let catalog = Py::new(cls.py(), Self::new(router, initial)?)?;
+        let catalog = Py::new(py, build(router, initial)?)?;
         let entry = cache.call_method1("setdefault", (key, catalog))?;
         entry.extract().map_err(PyErr::from)
     }
@@ -192,14 +187,13 @@ impl NativeRouterCatalog {
         let catalog = CatalogSnapshot { catalog: snapshot };
         let resolution = &installed.resolution;
         let cost_map = &router.cost_map_snapshot();
-        let parameters = ChatParams {
-            resolution,
-            cost_map,
-        };
         let sources = GroupSources {
             deployment_info: &installed.metadata(&catalog),
             providers: &ContextProviderResolver { resolution },
-            parameters: &parameters,
+            parameters: &ChatParams {
+                resolution,
+                cost_map,
+            },
             cost_map,
             fast_mode_catalog: &router.fast_mode,
         };
@@ -268,9 +262,9 @@ impl NativeRouterCatalog {
         encode(&())
     }
     fn available_deployment(&self, py: Python<'_>, request: &str) -> PyResult<String> {
-        let input = decode(request)?;
-        let picker = Picker::new(self, input)?;
-        py.detach(move || get_runtime().block_on(picker.select(true)))
+        let picker = Picker::new(self, decode(request)?)?;
+        let selection = picker.select(true)?;
+        py.detach(move || get_runtime().block_on(selection))
     }
     fn aavailable_deployment<'py>(
         &self,
@@ -279,6 +273,6 @@ impl NativeRouterCatalog {
     ) -> PyResult<Bound<'py, PyAny>> {
         let input = decode(request)?;
         let picker = Picker::new(self, input)?;
-        future_into_py(py, picker.select(false))
+        future_into_py(py, picker.select(false)?)
     }
 }

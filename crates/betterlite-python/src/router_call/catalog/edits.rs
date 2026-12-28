@@ -3,23 +3,20 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{
-    CostMapFetcher, JsonObject, ModelCostEntries, ModelInfoLookup, ModelRegistry,
+    CostMapFetcher, JsonObject as Object, ModelCostEntries, ModelInfoLookup, ModelRegistry,
     RegistrationEnvironment,
 };
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_router::access_windows::window::access_windows_config_error;
-use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::catalog_updates::updater::{CatalogEffects, CatalogUpdater};
+use betterlite_router::catalog_updates::{admission::admit_provider, entries::ModelEntry};
 use betterlite_router::deployment_clients::mismatch::credential_mismatch_warning;
 use betterlite_router::deployment_identity::construct::{Construction, ConstructionPolicy};
 use betterlite_router::deployment_identity::error::InvalidDeployment;
-use betterlite_router::deployment_identity::params::require_model;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::{params::require_model, spec::DeploymentSpec};
 use betterlite_router::deployment_pricing::PricingInputs;
-use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
-use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router::model_catalog_lookup::{cache::CacheClear as _, fields::text};
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
@@ -33,6 +30,7 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use pyo3::PyErr;
 use rand::rngs::StdRng;
+use std::future::ready;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::Semaphore;
 pub(super) enum Edit {
@@ -54,60 +52,63 @@ pub(super) struct Live {
     pub(super) new_id: fn() -> String,
     pub(super) random: fn() -> Result<StdRng, PyErr>,
 }
+type CostMap = Result<ModelCostEntries, NoFetchError>;
 impl CostMapFetcher for Live {
     type Error = NoFetchError;
-    async fn get_model_cost_map(&self, _: &str, _: u32) -> Result<ModelCostEntries, Self::Error> {
-        Err(NoFetchError)
+    fn get_model_cost_map(&self, _: &str, _: u32) -> impl Future<Output = CostMap> + Send {
+        ready(Err(NoFetchError))
     }
 }
 impl ModelInfoLookup for Live {
     async fn get_model_info(
         &self,
         model: &str,
-        cost: &JsonObject,
+        model_cost: &Object,
         keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
-        live_registration_info(&self.router, model, cost, keys).await
+    ) -> Option<Object> {
+        live_registration_info(&self.router, model, model_cost, keys).await
     }
     fn clear_caches(&self) {
         self.router.live_snapshot().clear_caches();
     }
 }
+type Validation<T> = Result<T, InvalidDeployment>;
 impl ConstructionPolicy for Live {
-    fn check_access_windows(&self, info: &JsonObject, name: &str) -> Result<(), InvalidDeployment> {
-        if let Some(message) = access_windows_config_error(info, name, &self.timezones) {
+    fn check_access_windows(&self, model_info: &Object, model_name: &str) -> Validation<()> {
+        let problem = access_windows_config_error(model_info, model_name, &self.timezones);
+        if let Some(message) = problem {
             return Err(InvalidDeployment::Rejected { message });
         }
         Ok(())
     }
-    fn is_active_for_environment(&self, info: &JsonObject) -> Result<bool, InvalidDeployment> {
-        active_in_environment(info, self.config.environment.as_deref()).map_err(|error| {
+    fn is_active_for_environment(&self, model_info: &Object) -> Validation<bool> {
+        active_in_environment(model_info, self.config.environment.as_deref()).map_err(|error| {
             InvalidDeployment::Rejected {
                 message: error.to_string(),
             }
         })
     }
     #[cfg_attr(test, mutants::skip)]
-    fn warn_credential_mismatch(&self, name: &str, params: &JsonObject) {
-        let Some(model) = text(params, "model") else {
+    fn warn_credential_mismatch(&self, model_name: &str, litellm_params: &Object) {
+        let Some(model) = text(litellm_params, "model") else {
             return;
         };
         let request = ResolutionRequest {
             model,
-            custom_llm_provider: text(params, "custom_llm_provider"),
+            custom_llm_provider: text(litellm_params, "custom_llm_provider"),
             api_base: None,
             api_key: None,
         };
         if let Ok(found) = resolve(&request, &self.router.lookup.resolution())
             && let Some(message) =
-                credential_mismatch_warning(name, params, Some(found.provider.slug()))
+                credential_mismatch_warning(model_name, litellm_params, Some(found.provider.slug()))
         {
             tracing::warn!("{message}");
         }
     }
 }
 impl CatalogEffects for Live {
-    fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
+    fn admit(&self, spec: &DeploymentSpec) -> Validation<()> {
         admit_provider(spec, &self.router.lookup.resolution())
     }
     fn released(&self, spec: &DeploymentSpec) {

@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from http import HTTPStatus
-from threading import Event
+from threading import Event, get_ident
 from types import FunctionType
 from typing import Final, Protocol
 
@@ -579,12 +579,23 @@ def test_select_override(red_pair: Router) -> None:
     assert result["model_info"]["id"] == "red-1"
 
 
+@pytest.mark.parametrize("model", ["lost", "nick"])
+def test_select_fallback_weights(red_pair: Router, model: str) -> None:
+    red_pair.update_settings(fallbacks=[{"*": ["red"]}], model_group_alias={"nick": "lost"})
+    weights: dict[str, JsonValue] = {"nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1}}
+    options: dict[str, JsonValue] = {"_router_weights": weights}
+    direct = red_pair.get_available_deployment(model, request_kwargs=options)
+    awaited = asyncio.run(red_pair.async_get_available_deployment(model, options))
+    assert (direct["model_info"]["id"], awaited["model_info"]["id"]) == ("red-1", "two")
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_select_warning(
     red_pair: Router, caplog: pytest.LogCaptureFixture, *, asynchronous: bool,
 ) -> None:
     logger = logging.getLogger("LiteLLM Router")
     options: dict[str, JsonValue] = {"routing_strategy": "lar1"}
+    caller = get_ident()
     with caplog.at_level(logging.WARNING, logger=logger.name):
         logger.addHandler(caplog.handler)
         try:
@@ -592,13 +603,23 @@ def test_select_warning(
                 asyncio.run(red_pair.async_get_available_deployment("red", options))
             else:
                 red_pair.get_available_deployment("red", request_kwargs=options)
+            assert any(
+                record.name == logger.name and record.levelno == logging.WARNING
+                and record.thread == caller and "lar1" in record.getMessage()
+                and "simple-shuffle" in record.getMessage()
+                and "latency-based-routing" in record.getMessage()
+                for record in caplog.records
+            )
+            caplog.clear()
+            if asynchronous:
+                with pytest.raises(BadRequestError):
+                    asyncio.run(red_pair.async_get_available_deployment("missing", options))
+            else:
+                with pytest.raises(BadRequestError):
+                    red_pair.get_available_deployment("missing", request_kwargs=options)
+            assert ("lar1" in caplog.text) is asynchronous
         finally:
             logger.removeHandler(caplog.handler)
-    assert any(
-        name == logger.name and level == logging.WARNING
-        and "lar1" in message and "simple-shuffle" in message and "latency-based-routing" in message
-        for name, level, message in caplog.record_tuples
-    )
 
 
 @pytest.fixture(autouse=False)
@@ -662,6 +683,8 @@ def test_select_usage() -> None:
     )
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("unknown", input="many words")
+    fallback = asyncio.run(router.async_get_available_deployment("unknown", {}, input="many words"))
+    assert fallback["model_info"]["id"] == "a"
 
 
 def test_select_lar1(ranked_router: Router) -> None:
@@ -791,6 +814,12 @@ def test_select_group_tags(
     assert answer["model_info"]["id"] == expected
     expanded = asyncio.run(ranked_router.async_get_available_deployment("virtual", options))
     assert expanded["model_info"]["id"] == ("deep" if default_enabled else "cloud-smart")
+    provider = "openai/gpt-4o"
+    ranked_router.update_settings(model_group_alias={provider: "pool"})
+    specific = asyncio.run(ranked_router.async_get_available_deployment(
+        provider, options, specific_deployment=True,
+    ))
+    assert specific["model_info"]["id"] == expanded["model_info"]["id"]
 
 
 @pytest.mark.parametrize(("tags", "metadata", "allow"), [
