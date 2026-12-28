@@ -102,7 +102,7 @@ pub(super) fn provider_class(status: Option<u16>, message: &str) -> ErrorClass {
         .unwrap_or_else(|| plain_error(message))
 }
 
-fn message_class(error: &MessagesExecuteError) -> ErrorClass {
+fn classify(error: &MessagesExecuteError) -> ErrorClass {
     let status = match error {
         MessagesExecuteError::Classified(class) => return (**class).clone(),
         MessagesExecuteError::Raised(raised) => Some(raised.status.unwrap_or(500)),
@@ -175,7 +175,7 @@ impl Monitor {
         };
         let bytes = match step {
             Ok(part) => part.as_deref(),
-            Err(FailedChunk::Messages(e)) => return attempt.failure(&message_class(e), None).await,
+            Err(FailedChunk::Messages(err)) => return attempt.failure(&classify(err), None).await,
             Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
         };
         let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
