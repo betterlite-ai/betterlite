@@ -197,6 +197,17 @@ async fn endpoint_text_stream_error(
 ) {
     let (router, result) = routed_text_stream(text_event(message, "\n\n")).await;
     let payload = text_error_payload(&result.unwrap_err(), message);
+    assert_text_error(&payload, class, status, kind);
+    assert!(!payload.contains_key("response_headers"));
+    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+    assert!(cooled.is_empty());
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        None
+    );
+}
+
+fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str) {
     assert_eq!(payload.get("type"), Some(&Json::Text(class.to_owned())));
     assert_eq!(
         payload.get("status_code"),
@@ -208,22 +219,12 @@ async fn endpoint_text_stream_error(
             Some(&Json::Text(kind.to_owned()))
         );
     }
-    assert!(!payload.contains_key("response_headers"));
-    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
-    assert!(cooled.is_empty());
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-        None
-    );
 }
 
-#[tokio::test]
-async fn endpoint_text_repetition() {
+async fn text_policy_failure(body: &str, message: &str) -> (NativeRouter, RequestMap) {
     Python::initialize();
-    let delta = TEXT_DELTA.replace(r#""h""#, r#""repeat""#);
-    let body = format!("{delta}\n\n").repeat(110);
     let headers = [("content-type", "text/event-stream")];
-    let server = serve(reply("200 OK", &headers, &body), Duration::ZERO).unwrap();
+    let server = serve(reply("200 OK", &headers, body), Duration::ZERO).unwrap();
     let settings = format!(
         r#"{{"num_retries":0,"model_list":[{{
             "model_name":"g",
@@ -235,11 +236,46 @@ async fn endpoint_text_repetition() {
     let args = r#"{"model":"g","prompt":"cat","stream":true}"#;
     let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
     server.finish().unwrap();
-    let payload = text_error_payload(&result.unwrap_err(), "repeating the same chunk");
-    assert_eq!(
-        payload.get("type"),
-        Some(&Json::Text("InternalServerError".to_owned()))
+    (router, text_error_payload(&result.unwrap_err(), message))
+}
+
+#[rstest]
+#[case::syntax("invalid", "expected value")]
+#[case::incomplete("{", "EOF")]
+#[tokio::test]
+async fn endpoint_text_malformed_json(#[case] data: &str, #[case] message: &str) {
+    let body = format!("{TEXT_DELTA}\n\ndata: {data}\n\n");
+    let (router, payload) = text_policy_failure(&body, message).await;
+    assert_text_error(
+        &payload,
+        "InternalServerError",
+        500,
+        "internal_server_error",
     );
+    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+    assert!(cooled.is_empty());
+}
+
+#[rstest]
+#[case::plain("repeat", "InternalServerError", 500, "internal_server_error")]
+#[case::limited("Rate limit reached", "RateLimitError", 429, "throttling_error")]
+#[tokio::test]
+async fn endpoint_text_repetition(
+    #[case] text: &str,
+    #[case] class: &str,
+    #[case] status: u16,
+    #[case] kind: &str,
+) {
+    let delta = TEXT_DELTA.replace(r#""h""#, &format!(r#""{text}""#));
+    let body = format!("{delta}\n\n").repeat(110);
+    let (router, payload) = text_policy_failure(&body, "repeating the same chunk").await;
+    assert_text_error(&payload, class, status, kind);
+    if status == 429 {
+        assert_eq!(
+            object_field(payload.get("body").unwrap(), "code"),
+            Some(&Json::Text("429".to_owned()))
+        );
+    }
     assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
 }
 
