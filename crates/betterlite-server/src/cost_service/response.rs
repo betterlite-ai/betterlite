@@ -28,11 +28,13 @@ use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_provider::pricing::grounding::GroundingFormulas;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
+use betterlite_streaming::streamed_response_assembly::cost::XAI_PROVIDER;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use indexmap::IndexSet;
 use rust_decimal::Decimal;
 
+use super::xai::XaiPricing;
 use super::{Call, CostService, effective_call_type, provider_stated_cost};
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
 type ToolFetch<'service> = Option<BoxFuture<'service, ()>>;
@@ -83,8 +85,18 @@ where
     } else {
         None
     };
-    let calculator = service.calculator(&bound, call);
-    let charge = response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await?;
+    let mut calculator = service.calculator(&bound, call);
+    let xai = XaiPricing {
+        lookup: &service.lookup,
+        database: &service.database,
+        moment: bound.image.moment,
+        unmapped: Mutex::default(),
+    };
+    if call.args.billing.custom_llm_provider == Some(XAI_PROVIDER) {
+        calculator.price_policy = &xai;
+    }
+    let result = response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await;
+    let charge = xai.finish(result)?;
     if let Some(fetch) = tools {
         fetch.await;
     }

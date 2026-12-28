@@ -10,7 +10,7 @@ use super::authority;
 use super::record::AuthenticationRecord;
 use super::token;
 use super::transport::Transport;
-use super::{DEFAULT_AUTHORITY_HOST, UsernamePasswordError, UsernamePasswordInput};
+use super::{DEFAULT_AUTHORITY_HOST, Throttle, UsernamePasswordError, UsernamePasswordInput};
 
 // the azure-core bearer policy spends a token that has five minutes left, and the credential renews it
 const REUSE_WINDOW_SECONDS: i64 = 300;
@@ -49,6 +49,7 @@ pub struct UsernamePasswordProvider {
 struct State {
     token: Option<AccessToken>,
     authority: Option<Authority>,
+    throttle: Throttle,
 }
 
 // the password, the tokens and the user identity stay out of the Debug output
@@ -101,22 +102,21 @@ impl UsernamePasswordProvider {
             }
         }
         let authority = self.authority()?;
-        let response = token::request_token(&*self.transport, &authority, &self.input)?;
+        let response = token::request_token(
+            &*self.transport,
+            &*self.clock,
+            &authority,
+            &self.input,
+            &mut self.state()?.throttle,
+        )?;
         let expires_on = now
             .checked_add(response.expires_in)
             .ok_or(UsernamePasswordError::ExpiryOverflow)?;
-        let refresh_on = match response.refresh_in {
-            Some(refresh_in) => Some(
-                now.checked_add(refresh_in)
-                    .ok_or(UsernamePasswordError::ExpiryOverflow)?,
-            ),
-            None => response.refresh_on,
-        };
         let access = AccessToken {
             token: response.access_token,
             expires_on,
             token_type: response.token_type,
-            refresh_on,
+            refresh_on: response.refresh_on,
             record: response.record,
         };
         let mut state = self.state()?;
