@@ -1,0 +1,128 @@
+id: B10662
+title: "Routed atext_completion streams follow LiteLLM's streaming handler"
+description: >-
+  B10618 (#4792) routes text completion streams through the shared executor.
+  Its review found four gaps in routed atext_completion streams.
+  The line numbers below refer to provider/text_stream.rs at 8dcf2de27b8.
+
+
+  At line 123 the executor sends the request inside the router retry loop.
+  An opening 429 counts as a failed attempt and cools the deployment.
+  Defer the async HTTP send until the first iteration, after the router returns.
+  Keep opening errors separate from failures inside the stream wrapper.
+
+
+  At line 154 a disconnect after a stop chunk discards the completed text.
+  Preserve the transport error kind and the finish reason supplied by the provider.
+  Use normal completion handling for a read or protocol disconnect after that reason.
+
+
+  At line 162 the relay can emit zero usage before it assembles the response.
+  Use the assembled usage for both the final usage chunk and the deployment callback.
+  Keep an explicit zero report.
+
+
+  At line 158 the synthetic stop chunk enters decoded even when the provider sent
+  no complete SSE frame. Track complete provider chunks separately so the caller
+  still receives the closing chunk without recording a deployment success.
+scope:
+  paths:
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream.rs
+    - crates/betterlite-router-ports/src/router_caches/generic_attempts.rs
+    - crates/betterlite-router-ports/src/router_caches/tests/generic_attempts.rs
+    - crates/betterlite-openai/src/text_completion_transport/stream.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L84-L98
+    why: An async streaming call returns a generator.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L301-L309
+    why: Iteration sends the request before creating the stream wrapper.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5066-L5078
+    why: The router returns the generator without consuming it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7710-L7712
+    why: The retry loop returns as soon as the call succeeds.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1282-L1287
+    why: The handler saves the finish reason from a text completion chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2094-L2097
+    why: A read or protocol error ends the stream successfully only after a finish reason.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2105-L2110
+    why: The handler assembles the response from the stream history and prompt.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2126-L2134
+    why: The final chunk takes its usage from the assembled response.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159
+    why: The caller receives the requested usage chunk once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2194-L2206
+    why: The handler returns a closing chunk without adding it to the history.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L9020-L9021
+    why: An empty history yields no assembled response.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3528-L3536
+    why: The async stream success callback requires a complete response.
+dod:
+  - text: >-
+      The first iteration sends the request outside router retries. Test an opening HTTP 429
+      in endpoint_text_stream_limited with num_retries=1 and max_retries=0. The caller gets
+      the rate limit error. Assert one provider request, no deployment callbacks, no RPM
+      increment and no cooldown. See LiteLLM
+      [handler.py:84-98](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L84-L98),
+      [handler.py:301-309](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/completion/handler.py#L301-L309),
+      [router.py:5066-5078](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5066-L5078) and
+      [router.py:7710-7712](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7710-L7712).
+    proof: [text-stream-tests, generic-attempts-tests, text-transport-tests]
+  - text: >-
+      Test disconnects on both sides of the stop chunk before [DONE]. A ReadError or
+      RemoteProtocolError before finish_reason=stop still fails the attempt. After stop,
+      the caller gets the completed text and the deployment records one success with
+      the completed usage. See LiteLLM
+      [streaming_handler.py:1282-1287](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1282-L1287) and
+      [streaming_handler.py:2094-2097](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2094-L2097).
+    proof: [text-stream-tests, text-transport-tests, generic-attempts-tests]
+  - text: >-
+      Extend endpoint_text_stream_eof with include_usage=true. After "hi" and an
+      unterminated usage frame, assert total_tokens=9 in the final usage chunk and
+      9 tokens in the TPM counter. Check the same estimate for missing usage in
+      endpoint_buffered_usage. A complete zero report keeps both totals at zero.
+      See LiteLLM
+      [streaming_handler.py:2105-2110](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2105-L2110),
+      [streaming_handler.py:2126-2134](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2126-L2134) and
+      [streaming_handler.py:2157-2159](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159).
+    proof: [text-stream-tests, response-usage-tests, generic-attempts-tests]
+  - text: >-
+      Test a response containing only truncated SSE error data. The caller still gets
+      the synthetic stop chunk. With no complete provider chunk, the stream produces
+      no assembled response, no deployment success and no RPM increment. See LiteLLM
+      [streaming_handler.py:2194-2206](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2194-L2206),
+      [main.py:9020-9021](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L9020-L9021) and
+      [litellm_logging.py:3528-3536](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3528-L3536).
+    proof: [text-stream-tests, generic-attempts-tests, text-transport-tests]
+checks:
+  optional: []
+  commands:
+    - id: text-stream-tests
+      why: a routed text stream retries an opening error, loses completed text or records the wrong usage or outcome
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::(endpoint_text_stream|endpoint_buffered_usage|endpoint_direct_text_stream|text_usage_)/)'
+    - id: response-usage-tests
+      why: the shared token counter changes existing response usage estimates
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::provider::response_usage::tests::/)'
+    - id: generic-attempts-tests
+      why: a messages or generic attempt cools nothing, cools on a failure that reached no deployment, or counts a stream too early
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::tests::generic_attempts::/)'
+    - id: text-transport-tests
+      why: the transport changes how it handles send errors, stream chunks or usage
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_transport::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Blocking text_completion, direct calls and other routed endpoints keep their existing behavior.
+pitfalls:
+  - A failure inside the wrapper can occur before the first visible chunk.
+  - Only a finish reason from the provider can turn a disconnect into a success.
+  - The endpoint tests include text_stream.rs through callbacks.rs and share the parent test module.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0
