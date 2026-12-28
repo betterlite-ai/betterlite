@@ -5,7 +5,7 @@ use std::{
     future::{Future, ready},
     io::{Error, ErrorKind},
     mem::take,
-    ptr::eq,
+    ptr::addr_eq,
     sync::Arc,
 };
 
@@ -107,7 +107,7 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
     });
     let request = listing.request(&Logging, "/gateway");
     assert_eq!(request.caller.root_path, "/gateway");
-    assert!(eq(request.caller.auth.unwrap(), &raw const caller));
+    assert!(addr_eq(request.caller.auth.unwrap(), &raw const caller));
     assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
     assert_eq!(
         request

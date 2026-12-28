@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, ptr::eq};
+use std::{collections::BTreeMap, ptr::addr_eq};
 
 use betterlite_server_mcp::mcp::ops_auth::PreparedHeaders;
 use rstest::rstest;
@@ -40,5 +40,5 @@ fn discovery_credentials(#[case] auth: Option<ServerAuth>, #[case] expected: Opt
     assert_eq!(secret, expected);
     assert_eq!(request.extra_headers["trace"].expose_secret(), "123");
     assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
-    assert!(eq(request.server, &raw const server));
+    assert!(addr_eq(request.server, &raw const server));
 }

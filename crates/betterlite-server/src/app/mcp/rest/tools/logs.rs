@@ -33,12 +33,6 @@ struct Log {
     data: RequestData,
     failed: OnceCell<Arc<Mutex<LoggingState>>>,
 }
-impl Log {
-    fn take_pending(&self) -> Option<LoggingState> {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.take()
-    }
-}
 pub(super) fn callback_data(data: &RequestData) -> RequestData {
     let mut safe = sanitized_request_data(data);
     safe.shift_remove(SECRET_FIELDS);
@@ -100,7 +94,8 @@ impl ToolCallLog for Log {
             structured_content: convert(&result.structured_content)?,
             is_error: result.is_error,
         };
-        let Some(mut state) = self.take_pending() else {
+        let pending = self.pending.lock();
+        let Some(mut state) = pending.unwrap_or_else(PoisonError::into_inner).take() else {
             return Ok(result);
         };
         let callbacks = &self.server.shared.callbacks;
@@ -113,7 +108,8 @@ impl ToolCallLog for Log {
         Ok(result)
     }
     async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
-        let Some(state) = self.take_pending() else {
+        let pending = self.pending.lock();
+        let Some(state) = pending.unwrap_or_else(PoisonError::into_inner).take() else {
             return Ok(());
         };
         let handle = Arc::new(Mutex::new(state));

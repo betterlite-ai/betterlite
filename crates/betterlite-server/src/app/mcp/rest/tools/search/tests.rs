@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, ptr::eq, sync::Arc};
+use std::{collections::BTreeMap, ptr::addr_eq, sync::Arc};
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::{
@@ -103,7 +103,7 @@ async fn no_model_list_has_no_embedder() {
         search.mcp_tool_search_settings().unwrap(),
         MCPToolSearchSettings::default()
     );
-    assert!(eq(search.mcp_search_index(), &raw const index));
+    assert!(addr_eq(search.mcp_search_index(), &raw const index));
 }
 
 const EMBEDDING_CONFIG: &str = "model_list:
@@ -194,7 +194,7 @@ litellm_settings:
     let search = RequestSearch::for_caller(&state, &caller(), &ports.index).unwrap();
     assert_eq!(search.agent_embedding_model(), Some("agent-embed"));
     assert_eq!(search.skill_embedding_model(), Some("skill-embed"));
-    assert!(eq(search.mcp_search_index(), &raw const ports.index));
+    assert!(addr_eq(search.mcp_search_index(), &raw const ports.index));
 }
 
 #[tokio::test]

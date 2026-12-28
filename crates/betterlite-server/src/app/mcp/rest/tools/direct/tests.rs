@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, ptr::eq};
+use std::{collections::BTreeMap, ptr::addr_eq};
 
 use betterlite_mcp::wire_compat::{errors::UpstreamAuthError, tool_outcome::WireCompat};
 use betterlite_server_mcp::mcp::{
@@ -45,10 +45,12 @@ fn direct_credentials() {
     assert_eq!(call.name, "echo");
     assert_eq!(call.requested_server_id, Some("first"));
     assert_eq!(call.mcp_auth_header.unwrap().expose_secret(), "mcp-only");
-    assert!(eq(call.server_auth_headers.unwrap(), &raw const headers));
-    assert!(eq(call.oauth2_headers.unwrap(), &raw const oauth));
-    assert!(eq(call.request_data, &raw const data));
-    assert!(eq(call.guardrail_context.unwrap(), &raw const guardrail));
+    let server_auth = call.server_auth_headers.unwrap();
+    assert!(addr_eq(server_auth, &raw const headers));
+    assert!(addr_eq(call.oauth2_headers.unwrap(), &raw const oauth));
+    assert!(addr_eq(call.request_data, &raw const data));
+    let context = call.guardrail_context.unwrap();
+    assert!(addr_eq(context, &raw const guardrail));
     assert_eq!(call.client_ip, Some("10.0.0.1"));
     assert_eq!(call.start_time, now);
     assert_eq!(call.wire_compat, WireCompat::Legacy);
