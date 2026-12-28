@@ -181,12 +181,13 @@ async fn routed_chat(
     let model = stepped
         .and_then(|step| step.hooked.data.get("model"))
         .and_then(JsonValue::as_str);
-    let deployment = match routed_deployment(state, model, caller).await {
-        Ok(deployment) => apply_edge_overrides(deployment, view),
+    let (deployment, slot) = match routed_deployment(state, model, caller).await {
+        Ok((picked, slot)) => (apply_edge_overrides(picked, view), slot),
         Err(error) => return not_found_failure(call, &error),
     };
     // the client decorator reads the cache before the routed call and answers a hit without it
-    match Box::pin(cached_chat(state, prepared, &deployment, call)).await {
+    let routed = prepared.routed(slot, call.started);
+    match Box::pin(cached_chat(state, routed, &deployment, call)).await {
         Cached::Answered(response) => response,
         Cached::Call(pending) => Box::pin(execute_chat(state, *pending, &deployment, call)).await,
     }
