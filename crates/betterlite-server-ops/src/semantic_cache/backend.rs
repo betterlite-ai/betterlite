@@ -1,3 +1,5 @@
+pub mod index;
+
 use std::error::Error as StdError;
 use std::sync::Arc;
 
@@ -17,7 +19,7 @@ use betterlite_prompts::redis_semantic_cache::SemanticCacheKwargs;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::de::DeserializeOwned;
 
-use super::{SemanticBackend, SemanticBuildError};
+use super::SemanticBackend;
 
 #[derive(Debug, thiserror::Error)]
 #[error("semantic cache ttl {0} cannot be represented as whole seconds")]
@@ -83,9 +85,6 @@ fn encode(value: CacheValue) -> Result<Json, Error> {
         .map_err(adapter)
 }
 
-// Readiness displays the index error verbatim.
-type IndexFailure = String;
-
 enum Write<'key> {
     Entry(&'key str, Json),
     Pipeline(Vec<(String, Json)>),
@@ -106,15 +105,6 @@ impl SemanticBackend {
             Self::Valkey(cache, _) => Self::Valkey(Arc::clone(cache), fields),
             Self::Qdrant(cache, _) => Self::Qdrant(Arc::clone(cache), fields),
         }
-    }
-
-    pub async fn index_info(&self) -> Option<Result<Json, IndexFailure>> {
-        let result = match self {
-            Self::Redis(cache, _) => cache.index_info().await.map_err(SemanticBuildError::from),
-            Self::Valkey(cache, _) => cache.index_info().await.map_err(SemanticBuildError::from),
-            Self::Qdrant(_, _) => return None,
-        };
-        Some(result.map_err(|error| error.to_string()))
     }
 
     async fn read(

@@ -16,12 +16,14 @@ use rstest::rstest;
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
+use super::super::backend::index::IndexError;
 use super::{REDIS, SemanticBackend, VALKEY, build, deps, exercise};
 
 const INDEX: &str = "litellm_semantic_cache_index";
 
 #[derive(Default)]
 struct Index {
+    info: Option<Json>,
     prompts: Mutex<Vec<String>>,
     stored: Mutex<BTreeMap<String, (String, Option<i64>)>>,
 }
@@ -44,8 +46,9 @@ impl redis::SemanticEmbedder for Index {
 
 #[async_trait]
 impl redis::SemanticRedisIndex for Index {
-    async fn ft_info(&self, _: &str) -> Result<Option<Json>, RedisSemanticError> {
-        panic!("index is already initialized")
+    async fn ft_info(&self, name: &str) -> Result<Option<Json>, RedisSemanticError> {
+        assert_eq!(name, INDEX);
+        Ok(self.info.clone())
     }
     async fn ft_create(&self, _: &redis::IndexSchema) -> Result<(), RedisSemanticError> {
         panic!("unexpected create")
@@ -97,8 +100,11 @@ impl valkey::ValkeyIndex for Index {
         assert_eq!(schema.dimension, 1);
         Ok(())
     }
-    async fn ft_info(&self, _: &str) -> Result<Json, ValkeySemanticError> {
-        panic!("no existing index")
+    async fn ft_info(&self, name: &str) -> Result<Json, ValkeySemanticError> {
+        assert_eq!(name, INDEX);
+        self.info
+            .clone()
+            .ok_or(ValkeySemanticError::MalformedIndexInfo)
     }
     async fn ft_search(
         &self,
@@ -164,6 +170,44 @@ fn recording(text: &str, index: &Arc<Index>) -> SemanticBackend {
         SemanticBackend::Qdrant(_, _) => panic!("expected Redis or Valkey"),
     }
     backend
+}
+
+#[rstest]
+#[case::redis(REDIS, r#"["index_name","books","num_docs",7]"#)]
+#[case::valkey(VALKEY, r#"{"index_name":"books","num_docs":7}"#)]
+#[tokio::test]
+async fn readiness_returns_index_details(#[case] text: &str, #[case] response: &str) {
+    let index = Arc::new(Index {
+        info: Some(serde_json::from_str(response).unwrap()),
+        prompts: Mutex::default(),
+        stored: Mutex::default(),
+    });
+    let backend = recording(text, &index);
+    let expected: Json = serde_json::from_str(r#"{"index_name":"books","num_docs":7}"#).unwrap();
+    assert_eq!(backend.index_info().await, Some(Ok(expected)));
+    assert!(index.prompts.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::redis(REDIS)]
+#[case::valkey(VALKEY)]
+#[tokio::test]
+async fn readiness_keeps_probe_cause(#[case] text: &str) {
+    let backend = recording(text, &Arc::new(Index::default()));
+    let cause = backend.probe_index().await.unwrap_err();
+    let message = cause.to_string();
+    if text == REDIS {
+        let IndexError::Redis(RedisSemanticError::MissingIndex { index }) = cause else {
+            panic!("expected the missing Redis index")
+        };
+        assert_eq!(index, INDEX);
+    } else {
+        assert!(matches!(
+            cause,
+            IndexError::Valkey(ValkeySemanticError::MalformedIndexInfo)
+        ));
+    }
+    assert_eq!(backend.index_info().await, Some(Err(message)));
 }
 
 #[rstest]
