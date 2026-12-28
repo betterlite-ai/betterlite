@@ -3,13 +3,14 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::{relay::Relay, text_reply};
+use self::provider::{relay::Relay, text_reply, text_stream::caller_error};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
 use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
@@ -79,8 +80,10 @@ pub(super) struct Services {
 #[pyclass(frozen, module = "betterlite._native")]
 struct NativeRouterEndpoints(Endpoints);
 struct Endpoints {
+    redactor: Redactor,
     completion: RouterCompletion,
     single: Arc<RouterSingleCalls>,
+    blocking: RouterSingleCalls,
     batch: Arc<RouterBatchCalls>,
     factory: Arc<RouterCallTypes>,
 }
@@ -100,16 +103,15 @@ impl NativeRouterEndpoints {
             get_runtime().block_on(self.0.run(parsed))
         })
     }
-    fn acall(
+    fn acall<'py>(
         slf: Py<Self>,
-        py: Python<'_>,
-        call_type: String,
-        request: String,
-    ) -> PyResult<Bound<'_, PyAny>> {
-        future_into_py(py, async move {
-            let endpoints = &slf.get().0;
-            let parsed = endpoints.parse(&call_type, &request)?;
-            endpoints.run(parsed).await
+        py: Python<'py>,
+        call_type: &str,
+        request: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        future_into_py(py, {
+            let parsed = py.detach(|| slf.get().0.parse(call_type, request))?;
+            async move { slf.get().0.run(parsed).await }
         })
     }
 }
@@ -125,7 +127,7 @@ impl Endpoints {
         let Request { call, args } = request;
         let single = &self.single;
         let sync = async |model: &str, operation: Sync<'_>, fields| {
-            let result = single.blocking_call(model, operation, fields).await;
+            let result = self.blocking.blocking_call(model, operation, fields).await;
             Python::attach(|py| sync_answer(py, result.map_err(Error::Call)?))
         };
         let send = async |model: &str, operation: AsyncCall<'_>, fields| {
@@ -160,6 +162,7 @@ impl Endpoints {
         mut args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
+        let failed = |error| Error::Call(caller_error(error, &self.redactor));
         let (messages, complete_response) = if asynchronous {
             let scope = AttemptScope::default();
             let answer = self
@@ -172,14 +175,15 @@ impl Endpoints {
             {
                 handoff
             } else {
-                return Python::attach(|py| async_answer(py, answer));
+                let body = JsonStream::collect_text(answer).await.map_err(failed)?;
+                return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
             }
         } else {
             let answer = self
-                .single
+                .blocking
                 .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
                 .await
-                .map_err(Error::Call)?;
+                .map_err(failed)?;
             if let SyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {

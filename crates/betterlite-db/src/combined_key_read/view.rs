@@ -11,6 +11,8 @@ use crate::identity_rows::key::{Expiry, LiteLLMVerificationToken};
 use crate::team_rows::decoder::{TeamRowError, parse_data};
 use crate::team_rows::member::Member;
 
+mod tests;
+
 const BUDGET_TABLE_PREFIX: &str = "litellm_budget_table_";
 const TEAM_MODEL_MAX_BUDGET: &str = "team_model_max_budget";
 
@@ -97,6 +99,8 @@ pub enum ViewError {
     Member(#[source] Arc<TeamRowError>),
     #[error("the stored team model budget is invalid")]
     TeamBudget(#[source] Arc<TeamRowError>),
+    #[error("the stored team metadata is invalid")]
+    TeamMetadata(#[source] Arc<TeamRowError>),
 }
 
 impl CombinedKeyView {
@@ -109,14 +113,11 @@ impl CombinedKeyView {
         let member = select_team_member(&fields)?;
         apply_budget_aliases(&mut fields);
         if let Some(budget) = fields.get_mut(TEAM_MODEL_MAX_BUDGET) {
-            if let JsonData::String(encoded) = budget {
-                *budget = parse_data(encoded.as_bytes())
-                    .map_err(|error| ViewError::TeamBudget(Arc::new(error)))?;
-            }
-            // An encoded null must fail before Option<Payload> can treat it as an absent cap.
-            let JsonData::Object(_) = budget else {
-                return Err(ViewError::TeamBudget(Arc::new(TeamRowError::NotAnObject)));
-            };
+            decode_team_object(budget).map_err(|error| ViewError::TeamBudget(Arc::new(error)))?;
+        }
+        if let Some(metadata) = fields.get_mut("team_metadata") {
+            decode_team_object(metadata)
+                .map_err(|error| ViewError::TeamMetadata(Arc::new(error)))?;
         }
         stringify_end_user_id(&mut fields);
         promote_key_organization(&mut fields);
@@ -131,6 +132,17 @@ impl CombinedKeyView {
         }
         Ok(view)
     }
+}
+
+// Team writes can store JSON text. Reject an encoded null before Option<Payload> treats it as an absent column.
+fn decode_team_object(value: &mut JsonData) -> Result<(), TeamRowError> {
+    if let JsonData::String(encoded) = value {
+        *value = parse_data(encoded.as_bytes())?;
+    }
+    let JsonData::Object(_) = value else {
+        return Err(TeamRowError::NotAnObject);
+    };
+    Ok(())
 }
 
 // LiteLLM walks every role entry and keeps the last whose user_id equals the key's, so an email alone never matches
