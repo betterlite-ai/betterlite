@@ -46,7 +46,7 @@ use crate::app::inference::chat_stream::{
     logged_request,
     logging::{ChatParking, ChatRequestLogging},
     snapshot::ChunkLog,
-    tests::{DONE, booted, config},
+    tests::{DONE, WITH_USAGE, booted, config},
 };
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -236,14 +236,17 @@ async fn bedrock_frames(events: &str) -> Vec<String> {
 #[tokio::test]
 async fn bedrock_runtime_preserves_price_through_later_counts() {
     let update = UPDATE.replace(r#""cost":0"#, r#""cost":null"#);
-    let content = EARLY.replace(r#""role":"assistant","#, "");
-    let stop = STOP.replace(r#""id":"c""#, r#""id":"stop-id""#);
+    let content = EARLY
+        .replace(r#""role":"assistant","#, "")
+        .replace(r#""created":7"#, r#""created":7,"service_tier":"default""#);
+    let stop = STOP.replace(r#""id":"c""#, r#""id":"stop-id","service_tier":"priority""#);
     let events = format!("{content}{stop}{update}\n\n{DONE}");
     let frames = bedrock_frames(&events).await;
     assert_visible(&frames, Some("0.0125"));
     assert!(frames[0].contains(r#""role":"assistant""#));
     assert!(frames.iter().all(|frame| frame.contains(r#""id":"c""#)));
     assert!(frames[2].contains(r#""total_tokens":7"#));
+    assert!(frames[2].contains(r#""service_tier":"priority""#));
 }
 
 struct Park;
@@ -495,6 +498,7 @@ fn check_billed_tier(state: &Mutex<LoggingState>, expected: &str) {
     assert_eq!(billed.get("service_tier").unwrap(), "priority");
 }
 
+const GREETING: &str = r#""content":"\u4f60\u597d""#;
 const TEXT: &str = r#""content":"paid""#;
 const TOOL: &str = r#""tool_calls":[{"index":0,"type":"function","id":"call","function":{"name":"weather","arguments":"{}"}}]"#;
 
@@ -503,6 +507,7 @@ const TOOL: &str = r#""tool_calls":[{"index":0,"type":"function","id":"call","fu
 #[case::eof("", TEXT)]
 #[case::tool_done(DONE, TOOL)]
 #[case::tool_eof("", TOOL)]
+#[case::azure_served(DONE, GREETING)]
 #[case::function("", r#""function_call":{"name":"weather","arguments":"{}"}"#)]
 #[tokio::test]
 async fn requested_estimate_closes_both_callers(#[case] tail: &str, #[case] delta: &str) {
@@ -512,33 +517,34 @@ async fn requested_estimate_closes_both_callers(#[case] tail: &str, #[case] delt
         r#","usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.0125}"#,
         "",
     );
-    let data = format!("{}{STOP}{tail}", text.replace(TEXT, delta));
+    let data =
+        format!("{}{STOP}{tail}", text.replace(TEXT, delta)).replace(r#""up""#, r#""gpt-4o""#);
     let source = source_for(&server, end, vec![Ok(data.as_bytes().to_vec())]);
-    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
-        .try_collect()
-        .await
-        .unwrap();
+    let mut azure = server.executor.deployments.first().unwrap().clone();
+    azure.provider = Provider::Unsupported {
+        model: "azure/test".to_owned(),
+    };
+    let items: Vec<_> = upstream_items(source, &azure).try_collect().await.unwrap();
     assert_eq!(items.len(), 3);
-    let closing: Closing =
-        serde_json::from_slice(&serde_json::to_vec(&last_chunk(&items).body).unwrap()).unwrap();
+    let body = serde_json::to_value(&last_chunk(&items).body).unwrap();
+    assert_eq!(body["model"], "chat");
+    let closing: Closing = serde_json::from_value(body).unwrap();
     let count = closing.usage.completion_tokens;
-    if delta == TEXT {
+    if matches!(delta, TEXT | GREETING) {
         assert_eq!(count, 1);
     } else {
         assert!(count > 1);
     }
     assert_eq!(closing.usage.cost, None);
-    let request = ChatRequest::parse(
-        ASK.replace("[]", r#"[{"role":"user","content":"hi"}]"#)
-            .as_bytes(),
-    )
-    .unwrap();
+    let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
     let upstream = stream::iter([Ok(data.into_bytes())]).boxed();
     let frames: Vec<_> = direct(&server, upstream, &request, "azure")
         .try_collect()
         .await
         .unwrap();
     assert_eq!(frames.len(), 4);
+    let reported = str::from_utf8(&frames[2]).unwrap();
+    assert!(reported.contains(r#""model":"chat""#));
     let estimated: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
     assert_eq!(estimated.usage.completion_tokens, count);
     assert!(estimated.usage.prompt_tokens > 0);
@@ -858,17 +864,15 @@ async fn runtime_usage_keeps_unreported_cache_counters_absent() {
 #[tokio::test]
 async fn bedrock_keeps_split_prompt_cache_and_completion() {
     let opening = UPDATE.replace("[]", EMPTY_DELTA).replace(
-        r#""completion_tokens":3,"total_tokens":7"#,
-        r#""cache_read_input_tokens":2,"prompt_tokens_details":{"cached_tokens":2,"audio_tokens":1}"#,
+        r#""completion_tokens":3,"total_tokens":7,"cost":0"#,
+        r#""server_tool_use":{"web_search_requests":3},"cache_read_input_tokens":2,"prompt_tokens_details":{"cached_tokens":2,"audio_tokens":1}"#,
     );
-    let completion = EARLY.replace(
-        r#""prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.0125"#,
-        r#""completion_tokens":2"#,
-    );
+    let completion = EARLY.replace(r#""prompt_tokens":4,"#, "");
     let frames = bedrock_frames(&format!("{opening}\n\n{completion}{STOP}{DONE}")).await;
-    assert_visible(&frames, Some("0"));
+    assert_visible(&frames, Some("0.0125"));
     let closing: Closing = serde_json::from_str(frames[2].trim_start_matches("data: ")).unwrap();
     let usage = closing.usage;
+    assert_eq!(usage.server_tool_use.unwrap().web_search_requests, Some(3));
     assert_eq!(usage.prompt_tokens, 4);
     assert_eq!(usage.completion_tokens, 2);
     assert_eq!(usage.total_tokens, 6);

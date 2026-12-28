@@ -4,14 +4,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::app::inference::chat_stream::{
+    assembly::priced_items,
+    snapshot::ChunkLog,
+    tests::{DONE, FIRST, WITH_USAGE, item_source, sse},
+};
 use betterlite_core::cost::recording::PortFailure;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_logging::logging_state::parked_stream::ParkedAssembled;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::ChatRequest;
+use futures_util::TryStreamExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use tokio::task::try_id;
 use tokio_util::task::TaskTracker;
 
 use super::{ChatParking, ChatRequestLogging, LoggedRequest};
@@ -447,7 +455,8 @@ async fn assembly_reads_the_passed_clock() {
 #[tokio::test]
 async fn partial_assembly_counts_with_the_served_model() {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
-    let (logging, _parking) = parked_logging(&server, None, false);
+    let (mut logging, _parking) = parked_logging(&server, None, false);
+    logging.now = assembly_clock;
     let frame = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"\u4f60\u597d"}}]}"#;
     let chunk = serde_json::from_str(frame).unwrap();
     let partial = logging
@@ -457,4 +466,27 @@ async fn partial_assembly_counts_with_the_served_model() {
         .unwrap();
     let reply = serde_json::to_value(partial).unwrap();
     assert_eq!(reply.pointer("/usage/completion_tokens").unwrap(), 1_i64);
+}
+
+fn assembly_clock() -> SystemTime {
+    assert!(try_id().is_some(), "assembly ran on the calling thread");
+    SystemTime::now()
+}
+
+#[tokio::test]
+async fn deployment_assembly_runs_on_the_tracker() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let tracker = TaskTracker::new();
+    let mut source = item_source(&server, sse(&[FIRST, DONE]), &ChunkLog::default(), &tracker);
+    Arc::get_mut(&mut source.end.logging).unwrap().now = assembly_clock;
+    source.include_usage = true;
+    let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
+    let selected = Some((0, Arc::clone(&source.counter), SystemTime::now()));
+    let deployment = server.executor.deployments.first().unwrap();
+    let (items, _billing) =
+        priced_items(source, deployment, Arc::clone(&server), &request, selected);
+    let collected: Vec<_> = items.try_collect().await.unwrap();
+    assert_eq!(collected.len(), 3);
+    tracker.close();
+    tracker.wait().await;
 }
