@@ -37,6 +37,21 @@ pub(super) enum RedisKind {
     Valkey,
 }
 
+impl RedisKind {
+    const fn keys(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Redis => (
+                "redis_semantic_cache_embedding_model",
+                "redis_semantic_cache_index_name",
+            ),
+            Self::Valkey => (
+                "valkey_semantic_cache_embedding_model",
+                "valkey_semantic_cache_index_name",
+            ),
+        }
+    }
+}
+
 impl Options<'_> {
     fn option<T: DeserializeOwned>(
         &self,
@@ -84,12 +99,10 @@ impl Options<'_> {
         })
     }
 
-    fn redis_options(
-        &self,
-        embedder: &RouterEmbedder,
-        index: &'static str,
-    ) -> Result<RedisSemanticOptions, SemanticBuildError> {
-        Ok(RedisSemanticOptions {
+    pub(super) fn redis(&self, kind: RedisKind) -> Result<SemanticBackend, SemanticBuildError> {
+        let (model, index) = kind.keys();
+        let embedder = Arc::new(self.embedding(model)?);
+        let options = RedisSemanticOptions {
             host: self.option("host")?,
             port: self.option("port")?,
             password: self.option("password")?,
@@ -99,22 +112,7 @@ impl Options<'_> {
             index_name: self.option(index)?,
             embedding_max_input_tokens: embedder.limit,
             embedding_timeout: embedder.timeout,
-        })
-    }
-
-    pub(super) fn redis(&self, kind: RedisKind) -> Result<SemanticBackend, SemanticBuildError> {
-        let (model, index) = match kind {
-            RedisKind::Redis => (
-                "redis_semantic_cache_embedding_model",
-                "redis_semantic_cache_index_name",
-            ),
-            RedisKind::Valkey => (
-                "valkey_semantic_cache_embedding_model",
-                "valkey_semantic_cache_index_name",
-            ),
         };
-        let embedder = Arc::new(self.embedding(model)?);
-        let options = self.redis_options(&embedder, index)?;
         let env = RedisEnv {
             redis_host: self.env("REDIS_HOST"),
             redis_port: self.env("REDIS_PORT"),

@@ -14,10 +14,11 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{Number, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use super::super::embedder::Reply;
 use super::{
     DEFAULT_MODEL, Models, REDIS, SemanticBackend, SemanticDeps, build, deps, install, provider,
     redis_and_qdrant,
@@ -157,6 +158,32 @@ fn check_router(router: &Available, metadata: &Object) {
     );
 }
 
+fn deployment_reply(uri: &Uri, headers: &HeaderMap, body: &RequestMap) -> Json<RequestMap> {
+    assert_eq!(headers["x-project"], "semantic");
+    assert_eq!(headers["x-request"], "extra");
+    if uri.path() == "/v1/embeddings" {
+        assert_eq!(headers["authorization"], "Bearer deployed");
+        let expected: RequestMap = serde_json::from_value(json!({
+            "model":"text-embedding-3-small", "input":"hello",
+            "dimensions":2, "user":"worker"
+        }))
+        .unwrap();
+        assert_eq!(body, &expected);
+        return Json(serde_json::from_str(r#"{"data":[{"embedding":[7.0,-1.25]}]}"#).unwrap());
+    }
+
+    assert_eq!(headers["api-key"], "azure-secret");
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(uri.query(), Some("api-version=2024-06-01"));
+    assert_eq!(body["model"], ModelValue::Text("encoder".to_owned()));
+    assert_eq!(
+        body["encoding_format"],
+        ModelValue::Text("base64".to_owned())
+    );
+    assert_eq!(body["dimensions"], ModelValue::Number(Number::from(2_u32)));
+    Json(serde_json::from_str(r#"{"data":[{"embedding":"AADgQAAAoL8="}]}"#).unwrap())
+}
+
 async fn endpoint(path: &str) -> (String, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -170,27 +197,22 @@ async fn endpoint(path: &str) -> (String, JoinSet<()>) {
                         body["input"],
                         ModelValue::List(vec![ModelValue::Text("hello".to_owned())])
                     );
-                    return Json(json!({"embeddings":[[7.0]]}));
+                    return Json(serde_json::from_str(r#"{"embeddings":[[7.0]]}"#).unwrap());
                 }
                 "/embeddings" => {
                     assert_eq!(headers["authorization"], "Bearer private");
-                    assert_eq!(
-                        body["encoding_format"],
-                        ModelValue::Text("float".to_owned())
-                    );
                 }
                 "/openai/deployments/token/embeddings" => {
                     assert_eq!(headers["authorization"], "Bearer managed");
                     assert!(!headers.contains_key("api-key"));
                 }
-                _ => {
-                    assert_eq!(headers["api-key"], "azure-secret");
-                    assert!(!headers.contains_key("authorization"));
-                    assert_eq!(uri.query(), Some("api-version=2024-06-01"));
-                    assert_eq!(body["model"], ModelValue::Text("encoder".to_owned()));
-                }
+                _ => return deployment_reply(&uri, &headers, &body),
             }
-            Json(json!({"data":[{"embedding":[7.0]}]}))
+            assert_eq!(
+                body["encoding_format"],
+                ModelValue::Text("float".to_owned())
+            );
+            Json(serde_json::from_str(r#"{"data":[{"embedding":[7.0]}]}"#).unwrap())
         },
     );
     let paths = Router::new().route(path, route);
@@ -292,6 +314,28 @@ async fn ollama_endpoint_precedence(#[case] global: bool) {
 }
 
 #[tokio::test]
+async fn embedder_deployment_options_and_header_precedence() {
+    let (base, _server) = endpoint("/v1/embeddings").await;
+    let mut inputs = deps(&[]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let _routing = attach(&mut inputs, &models);
+    let fields = json!({
+        "model":"openai/text-embedding-3-small", "api_base":format!("{base}/v1"),
+        "api_key":"deployed", "dimensions":2, "user":"worker",
+        "headers":{"x-project":"semantic","x-request":"original"},
+        "extra_headers":{"x-request":"extra"}
+    });
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        serde_json::from_value(fields).unwrap();
+    let (_, qdrant) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        qdrant.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f64, -1.25_f64]
+    );
+}
+
+#[tokio::test]
 async fn azure_deployment_credentials() {
     let (base, _server) = endpoint("/openai/deployments/encoder/embeddings").await;
     let mut inputs = deps(&[
@@ -304,14 +348,20 @@ async fn azure_deployment_credentials() {
     let _routing = attach(&mut inputs, &models);
     let fields = json!({
         "model":"azure/encoder", "api_base":base,
-        "api_version":"2024-06-01", "api_key":"azure-secret"
+        "api_version":"2024-06-01", "api_key":"azure-secret", "dimensions":2,
+        "headers":{"x-project":"semantic","x-request":"original"},
+        "extra_headers":{"x-request":"extra"}
     });
     models.0.lock().unwrap().as_mut().unwrap().litellm_params =
         serde_json::from_value(fields).unwrap();
-    let (redis, _) = redis_and_qdrant(&inputs);
+    let (redis, qdrant) = redis_and_qdrant(&inputs);
     assert_eq!(
         redis.embedder.embed("hello", None).await.unwrap(),
-        [7.0_f32]
+        [7.0_f32, -1.25_f32]
+    );
+    assert_eq!(
+        qdrant.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f64, -1.25_f64]
     );
 }
 
@@ -322,8 +372,10 @@ async fn azure_token_beats_the_key() {
     let models = Arc::new(Models::default());
     install(&models, &base);
     let _routing = attach(&mut inputs, &models);
-    let fields =
-        serde_json::from_str(r#"{"model":"azure/token","azure_ad_token":"managed"}"#).unwrap();
+    let fields = serde_json::from_str(
+        r#"{"model":"azure/token","azure_ad_token":"managed","encoding_format":"float"}"#,
+    )
+    .unwrap();
     models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
     let (_, qdrant) = redis_and_qdrant(&inputs);
     assert_eq!(
@@ -350,4 +402,12 @@ async fn never_sends_a_foreign_key(#[case] model: &str) {
     let (_, qdrant) = redis_and_qdrant(&inputs);
     let failure = qdrant.embedder.embed("hello", None).await.unwrap_err();
     assert_eq!(failure.to_string(), "the embedding call failed");
+}
+
+#[rstest]
+#[case::invalid("!")]
+#[case::partial_float("AAAA")]
+fn embedder_rejects_malformed_vectors(#[case] encoded: &str) {
+    let response = json!({"data":[{"embedding":encoded}]});
+    assert!(serde_json::from_value::<Reply>(response).is_err());
 }

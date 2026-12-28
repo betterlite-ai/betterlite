@@ -39,6 +39,10 @@ struct Params {
     api_version: Option<String>,
     azure_ad_token: Option<SecretString>,
     encoding_format: Option<String>,
+    dimensions: Option<u32>,
+    user: Option<String>,
+    headers: Option<Headers>,
+    extra_headers: Option<Headers>,
     custom_llm_provider: Option<String>,
 }
 
@@ -96,7 +100,7 @@ impl Providers {
         let provider = options.custom_llm_provider.as_deref().unwrap_or(prefix);
         let input = Json::Text(request.input.clone());
         let timeout = Duration::try_from_secs_f64(request.timeout)?;
-        let (url, headers, data) = match provider {
+        let (url, mut headers, data) = match provider {
             "azure" => self.azure(&options, model, request)?,
             "ollama" => {
                 let endpoint = self.ollama_url(options.api_base.as_deref());
@@ -109,6 +113,8 @@ impl Providers {
             "openai" => self.openai(&options, model, &input)?,
             other => return Err(CallError::Unsupported(other.to_owned())),
         };
+        headers.extend(options.headers.unwrap_or_default());
+        headers.extend(options.extra_headers.unwrap_or_default());
         let plan = EmbeddingPlan {
             url,
             headers,
@@ -121,12 +127,9 @@ impl Providers {
         let value = serde_json::to_value(sent.map_err(Box::new)?)?;
         if provider == "ollama" {
             let reply: OllamaReply = serde_json::from_value(value)?;
-            let vectors = reply
-                .embeddings
-                .into_iter()
-                .map(|embedding| Vector { embedding })
-                .collect();
-            return Ok(Reply { data: vectors });
+            let vectors = reply.embeddings.into_iter();
+            let data = vectors.map(|embedding| Vector { embedding }).collect();
+            return Ok(Reply { data });
         }
         Ok(serde_json::from_value(value)?)
     }
@@ -151,7 +154,9 @@ impl Providers {
         if let Some(org) = &self.org {
             headers.insert("OpenAI-Organization".to_owned(), org.clone());
         }
-        let mut extra = Extra::new();
+        let mut extra = serde_json::from_value::<Extra>(
+            json!({"dimensions":params.dimensions,"user":params.user}),
+        )?;
         if let Some(format) = params.encoding_format.as_ref().or(self.encoding.as_ref())
             && !format.trim().eq_ignore_ascii_case("none")
         {
@@ -186,7 +191,8 @@ impl Providers {
         let embedding = call::EmbeddingCall {
             model: model.to_owned(),
             request: serde_json::from_value(
-                json!({"input":request.input,"encoding_format":params.encoding_format.as_deref().unwrap_or("float")}),
+                json!({"input":request.input, "encoding_format":params.encoding_format,
+                    "dimensions":params.dimensions, "user":params.user}),
             )?,
             credentials,
         };
