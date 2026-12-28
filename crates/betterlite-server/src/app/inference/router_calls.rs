@@ -22,7 +22,7 @@ use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
 use betterlite_sdk::router_call_types::RouterCallTypes;
-use betterlite_server_ops::semantic_cache::dispatch::Providers;
+use betterlite_server_ops::semantic_cache::dispatch::{AdapterRuntimes, Providers};
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
 use std::sync::Arc;
 
@@ -86,8 +86,14 @@ pub fn router_calls(state: &Arc<ServerState>) -> Result<RouterCalls, RouterCalls
     let built = calls_over(state, &proxy_seam(state)?, completion_parts(state)?)?;
     Ok(slot
         .get_or_init(|| {
-            let binding = &state.shared.cache_reinit.deps.routing;
-            let _previous = binding.set(Arc::downgrade(&built.semantic));
+            let deps = &state.shared.cache_reinit.deps;
+            let runtimes = state.embedding_runtimes();
+            let _runtimes = deps.runtimes.set(AdapterRuntimes {
+                regional: runtimes.regional.cloned(),
+                self_hosted: runtimes.self_hosted.cloned(),
+                secrets: Some(Arc::clone(&state.shared.secrets)),
+            });
+            let _previous = deps.routing.set(Arc::downgrade(&built.semantic));
             built
         })
         .clone())

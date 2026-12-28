@@ -1,10 +1,18 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::{DecodeError, Engine as _};
+use betterlite_models::decisions::Json;
 use betterlite_openai::embedding::EmbeddingVector;
 use betterlite_router::semantic_embeddings::EmbeddedReply;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use thiserror::Error;
+
+use super::embedder::CallError;
+
+#[derive(Deserialize)]
+struct NestedVectors {
+    embeddings: Vec<Vec<f64>>,
+}
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Reply {
@@ -60,5 +68,20 @@ impl TryFrom<WireVector> for Vector {
             }
         };
         Ok(Self { embedding })
+    }
+}
+
+pub(super) fn normalize_reply(provider: &str, reply: Json) -> Result<Reply, CallError> {
+    match provider {
+        "ollama" => {
+            let wire: NestedVectors = serde_json::from_value(serde_json::to_value(reply)?)?;
+            let data = wire
+                .embeddings
+                .into_iter()
+                .map(|embedding| Vector { embedding })
+                .collect();
+            Ok(Reply { data })
+        }
+        _ => Ok(serde_json::from_value(serde_json::to_value(reply)?)?),
     }
 }

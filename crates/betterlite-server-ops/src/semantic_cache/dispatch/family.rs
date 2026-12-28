@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::slice;
-use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigError;
@@ -16,40 +15,55 @@ use betterlite_openai::cohere_embedding::request::{
     get_complete_url, map_openai_params, transform_request, validate_environment,
 };
 use betterlite_openai::cohere_legacy_embedding::decode::populate_embedding_response;
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_provider::aiohttp_openai_dispatch::AiohttpOpenAi;
+use betterlite_provider::compatible_providers::Compatible;
+use betterlite_provider::data_cloud_dispatch::select::embedding_config as cloud_embedding_config;
 use betterlite_provider::embedding_rerank_providers::{
     Common, EmbeddingRerank, FamilySettings, embedding,
 };
-use betterlite_provider::ollama_generate::embed::transform_embedding_request;
+use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
+use betterlite_provider::legacy_dispatch::Legacy;
 use betterlite_provider::operation::{
     EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::{Adapter as _, Provider};
+use betterlite_provider::regional_host_dispatch::gateway::Regional;
+use betterlite_provider::self_hosted_dispatch::SelfHosted;
 use betterlite_provider::studio_dispatch::Gemini;
 use betterlite_provider::xai_mistral::XaiMistral;
-use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
-use betterlite_tokenizer::engine::{Engine, assets};
 use indexmap::IndexMap;
 
 use super::{CallError, Extra, Json, Params, Providers, Reply, embedding_options};
 
-pub(super) fn cohere_reply(body: Json, model: &str, input: &str) -> Result<Reply, CallError> {
-    let vocabulary = assets::bundled(Encoding::Cl100kBase).ok_or(CallError::Vocabulary)?;
-    let tokenizer =
-        TiktokenEngine::from_bpe_file(Encoding::Cl100kBase, &vocabulary).map_err(Box::new)?;
-    let response = populate_embedding_response(
-        &serde_json::from_value(serde_json::to_value(body)?)?,
-        model,
-        &[input.to_owned()],
-        &Engine::Tiktoken(Arc::new(tokenizer)),
-    )
-    .map_err(Box::new)?;
-    Ok(serde_json::from_value(serde_json::to_value(response)?)?)
-}
-
 impl Providers {
+    pub(super) async fn cohere_reply(
+        &self,
+        body: Json,
+        model: &str,
+        input: &str,
+    ) -> Result<Reply, CallError> {
+        let encoder = self.tokens.encoding().await?.clone();
+        let model = model.to_owned();
+        let input = input.to_owned();
+        self.tokens
+            .run(move || {
+                let response = populate_embedding_response(
+                    &serde_json::from_value(serde_json::to_value(body)?)?,
+                    &model,
+                    &[input],
+                    &encoder,
+                )
+                .map_err(Box::new)?;
+                Ok(serde_json::from_value(serde_json::to_value(response)?)?)
+            })
+            .await
+            .map_err(Box::new)?
+    }
+
     pub(super) fn cohere(
         &self,
         params: &Params,
@@ -84,7 +98,7 @@ impl Providers {
         ))
     }
 
-    fn family_settings(&self) -> Result<Cow<'_, FamilySettings>, ConfigError> {
+    pub(super) fn family_settings(&self) -> Result<Cow<'_, FamilySettings>, ConfigError> {
         if let Some(configured) = &self.family {
             return Ok(Cow::Borrowed(configured));
         }
@@ -108,25 +122,18 @@ impl Providers {
         let ProviderIdentity::Known(provider) = identity else {
             return Err(CallError::Unsupported(name.to_owned()));
         };
-        let native = matches!(provider, ProviderId::Gemini | ProviderId::Mistral);
-        let mut fields: IndexMap<String, JsonValue> =
-            serde_json::from_value(serde_json::to_value(embedding_options(
-                args,
-                &["model", "timeout", "drop_params"],
-            ))?)?;
-        if native && let Some(base) = &params.api_base {
-            fields.insert("api_base".to_owned(), JsonValue::Text(base.clone()));
+        if let Some(config) = cloud_embedding_config(*provider) {
+            return self.cloud_embedding(params, args, config).await;
         }
-        let mut deployment = Deployment::from_params(fields).map_err(Box::new)?;
-        let (adapter, request) = if native {
-            self.native_request(params, args, &mut deployment, *provider)?
-        } else {
-            let family = EmbeddingRerank::from_slug(name)
-                .ok_or_else(|| CallError::Unsupported(name.to_owned()))?;
+        let (mut deployment, request) = Self::family_inputs(params, args)?;
+        let (adapter, request) = if let Some(family) = EmbeddingRerank::from_slug(name) {
             (
                 Provider::EmbeddingRerank(family),
-                self.family_request(params, *provider)?,
+                self.family_request(params, *provider, &request)?,
             )
+        } else {
+            self.prepare_adapter(params, name, request, &mut deployment)
+                .await?
         };
         let upstream = adapter
             .execute(&self.client, &request, &deployment)
@@ -139,13 +146,14 @@ impl Providers {
         Ok(serde_json::from_value(serde_json::to_value(response)?)?)
     }
 
-    fn native_request(
-        &self,
+    fn family_inputs(
         params: &Params,
         args: &Extra,
-        deployment: &mut Deployment,
-        provider: ProviderId,
-    ) -> Result<(Provider, PreparedRequest), CallError> {
+    ) -> Result<(Deployment, EmbeddingRequest), CallError> {
+        let fields: IndexMap<String, JsonValue> = serde_json::from_value(serde_json::to_value(
+            embedding_options(args, &["model", "api_base", "timeout", "drop_params"]),
+        )?)?;
+        let deployment = Deployment::from_params(fields).map_err(Box::new)?;
         let mut request = params.request(Some(params.model.clone()))?;
         request.passthrough = serde_json::from_value(serde_json::to_value(embedding_options(
             args,
@@ -155,23 +163,23 @@ impl Providers {
                 "input_type",
                 "task_type",
                 "title",
+                "modality",
                 "additional_drop_params",
             ],
         ))?)?;
-        let adapter = if provider == ProviderId::Gemini {
-            self.studio_target(params, deployment)?;
-            Provider::Gemini(Gemini)
-        } else {
-            deployment.model = format!("mistral/{}", params.model);
-            deployment.api_base = params.api_base.clone().unwrap_or_default();
-            let key = params
-                .api_key
-                .as_ref()
-                .or(self.azure.globals.api_key.as_ref());
-            deployment.api_key = key.cloned();
-            Provider::XaiMistral(XaiMistral)
-        };
-        deployment.global_drop_params = self.drop_params || params.drop_params == Some(true);
+        Ok((deployment, request))
+    }
+
+    async fn prepare_adapter(
+        &self,
+        params: &Params,
+        provider: &str,
+        request: EmbeddingRequest,
+        deployment: &mut Deployment,
+    ) -> Result<(Provider, PreparedRequest), CallError> {
+        let adapter =
+            resolve_adapter(provider).ok_or_else(|| CallError::Unsupported(provider.to_owned()))?;
+        self.adapter_target(params, provider, &adapter, deployment)?;
         let catalog = CatalogCapabilities {
             chat_models: BTreeSet::new(),
             text_models: BTreeSet::new(),
@@ -180,10 +188,41 @@ impl Providers {
             model: params.model.clone(),
             request,
         }));
+        adapter
+            .credentials(&operation, deployment)
+            .await
+            .map_err(Box::new)?;
         let prepared = adapter
             .prepare(&operation, deployment, &catalog)
             .map_err(Box::new)?;
         Ok((adapter, prepared))
+    }
+
+    fn adapter_target(
+        &self,
+        params: &Params,
+        provider: &str,
+        adapter: &Provider,
+        deployment: &mut Deployment,
+    ) -> Result<(), CallError> {
+        deployment.model.clone_from(&params.model);
+        deployment.api_base = params.api_base.clone().unwrap_or_default();
+        deployment.api_key.clone_from(&params.api_key);
+        if let Some(runtime) = self.runtimes.get() {
+            deployment.self_hosted.clone_from(&runtime.self_hosted);
+            deployment.regional.clone_from(&runtime.regional);
+        }
+        if matches!(adapter, Provider::Gemini(_)) {
+            self.studio_target(params, deployment)?;
+        }
+        if matches!(adapter, Provider::XaiMistral(_)) {
+            deployment.model = format!("{provider}/{}", params.model);
+        }
+        if matches!(provider, "mistral" | "hosted_vllm") && deployment.api_key.is_none() {
+            deployment.api_key.clone_from(&self.azure.globals.api_key);
+        }
+        deployment.global_drop_params = self.drop_params || params.drop_params == Some(true);
+        Ok(())
     }
 
     fn studio_target(&self, params: &Params, deployment: &mut Deployment) -> Result<(), CallError> {
@@ -211,18 +250,14 @@ impl Providers {
         &self,
         params: &Params,
         provider: ProviderId,
+        request: &EmbeddingRequest,
     ) -> Result<PreparedRequest, CallError> {
         let family = self.family_settings().map_err(Box::new)?;
-        let key = if provider == ProviderId::Voyage {
-            params.api_key.as_ref().or(family.voyage.api_key.as_ref())
-        } else {
-            params.api_key.as_ref()
-        };
         let extra = params.extra_headers.clone().unwrap_or_default();
         let common = Common {
             provider,
             model: &params.model,
-            api_key: key,
+            api_key: params.api_key.as_ref(),
             api_base: params.api_base.as_deref(),
             headers: params.headers.as_ref(),
             extra_headers: &extra,
@@ -231,21 +266,22 @@ impl Providers {
             environment: &self.tables.environment,
             timeout: Duration::try_from_secs_f64(params.timeout)?,
         };
-        let request = params.request(Some(params.model.clone()))?;
-        let prepared = embedding::prepare(&common, &request)
+        let prepared = embedding::prepare(&common, request)
             .map_err(|error| Box::new(OperationError::from(error)))?;
         Ok(PreparedRequest::EmbeddingRerank(prepared))
     }
 }
 
-pub(super) fn ollama_body(params: &Params, args: &Extra) -> Result<Extra, CallError> {
-    let names = "dimensions truncate keep_alive options mirostat mirostat_eta mirostat_tau num_ctx num_gqa num_gpu num_thread repeat_last_n repeat_penalty temperature seed stop tfs_z num_predict top_k top_p system template";
-    let mut fields = embedding_options(args, &names.split_whitespace().collect::<Vec<_>>());
-    if let Some(options) = fields.shift_remove("options") {
-        fields.shift_insert(0, "options".to_owned(), options);
+fn resolve_adapter(slug: &str) -> Option<Provider> {
+    match slug {
+        "gemini" => Some(Provider::Gemini(Gemini)),
+        "xai" | "mistral" | "codestral" => Some(Provider::XaiMistral(XaiMistral)),
+        "aiohttp_openai" => Some(Provider::AiohttpOpenAi(AiohttpOpenAi)),
+        "litellm_proxy" => Some(Provider::Legacy(Legacy::LitellmProxy)),
+        name => Regional::from_slug(name)
+            .map(Provider::Regional)
+            .or_else(|| HostedPlatform::from_slug(name).map(Provider::HostedPlatform))
+            .or_else(|| Compatible::from_slug(name).map(Provider::Compatible))
+            .or_else(|| SelfHosted::from_slug(name).map(Provider::SelfHosted)),
     }
-    let native = serde_json::from_value(serde_json::to_value(fields)?)?;
-    let prompts = slice::from_ref(&params.input);
-    let body = transform_embedding_request(&params.model, prompts, &native).map_err(Box::new)?;
-    Ok(serde_json::from_value(serde_json::to_value(body)?)?)
 }

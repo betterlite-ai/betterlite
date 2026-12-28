@@ -1,0 +1,153 @@
+#![cfg(test)]
+
+use std::sync::Arc;
+use std::thread;
+
+use axum::{Json, Router, http::HeaderMap, routing::post};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use betterlite_sdk::call_setup::RequestMap;
+use rstest::rstest;
+
+use super::{
+    Models, Providers, REDIS, SemanticBackend, SemanticDeps, attach, build, deployment, deps,
+    install, serve_routes,
+};
+use crate::semantic_cache::dispatch::AdapterRuntimes;
+
+fn runtime(base: &str) -> SemanticDeps {
+    let inputs = deps(&[
+        ("HOSTED_VLLM_API_BASE", base),
+        ("HOSTED_VLLM_API_KEY", "embed-test"),
+        ("XINFERENCE_API_BASE", base),
+        ("XINFERENCE_API_KEY", "embed-test"),
+    ]);
+    let config = ConfigLoader {
+        lookup: inputs.env.clone(),
+    }
+    .load("{}")
+    .unwrap();
+    let self_hosted = SelfHostedRuntime::new(
+        &config,
+        inputs.env.clone(),
+        &inputs.client,
+        &BundledCatalog::default().get(),
+    )
+    .unwrap();
+    inputs
+        .runtimes
+        .set(AdapterRuntimes {
+            regional: None,
+            self_hosted: Some(Arc::new(self_hosted)),
+            secrets: None,
+        })
+        .unwrap_or_else(|_previous| panic!("the provider runtime was already installed"));
+    inputs
+}
+
+#[tokio::test]
+async fn embedder_routes_databricks() {
+    let route = post(
+        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            assert_eq!(headers["authorization"], "Bearer databricks-secret");
+            assert_eq!(body["input"].as_str(), Some("hello"));
+            assert_eq!(body["model"].as_str(), Some("bge-large"));
+            r#"{"object":"list","model":"bge-large","data":[{"object":"embedding","index":0,"embedding":[0.75]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#
+        },
+    );
+    let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
+    let mut inputs = deps(&[]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        deployment("databricks/bge-large", &base, Some("databricks-secret"));
+    let _routing = attach(&mut inputs, &models);
+    let SemanticBackend::Redis(cache, _) = build(REDIS, &inputs) else {
+        panic!("expected Redis");
+    };
+    assert_eq!(
+        cache.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
+}
+
+#[tokio::test]
+async fn embedder_openai_drops_encoding_default_and_user() {
+    let route = post(|Json(body): Json<RequestMap>| async move {
+        assert!(!body.contains_key("encoding_format"));
+        assert!(!body.contains_key("user"));
+        r#"{"data":[{"embedding":[0.75]}]}"#
+    });
+    let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
+    let inputs = deps(&[
+        ("OPENAI_API_KEY", "unused"),
+        ("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT", "base64"),
+        ("OPENAI_API_BASE", &base),
+    ]);
+    let args = serde_json::from_str(r#"{"model":"text-embedding-3-small","input":"hello","timeout":1,"user":"caller","additional_drop_params":["encoding_format","user"]}"#).unwrap();
+    let response = Providers::new(&inputs).embed(args).await.unwrap();
+    assert_eq!(response.data[0].embedding, [0.75_f64]);
+}
+
+#[tokio::test]
+async fn embedder_reuses_tokenizer_on_blocking_worker() {
+    let tokens = deps(&[]).tokens;
+    let encoding = tokens.encoding().await.unwrap();
+    let cached = tokens.encoding().await.unwrap();
+    assert!(std::ptr::eq(encoding, cached));
+    let engine = encoding.clone();
+    let async_thread = thread::current().id();
+    let (thread_id, count) = tokens
+        .run(move || {
+            (
+                thread::current().id(),
+                engine.encode("hello there world").unwrap().len(),
+            )
+        })
+        .await
+        .unwrap();
+    assert_ne!(thread_id, async_thread);
+    assert_eq!(count, 3_usize);
+}
+#[rstest]
+#[case::vllm_direct("hosted_vllm", false, r#"["hello"]"#)]
+#[case::vllm_routed("hosted_vllm", true, r#"["hello"]"#)]
+#[case::xinference_direct("xinference", false, r#""hello""#)]
+#[case::xinference_routed("xinference", true, r#""hello""#)]
+#[tokio::test]
+async fn embedder_self_hosted_adapters(
+    #[case] provider: &str,
+    #[case] routed: bool,
+    #[case] expected: &'static str,
+) {
+    let route = post(
+        move |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            assert_eq!(headers["authorization"], "Bearer embed-test");
+            assert_eq!(body["model"].as_str(), Some("native-embed"));
+            assert_eq!(serde_json::to_string(&body["input"]).unwrap(), expected);
+            r#"{"object":"list","model":"native-embed","data":[{"object":"embedding","index":0,"embedding":[0.75]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#
+        },
+    );
+    let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
+    let mut inputs = runtime(&base);
+    let models = Arc::new(Models::default());
+    let model = format!("{provider}/native-embed");
+    let (settings, _routing) = if routed {
+        install(&models, &base);
+        models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+            deployment(&model, &base, Some("embed-test"));
+        (REDIS.to_owned(), Some(attach(&mut inputs, &models)))
+    } else {
+        let cache_params =
+            format!(r#""redis_semantic_cache_embedding_model":"{model}","redis_url"#);
+        (REDIS.replace("redis_url", &cache_params), None)
+    };
+    let SemanticBackend::Redis(cache, _) = build(&settings, &inputs) else {
+        panic!("expected Redis");
+    };
+    assert_eq!(
+        cache.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
+}

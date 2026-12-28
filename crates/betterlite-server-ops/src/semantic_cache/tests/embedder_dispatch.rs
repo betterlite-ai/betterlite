@@ -42,6 +42,7 @@ use super::{
     redis_and_qdrant,
 };
 
+mod providers;
 mod vertex;
 
 pub(super) struct Available {
@@ -585,7 +586,7 @@ async fn embedder_ollama_forwards_embedding_options() {
     install(&models, &base);
     let mut fields = deployment("ollama/nomic", &base, None);
     let native: RequestMap = serde_json::from_str(
-        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","num_ctx":512,"options":{"num_gpu":1},"azure_ad_token":"unused"}"#,
+        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","num_ctx":512,"options":{"num_gpu":1},"azure_ad_token":"unused","litellm_metadata":{"routing":"internal"}}"#,
     )
     .unwrap();
     fields.extend(native);
@@ -596,6 +597,53 @@ async fn embedder_ollama_forwards_embedding_options() {
         redis.embedder.embed("hello", None).await.unwrap(),
         [0.125_f32, -0.5_f32]
     );
+}
+
+#[rstest]
+#[case::cohere_reject("cohere/embed-english-v3.0", r#"{"user":"customer"}"#, "user", false)]
+#[case::cohere_drop("cohere/embed-english-v3.0", r#"{"user":"customer"}"#, "user", true)]
+#[case::ollama_reject(
+    "ollama/nomic",
+    r#"{"encoding_format":"base64"}"#,
+    "encoding_format",
+    false
+)]
+#[case::ollama_drop(
+    "ollama/nomic",
+    r#"{"encoding_format":"base64","drop_params":true}"#,
+    "encoding_format",
+    false
+)]
+#[tokio::test]
+async fn embedder_native_standard_parameter_policy(
+    #[case] model: &str,
+    #[case] options: &str,
+    #[case] name: &'static str,
+    #[case] global_drop: bool,
+) {
+    let route = post(move |Json(body): Json<RequestMap>| async move {
+        assert!(!serde_json::to_string(&body).unwrap().contains(name));
+        r#"{"embeddings":[[0.125]],"meta":{"billed_units":{"input_tokens":1}}}"#
+    });
+    let (base, _server) = serve_routes(Router::new().fallback_service(route)).await;
+    let mut inputs = deps(&[]);
+    inputs.drop_params = global_drop;
+    let mut args = deployment(model, &base, None);
+    args.extend(serde_json::from_str::<RequestMap>(options).unwrap());
+    args.insert("input".to_owned(), ModelValue::Text("hello".to_owned()));
+    args.insert(
+        "timeout".to_owned(),
+        ModelValue::Number(Number::from(1_u32)),
+    );
+    let response = Providers::new(&inputs).embed(args).await;
+    if global_drop || options.contains("drop_params") {
+        assert_eq!(response.unwrap().data[0].embedding, [0.125_f64]);
+    } else {
+        let Err(error) = response else {
+            panic!("expected parameter rejection")
+        };
+        assert!(error.to_string().contains(name));
+    }
 }
 
 #[rstest]
@@ -790,6 +838,38 @@ async fn embedder_routes_provider_status_with_configured_credentials() {
         panic!("expected provider failure")
     };
     assert_eq!(class_status(&failure.class()), Some(429));
+}
+
+#[tokio::test]
+async fn embedder_voyage_contextual_query() {
+    let route = post(
+        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+            assert_eq!(headers["authorization"], "Bearer voyage-test");
+            let expected: RequestMap = serde_json::from_str(
+                r#"{"model":"voyage-context-3","inputs":["hello"],"input_type":"query"}"#,
+            )
+            .unwrap();
+            assert_eq!(body, expected);
+            r#"{"data":[{"embedding":[0.75]}]}"#
+        },
+    );
+    let app = Router::new().route("/contextualizedembeddings", route);
+    let (base, _server) = serve_routes(app).await;
+    let mut inputs = deps(&[]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let mut fields = deployment("voyage/voyage-context-3", &base, Some("voyage-test"));
+    fields.insert(
+        "input_type".to_owned(),
+        ModelValue::Text("query".to_owned()),
+    );
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
+    let _routing = attach(&mut inputs, &models);
+    let (cache, _) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        cache.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
 }
 
 #[tokio::test]

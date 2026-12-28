@@ -182,6 +182,8 @@ impl CacheRuntimeEnv {
     pub fn semantic_deps(&self, client: ProxiedClient, config: Option<&Config>) -> SemanticDeps {
         SemanticDeps {
             signing_clock: Arc::new(SystemClock),
+            runtimes: Arc::default(),
+            tokens: Arc::default(),
             routing: Arc::default(),
             selector: selector(&client, config),
             sdk: config
