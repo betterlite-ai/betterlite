@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -298,15 +300,23 @@ model_list:
 }
 
 #[rstest]
-#[case::input("itpm")]
-#[case::output("otpm")]
-fn bedrock_token_limits_distinguish_runtime_indices_before_exports(#[case] field: &str) {
+#[case::input("itpm", "", "900")]
+#[case::output("otpm", "", "900")]
+#[case::shadowed_input("itpm", "itpm: 900", "800")]
+#[case::shadowed_output("otpm", "otpm: 900", "800")]
+fn bedrock_token_limits_distinguish_runtime_indices_before_exports(
+    #[case] field: &str,
+    #[case] top: &str,
+    #[case] export: &str,
+) {
     let yaml = format!(
-        "environment_variables: {{LIMIT: '900'}}
+        "environment_variables: {{LIMIT: '{export}'}}
 model_list:
   - model_name: aws
+    {top}
     litellm_params: {{model: bedrock/m, {field}: os.environ/LIMIT}}
   - model_name: aws
+    {top}
     litellm_params: {{model: bedrock/m, {field}: 900}}"
     );
     let config = ConfigLoader {
@@ -314,7 +324,7 @@ model_list:
     }
     .load(&yaml)
     .unwrap();
-    let exported = BTreeMap::from([("LIMIT".to_owned(), "900".to_owned())]);
+    let exported = BTreeMap::from([("LIMIT".to_owned(), export.to_owned())]);
     let state = loaded_state(&config, &exported);
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let ids = &runtime.bedrock.as_ref().unwrap().ids;
@@ -325,6 +335,56 @@ model_list:
         serde_json::from_str(&format!(r#"{{"model":"bedrock/m","{field}":"1200"}}"#)).unwrap();
     let id = generate_model_id("aws", &original);
     assert_eq!(startup_ids(&config, &exported).get(&id), Some(&0));
+}
+
+fn bedrock_timeout_catalog(config: &Config) -> (Arc<DeploymentCatalog>, String, String) {
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    let params = |value: &str| {
+        serde_json::from_str(&format!(
+            r#"{{"model":"bedrock/m","request_timeout":"{value}"}}"#
+        ))
+        .unwrap()
+    };
+    parts.entries[0].litellm_params = params("0.10");
+    parts.entries[1].litellm_params = params("1e-1");
+    let first = generate_model_id("aws", &parts.entries[0].litellm_params);
+    let second = generate_model_id("aws", &parts.entries[1].litellm_params);
+    parts.generated_ids = vec![Some(first.clone()), Some(second.clone())];
+    let catalog = ProxyRouter::build(parts).unwrap().catalog_snapshot();
+    (catalog, first, second)
+}
+
+#[test]
+fn bedrock_timeout_spellings_keep_their_own_catalog_and_runtime_indices() {
+    let yaml = "environment_variables: {FIRST: '5', SECOND: '5'}
+model_list:
+  - model_name: aws
+    litellm_params: {model: bedrock/m, request_timeout: os.environ/FIRST}
+  - model_name: aws
+    litellm_params: {model: bedrock/m, request_timeout: os.environ/SECOND}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("FIRST".to_owned(), "0.10".to_owned()),
+            ("SECOND".to_owned(), "1e-1".to_owned()),
+        ]),
+    }
+    .load(yaml)
+    .unwrap();
+    let exported = BTreeMap::from([
+        ("FIRST".to_owned(), "5".to_owned()),
+        ("SECOND".to_owned(), "5".to_owned()),
+    ]);
+    let state = loaded_state(&config, &exported);
+    let (catalog, first, second) = bedrock_timeout_catalog(&config);
+    let aliases = startup_ids(&config, &exported);
+    let rows = installed_rows(&config, &catalog, &aliases, &exported);
+    assert_eq!(rows.get(&first), Some(&0));
+    assert_eq!(rows.get(&second), Some(&1));
+    let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
+    let ids = &runtime.bedrock.as_ref().unwrap().ids;
+    let deployments = &state.executor.deployments;
+    assert_eq!(identity(ids, Some(&deployments[0].model_id)), Some(0));
+    assert_eq!(identity(ids, Some(&deployments[1].model_id)), Some(1));
 }
 
 #[rstest]

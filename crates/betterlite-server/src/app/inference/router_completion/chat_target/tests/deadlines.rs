@@ -123,8 +123,9 @@ async fn user_router_applies_its_own_deployment_request_timeout() {
 }
 
 #[rstest]
-#[case::with_provider(0, "5.0")]
+#[case::with_provider(0, "10.0")]
 #[case::without_provider(1, "0.1")]
+#[case::same_model_long_timeout(2, "5.0")]
 #[tokio::test]
 async fn user_router_timeouts_follow_the_admitted_ids(#[case] index: usize, #[case] seconds: &str) {
     let users = UserRouterSource {
@@ -132,13 +133,20 @@ async fn user_router_timeouts_follow_the_admitted_ids(#[case] index: usize, #[ca
     };
     let config = serde_json::from_str(r#"{"model_list":[
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o","custom_llm_provider":"openai"}},
-        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o","request_timeout":0.1}}
-    ],"timeout":5}"#).unwrap();
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o","request_timeout":0.1}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o","request_timeout":5}}
+    ],"timeout":10}"#).unwrap();
     let user = users.build(config).await.unwrap();
     let catalog = user.router.get().unwrap().catalog_snapshot();
-    assert_ne!(catalog.models[0].id(), catalog.models[1].id());
+    assert_eq!(catalog.models.len(), 3);
+    let expected = [
+        r#"{"model":"openai/gpt-4o","custom_llm_provider":"openai"}"#,
+        r#"{"model":"openai/gpt-4o","request_timeout":0.1}"#,
+        r#"{"model":"openai/gpt-4o","request_timeout":5}"#,
+    ];
+    let id = generate_model_id("chat", &serde_json::from_str(expected[index]).unwrap());
     let row = &catalog.models[index];
-    assert!(!row.litellm_params.contains_key("request_timeout"));
+    assert_eq!(row.id(), Some(id.as_str()));
     let deployment = Deployment {
         model_name: row.model_name.clone(),
         model_info: row.model_info.clone(),
