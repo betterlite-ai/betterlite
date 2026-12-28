@@ -44,13 +44,11 @@ pub struct Discovery(pub Arc<McpSlots>);
 
 impl DiscoveryJoin for Discovery {
     async fn ensure_endpoints(&self, server: &MCPServer) -> Result<MCPServer, FlowError> {
-        self.0
-            .ensure_discovered(server)
-            .await
-            .map_err(|error| FlowError {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                detail: Json::Text(error.to_string()),
-            })
+        let endpoints = self.0.ensure_discovered(server);
+        endpoints.await.map_err(|error| FlowError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            detail: Json::Text(error.to_string()),
+        })
     }
 }
 
@@ -77,13 +75,8 @@ fn failure<E>(_error: E) -> StoreFailure {
 }
 
 fn server_row(row: McpServerTable) -> Result<ServerRow, StoreFailure> {
-    let credentials = row
-        .credentials
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(failure)?
-        .map(JsonValue::String);
+    let encoded = row.credentials.as_ref().map(serde_json::to_string);
+    let credentials = encoded.transpose().map_err(failure)?.map(JsonValue::String);
     Ok(ServerRow { credentials, row })
 }
 
@@ -107,15 +100,14 @@ impl ClientStore for Clients {
     async fn server_row(&self, server_id: &str) -> Result<Option<ServerRow>, StoreFailure> {
         let table = McpTableStore::new(Some(self.database()?.client()), Arc::clone(&self.publish))
             .map_err(failure)?;
-        get_mcp_server(&table, &self.registry.parts.cipher, server_id)
-            .await
-            .map_err(failure)?
-            .map(server_row)
-            .transpose()
+        let read = get_mcp_server(&table, &self.registry.parts.cipher, server_id);
+        let row = read.await.map_err(failure)?;
+        row.map(server_row).transpose()
     }
 
     async fn store_client(&self, server_id: &str) -> Result<Option<JsonValue>, StoreFailure> {
-        db_find_dcr_client_blob(self.database()?.read_target(), server_id)
+        let database = self.database()?.read_target();
+        db_find_dcr_client_blob(database, server_id)
             .await
             .map_err(failure)
     }
@@ -129,15 +121,9 @@ impl ClientStore for Clients {
             publish: Arc::clone(&self.publish),
         };
         let (request, fields) = update_request(data)?;
-        let result = update_mcp_server(
-            &store,
-            &self.registry.parts.cipher,
-            &request,
-            "mcp_oauth_dcr",
-            &fields,
-        )
-        .await
-        .map_err(failure)?;
+        let cipher = &self.registry.parts.cipher;
+        let update = update_mcp_server(&store, cipher, &request, "mcp_oauth_dcr", &fields);
+        let result = update.await.map_err(failure)?;
         Ok(match result {
             UpdatedServer::Updated(Some(row)) => {
                 DcrUpdateOutcome::Updated(Box::new(server_row(*row)?))
@@ -155,9 +141,8 @@ impl ClientStore for Clients {
         let actions =
             oauth_client_table_actions(Some(self.database()?.client()), Arc::clone(&self.publish))
                 .map_err(failure)?;
-        let mut blob: CredentialBlob =
-            serde_json::from_slice(&serde_json::to_vec(credentials).map_err(failure)?)
-                .map_err(failure)?;
+        let wire = serde_json::to_vec(credentials).map_err(failure)?;
+        let mut blob: CredentialBlob = serde_json::from_slice(&wire).map_err(failure)?;
         encrypt_credentials(&mut blob, self.registry.parts.cipher.as_ref()).map_err(failure)?;
         let sealed = serde_json::to_string(&blob).map_err(failure)?;
         let fields = RowFields::texts(&[("server_id", server_id), ("credentials", &sealed)]);
@@ -187,11 +172,8 @@ pub struct Tokens {
 
 impl UserTokenStore for Tokens {
     async fn store(&self, write: &TokenWrite<'_>) -> Result<(), StoreFailure> {
-        let table = McpTableStore::new(
-            self.credentials.stores.as_ref().map(RoutedStores::client),
-            Arc::clone(&self.publish),
-        )
-        .map_err(failure)?;
+        let client = self.credentials.stores.as_ref().map(RoutedStores::client);
+        let table = McpTableStore::new(client, Arc::clone(&self.publish)).map_err(failure)?;
         let record = StoreOAuthCredential {
             server_id: &write.server.fields.server_id,
             user_id: write.user_id,
@@ -203,9 +185,9 @@ impl UserTokenStore for Tokens {
             skip_byok_guard: false,
         };
         let now = self.clock.now().with_timezone(&Utc);
-        store_user_oauth_credential(&table, &self.credentials.cipher, &record, now)
-            .await
-            .map_err(failure)
+        let write_grant =
+            store_user_oauth_credential(&table, &self.credentials.cipher, &record, now);
+        write_grant.await.map_err(failure)
     }
 
     fn warm_cache(

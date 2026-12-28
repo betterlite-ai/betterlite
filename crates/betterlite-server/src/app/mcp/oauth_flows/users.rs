@@ -106,19 +106,15 @@ impl UserAccess for Users {
         server_id: &str,
     ) -> bool {
         let Some(user_id) = admitted_user_id else {
-            return self
-                .authorize_credential_user(request, server_id)
-                .await
-                .is_some();
+            let authorized = self.authorize_credential_user(request, server_id).await;
+            return authorized.is_some();
         };
         let Some(callers) = &self.0 else { return false };
         let Ok(auth) = admitted(callers, user_id).await else {
             return false;
         };
-        callers
-            .writes
-            .can_store_oauth_credential(&auth, server_id)
-            .await
+        let writes = &callers.writes;
+        writes.can_store_oauth_credential(&auth, server_id).await
     }
 
     async fn user_can_reach(&self, user_id: &str, server_id: &str) -> Result<bool, FlowError> {
@@ -138,11 +134,8 @@ impl UserAccess for Users {
                 });
             }
         };
-        let allowed = callers
-            .sources
-            .allowed_servers(&auth)
-            .await
-            .map_err(|_error| unavailable())?;
+        let access = callers.sources.allowed_servers(&auth);
+        let allowed = access.await.map_err(|_error| unavailable())?;
         Ok(allowed.iter().any(|id| id == server_id))
     }
 }
@@ -164,11 +157,10 @@ impl<N: NonceSource + Send + Sync> BridgeMint for Bridge<N> {
         };
         let id = &server.fields.server_id;
         let user = identity.map(|code| code.litellm_user_id.as_str());
-        callers
+        let mint = callers
             .bridge
-            .prepare_bridge_mint(&request.headers, id, user)
-            .await
-            .map_err(BridgeMintError::to_oauth_error)
+            .prepare_bridge_mint(&request.headers, id, user);
+        mint.await.map_err(BridgeMintError::to_oauth_error)
     }
 
     async fn prepare_refresh(
@@ -181,10 +173,8 @@ impl<N: NonceSource + Send + Sync> BridgeMint for Bridge<N> {
         };
         let bridge = &callers.bridge;
         let now = bridge.subjects.clock.now();
-        bridge
-            .prepare_bridge_refresh(&server.fields.server_id, refresh_token, now)
-            .await
-            .map_err(BridgeMintError::to_oauth_error)
+        let refresh = bridge.prepare_bridge_refresh(&server.fields.server_id, refresh_token, now);
+        refresh.await.map_err(BridgeMintError::to_oauth_error)
     }
 
     fn finish_mint(
