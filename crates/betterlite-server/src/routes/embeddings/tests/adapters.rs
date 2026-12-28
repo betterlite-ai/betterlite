@@ -8,6 +8,7 @@ use crate::proxy_router::tests::router_over;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sso::boot_environment;
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
@@ -17,6 +18,7 @@ use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::future::join;
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
@@ -39,6 +41,10 @@ const AWS: &str = "aws_region_name: eu-west-1, aws_access_key_id: route-access, 
 const FEATURE: &str = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
 const VECTOR: &str = "[[0.25,0.5]]";
 const KEY: &str = "HUGGINGFACE_API_KEY";
+const TITAN: &str = "bedrock/amazon.titan-embed-text-v2:0";
+const TITAN_V1: &str = "bedrock/amazon.titan-embed-text-v1";
+const COHERE: &str = "bedrock/cohere.embed-english-v3";
+const REGION_KEY: &str = "aws_region_name: eu-west-1, api_key: own";
 const TEXT: &str = r#"{"model":"emb","input":"hello"}"#;
 const HUB: &str = r#"{"model":"emb","input":["hello there","world"],"input_type":"rerank","wait_for_model":true,"headers":{"x-call":"one","x-replaced":"old"},"extra_headers":{"x-replaced":"two"}}"#;
 const FOUNDRY: &str = r#"{"data":[{"index":0,"object":"embedding","embedding":[0.25,0.5]}],"usage":{"prompt_tokens":4,"total_tokens":4}}"#;
@@ -60,14 +66,12 @@ fn gateway(
     let (mut executor, mut shared) = executor_and_shared(&config, environment.clone(), None);
     shared.live_secrets.environment = Arc::new(Mutex::new(environment));
     if let Some(address) = resolve {
-        let clients = Arc::make_mut(&mut executor.client.deployments);
-        clients.get_mut("\0embedding:1").unwrap().client = base_builder()
+        executor.client.client = base_builder()
             .no_proxy()
             .tls_danger_accept_invalid_certs(true)
             .resolve(SAGEMAKER, address)
             .build()
             .unwrap();
-        executor.client.network_mock = true;
     }
     routes(Arc::new(ServerState::new(
         &config,
@@ -75,6 +79,11 @@ fn gateway(
         Arc::new(shared),
     )))
 }
+fn endpoint(address: SocketAddr, model: &str, params: &str) -> Router {
+    let row = format!("model: '{model}', api_base: http://{address}, {params}");
+    gateway(&row, "", BTreeMap::new(), None)
+}
+
 fn routes(state: Arc<ServerState>) -> Router {
     let chat = Arc::clone(&state.executor);
     embedding_routes(chat, None, None, state.embedding_runtimes()).layer(Extension(state))
@@ -182,6 +191,7 @@ async fn foundry_image_uses_environment_and_image_adapter() {
 #[rstest]
 #[case::global(", api_key: global", ", azure_ad_token: supplied", "global")]
 #[case::entra("", "", "entra")]
+#[case::deployment("", ", api_key: own", "own")]
 #[case::empty(", api_key: ''", ", api_key: '', azure_ad_token: supplied", "supplied")]
 #[tokio::test]
 async fn foundry_global_base_and_key_fallback(
@@ -200,20 +210,29 @@ async fn foundry_global_base_and_key_fallback(
     check_reply(&post(router, TEXT, StatusCode::OK).await, (4, 0, 4));
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
-    let auth = format!("authorization: Bearer {expected}");
-    assert!(sent.head.contains(&auth));
+    let expected_auth = format!("authorization: Bearer {expected}");
+    assert!(sent.head.contains(&expected_auth));
 }
 
-fn paired(params: [&str; 2]) -> ServerState {
-    let rows = params.map(|row| format!(" - model_name: emb\n   litellm_params: {{{row}}}\n"));
-    let source = format!("model_list:\n{}", rows.concat());
+fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
+    let rows = params
+        .into_iter()
+        .zip(ids)
+        .map(|(row, info)| {
+            format!(" - model_name: emb\n   model_info: {{{info}}}\n   litellm_params: {{{row}}}")
+        })
+        .collect::<Vec<_>>();
+    let list = rows.join("\n");
+    let source = format!("model_list:\n{list}");
     let lookup = BTreeMap::new();
     let config = ConfigLoader { lookup }.load(&source).unwrap();
     let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let entries = serde_saphyr::from_str(&list).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
     ServerState::new(&config, Arc::new(chat), Arc::new(shared))
 }
 fn select_row(state: &ServerState, index: usize) -> &str {
-    let executor = &state.embedding_executor;
+    let executor = &state.embeddings.executor;
     let row = &executor.deployments[index];
     // Replay the seeded draw that selects this row without changing its credentials or weight.
     let draw = (0_u32..100)
@@ -246,7 +265,7 @@ async fn identical_hub_rows_follow_live_key_rotation() {
         "model: huggingface/org/embed, api_base: http://{}",
         service.address
     );
-    let state = Arc::new(paired([&params, &params]));
+    let state = Arc::new(paired([params.as_str(); 2], [""; 2]));
     let live = &state.shared.live_secrets.environment;
     let router = routes(Arc::clone(&state));
     let ask = async |index, key: &str| {
@@ -263,19 +282,23 @@ async fn identical_hub_rows_follow_live_key_rotation() {
 }
 
 #[rstest]
-#[case::strict(0, StatusCode::INTERNAL_SERVER_ERROR)]
-#[case::relaxed(1, StatusCode::OK)]
+#[case::strict(0, StatusCode::INTERNAL_SERVER_ERROR, [""; 2])]
+#[case::collision(0, StatusCode::INTERNAL_SERVER_ERROR, ["", r#"id: "\0embedding:0""#])]
+#[case::same_id_strict(0, StatusCode::INTERNAL_SERVER_ERROR, ["id: shared"; 2])]
+#[case::same_id_relaxed(1, StatusCode::OK, ["id: shared"; 2])]
+#[case::relaxed(1, StatusCode::OK, [""; 2])]
 #[tokio::test]
 async fn hub_tls_policy_belongs_to_the_selected_row(
     #[case] index: usize,
     #[case] status: StatusCode,
+    #[case] ids: [&str; 2],
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let rows = [true, false].map(|tls| format!(
         "model: huggingface/org/embed, api_key: own, api_base: https://{address}, ssl_verify: {tls}"
     ));
-    let state = Arc::new(paired(rows.each_ref().map(String::as_str)));
+    let state = Arc::new(paired(rows.each_ref().map(String::as_str), ids));
     select_row(&state, index);
     let router = routes(Arc::clone(&state));
     let upstream = async {
@@ -299,7 +322,7 @@ async fn inferred_titan_rows_sign_with_the_selected_credentials() {
         "model: amazon.titan-embed-text-v1, aws_region_name: eu-west-1, aws_access_key_id: {access}, aws_secret_access_key: secret, api_base: http://{}",
         service.address
     ));
-    let state = paired(params.each_ref().map(String::as_str));
+    let state = paired(params.each_ref().map(String::as_str), [""; 2]);
     call_pair(state, TEXT, (1, 0, 1)).await;
     let requests = service.finish().unwrap();
     assert!(requests[0].head.contains("Credential=first/"));
@@ -315,7 +338,7 @@ async fn hub_rows_use_the_selected_request_defaults() {
             service.address
         )
     });
-    let state = paired(params.each_ref().map(String::as_str));
+    let state = paired(params.each_ref().map(String::as_str), [""; 2]);
     call_pair(state, FEATURE, (1, 1, 1)).await;
     let requests = service.finish().unwrap();
     check_body(
@@ -349,7 +372,7 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
             service.address
         )
     });
-    let state = paired(params.each_ref().map(String::as_str));
+    let state = paired(params.each_ref().map(String::as_str), [""; 2]);
     let rows = &state.executor.deployments;
     assert!(rows.iter().all(|row| row.api_key.is_none()));
     call_pair(state, r#"{"model":"emb","input":["hello"]}"#, (4, 0, 4)).await;
@@ -362,26 +385,22 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
 #[rstest]
 #[case::credentials("aws_access_key_id: first", "aws_access_key_id: second")]
 #[case::region("aws_region_name: us-east-1", "aws_region_name: eu-west-1")]
-fn sagemaker_rows_keep_distinct_clients(#[case] first: &str, #[case] second: &str) {
+fn sagemaker_rows_keep_distinct_catalog_ids(#[case] first: &str, #[case] second: &str) {
     let params = [first, second].map(|field| format!("model: sagemaker/endpoint, {field}"));
-    let state = paired(params.each_ref().map(String::as_str));
-    let executor = &state.embedding_executor;
+    let state = paired(params.each_ref().map(String::as_str), [""; 2]);
+    let executor = &state.embeddings.executor;
     let rows = &executor.deployments;
     assert_ne!(rows[0].model_id, rows[1].model_id);
-    let clients = &executor.client.deployments;
-    assert!(clients.contains_key("\0embedding:0"));
-    assert!(clients.contains_key("\0embedding:1"));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(rows[0].model_id, catalog.models[0].id().unwrap());
+    assert_eq!(rows[1].model_id, catalog.models[1].id().unwrap());
 }
 
 #[tokio::test]
 async fn bedrock_signs_titan_single_text_and_maps_options() {
     let body = r#"{"embeddingsByType":{"binary":[0.25,0.5]},"inputTextTokenCount":9}"#;
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: 'bedrock/amazon.titan-embed-text-v2:0', api_base: http://{}, {AWS}",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, TITAN, AWS);
     let answer = post(router,r#"{"model":"emb","input":"hello","dimensions":2,"encoding_format":"base64","normalize":false,"extra_headers":{"x-call":"one"}}"#,StatusCode::OK).await;
     check_reply(&answer, (9, 0, 9));
     let sent = service.finish().unwrap();
@@ -405,11 +424,8 @@ async fn bedrock_signs_titan_single_text_and_maps_options() {
 async fn bedrock_multimodal_maps_the_embedding_length() {
     let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":3}"#;
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: bedrock/amazon.titan-embed-image-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let model = "bedrock/amazon.titan-embed-image-v1";
+    let router = endpoint(service.address, model, REGION_KEY);
     let answer = post(
         router,
         r#"{"model":"emb","input":"hello","dimensions":2}"#,
@@ -428,11 +444,8 @@ async fn bedrock_multimodal_maps_the_embedding_length() {
 async fn bedrock_cohere_keeps_batch_and_bearer() {
     let body = r#"{"embeddings":[[0.25,0.5],[1,2]],"meta":{"billed_units":{"input_tokens":5}}}"#;
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: bedrock-key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let bearer = "aws_region_name: eu-west-1, api_key: bedrock-key";
+    let router = endpoint(service.address, COHERE, bearer);
     let answer = post(
         router,
         r#"{"model":"emb","input":["one","two"],"input_type":"search_query","dimensions":2}"#,
@@ -489,8 +502,8 @@ async fn huggingface_key_headers_options_and_usage(
     check_reply(&post(router, HUB, StatusCode::OK).await, (3, 3, 3));
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /hub HTTP/1.1");
-    let auth = format!("authorization: Bearer {expected}");
-    assert!(sent.head.contains(&auth));
+    let expected_auth = format!("authorization: Bearer {expected}");
+    assert!(sent.head.contains(&expected_auth));
     assert!(sent.head.contains("x-call: one"));
     assert!(sent.head.contains("x-replaced: two"));
     check_body(
@@ -568,7 +581,7 @@ async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
 
 #[rstest]
 #[case::hub("huggingface/org/model", HUB)]
-#[case::bedrock("bedrock/amazon.titan-embed-text-v1", TEXT)]
+#[case::bedrock(TITAN_V1, TEXT)]
 #[case::foundry("azure_ai/embed", TEXT)]
 #[tokio::test]
 async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'static str) {
@@ -577,11 +590,7 @@ async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'stat
         Duration::ZERO,
     )
     .unwrap();
-    let params = format!(
-        "model: {model}, api_base: http://{}, api_key: key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, model, "api_key: key");
     let (headers, answer) = exchange(router, body, StatusCode::TOO_MANY_REQUESTS).await;
     if model.starts_with("azure_ai/") {
         assert_eq!(headers["llm_provider-retry-after"], "7");
@@ -624,15 +633,29 @@ async fn sagemaker_refusal_keeps_status(
 #[tokio::test]
 async fn invalid_text_or_headers_stop_before_dispatch(#[case] body: &'static str) {
     let service = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: azure_ai/embed, api_base: http://{}, api_key: key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, "azure_ai/embed", "api_key: key");
     let answer = post(router, body, StatusCode::BAD_REQUEST).await;
     let result: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
     assert!(!result.error.message.is_empty());
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn shared_id_keeps_live_and_mock_rows_separate() {
+    let service = serve(reply("200 OK", &[], VECTOR), Duration::ZERO).unwrap();
+    let live = format!(
+        "model: huggingface/org/embed, api_key: own, api_base: http://{}",
+        service.address
+    );
+    let mock = format!("{live}, mock_response: [0.25,0.5]");
+    let state = Arc::new(paired([&live, &mock], ["id: shared"; 2]));
+    let router = routes(Arc::clone(&state));
+    select_row(&state, 1);
+    let mocked = post(router.clone(), FEATURE, StatusCode::OK).await;
+    check_reply(&mocked, (10, 0, 0));
+    select_row(&state, 0);
+    check_reply(&post(router, FEATURE, StatusCode::OK).await, (1, 1, 1));
+    assert!(service.finish().unwrap().line.starts_with("POST "));
 }
 
 async fn catalog_call(params: &str, body: &str) -> (HeaderMap, Vec<u8>) {
@@ -640,6 +663,7 @@ async fn catalog_call(params: &str, body: &str) -> (HeaderMap, Vec<u8>) {
     let row: ModelEntry = serde_saphyr::from_str(&resolved).unwrap();
     let raw = resolved
         .replace("api_key: own", "api_key: os.environ/EMBED_KEY")
+        .replace("api_key: managed", "api_key: os.environ/EMBED_KEY")
         .replace("store: true", "store: os.environ/STORE")
         .replace('\n', "\n   ");
     let vars = [
@@ -648,13 +672,15 @@ async fn catalog_call(params: &str, body: &str) -> (HeaderMap, Vec<u8>) {
         ("STOP", "resolved"),
     ];
     let lookup = BTreeMap::from(vars.map(|(key, value)| (key.to_owned(), value.to_owned())));
-    let source = format!("model_list:\n - {raw}\n");
-    let config = ConfigLoader {
-        lookup: lookup.clone(),
-    }
-    .load(&source)
-    .unwrap();
-    let (chat, shared) = executor_and_shared(&config, lookup, None);
+    // The catalog omits the first row so matching by catalog position would miss the embedding.
+    let skipped = "model_name: other\n   litellm_params: {model: openai/other}";
+    let source = format!(
+        "model_list:\n - {skipped}\n - {raw}\nenvironment_variables: {{EMBED_KEY: changed}}"
+    );
+    let loader = ConfigLoader { lookup };
+    let config = loader.load(&source).unwrap();
+    let environment = boot_environment(&config, loader.lookup);
+    let (chat, shared) = executor_and_shared(&config, environment, None);
     assert!(shared.router.install(router_over(&config, vec![row])));
     let catalog = shared.router.get().unwrap().catalog_snapshot();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
@@ -666,11 +692,24 @@ async fn catalog_call(params: &str, body: &str) -> (HeaderMap, Vec<u8>) {
     answer
 }
 
+#[rstest]
+#[case::overlay(false)]
+#[case::secret_manager(true)]
 #[tokio::test]
-async fn configured_mock_bypasses_bedrock() {
+async fn configured_mock_bypasses_bedrock(#[case] managed: bool) {
+    let key = if managed {
+        let reader = Arc::new(RecordingReader::default());
+        let entry = ("EMBED_KEY".to_owned(), "managed".to_owned());
+        *reader.answers.lock().unwrap() = BTreeMap::from([entry]);
+        let secrets = live_with_reader(reader, None, Arc::default());
+        let value = secrets.secret_if_text("os.environ/EMBED_KEY").await;
+        value.unwrap().unwrap()
+    } else {
+        "own".to_owned()
+    };
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: key, store: true, stop: [os.environ/STOP], mock_response: [0.25,0.5]",
+        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: {key}, store: true, stop: [os.environ/STOP], mock_response: [0.25,0.5]",
         service.address
     );
     let (_, answer) = catalog_call(&params, TEXT).await;
@@ -680,28 +719,22 @@ async fn configured_mock_bypasses_bedrock() {
 
 #[tokio::test]
 async fn bedrock_without_an_installed_runtime_is_unavailable() {
-    let mut state = paired([
-        "model: bedrock/amazon.titan-embed-text-v1, aws_region_name: us-east-1",
-        "model: bedrock/amazon.titan-embed-text-v1, aws_region_name: eu-west-1",
-    ]);
+    let params = ["us-east-1", "eu-west-1"]
+        .map(|region| format!("model: {TITAN_V1}, aws_region_name: {region}"));
+    let mut state = paired(params.each_ref().map(String::as_str), [""; 2]);
     let runtime = state.anthropic_runtime.runtime.as_mut().unwrap();
     Arc::get_mut(runtime).unwrap().bedrock = None;
     let router = routes(Arc::new(state));
     let body = post(router, TEXT, StatusCode::NOT_IMPLEMENTED).await;
     assert_failure(&body, "501", "internal_server_error");
     let parsed: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
-    let model = "bedrock/amazon.titan-embed-text-v1";
-    assert!(parsed.error.message.contains(model));
+    assert!(parsed.error.message.contains(TITAN_V1));
 }
 
 #[tokio::test]
 async fn foundry_malformed_body_does_not_expose_the_upstream_text() {
     let service = serve(reply("200 OK", &[], "private data"), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: azure_ai/embed, api_base: http://{}, api_key: key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, "azure_ai/embed", "api_key: key");
     let answer = post(router, TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
     let result: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
     let message = &result.error.message;
@@ -773,11 +806,7 @@ async fn oversized_headers_rejected_locally(
     let body =
         format!(r#"{{"model":"emb","input":["hello","world"],"input_type":"rerank",{fields}}}"#);
     let service = serve(reply("200 OK", &[], VECTOR), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: huggingface/hub, api_base: http://{}, api_key: key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, "huggingface/hub", "api_key: key");
     let answer = post(router, &body, StatusCode::BAD_REQUEST).await;
     assert_failure(&answer, "400", "invalid_request_error");
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
@@ -798,11 +827,7 @@ async fn hub_throttle_in_success_body_is_a_rate_limit() {
         Duration::ZERO,
     )
     .unwrap();
-    let params = format!(
-        "model: huggingface/hub, api_base: http://{}, api_key: key",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, "huggingface/hub", "api_key: key");
     let answer = post(router, HUB, StatusCode::TOO_MANY_REQUESTS).await;
     assert_failure(&answer, "429", "throttling_error");
     assert!(service.finish().unwrap().line.starts_with("POST "));
@@ -824,11 +849,7 @@ async fn bedrock_inference_and_parameters(
     #[case] result: &str,
 ) {
     let service = serve(reply("200 OK", &[], result), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: '{model}', api_base: http://{}, {AWS}",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, model, AWS);
     let answer = post(router, body, StatusCode::OK).await;
     let decoded: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(decoded.data[0].embedding, [0.25_f64, 0.5_f64]);
@@ -872,11 +893,8 @@ async fn bedrock_error_details(
         Duration::from_millis(pause),
     )
     .unwrap();
-    let params = format!(
-        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: key, timeout: 0.2",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let params = format!("{REGION_KEY}, timeout: 0.2");
+    let router = endpoint(service.address, TITAN_V1, &params);
     let (headers, answer) = exchange(router, TEXT, expected).await;
     assert_failure(&answer, expected.as_str(), kind);
     if expected == StatusCode::TOO_MANY_REQUESTS {
@@ -891,14 +909,10 @@ async fn bedrock_error_details(
 #[tokio::test]
 async fn bedrock_batch_rejected_before_expansion(#[case] count: usize, #[case] size: usize) {
     let service = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: 'bedrock/amazon.titan-embed-text-v2:0', api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
-        service.address
-    );
     let inputs = serde_json::to_string(&vec!["a"; count]).unwrap();
     let extra = "a".repeat(size);
     let body = format!(r#"{{"model":"emb","input":{inputs},"custom":"{extra}"}}"#);
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, TITAN, REGION_KEY);
     let answer = post(router, &body, StatusCode::BAD_REQUEST).await;
     assert_failure(&answer, "400", "invalid_request_error");
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
@@ -923,13 +937,9 @@ async fn cohere_uses_the_full_response_limit_for_one_batch() {
     let body =
         format!(r#"{{"embeddings":{vectors},"meta":{{"billed_units":{{"input_tokens":96}}}}}}"#);
     let service = serve(reply("200 OK", &[], &body), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
-        service.address
-    );
     let inputs = serde_json::to_string(&vec!["a"; 96]).unwrap();
     let request = format!(r#"{{"model":"emb","input":{inputs},"input_type":"search_query"}}"#);
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, COHERE, REGION_KEY);
     let bytes = post(router, &request, StatusCode::OK).await;
     let answer: MockEmbeddingReply = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(answer.data.len(), 96);
@@ -952,11 +962,7 @@ async fn bedrock_batch_at_both_limits_reaches_the_provider(
     let extra = "a".repeat(size);
     let body = format!(r#"{{"model":"emb","input":{inputs},"custom":"{extra}"}}"#);
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: 'bedrock/{model}', api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
-        service.address
-    );
-    let router = gateway(&params, "", BTreeMap::new(), None);
+    let router = endpoint(service.address, &format!("bedrock/{model}"), REGION_KEY);
     let answer = post(router, &body, StatusCode::TOO_MANY_REQUESTS).await;
     assert_failure(&answer, "429", "throttling_error");
     let sent = service.finish().unwrap();
@@ -976,16 +982,11 @@ fn explicit_embedding_deployment_ids_survive_credential_binding(
     #[case] model: &str,
     #[case] auth: &str,
 ) {
-    let source = format!(
-        "model_list:\n  - model_name: emb\n    model_info: {{id: pinned}}\n    litellm_params: {{model: {model}, {auth}}}\n"
-    );
-    let lookup = BTreeMap::new();
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
-    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
-    let executor = &state.embedding_executor;
+    let params = format!("model: {model}, {auth}");
+    let state = paired([params.as_str(); 2], ["id: pinned", ""]);
+    let executor = &state.embeddings.executor;
     assert_eq!(executor.deployments[0].model_id, "pinned");
-    assert!(executor.client.deployments.contains_key("pinned"));
+    assert!(state.executor.client.deployments.contains_key("pinned"));
 }
 
 #[test]

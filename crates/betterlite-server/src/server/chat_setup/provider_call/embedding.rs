@@ -1,10 +1,11 @@
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
-use betterlite_models::decisions::Json;
-use betterlite_provider::provider::embedding::Adapter;
-use betterlite_reporting::safe_proxy_config::ConfigValue as Value;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use betterlite_secret_managers::secret_lookup::text_to_bool;
+use betterlite_http::{proxy::ProxiedClient, tls::TlsError};
+use betterlite_openai::chat::MockSettings;
+use betterlite_provider::provider::embedding::{Adapter, Workers};
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -145,24 +146,49 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-pub(crate) fn for_embeddings(cfg: &Config, chat: &ChatExecutor, env: &Shared) -> ChatExecutor {
-    let mut deployments = chat.deployments.clone();
+pub(crate) struct Embeddings {
+    pub(crate) executor: ChatExecutor,
+    pub(crate) workers: Workers,
+    pub(crate) tls: BTreeMap<bool, Result<ProxiedClient, TlsError>>,
+}
+
+pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Box<Embeddings> {
+    let mut tls = BTreeMap::new();
+    let policy = &chat.client.policy;
+    let env = &shared.environment;
+    let mut executor = selection_executor(chat);
     let catalog = &chat.model_cost.load().catalog;
-    let models = deployments.iter_mut().zip(&cfg.model_list);
-    for (pos, (row, model)) in models.enumerate() {
-        if model.model_info.id.is_none()
-            && Adapter::select(row, catalog).is_some()
-            && let Some(Value::List(rows)) = cfg.document.values.get("model_list")
-            && let Some(Value::Object(entry)) = rows.get(pos)
-            && let Some(params) = entry.get("litellm_params")
-            && let Json::Object(fields) = resolved(params, Some(env))
-        {
-            row.model_id = generate_model_id(&row.model_group, &fields);
+    let snapshot = shared.router.get().map(|router| router.catalog_snapshot());
+    // A skipped catalog entry must not shift the config indices used for credentials and mocks.
+    let mut specs = snapshot.iter().flat_map(|view| &view.models).peekable();
+    for (row, entry) in executor.deployments.iter_mut().zip(&config.model_list) {
+        let spec = specs.next_if(|item| {
+            item.model_name == row.model_group && litellm_model(item) == row.litellm_model
+        });
+        if Adapter::select(row, catalog).is_none() {
+            continue;
+        }
+        if let Some(id) = spec.and_then(DeploymentSpec::id) {
+            id.clone_into(&mut row.model_id);
+        }
+        let verify = entry.litellm_params.ssl_verify;
+        if let Some(setting) = verify.filter(|_| !chat.client.network_mock) {
+            tls.entry(setting).or_insert_with(|| {
+                ProxiedClient::outbound_for_deployment(policy, config, entry, env)
+            });
         }
     }
+    Box::new(Embeddings {
+        executor,
+        workers: Workers::default(),
+        tls,
+    })
+}
+
+fn selection_executor(chat: &ChatExecutor) -> ChatExecutor {
     let rng = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
     ChatExecutor {
-        deployments,
+        deployments: chat.deployments.clone(),
         client: chat.client.clone(),
         vertex_dispatch_settings: chat.vertex_dispatch_settings.clone(),
         vertex_chat: None,
@@ -171,35 +197,10 @@ pub(crate) fn for_embeddings(cfg: &Config, chat: &ChatExecutor, env: &Shared) ->
         random: Mutex::new(rng.clone()),
         clock: chat.clock,
         next_id: chat.next_id,
-        mock: chat.mock.clone(),
+        mock: MockSettings::default(),
         mock_chat: chat.mock_chat,
         mock_embedding: chat.mock_embedding,
         redactor: chat.redactor.clone(),
-    }
-}
-fn resolved(value: &Value, env: Option<&Shared>) -> Json {
-    match value {
-        Value::Null => Json::Null,
-        Value::Bool(flag) => Json::Bool(*flag),
-        Value::Number(number) => Json::Number(number.clone()),
-        Value::Text(text) => {
-            if let (Some(key), Some(state)) = (text.strip_prefix("os.environ/"), env) {
-                return state.environment.get(key).map_or(Json::Null, |v| {
-                    text_to_bool(v).map_or_else(|| Json::Text(v.clone()), Json::Bool)
-                });
-            }
-            Json::Text(text.clone())
-        }
-        Value::List(items) => {
-            let entries = items
-                .iter()
-                .map(|v| resolved(v, env.filter(|_| matches!(v, Value::Object(_)))));
-            Json::List(entries.collect())
-        }
-        Value::Object(map) => {
-            let items = map.iter().map(|(k, v)| (k.clone(), resolved(v, env)));
-            Json::Object(items.collect())
-        }
     }
 }
 mod tests;

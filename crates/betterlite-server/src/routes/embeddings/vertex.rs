@@ -1,4 +1,8 @@
+use super::{EmbeddingError, client_mock};
+use axum::http::HeaderMap;
+use betterlite_http::proxy::ProxiedClient;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::state::ServerState;
 use async_trait::async_trait;
@@ -23,31 +27,51 @@ pub(super) struct Bound(pub Arc<ServerState>, pub Arc<dyn EmbeddingCall>, pub us
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 #[async_trait]
 impl EmbeddingCall for Bound {
-    async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
         let Self(server, other, index) = self;
-        let executor = &server.embedding_executor;
+        let executor = &server.executor;
         let catalog = &executor.model_cost.load().catalog;
-        if let Some((adapter, model)) = Adapter::select(&call.deployment, catalog)
-            && let Some(original) = server.executor.deployments.get(*index)
-        {
-            if embedding_mocks_resolve(&server.executor, original, call.request)? {
-                call.deployment.model_id.clone_from(&original.model_id);
-                return other.embed(call).await;
-            }
-            let client = &executor.client;
-            let key = format!("\0embedding:{index}");
-            let runtimes = server.embedding_runtimes();
-            let context = Context {
-                client: client.deployments.get(&key).unwrap_or(client),
-                shared: runtimes.anthropic.map(Arc::as_ref),
-                azure: runtimes.azure,
-                workers: &server.embedding_workers,
-                index: *index,
-                config: &server.config,
-            };
-            return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
+        let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) else {
+            return other.embed(call).await;
+        };
+        let config = &server.config;
+        let mocks = &config.sections.mock_response.deployments;
+        let (requested, _) = client_mock(&call.request.passthrough, executor.mock.permission)
+            .map_err(|source| EmbeddingError::Body { source })?;
+        let configured = mocks.get(*index).and_then(Option::as_ref);
+        if let Some(mock) = requested.as_ref().or(configured) {
+            let response =
+                (executor.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
+            return Ok(EmbeddingResult {
+                response,
+                upstream_headers: HeaderMap::new(),
+                upstream_time: Duration::ZERO,
+            });
         }
-        other.embed(call).await
+        let runtimes = server.embedding_runtimes();
+        let context = Context {
+            client: client(server, *index)?,
+            shared: runtimes.anthropic.map(Arc::as_ref),
+            azure: runtimes.azure,
+            workers: &server.embeddings.workers,
+            index: *index,
+            config,
+        };
+        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
+    }
+}
+
+fn client(server: &ServerState, index: usize) -> Result<&ProxiedClient, EmbeddingFailure> {
+    let rows = &server.config.model_list;
+    let row = rows.get(index).ok_or(EmbeddingFailure::Mismatched)?;
+    let tls = &server.embeddings.tls;
+    let policy = row.litellm_params.ssl_verify;
+    match policy.and_then(|verify| tls.get(&verify)) {
+        Some(Ok(selected)) => Ok(selected),
+        Some(Err(error)) => Err(EmbeddingFailure::Internal {
+            message: error.to_string(),
+        }),
+        None => Ok(&server.executor.client),
     }
 }
 

@@ -72,20 +72,16 @@ pub mod trusted_network;
 pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
-use crate::api::responses_routes::polling;
-use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
-use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::for_embeddings;
-use crate::server::error::ChatCallsError;
-use crate::state::shared::Shared;
+use crate::server::chat_setup::provider_call::{Runtimes, embedding};
+use crate::{api::responses_routes::polling, app::inference::router_calls::slot};
+use crate::{server::error::ChatCallsError, state::shared::Shared};
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
 use std::sync::{Arc, Mutex};
 
@@ -93,8 +89,7 @@ pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
-    pub(crate) embedding_executor: Box<ChatExecutor>,
-    pub(crate) embedding_workers: Workers,
+    pub(crate) embeddings: Box<embedding::Embeddings>,
     pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
     pub routing_budgets: Arc<routing_budgets::Slot>,
@@ -189,8 +184,7 @@ impl ServerState {
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
-            embedding_executor: Box::new(for_embeddings(config, &executor, &shared)),
-            embedding_workers: Workers::default(),
+            embeddings: embedding::setup(config, &executor, &shared),
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),

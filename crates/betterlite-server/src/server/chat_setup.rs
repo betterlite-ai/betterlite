@@ -241,12 +241,9 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    for (index, (resolved, entry)) in deployments.iter().zip(&config.model_list).enumerate() {
+    for (resolved, entry) in deployments.iter().zip(&config.model_list) {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        let pooled = pool.client(&tls, &policy)?;
-        // A NUL separates private TLS slots from public model IDs, which must fit in an HTTP header.
-        by_deployment.insert(format!("\0embedding:{index}"), pooled.clone());
-        by_deployment.insert(resolved.model_id.clone(), pooled);
+        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)
