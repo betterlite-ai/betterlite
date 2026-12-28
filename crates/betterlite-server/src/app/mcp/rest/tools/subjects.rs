@@ -83,11 +83,13 @@ impl SearchPorts for Subjects<'_> {
     }
     async fn accessible_agents(&self, _caller: &CallerScope) -> Result<Vec<Agent>, Error> {
         let access = &self.ports.state.jwt_team_authorization.agents.access;
-        let resolve = || async {
-            let loaded = Box::pin(accessible_agents(access, self.key, None)).await;
-            convert(&loaded.map_err(failure)?).map_err(failure)
-        };
-        let agents = self.agents.get_or_try_init(resolve).await?;
+        let agents = self
+            .agents
+            .get_or_try_init(|| async {
+                let loaded = Box::pin(accessible_agents(access, self.key, None)).await;
+                convert(&loaded.map_err(failure)?).map_err(failure)
+            })
+            .await?;
         Ok(agents
             .iter()
             .map(|row| Agent {
@@ -124,8 +126,11 @@ impl SearchPorts for Subjects<'_> {
         let rows = OwnedSkillRepository::new(routed_stores(state));
         let id = Arc::new(move || next().to_string());
         let store = HostedSkillStore::new(rows, id, media_clock()).map_err(failure)?;
-        let list = || store.list_skills_for_search(Some(&self.auth.principal));
-        let skills = self.skills.get_or_try_init(list).await.map_err(failure)?;
+        let skills = self
+            .skills
+            .get_or_try_init(|| store.list_skills_for_search(Some(&self.auth.principal)))
+            .await
+            .map_err(failure)?;
         Ok(skills
             .iter()
             .map(|row| Skill {

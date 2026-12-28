@@ -561,7 +561,9 @@ async fn catalog_grants() {
 }
 
 async fn check_scope_and_unavailable_stores(ports: &Ports, input: &OperationContext) {
-    use betterlite_mcp::rest_access::{acting::ActingPorts as _, user_tokens::UserTokenReads as _};
+    use betterlite_mcp::rest_access::{
+        acting::ActingPorts as _, error::RestAccessError, user_tokens::UserTokenReads as _,
+    };
     use betterlite_server_mcp::mcp::ops_gateway::backend::context_headers;
     let allowed = ports
         .request_scope(ScopedCall::from_context(input))
@@ -587,11 +589,14 @@ async fn check_scope_and_unavailable_stores(ports: &Ports, input: &OperationCont
         .await;
     listing.unwrap_err();
     ports.toolset_by_name("missing").await.unwrap_err();
-    ports
-        .stored_credential("user", "toolsrv")
-        .await
-        .unwrap_err();
-    ports.user_credentials("user").await.unwrap_err();
+    assert!(matches!(
+        ports.stored_credential("user", "toolsrv").await,
+        Err(RestAccessError::Port(_))
+    ));
+    assert!(matches!(
+        ports.user_credentials("user").await,
+        Err(RestAccessError::Port(_))
+    ));
 }
 
 #[tokio::test]

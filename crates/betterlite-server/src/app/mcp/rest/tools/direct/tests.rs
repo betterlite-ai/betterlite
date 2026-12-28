@@ -11,7 +11,12 @@ use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{super::call::direct, ExecutionError, RestAccessError, ToolCallFailure};
-use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
+use crate::{
+    api::mcp_rest_tool_execution::ports::ExecuteToolCall,
+    app::inference::pre_call::pre_call_step,
+    management_effects::wrapper::default_management_auth,
+    pre_call::{route_type::RouteType, step_port::PreCallInput},
+};
 
 #[test]
 fn direct_credentials() {
@@ -108,14 +113,9 @@ async fn post_call_omits_intake_secrets() {
     use http::{Request, header::AUTHORIZATION};
 
     use super::{Details, ToolCallLog as _};
-    use crate::{
-        app::inference::pre_call::pre_call_step,
-        management_effects::wrapper::default_management_auth,
-        pre_call::{route_type::RouteType, step_port::PreCallInput},
-    };
 
     let ports = super::super::tests::ports();
-    let (request, ()) = Request::post("/mcp-rest/tools/call")
+    let (http_parts, ()) = Request::post("/mcp-rest/tools/call")
         .header(AUTHORIZATION, "Bearer fixture-key")
         .body(())
         .unwrap()
@@ -124,7 +124,7 @@ async fn post_call_omits_intake_secrets() {
     let output = pre_call_step(&ports.state)
         .pre_call(PreCallInput {
             data: serde_json::from_str(r#"{"model":"MCP: echo","name":"echo"}"#).unwrap(),
-            request: &request,
+            request: &http_parts,
             key: &key,
             route_type: RouteType::CallMcpTool,
             version: None,

@@ -18,13 +18,13 @@ mod tokens;
 mod virtual_tools;
 use self::pre_call::RestPreCall;
 use super::McpState;
-use super::{
-    identity::access::{LiveAccessibleSources, Snapshot},
-    upstream::McpUpstream,
-};
 use crate::api::mcp_rest_tool_execution::{self, ToolCallState};
 use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::mcp::{
+    identity::access::{LiveAccessibleSources, Snapshot},
+    upstream::McpUpstream,
+};
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use crate::state::ServerState;
 use axum::body::to_bytes;

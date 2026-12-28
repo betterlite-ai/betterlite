@@ -141,7 +141,7 @@ fn per_server_headers_stay_named() {
             SecretString::from("per-server"),
         )]))),
         extra_headers: None,
-        raw_headers: &BTreeMap::new(),
+        raw_headers: &raw,
         client_ip: None,
         user_auth: None,
         guardrails: false,
