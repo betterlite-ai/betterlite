@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
+use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -13,13 +14,13 @@ use super::{MASTER, OK, answer_of, delete, deployment, gateway, router};
 
 const FILE: &str = r#"{"id":"f","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
-fn upload() -> Request<Body> {
+pub(super) fn upload(provider: &str, purpose: &str) -> Request<Body> {
     let parts = [
         MultipartPart {
             name: "purpose".to_owned(),
             file_name: None,
             content_type: None,
-            data: b"assistants".to_vec(),
+            data: purpose.as_bytes().to_vec(),
         },
         MultipartPart {
             name: "file".to_owned(),
@@ -31,56 +32,84 @@ fn upload() -> Request<Body> {
     let bytes = encode("example", &parts).unwrap();
     Request::post("/files")
         .header("authorization", MASTER)
+        .header("custom-llm-provider", provider)
         .header("content-type", "multipart/form-data; boundary=example")
         .body(Body::from(bytes))
         .unwrap()
 }
 
-fn get(path: &str) -> Request<Body> {
+pub(super) fn get(path: &str) -> Request<Body> {
     Request::get(path)
         .header("authorization", MASTER)
         .body(Body::empty())
         .unwrap()
 }
 
+pub(super) fn file_app(provider: &str, model: &str, base: &str) -> Router {
+    let models = deployment("m", "d", base).replace("openai/gpt-4o", model);
+    let settings = format!(
+        "{models}files_settings:\n  - custom_llm_provider: {provider}\n    api_base: {base}\n    api_key: sk-upload\n"
+    );
+    let (state, _hooks) = gateway(&settings);
+    router(state, Router::new(), Router::new())
+}
+
+#[rstest]
+#[case::openai("openai", "openai/gpt-4o", "/v1", "assistants", "assistants")]
+#[case::xai("xai", "xai/grok-3", "", "fine-tune", "batch")]
+#[case::mistral(
+    "mistral",
+    "mistral/mistral-small-latest",
+    "",
+    "fine-tune",
+    "fine-tune"
+)]
 #[tokio::test]
-async fn composed_file_lifecycle() {
+async fn composed_file_lifecycle(
+    #[case] name: &str,
+    #[case] model: &str,
+    #[case] suffix: &str,
+    #[case] purpose: &str,
+    #[case] projected: &str,
+) {
     let json = [("content-type", "application/json")];
+    let file = FILE.replace("assistants", purpose);
     let page = format!(
-        r#"{{"object":"list","data":[{FILE}],"has_more":false,"first_id":"f","last_id":"f"}}"#
+        r#"{{"object":"list","data":[{file}],"has_more":false,"first_id":"f","last_id":"f"}}"#
     );
     let provider = serve_each(vec![
-        reply("200 OK", &json, FILE),
-        reply("200 OK", &json, FILE),
+        reply("200 OK", &json, &file),
+        reply("200 OK", &json, &file),
         reply("200 OK", &[("content-type", "text/plain")], "hello"),
         reply("200 OK", &json, &page),
         reply("200 OK", &json, OK),
     ])
     .unwrap();
-    let base = format!("http://{}/v1", provider.address);
-    let settings = format!(
-        "{}files_settings:\n  - custom_llm_provider: openai\n    api_base: {base}\n    api_key: sk-upload\n",
-        deployment("m", "d", &base)
-    );
-    let (state, _hooks) = gateway(&settings);
-    let app = router(state, Router::new(), Router::new());
-    let (created, record) = answer_of(app.clone().oneshot(upload()).await.unwrap()).await;
+    let base = format!("http://{}{suffix}", provider.address);
+    let app = file_app(name, model, &base);
+    let (created, record) =
+        answer_of(app.clone().oneshot(upload(name, purpose)).await.unwrap()).await;
     assert_eq!(created, StatusCode::OK, "{record}");
     assert_eq!(record.get("id").unwrap(), "f");
-    let (retrieved, item) = answer_of(app.clone().oneshot(get("/v1/files/f")).await.unwrap()).await;
+    assert_eq!(record.get("purpose").unwrap(), projected);
+    let metadata = get(&format!("/v1/files/f?custom_llm_provider={name}"));
+    let (retrieved, item) = answer_of(app.clone().oneshot(metadata).await.unwrap()).await;
     assert_eq!(retrieved, StatusCode::OK, "{item}");
     assert_eq!(item.get("filename").unwrap(), "note.txt");
     let download = app
         .clone()
-        .oneshot(get("/openai/v1/files/f/content"))
+        .oneshot(get(&format!("/{name}/v1/files/f/content")))
         .await
         .unwrap();
     assert_eq!(download.status(), StatusCode::OK);
     assert_eq!(to_bytes(download.into_body(), 1024).await.unwrap(), "hello");
-    let (listed, files) = answer_of(app.clone().oneshot(get("/files")).await.unwrap()).await;
+    let collection = get(&format!("/files?custom_llm_provider={name}"));
+    let (listed, files) = answer_of(app.clone().oneshot(collection).await.unwrap()).await;
     assert_eq!(listed, StatusCode::OK, "{files}");
     assert_eq!(files.pointer("/data/0/id").unwrap(), "f");
-    let (removed, result) = answer_of(app.oneshot(delete("/files/f")).await.unwrap()).await;
+    assert_eq!(files.pointer("/data/0/purpose").unwrap(), projected);
+    let deletion = delete(&format!("/{name}/v1/files/f"));
+    let (removed, result) = answer_of(app.oneshot(deletion).await.unwrap()).await;
     assert_eq!(removed, StatusCode::OK, "{result}");
     assert_eq!(result.get("deleted").unwrap(), true);
     let mut tasks = JoinSet::new();
