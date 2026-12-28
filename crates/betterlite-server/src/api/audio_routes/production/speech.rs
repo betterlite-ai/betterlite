@@ -8,6 +8,7 @@ use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::runway::speech::response::task_limits;
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_core::api::speech_call::service::SpeechDispatch;
+use betterlite_core::api::speech_call_plan::{AsyncSpeech, SpeechReturn};
 use betterlite_core::api::speech_chat_bridge::{
     SpeechCompletionCall, SpeechCompletionOutput, SpeechCompletions,
 };
@@ -17,7 +18,6 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
-use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
@@ -25,6 +25,7 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
+use tokio::sync::Mutex;
 
 use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
 use super::provider_error::failure;
@@ -49,13 +50,21 @@ pub(super) async fn speech(
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
-    let context = routing.context(&snapshot.catalog);
-    let submission = Submission::resolve(state, deployment, index, &context, &call.timeouts)?;
-    let tasks = task_client(state, model, context.environment).await?;
+    let sections = &state.config.sections;
+    let custom_map = &sections.proxy_custom_dispatch.custom_provider_map;
+    let names = custom_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect();
+    let mut context = routing.context(&snapshot.catalog);
+    context.custom_providers = &names;
+    let env = context.environment;
+    let submission = Submission::resolve(state, deployment, index, env, &call.timeouts)?;
+    let tasks = task_client(state, model, env).await?;
     let initial = submission.initial(state, deployment).await?;
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
-    let (request, versions) = call.provider_request(deployment, model, submission.timeout.0)?;
+    let (mut request, versions) = call.provider_request(deployment, model, submission.timeout.0)?;
     let clients = SpeechClients {
         shared: &initial,
         tasks: &tasks,
@@ -81,10 +90,33 @@ pub(super) async fn speech(
     let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
-    let audio = dispatch
-        .speech(&request, &mut logging, &state.executor.redactor)
-        .await
-        .map_err(|error| failure(error, model, &state.executor.redactor))?;
+    let redactor = &state.executor.redactor;
+    let audio = if submission_model(deployment).is_some() {
+        request.model.clone_from(&deployment.litellm_model);
+        let providers = &sections.provider_resolution.deployments;
+        request.custom_llm_provider = index.and_then(|position| providers.get(position)?.clone());
+        let service = AsyncSpeech {
+            invoker: &dispatch,
+            resolution: &context,
+        };
+        match service
+            .aspeech(request, &Mutex::new(logging))
+            .await
+            .map_err(|error| {
+                error
+                    .exception(redactor)
+                    .map_or_else(|| client_failure(error), |mapped| failure(mapped, model))
+            })? {
+            SpeechReturn::Finished(content) => content,
+            SpeechReturn::Coroutine(pending) => pending.await.map_err(client_failure)?,
+        }
+    } else {
+        request.aspeech = true;
+        dispatch
+            .speech(&request, &mut logging, redactor)
+            .await
+            .map_err(|error| failure(error, model))?
+    };
     Ok(served(audio, deployment))
 }
 
@@ -129,29 +161,13 @@ struct Submission {
 }
 
 impl Submission {
-    // aspeech looks up the configured model before applying custom_llm_provider.
     fn resolve(
         state: &ServerState,
         deployment: &ChatDeployment,
         index: Option<usize>,
-        context: &ResolutionContext<'_>,
+        environment: &BTreeMap<String, String>,
         request: &RequestTimeouts,
     ) -> Result<Self, AudioFailure> {
-        let original = ResolutionRequest {
-            model: &deployment.litellm_model,
-            custom_llm_provider: None,
-            api_base: Some(&deployment.api_base),
-            api_key: None,
-        };
-        if submission_model(deployment).is_some_and(|model| model != original.model)
-            && resolve(&original, context).is_err()
-        {
-            let message = String::from("the speech model has no known provider");
-            let mut error = generic_failure(message, Some(String::new()), None, Some(400), None);
-            error.param = None;
-            return Err(AudioFailure::Other(error));
-        }
-        let environment = context.environment;
         let verify = index
             .and_then(|position| state.config.model_list.get(position))
             .and_then(|entry| entry.litellm_params.ssl_verify);
@@ -244,18 +260,10 @@ async fn build_client(
     Ok(client)
 }
 
-fn client_failure<T>(source: T) -> AudioFailure
-where
-    T: Display,
-{
-    tracing::warn!("could not initialize the speech client: {source}");
-    AudioFailure::Other(generic_failure(
-        String::from("could not initialize the speech client"),
-        None,
-        None,
-        None,
-        None,
-    ))
+fn client_failure(source: impl Display) -> AudioFailure {
+    let message = "could not initialize the speech client";
+    tracing::warn!("{message}: {source}");
+    AudioFailure::Other(generic_failure(message.to_owned(), None, None, None, None))
 }
 
 pub(super) fn served(content: BinaryContent, deployment: &ChatDeployment) -> ServedSpeech {

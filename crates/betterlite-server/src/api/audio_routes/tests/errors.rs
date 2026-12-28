@@ -5,7 +5,6 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
-use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
@@ -168,23 +167,33 @@ async fn speech_tls_alert_after_post() {
 }
 
 #[rstest]
-#[case::prefixed("minimax/voice-v1", "voice-v1", "model_info: {mode: audio_speech}")]
+#[case::prefixed("minimax/voice-v1", "voice-v1", "model_info: {mode: audio_speech}", "")]
 #[case::explicit_provider(
     "tts-1, custom_llm_provider: minimax",
     "tts-1",
-    "model_info: {mode: audio_speech}"
+    "model_info: {mode: audio_speech}",
+    ""
 )]
-#[case::catalog("tts-1, custom_llm_provider: minimax", "tts-1", "")]
+#[case::catalog("tts-1, custom_llm_provider: minimax", "tts-1", "", "")]
+#[case::prefixed_catalog("minimax/tts-1", "tts-1", "", "")]
+#[case::prefixed_unknown("minimax/voice-v1", "voice-v1", "", "")]
+#[case::registered(
+    "my-llm/my-voice, custom_llm_provider: minimax",
+    "my-llm/my-voice",
+    "",
+    "litellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.instance}\n"
+)]
 #[tokio::test]
 async fn custom_minimax_speech_format(
     #[case] declaration: &str,
     #[case] model: &str,
     #[case] info: &str,
+    #[case] settings: &str,
 ) {
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: tts\n    {info}\n    litellm_params: {{model: {declaration}, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
+        "{settings}model_list:\n  - model_name: tts\n    {info}\n    litellm_params: {{model: {declaration}, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
@@ -201,6 +210,20 @@ async fn custom_minimax_speech_format(
             .and_then(JsonValue::as_str),
         Some("wav")
     );
+}
+
+#[tokio::test]
+async fn speech_minimax_error_uses_initial_provider() {
+    let server = serve_each(vec![reply("200 OK", &[], r#"{"status":2}"#)]).unwrap();
+    let base = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, custom_llm_provider: minimax, api_base: 'http://{base}', api_key: deployed}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
+    assert_envelope(response, 200, &JsonValue::Null).await;
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.first().unwrap().line, "POST /v1/t2a_v2 HTTP/1.1");
 }
 
 #[rstest]
@@ -252,22 +275,19 @@ async fn speech_bare_model_uses_known_base() {
 }
 
 #[rstest]
-#[case::openai_chat("openai/gpt-4o", "")]
-#[case::minimax_chat("minimax/MiniMax-M2", "")]
-#[case::explicit_chat("minimax/speech-custom", "chat")]
-#[case::other_provider("openai/voice-v1", "audio_speech")]
+#[case::text("wav", false)]
+#[case::object("{type: json_object}", true)]
 #[test]
-fn chat_deployment_rejects_audio_format(#[case] model: &str, #[case] mode: &str) {
-    let loader = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    };
+fn chat_deployment_response_format(#[case] format: &str, #[case] chat_object: bool) {
     let source = format!(
-        "model_list:\n  - model_name: chat\n    model_info: {{mode: {mode}}}\n    litellm_params: {{model: '{model}', response_format: wav}}"
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, response_format: {format}}}"
     );
-    let Err(ConfigError::InvalidScalar { path, .. }) = loader.load(&source) else {
-        panic!("chat deployment response formats must be objects");
-    };
-    assert_eq!(path, "model_list.0.litellm_params.response_format");
+    let config = config_with(&source, &[]);
+    let params = &config.sections.deployment_request_params.deployments;
+    assert_eq!(
+        params.first().unwrap().response_format.is_some(),
+        chat_object
+    );
 }
 
 #[rstest]

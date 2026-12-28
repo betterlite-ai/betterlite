@@ -9,14 +9,76 @@ pub mod settings;
 pub mod soniox;
 
 use std::error::Error as StdError;
+use std::future::{Ready, ready};
 use std::io::{Error as IoError, ErrorKind};
 use std::iter::successors;
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_openai::files::records::BinaryContent;
+use betterlite_openai::speech::result::SpeechTransport;
 use h2::Error as StreamError;
 use hyper::Error as HyperError;
+use tokio::sync::Mutex;
 use url::Url;
+
+use crate::api::speech_call::call::SpeechCall;
+use crate::api::speech_call::error::SpeechCallError;
+use crate::api::speech_call::operations::{SpeechConfigSource, SpeechOperations};
+use crate::api::speech_call::service::SpeechDispatch;
+use crate::api::speech_call_plan::{AspeechKeywords, SpeechInvoker, SpeechReturn};
+use crate::api::speech_chat_bridge::SpeechCompletions;
+
+impl AspeechKeywords for SpeechCall {
+    fn model(&self) -> Option<&str> {
+        Some(&self.model)
+    }
+
+    fn api_base(&self) -> Option<&str> {
+        self.api_base.as_deref()
+    }
+
+    fn custom_llm_provider(&self) -> Option<&str> {
+        self.custom_llm_provider.as_deref()
+    }
+
+    fn force_async(&mut self) {
+        self.aspeech = true;
+    }
+}
+
+impl<T, C, S, O> SpeechInvoker<SpeechCall> for SpeechDispatch<'_, T, C, S, O>
+where
+    T: SpeechTransport,
+    C: SpeechCompletions<Error = SpeechCallError> + Sync,
+    S: SpeechConfigSource + Sync,
+    O: SpeechOperations + Sync,
+{
+    type Context = Mutex<LoggingState>;
+    type Answer = BinaryContent;
+    type Error = SpeechCallError;
+    type Pending = Ready<Result<BinaryContent, SpeechCallError>>;
+
+    async fn speech(
+        &self,
+        call: &SpeechCall,
+        logging: &Self::Context,
+    ) -> Result<SpeechReturn<Self::Answer, Self::Pending>, Self::Error> {
+        let request = ResolutionRequest {
+            model: &call.model,
+            custom_llm_provider: call.custom_llm_provider.as_deref(),
+            api_base: call.api_base.as_deref().or(call.base_url.as_deref()),
+            api_key: call.api_key.as_ref(),
+        };
+        let resolved = resolve(&request, self.resolution)?;
+        let mut state = logging.lock().await;
+        Ok(SpeechReturn::Coroutine(ready(
+            self.dispatch(call, &resolved, &mut *state).await,
+        )))
+    }
+}
 
 fn retry_submission(
     client: &ProxiedClient,

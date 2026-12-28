@@ -3,9 +3,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::mem;
 
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::metadata::identity::Mode;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -31,19 +29,10 @@ pub struct Raw {
 struct RawDeployment {
     #[serde(default)]
     litellm_params: RawOptions,
-    #[serde(default)]
-    model_info: RawInfo,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RawInfo {
-    mode: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RawOptions {
-    model: Option<String>,
-    custom_llm_provider: Option<String>,
     voice: Option<DeploymentVoice>,
     extra_headers: Option<IndexMap<String, String>>,
     response_format: Option<Json>,
@@ -207,7 +196,6 @@ where
     L: EnvironmentLookup,
 {
     let mut defaults = Vec::with_capacity(entries.len());
-    let mut catalog = BundledCatalog::default();
     for (index, entry) in entries.into_iter().enumerate() {
         let mut options = entry.litellm_params;
         let path = |name| format!("model_list.{index}.litellm_params.{name}");
@@ -215,22 +203,6 @@ where
             *name = resolve_string(mem::take(name), &path("voice"), lookup)?;
         }
         if let Some(Json::Text(format)) = options.response_format.as_mut() {
-            let field = |key, value| resolved_text(value, &path(key), lookup);
-            let model = field("model", options.model)?.unwrap_or_default();
-            let given = field("custom_llm_provider", options.custom_llm_provider)?;
-            let (id, name) = model.split_once('/').unwrap_or(("", &model));
-            let provider = given.as_deref().filter(|key| !key.is_empty()).unwrap_or(id);
-            let mode_path = format!("model_list.{index}.model_info.mode");
-            let explicit = entry.model_info.mode.filter(|_| provider == "minimax");
-            let mode = resolved_text(explicit, &mode_path, lookup)?;
-            let minimax =
-                provider == "minimax" && speech_mode(&model, name, mode.as_deref(), &mut catalog);
-            if provider != "runwayml" && !minimax {
-                return Err(ConfigError::InvalidScalar {
-                    path: path("response_format"),
-                    value: false,
-                });
-            }
             *format = resolve_string(mem::take(format), &path("response_format"), lookup)?;
         }
         defaults.push(DeploymentOptions {
@@ -241,14 +213,6 @@ where
         });
     }
     Ok(defaults.into_boxed_slice())
-}
-
-fn speech_mode(model: &str, name: &str, mode: Option<&str>, catalog: &mut BundledCatalog) -> bool {
-    if let Some(kind) = mode {
-        return kind == "audio_speech";
-    }
-    name.starts_with("speech-")
-        || catalog.get().metadata(model).and_then(|row| row.mode) == Some(Mode::AudioSpeech)
 }
 
 fn resolved_text<L>(

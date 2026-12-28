@@ -70,15 +70,15 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         if let Some(defaults) = options.and_then(|entries| entries.get(index?)) {
             call.inherit(defaults)?;
         }
-        let server = || state.ok_or_else(|| unsupported(deployment));
         if let Some(model) = speech::submission_model(deployment) {
-            return speech::speech(server()?, call, deployment, index, model).await;
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            return speech::speech(server, call, deployment, index, model).await;
         }
-        let name = &deployment.litellm_model;
-        if let Some(model) = name.strip_prefix("vertex_ai/") {
-            return vertex::speech(server()?, deployment, model, call, &self.vertex_mint).await;
+        if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            return vertex::speech(server, deployment, model, call, &self.vertex_mint).await;
         }
-        let voxtral = name.strip_prefix("mistral/");
+        let voxtral = deployment.litellm_model.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
             let request = SpeechRequest {
                 model,
@@ -87,7 +87,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 options: &call.options,
             };
             let response = if voxtral.is_some() {
-                let config = &server()?.config;
+                let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
@@ -101,7 +101,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 api_base: deployment.api_base.clone(),
             });
         }
-        speech::speech(server()?, call, deployment, index, name).await
+        let server = state.ok_or_else(|| unsupported(deployment))?;
+        speech::speech(server, call, deployment, index, &deployment.litellm_model).await
     }
     async fn transcription(
         &self,

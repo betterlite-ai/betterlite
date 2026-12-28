@@ -24,12 +24,46 @@ use super::providers::{
     client, globals, managed_key, mapped_call, provider_at, submission_timeout,
 };
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
+use crate::api::speech_call::call::SpeechCall;
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperations as _;
+use crate::api::speech_call_plan::AspeechKeywords as _;
 use crate::api::speech_providers::operations::SpeechClients;
 
 const KEY: &str = "MINIMAX_API_KEY";
 const BASE: &str = "MINIMAX_API_BASE";
+
+#[test]
+fn speech_keywords_expose_lookup_inputs_and_force_async() {
+    let mut call = SpeechCall {
+        model: String::from("tts-1"),
+        input: String::from("hello"),
+        voice: None,
+        api_key: None,
+        api_base: Some(String::from("https://example.test")),
+        api_version: None,
+        organization: None,
+        project: None,
+        custom_llm_provider: Some(String::from("minimax")),
+        base_url: None,
+        max_retries: None,
+        timeout_seconds: None,
+        metadata: None,
+        response_format: None,
+        speed: None,
+        instructions: None,
+        headers: None,
+        client: None,
+        shared_session: None,
+        aspeech: false,
+        kwargs: object("{}"),
+    };
+    assert_eq!(call.model(), Some("tts-1"));
+    assert_eq!(call.api_base(), Some("https://example.test"));
+    assert_eq!(call.custom_llm_provider(), Some("minimax"));
+    call.force_async();
+    assert!(call.aspeech);
+}
 
 #[rstest]
 #[case::first(r#"{"voice_id":" NoVa ","id":"echo","name":"alloy"}"#, "female-yujie")]

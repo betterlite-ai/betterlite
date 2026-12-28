@@ -266,7 +266,7 @@ where
     }
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
-    // The speech section validates text formats against the deployment's provider and mode.
+    // Text formats belong to the speech view. Chat formats still require an object.
     if matches!(raw.response_format, Some(Json::Text(_))) {
         raw.response_format = None;
     }

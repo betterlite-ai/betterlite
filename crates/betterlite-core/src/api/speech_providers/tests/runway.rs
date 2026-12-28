@@ -43,10 +43,10 @@ use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCaptur
 use crate::api::runway::speech::response::task_limits;
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
-use crate::api::speech_call::error::SpeechCallError;
+use crate::api::speech_call::error::{SpeechCallError, SpeechFailure};
 use crate::api::speech_call::operations::SpeechOperations as _;
+use crate::api::speech_call_plan::error::AspeechError;
 use crate::api::speech_providers::operations::SpeechClients;
-use crate::api::speech_providers::operations::runway::map_failure;
 
 const BASE: &str = "RUNWAYML_API_BASE";
 const SECRET: &str = "RUNWAYML_API_SECRET";
@@ -475,11 +475,17 @@ async fn task_error(poll: Vec<u8>) -> SpeechCallError {
 }
 
 fn assert_task_error(error: SpeechCallError, status: u16, kind: &WireField) {
-    let SpeechCallError::Sdk { class, message } = error else {
-        panic!("task errors must reach exception mapping without a submission status")
-    };
+    assert!(matches!(error, SpeechCallError::Sdk { .. }));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let mapped = map_failure(class, &message, "eleven_multilingual_v2", &redactor).metadata();
+    let raised = AspeechError::Raised {
+        model: String::from("eleven_multilingual_v2"),
+        provider: String::from("runwayml"),
+        error,
+    };
+    let SpeechFailure::Mapped(class) = raised.exception(&redactor).unwrap().failure else {
+        panic!("aspeech must map the raw task error")
+    };
+    let mapped = class.metadata();
     assert_eq!(mapped.status_code, status);
     assert_eq!(mapped.code, status.to_string());
     assert_eq!(&mapped.error_type, kind);

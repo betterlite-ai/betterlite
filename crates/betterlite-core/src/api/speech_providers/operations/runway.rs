@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::speech::result::SpeechTransport;
-use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::header::AUTHORIZATION;
 use http::{HeaderMap, Method};
@@ -241,21 +238,6 @@ fn failure(error: &RunwaySpeechError) -> SpeechCallError {
         ) => "ValueError",
     };
     SpeechCallError::Sdk { class, message }
-}
-
-#[must_use]
-pub fn map_failure(class: &str, message: &str, model: &str, redactor: &Redactor) -> ErrorClass {
-    let raw = RawException {
-        model: model.to_owned(),
-        custom_llm_provider: String::from("runwayml"),
-        error_str: message.to_owned(),
-        status_code: None,
-        status_code_is_synthesized: false,
-        message: None,
-        body: None,
-        exception_type: class.to_owned(),
-    };
-    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
 }
 
 impl<Fresh> TaskTransport for SpeechClients<'_, Fresh>

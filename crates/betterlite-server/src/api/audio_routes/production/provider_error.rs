@@ -5,9 +5,7 @@ use axum::body::{Body, HttpBody as _, to_bytes};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::speech_call::error::{SpeechException, SpeechFailure};
-use betterlite_core::api::speech_providers::operations::runway::map_failure;
 use betterlite_error::envelope::WireField;
-use betterlite_redact::secret::Redactor;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
@@ -57,17 +55,7 @@ pub(crate) async fn nullable_type(response: Response) -> Response {
     Response::from_parts(parts, Json(envelope).into_response().into_body())
 }
 
-pub(super) fn failure(
-    mut exception: SpeechException,
-    model: &str,
-    redactor: &Redactor,
-) -> AudioFailure {
-    if let Some(name) = model.strip_prefix("runwayml/")
-        && let SpeechFailure::Class { class } = &exception.failure
-    {
-        exception.failure =
-            SpeechFailure::Mapped(map_failure(class, &exception.message, name, redactor));
-    }
+pub(super) fn failure(exception: SpeechException, model: &str) -> AudioFailure {
     let (status, error_type, param) = match &exception.failure {
         SpeechFailure::Mapped(class) => {
             let metadata = class.metadata();
