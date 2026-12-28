@@ -9,6 +9,7 @@ use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::{Adapter, Context, Workers};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
@@ -18,6 +19,35 @@ use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
+use crate::state::ServerState;
+
+type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
+pub(super) struct WithCredentials {
+    pub(super) server: Arc<ServerState>,
+    pub(super) calls: Arc<dyn EmbeddingCall>,
+}
+
+#[async_trait]
+impl EmbeddingCall for WithCredentials {
+    async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
+        let config = &self.server.config.sections;
+        let row = &mut call.deployment;
+        if row.api_key.is_none() {
+            let global = &config.azure_provider_globals.globals.api_key;
+            let rows = self.server.executor.deployments.iter();
+            row.api_key = match Provider::slug(row) {
+                "huggingface" => config.model_hub_credentials.inner.huggingface_key.clone(),
+                "azure_ai" if global.is_none() && config.foundry_credentials.api_key.is_none() => {
+                    rows.zip(&config.azure_credentials.deployments)
+                        .find(|(deployment, _)| deployment.model_id == row.model_id)
+                        .and_then(|(_, auth)| auth.azure_ad_token.clone())
+                }
+                _ => None,
+            };
+        }
+        self.calls.embed(call).await
+    }
+}
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -46,11 +76,9 @@ impl EmbeddingCall for EmbeddingCalls {
         if !mocked && let Some((adapter, model)) = Adapter::select(&call.deployment, &self.executor)
         {
             let client = &self.executor.client;
+            let id = &call.deployment.model_id;
             let context = Context {
-                client: client
-                    .deployments
-                    .get(&call.deployment.model_id)
-                    .unwrap_or(client),
+                client: client.deployments.get(id).unwrap_or(client),
                 shared: self.anthropic.as_deref(),
                 azure: &self.azure,
                 workers: &self.workers,
@@ -63,11 +91,7 @@ impl EmbeddingCall for EmbeddingCalls {
     }
 }
 impl EmbeddingCalls {
-    async fn fallback(
-        &self,
-        call: EmbeddingCallInput<'_>,
-        mocked: bool,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
+    async fn fallback(&self, call: EmbeddingCallInput<'_>, mocked: bool) -> Outcome {
         let answered = if mocked {
             provider_embed(
                 &self.executor,

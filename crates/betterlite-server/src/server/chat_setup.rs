@@ -30,10 +30,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mock::mock_settings;
+use secrecy::ExposeSecret as _;
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
-use self::provider_call::embedding::foundry_id;
 use self::vertex_embedding::VertexEmbeddingSetupError;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
@@ -169,7 +170,17 @@ fn chat_deployments(
         let sections = EntrySections::of_config(config, index);
         let mut chat = resolve_entry(&inputs, deployment, sections)?;
         let auto = deployment.model_info.id.is_none();
-        bind_embedding(&mut chat, config, index, auto);
+        let auth = config.sections.azure_credentials.deployments.get(index);
+        if auto
+            && Provider::slug(&chat) == "azure_ai"
+            && let Some(token) = auth.and_then(|row| row.azure_ad_token.as_ref())
+        {
+            let hash = Sha256::new_with_prefix(&chat.model_id).chain_update(token.expose_secret());
+            chat.model_id = hex::encode(hash.finalize());
+        }
+        if auto && Provider::slug(&chat) == "sagemaker" {
+            chat.model_id = chat_deployment_id(config, index, &chat);
+        }
         // the Bedrock id reads the AWS settings the sections keep at this entry's index
         if deployment.model_info.id.is_none()
             && matches!(
@@ -184,30 +195,6 @@ fn chat_deployments(
     // the builder owns the only model-list zip; the pins fill the deployment seam by id
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
-}
-
-fn bind_embedding(chat: &mut ChatDeployment, config: &Config, index: usize, automatic: bool) {
-    let settings = &config.sections;
-    if Provider::slug(chat) == "huggingface" && chat.api_key.is_none() {
-        chat.api_key
-            .clone_from(&settings.model_hub_credentials.inner.huggingface_key);
-    }
-    if Provider::slug(chat) == "azure_ai"
-        && let Some(auth) = settings.azure_credentials.deployments.get(index)
-    {
-        if automatic {
-            chat.model_id = foundry_id(&chat.model_id, auth);
-        }
-        if chat.api_key.is_none()
-            && settings.azure_provider_globals.globals.api_key.is_none()
-            && settings.foundry_credentials.api_key.is_none()
-        {
-            chat.api_key.clone_from(&auth.azure_ad_token);
-        }
-    }
-    if Provider::slug(chat) == "sagemaker" && automatic {
-        chat.model_id = chat_deployment_id(config, index, chat);
-    }
 }
 
 fn unix_seconds() -> u64 {

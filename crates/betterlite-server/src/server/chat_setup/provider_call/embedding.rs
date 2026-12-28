@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
-use betterlite_config::sections::azure_credentials::DeploymentSettings;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -16,8 +15,6 @@ use betterlite_provider::operation::{
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
-use secrecy::ExposeSecret as Secret;
-use sha2::{Digest as _, Sha256};
 
 use super::{CallError, Runtimes};
 use crate::server::chat_setup::legacy_providers::handler;
@@ -140,21 +137,4 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-pub(crate) fn foundry_id(base: &str, auth: &DeploymentSettings) -> String {
-    let mut hash = Sha256::new_with_prefix(base);
-    for field in [
-        auth.azure_ad_token.as_ref().map(Secret::expose_secret),
-        auth.client_secret.as_ref().map(Secret::expose_secret),
-        auth.azure_password.as_ref().map(Secret::expose_secret),
-        auth.tenant_id.as_deref(),
-        auth.client_id.as_deref(),
-        auth.azure_username.as_deref(),
-        Some(auth.azure_scope.as_str()),
-    ] {
-        let text = field.unwrap_or_default();
-        hash.update(text.len().to_be_bytes());
-        hash.update(text);
-    }
-    hex::encode(hash.finalize())
-}
 mod tests;
