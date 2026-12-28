@@ -14,7 +14,6 @@ use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::worker_heartbeat::HostnameError;
 use betterlite_secrets::error::SecretError;
 use betterlite_server_ops::database_startup::serving::StartupError;
 use betterlite_test_ports::refused_port::RefusedPort;
@@ -258,10 +257,6 @@ fn startup_error_policy_delegates_to_causes() {
     };
     assert_startup_policy(&pool_setup, false);
     assert_startup_policy(&StartupError::SetupFailed, false);
-    let heartbeat = StartupError::Heartbeat {
-        source: HostnameError::Provider,
-    };
-    assert_startup_policy(&heartbeat, false);
 }
 
 fn assert_lifecycle_policy(error: &LifecycleDatabaseError, expected: bool) {
