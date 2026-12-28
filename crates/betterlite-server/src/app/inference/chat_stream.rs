@@ -231,8 +231,18 @@ fn stream_source(
             failure: input.caller.failure,
         },
     };
+    // A cloned pick can be identified by id only when that id is unique.
+    let rows = &source.executor.deployments;
+    let mut matching = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.model_id == input.deployment.model_id);
+    let slot = matching
+        .next()
+        .map(|(index, _)| index)
+        .filter(|_| matching.next().is_none());
     let generated = StreamSource {
-        items: priced_items(source, input.deployment, input.caller.server),
+        items: priced_items(source, input.deployment, input.caller.server, request, slot),
         hidden,
         snapshot: Some(snapshot),
     };

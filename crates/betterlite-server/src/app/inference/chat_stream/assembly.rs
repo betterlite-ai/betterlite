@@ -1,12 +1,16 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use betterlite_core::api::chat_response_stream_tools::fields::list;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::prepare::TypedResponse;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::stream::chunk::{Choice, Chunk as ClientFrame, Delta};
+use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
@@ -16,11 +20,13 @@ use betterlite_streaming::streamed_response_assembly::cost::{
     CostError, CostInput, StreamLogging, stamp_usage_cost,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 
-use crate::cost_service::deployment::{Bill, calculate, text};
+use super::end_of_stream::StreamEnd;
+use crate::cost_service::deployment::{Bill, calculate};
 use crate::state::ServerState;
 use crate::stream_cleanup::ports::CleanupError;
 
@@ -35,26 +41,7 @@ pub(super) async fn assembled_chunks(
         .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
         .collect::<Result<Vec<Chunk>, serde_json::Error>>()
         .map_err(|error| CleanupError::Port(error.to_string()))?;
-    let typed = typed_messages(messages);
-    let counter = CollectedCounter::bundled().ok_or_else(|| {
-        CleanupError::Port("the bundled token counter could not be loaded".to_owned())
-    })?;
-    let hooks = silent_hooks().map_err(|error| CleanupError::Port(error.to_string()))?;
-    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let request = Request {
-        chunks: Some(&records),
-        messages: typed.as_deref(),
-        count_prompt_tokens: None,
-        logging: None,
-        costs: &NoCosts,
-        counter: &counter,
-        metadata: None,
-        now: i64::try_from(seconds).unwrap_or(i64::MAX),
-    };
-    let Some(response) = stream_chunk_builder(&request, &hooks)
-        .await
-        .map_err(|error| CleanupError::Port(error.to_string()))?
-    else {
+    let Some(response) = assemble(&records, messages, now).await? else {
         return Ok(None);
     };
     let mut body = serde_json::to_value(&response)
@@ -65,6 +52,32 @@ pub(super) async fn assembled_chunks(
         body.insert("_hidden_params".to_owned(), hidden);
     }
     Ok(Some(body))
+}
+
+async fn assemble(
+    records: &[Chunk],
+    messages: Option<&[Json]>,
+    now: SystemTime,
+) -> Result<Option<Response>, CleanupError> {
+    let typed = typed_messages(messages);
+    let counter = CollectedCounter::bundled().ok_or_else(|| {
+        CleanupError::Port("the bundled token counter could not be loaded".to_owned())
+    })?;
+    let hooks = silent_hooks().map_err(|error| CleanupError::Port(error.to_string()))?;
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let request = Request {
+        chunks: Some(records),
+        messages: typed.as_deref(),
+        count_prompt_tokens: None,
+        logging: None,
+        costs: &NoCosts,
+        counter: &counter,
+        metadata: None,
+        now: i64::try_from(seconds).unwrap_or(i64::MAX),
+    };
+    stream_chunk_builder(&request, &hooks)
+        .await
+        .map_err(|error| CleanupError::Port(error.to_string()))
 }
 
 // a message the tokenizer cannot read is left out, as LiteLLM's counter skips what it cannot count
@@ -103,74 +116,86 @@ pub(super) fn summed_usage(chunks: &[JsonObject]) -> JsonObject {
 
 pub(crate) struct StreamBilling {
     pub(crate) server: Arc<ServerState>,
-    pub(crate) slot: usize,
-    pub(crate) tier: Option<String>,
+    pub(crate) slot: Option<usize>,
+    pub(crate) params: JsonObject,
+    pub(crate) records: Vec<Chunk>,
 }
 
 impl StreamBilling {
-    pub(crate) async fn stamp(
-        &mut self,
-        body: &mut JsonObject,
-        event: &[u8],
-        params: &JsonObject,
+    pub(crate) async fn finish(
+        self,
+        end: &StreamEnd,
         hidden: &JsonObject,
-    ) {
-        // Providers can send the served tier on a delta before the usage frame.
-        if let Some(tier) = text(body.get("service_tier")).filter(|tier| !tier.is_empty()) {
-            self.tier = Some(tier.to_owned());
+        model: &str,
+    ) -> Option<JsonObject> {
+        let messages = self.params.get("messages").and_then(list);
+        let Response::Chat(reply) = assemble(&self.records, messages, (end.logging.now)())
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not assemble streamed chat usage"))
+            .ok()??
+        else {
+            return None;
+        };
+        let mut usage: JsonObject =
+            transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
+        let cost = match reply.usage.cost {
+            Some(reported) => Some(reported),
+            None => self.cost(&reply, &usage, hidden).await,
+        };
+        if let Some(amount) = cost {
+            usage.insert("cost".to_owned(), decimal_json(amount));
         }
-        if let Some(Json::Object(usage)) = body.get_mut("usage")
-            && let Some(cost) = self.cost(event, usage, params, hidden).await
-        {
-            usage.insert("cost".to_owned(), cost);
-        }
+        let frame = ClientFrame {
+            id: reply.id,
+            object: "chat.completion.chunk".to_owned(),
+            created: u64::try_from(reply.created).ok()?,
+            model: model.to_owned(),
+            choices: vec![Choice {
+                index: 0,
+                delta: Delta::default(),
+                finish_reason: None,
+                logprobs: None,
+            }],
+            usage: None,
+            system_fingerprint: reply.system_fingerprint,
+            service_tier: reply.service_tier,
+        };
+        let mut body: JsonObject = transcode(&frame).ok()?;
+        body.insert("usage".to_owned(), Json::Object(usage));
+        Some(body)
     }
 
     async fn cost(
         &self,
-        event: &[u8],
-        projected: &JsonObject,
-        params: &JsonObject,
+        reply: &ChatResponse,
+        usage: &JsonObject,
         hidden: &JsonObject,
-    ) -> Option<Json> {
-        // ChatUsage projects only token fields, so read the original cost and cache details before billing.
-        let body: Json = serde_json::from_slice(event).ok()?;
-        let Json::Object(fields) = &body else {
-            return None;
-        };
-        let Json::Object(usage) = fields.get("usage")? else {
-            return None;
-        };
-        if let Some(reported @ Json::Number(_)) = usage.get("cost") {
-            return Some(reported.clone());
-        }
-        let deployment = self.server.executor.deployments.get(self.slot)?;
+    ) -> Option<Decimal> {
+        let slot = self.slot?;
+        let deployment = self.server.executor.deployments.get(slot)?;
         let provider = Provider::slug(deployment);
-        let model = text(fields.get("model"));
         let bill = Bill {
-            params,
-            body: &body,
-            call_type: "acompletion",
+            params: &self.params,
+            body: &transcode(reply).ok()?,
+            call_type: CallType::Acompletion,
             provider: Some(provider),
             replay: false,
-            view: ResponseView::Typed(TypedResponse {
-                kind: ResponseKind::ChatStream,
-                model,
+            view: TypedResponse {
+                kind: ResponseKind::Chat,
+                model: Some(&reply.model),
                 usage: BillingUsage::Mapping(usage),
-                service_tier: self.tier.as_deref(),
+                service_tier: reply.service_tier.as_deref(),
                 hidden_params: Some(hidden),
-            }),
+            },
         };
-        let amount = Box::pin(calculate(&self.server, self.slot, &bill)).await?;
+        let amount = Box::pin(calculate(&self.server, slot, bill)).await?;
         let charge = Charge(provider, amount);
         let input = CostInput {
-            model: model.unwrap_or(&deployment.litellm_model),
-            usage: &transcode(projected).ok()?,
-            hidden_params: &transcode(hidden).ok()?,
+            model: &reply.model,
+            usage: &reply.usage,
+            hidden_params: &reply.hidden_params,
         };
-        stamp_usage_cost(&input, Some(&charge))
-            .ok()?
-            .map(decimal_json)
+        stamp_usage_cost(&input, Some(&charge)).ok()?
     }
 }
 

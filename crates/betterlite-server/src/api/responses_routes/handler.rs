@@ -132,7 +132,7 @@ async fn complete(
             let rows = &state.server.executor.deployments;
             let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
             let data = &served.hooked.data;
-            let priced = Box::pin(processing::priced(state, created, index, data)).await;
+            let priced = Box::pin(processing::priced(&state.server, created, index, data)).await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;

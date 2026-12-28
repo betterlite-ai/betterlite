@@ -5,11 +5,12 @@ use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::responses_read_routes::error::internal;
-use crate::cost_service::deployment::{Bill, calculate, text};
+use crate::cost_service::deployment::{Bill, calculate};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::state::ServerState;
 use crate::{pre_call::step_port::PreCallOutput, sse_error_frames::SseFailure};
 use axum::{http::HeaderValue, response::Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
@@ -17,10 +18,11 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_input_content::is_truthy;
-use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::prepare::TypedResponse;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_core::routes::CallType;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
@@ -91,8 +93,8 @@ pub(super) fn headers(
 }
 
 // Price the native response before the route replaces its model with the client's alias.
-pub(super) async fn priced(
-    state: &CreateState,
+pub(crate) async fn priced(
+    server: &ServerState,
     mut created: ResponsesResult,
     index: Option<usize>,
     data: &Object,
@@ -119,12 +121,12 @@ pub(super) async fn priced(
         let bill = Bill {
             params: &inputs.params,
             body: &inputs.body,
-            call_type: "aresponses",
+            call_type: CallType::Aresponses,
             provider: text(hidden.get(CUSTOM_LLM_PROVIDER)),
             replay: matches!(hidden.get("cache_hit"), Some(Json::Bool(true))),
             view: inputs.view,
         };
-        if let Some(cost) = calculate(&state.server, slot, &bill).await {
+        if let Some(cost) = calculate(server, slot, bill).await {
             hidden.insert("response_cost".to_owned(), decimal_json(cost));
         }
     }
@@ -135,7 +137,7 @@ pub(super) async fn priced(
 struct CostInputs<'reply> {
     params: JsonObject,
     body: Json,
-    view: ResponseView<'reply>,
+    view: TypedResponse<'reply>,
 }
 
 impl<'reply> CostInputs<'reply> {
@@ -148,14 +150,21 @@ impl<'reply> CostInputs<'reply> {
         Ok(Self {
             params: transcode(data)?,
             body: transcode(response)?,
-            view: ResponseView::Typed(TypedResponse {
+            view: TypedResponse {
                 kind: ResponseKind::Responses,
                 model: response.model.as_deref(),
                 usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
                 service_tier: text(response.extra.get("service_tier")),
                 hidden_params: Some(hidden),
-            }),
+            },
         })
+    }
+}
+
+pub(super) const fn text(value: Option<&Json>) -> Option<&str> {
+    match value {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        _ => None,
     }
 }
 

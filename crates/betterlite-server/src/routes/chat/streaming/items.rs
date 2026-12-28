@@ -1,10 +1,13 @@
 use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
 
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
@@ -52,6 +55,7 @@ enum Decoded {
 }
 
 // the generator writes its own [DONE], so the provider's never becomes an item
+#[cfg(test)]
 pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
     relay(Reader {
         source,
@@ -65,22 +69,24 @@ pub(crate) fn priced_items(
     source: UpstreamItems,
     deployment: &ChatDeployment,
     server: Arc<ServerState>,
+    request: &ChatRequest,
+    slot: Option<usize>,
 ) -> ItemStream {
-    // The chat route clones its pick before dispatch, so only its deployment id survives.
-    let rows = &server.executor.deployments;
-    let id = &deployment.model_id;
-    let Some(slot) = rows.iter().position(|row| &row.model_id == id) else {
-        return upstream_items(source, deployment);
+    let params = transcode(&merged_request(deployment, request)).unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot merge streamed chat billing options");
+        source.end.request_data.clone()
+    });
+    let billing = StreamBilling {
+        server,
+        slot,
+        params,
+        records: Vec::new(),
     };
     relay(Reader {
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
-        billing: Some(StreamBilling {
-            server,
-            slot,
-            tier: None,
-        }),
+        billing: Some(billing),
     })
 }
 
@@ -98,6 +104,14 @@ fn relay(mut reader: Reader) -> ItemStream {
             match read.ending {
                 Ending::Open => {}
                 Ending::Finished => {
+                    if let Some(billing) = reader.billing.take()
+                        && let Some(body) = Box::pin(billing.finish(&reader.source.end, &reader.source.hidden, &reader.source.model)).await
+                    {
+                        let item = reader.logged_chunk(body);
+                        if reader.source.include_usage {
+                            yield Ok(item);
+                        }
+                    }
                     finish_stream(&reader.source.end).await;
                     return;
                 }
@@ -125,7 +139,7 @@ impl Reader {
             Some(Err(error)) => return failed_read(&error),
             None => {
                 let rest = self.parser.finish();
-                let last = self.decoded(rest).await;
+                let last = self.decoded(rest);
                 let ending = match last.ending {
                     Ending::Open | Ending::Finished => Ending::Finished,
                     Ending::Failed => Ending::Failed,
@@ -136,13 +150,13 @@ impl Reader {
                 };
             }
         };
-        self.decoded(events).await
+        self.decoded(events)
     }
 
-    async fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
+    fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
         let mut items = Vec::with_capacity(events.len());
         for event in events {
-            match self.decode(&event).await {
+            match self.decode(&event) {
                 Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
                 Decoded::Skipped => {}
                 Decoded::Done => {
@@ -166,7 +180,7 @@ impl Reader {
         }
     }
 
-    async fn decode(&mut self, event: &[u8]) -> Decoded {
+    fn decode(&mut self, event: &[u8]) -> Decoded {
         if event == b"[DONE]" {
             return Decoded::Done;
         }
@@ -177,26 +191,26 @@ impl Reader {
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        let mut body = match client_frame(
+        // A provider can split usage over several frames. Only the completed usage goes to the client.
+        if let Some(billing) = &mut self.billing {
+            match serde_json::from_slice(&sanitized) {
+                Ok(chunk) => billing.records.push(chunk),
+                Err(error) => return Decoded::Failed(relay_failure(&error)),
+            }
+        }
+        match client_frame(
             &sanitized,
             &source.model,
-            source.include_usage,
+            self.billing.is_none() && source.include_usage,
             &self.origin,
         ) {
-            Ok(Some(Json::Object(body))) => body,
+            Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
             Ok(
                 Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
                 | None,
-            ) => return Decoded::Skipped,
-            Err(error) => return Decoded::Failed(relay_failure(&error)),
-        };
-        if let Some(billing) = &mut self.billing {
-            let params = &self.source.end.request_data;
-            billing
-                .stamp(&mut body, &sanitized, params, &self.source.hidden)
-                .await;
+            ) => Decoded::Skipped,
+            Err(error) => Decoded::Failed(relay_failure(&error)),
         }
-        Decoded::Chunk(body)
     }
 
     fn logged_chunk(&self, body: JsonObject) -> StreamItem {
