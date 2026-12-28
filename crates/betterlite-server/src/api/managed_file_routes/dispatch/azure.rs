@@ -29,7 +29,7 @@ use std::error::Error;
 use std::sync::{Arc, Mutex};
 use tokio::{runtime::Handle, sync::OnceCell, task::JoinSet};
 
-mod password;
+pub mod password;
 mod tests;
 
 pub(super) async fn delete(

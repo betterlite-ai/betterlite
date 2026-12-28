@@ -4,24 +4,31 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_azure::azure_client_secret::transport::{Clock, HttpReply, HttpRequest, Transport};
+use betterlite_azure::azure_username_password::token::decode_password_token;
 use betterlite_azure::azure_username_password::transport as password;
 use betterlite_azure::oidc_exchange::transport as oidc;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{fs, io, path::PathBuf};
 use tokio::sync::OnceCell;
 use tower::ServiceExt as _;
 
-use super::super::dispatch::azure::Grants;
+use super::super::dispatch::azure::{Grants, password::password_grant};
 use super::{
     DeleteState, OK, answer_of, caller_through_key_stage, delete, deployment, gateway,
     pre_call_step, routes, seen_lines, upstream,
 };
 
+const VALID: &str = include_str!("../../../../fuzz/corpus/azure_password_grant/valid");
+const WRONG_AUDIENCE: &str =
+    include_str!("../../../../fuzz/corpus/azure_password_grant/wrong-audience");
+const MISSING_EXP: &str = include_str!("../../../../fuzz/corpus/azure_password_grant/missing-exp");
+
 struct Authority {
+    grant: &'static str,
     status: u16,
     grants: AtomicU32,
     time: AtomicU32,
@@ -69,7 +76,7 @@ impl Authority {
                     ),
                 };
             }
-            r#"{"access_token":"issued","expires_in":3600,"token_type":"Bearer","id_token":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJjbGllbnQiLCJpc3MiOiJodHRwczovL2xvZ2luLm1pY3Jvc29mdG9ubGluZS5jb20vdGVuYW50L3YyLjAiLCJzdWIiOiJzdWJqZWN0IiwidGlkIjoidGVuYW50IiwicHJlZmVycmVkX3VzZXJuYW1lIjoidXNlckBleGFtcGxlLmNvbSJ9.c2ln","client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#.replace("issued", &format!("issued-{sequence}"))
+            self.grant.replace("issued", &format!("issued-{sequence}"))
         };
         HttpReply {
             status: 200,
@@ -101,8 +108,13 @@ impl oidc::Transport for Authority {
 const USER: &str = "azure_username: user@example.com\n      azure_password: password-secret";
 const CLIENT: &str = "tenant_id: tenant\n      client_secret: client-secret";
 
-fn app_for(base: &str, credential: &str, status: u16) -> (Router, Arc<Authority>) {
-    let configured = |name: &str, grant: &str| {
+fn app_for(
+    base: &str,
+    credential: &str,
+    status: u16,
+    grant: &'static str,
+) -> (Router, Arc<Authority>) {
+    let configured = |name: &str, fields: &str| {
         deployment(name, name, base.trim_end_matches("/v1"))
             .replace(
                 "openai/gpt-4o",
@@ -110,7 +122,7 @@ fn app_for(base: &str, credential: &str, status: u16) -> (Router, Arc<Authority>
             )
             .replace(
                 "api_key: sk-batch-read",
-                &format!("client_id: client\n      {grant}"),
+                &format!("client_id: client\n      {fields}"),
             )
     };
     let mut models = configured("initial", credential);
@@ -121,6 +133,7 @@ fn app_for(base: &str, credential: &str, status: u16) -> (Router, Arc<Authority>
     let (server, _) = gateway(&models);
     let authority = Arc::new(Authority {
         status,
+        grant,
         grants: AtomicU32::new(0),
         time: AtomicU32::new(0),
     });
@@ -143,12 +156,20 @@ async fn send(app: &Router, model: &str) -> Response {
 }
 
 #[rstest]
-#[case::bad_request(400, "invalid_request_error")]
-#[case::forbidden(403, "permission_error")]
+#[case::bad_request(400, VALID, 400, "invalid_request_error")]
+#[case::forbidden(403, VALID, 403, "permission_error")]
+#[case::unavailable(503, VALID, 500, "internal_server_error")]
+#[case::wrong_audience(200, WRONG_AUDIENCE, 500, "internal_server_error")]
+#[case::missing_expiry(200, MISSING_EXP, 500, "internal_server_error")]
 #[tokio::test]
-async fn password_rejection(#[case] status: u16, #[case] kind: &str) {
+async fn password_rejection(
+    #[case] upstream_status: u16,
+    #[case] grant: &'static str,
+    #[case] status: u16,
+    #[case] kind: &str,
+) {
     let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
-    let (app, authority) = app_for(&base, USER, status);
+    let (app, authority) = app_for(&base, USER, upstream_status, grant);
     let (code, body) = answer_of(send(&app, "initial").await).await;
     assert_eq!(code.as_u16(), status, "{body}");
     assert_eq!(body.pointer("/error/code").unwrap(), &status.to_string());
@@ -164,7 +185,7 @@ async fn password_rejection(#[case] status: u16, #[case] kind: &str) {
 #[tokio::test]
 async fn azure_provider_reuse(#[case] credentials: &str) {
     let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
-    let (app, authority) = app_for(&base, credentials, 200);
+    let (app, authority) = app_for(&base, credentials, 200, VALID);
     let (code, body) = answer_of(send(&app, "initial").await).await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(send(&app, "initial").await.status(), StatusCode::OK);
@@ -190,7 +211,7 @@ async fn azure_provider_reuse(#[case] credentials: &str) {
 #[tokio::test]
 async fn password_client_versions() {
     let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
-    let (app, authority) = app_for(&base, USER, 200);
+    let (app, authority) = app_for(&base, USER, 200, VALID);
     assert_eq!(send(&app, "initial").await.status(), StatusCode::OK);
     assert_eq!(send(&app, "version").await.status(), StatusCode::OK);
     assert_eq!(authority.grants.load(Ordering::Relaxed), 2);
@@ -201,4 +222,34 @@ async fn password_client_versions() {
             "DELETE /openai/files/f Bearer issued-1",
         ]
     );
+}
+
+#[rstest]
+fn replays_the_azure_password_grant_corpus(
+    #[files("fuzz/corpus/azure_password_grant/*")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).unwrap();
+    let result = password_grant(&bytes, "client");
+    match path.file_name().unwrap().to_str() {
+        Some("valid" | "audiences") => {
+            let body = result.unwrap();
+            let text = body.expose_secret();
+            assert!(!text.contains("unused-refresh"));
+            assert!(!text.contains(r#""id_token""#));
+            let decoded = decode_password_token(text.as_bytes()).unwrap();
+            assert_eq!(decoded.record.client_id, "client");
+            assert_eq!(decoded.refresh_in, Some(1800));
+            assert_eq!(decoded.expires_in, 3600);
+        }
+        Some("wrong-audience" | "missing-exp" | "malformed") => assert!(result.is_err()),
+        Some(_) | None => {}
+    }
+}
+
+#[test]
+fn password_requires_configured_client() {
+    assert!(password_grant(VALID.as_bytes(), "Client").is_err());
+    let converted = password_grant(WRONG_AUDIENCE.as_bytes(), "other").unwrap();
+    let grant = decode_password_token(converted.expose_secret().as_bytes()).unwrap();
+    assert_eq!(grant.record.client_id, "other");
 }

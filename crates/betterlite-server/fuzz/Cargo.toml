@@ -410,3 +410,10 @@ path = "fuzz_targets/responses_ws_auth.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "azure_password_grant"
+path = "fuzz_targets/azure_password_grant.rs"
+test = false
+doc = false
+bench = false
