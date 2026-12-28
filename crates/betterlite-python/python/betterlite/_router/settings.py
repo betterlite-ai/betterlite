@@ -36,7 +36,7 @@ from betterlite._router_types import (
     RoutingStrategy,
 )
 from betterlite._settings.env import env_bool, env_str
-from betterlite.types.utils import ModelResponse
+from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
 
 __all__ = [
@@ -69,12 +69,21 @@ def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, Js
 
 _ResponseValue: TypeAlias = JsonValue | InstanceOf[ModelResponse]
 _CallConverter: TypeAlias = Callable[[CallValue], JsonValue]
+_Params: TypeAlias = dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
+
+
+def _normalize_bias(params: Mapping[str, CallValue]) -> Mapping[str, CallValue]:
+    match params:
+        case {"logit_bias": bias} if bias is not None:
+            return {**params, "logit_bias": logit_bias_value(bias)}
+        case object():
+            return params
 
 
 @with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
-    litellm_params: dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
+    litellm_params: Annotated[_Params, BeforeValidator(_normalize_bias)]
     model_info: NotRequired[Annotated[dict[str, JsonValue], BeforeValidator(_metadata)] | None]
 
 
@@ -231,8 +240,18 @@ def settings_text(
     if model_list is not None:
         fields["model_list"] = _deployments(model_list, latencies)
     if default_litellm_params is not None:
+        defaults = dict(default_litellm_params)
+        # A Python mock is consumed by the chat adapter at call time.
+        mock = defaults.get("mock_response")
+        if is_response_format_class(mock):
+            raise ValueError("Unsupported default_litellm_params.mock_response")
+        match mock:
+            case Exception() | ModelResponseStream():
+                del defaults["mock_response"]
+            case object():
+                pass
         fields["default_litellm_params"] = {
-            key: _call_value(key, value) for key, value in default_litellm_params.items()
+            key: _call_value(key, value) for key, value in defaults.items()
         }
     for name, value in values.items():
         parameter: _Parameter = signature.parameters[name]

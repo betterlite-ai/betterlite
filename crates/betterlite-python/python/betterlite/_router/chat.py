@@ -1,18 +1,31 @@
+import json
 from collections.abc import Mapping
 from copy import deepcopy
 
 from typing_extensions import override
 
-from betterlite._completion.arguments import JSON_OBJECT, CallValue, timeout_value
+from betterlite._completion.arguments import (
+    JSON_OBJECT,
+    CallValue,
+    is_response_format_class,
+    timeout_value,
+)
 from betterlite._completion.completion import MODEL
 from betterlite._completion.stream import CompletionOutcome
 from betterlite._native import NativeRouter
 from betterlite._router import calls
 from betterlite._router.calls import Messages, RouterStream
 from betterlite._router.endpoint_table import logit_bias_value
-from betterlite.types.utils import ModelResponse
+from betterlite._text.stream import ChunkList
+from betterlite.types.utils import ModelResponse, ModelResponseStream
 
 __all__ = ["RouterCalls", "RouterChat"]
+
+
+class _MockChunks(ChunkList, calls.ChatSource):
+    @override
+    def hidden_params(self) -> str:
+        return "{}"
 
 
 class RouterCalls(calls.RouterCalls):
@@ -20,12 +33,21 @@ class RouterCalls(calls.RouterCalls):
         self, native_router: NativeRouter, defaults: Mapping[str, CallValue] | None = None,
     ) -> None:
         super().__init__(native_router)
-        self.default_litellm_params: dict[str, CallValue] = (
-            {} if defaults is None else deepcopy(dict(defaults))
-        )
+        self.default_litellm_params: dict[str, CallValue] = {}
+        if defaults is not None:
+            for name, value in defaults.items():
+                if is_response_format_class(value):
+                    self.default_litellm_params[name] = value
+                    continue
+                match value:
+                    case Exception() if name == "mock_response":
+                        # SDK exceptions can require keyword-only arguments to reconstruct.
+                        self.default_litellm_params[name] = value
+                    case object():
+                        self.default_litellm_params[name] = deepcopy(value)
         self.chat = RouterChat(self, self.default_litellm_params)
 
-    def _apply_defaults(self, kwargs: dict[str, CallValue]) -> None:
+    def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
         for key, value in self.default_litellm_params.items():
             if value is None or key in ("model", "messages"):
                 continue
@@ -40,12 +62,23 @@ class RouterCalls(calls.RouterCalls):
             kwargs["logit_bias"] = logit_bias_value(bias)
         if (request_timeout := kwargs.get("request_timeout")) is not None:
             kwargs["request_timeout"] = timeout_value(request_timeout)
+        mock = kwargs.get("mock_response")
+        if is_response_format_class(mock):
+            raise ValueError("mock_response must be an instance")
+        match mock:
+            case ModelResponseStream() as stream:
+                data = stream.model_dump(exclude_none=True)
+                data.setdefault("model", model)
+                return RouterStream(_MockChunks([json.dumps(data)]))
+            case object():
+                return None
 
     @override
     def completion(
         self, model: str, messages: Messages, **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
-        self._apply_defaults(kwargs)
+        if (mock := self._apply_defaults(model, kwargs)) is not None:
+            return mock
         return super().completion(model, messages, **kwargs)
 
     @override
@@ -54,7 +87,8 @@ class RouterCalls(calls.RouterCalls):
         stream: bool = False,
         **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
-        self._apply_defaults(kwargs)
+        if (mock := self._apply_defaults(model, kwargs)) is not None:
+            return mock
         kwargs.pop("stream", None)
         return await super().acompletion(model, messages, stream=stream, **kwargs)
 

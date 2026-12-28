@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from responses_server import ResponsesServer
 from test_model_info import REFERENCE_COST
 from test_native_router_call import deployment
-from test_router_calls import Answer, reply
+from test_router_calls import PROMPT, Answer, drain, reply, stream_of
 from typing_extensions import override
 
 import betterlite
@@ -39,30 +39,19 @@ from betterlite._router.endpoint_table import endpoint_request, text_arguments
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
+from betterlite.exceptions import InternalServerError
 from betterlite.passthrough.timeout_utils import resolve_llm_passthrough_timeout
 from betterlite.types import router as router_types
-from betterlite.types.router import (
-    AlertingConfig,
-    AllowedFailsPolicy,
-    CatalogRow,
-    DeploymentTypedDict,
-    LiteLLMParamsTypedDict,
-    ModelAccessWindow,
-    RetryPolicy,
-    RouterGeneralSettings,
-    RouterModelGroupAliasItem,
-    RoutingPlugin,
-    RoutingStrategy,
-)
-from betterlite.types.utils import EmbeddingResponse, ModelResponse
+from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
+from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
 
 
 class ReferencePatterns(Protocol):
-    patterns: dict[str, list[CatalogRow]]
+    patterns: dict[str, list[router_types.CatalogRow]]
 
 
 class ReferenceRouter(Protocol):
-    model_list: list[CatalogRow]
+    model_list: list[router_types.CatalogRow]
     pattern_router: ReferencePatterns
     team_pattern_routers: dict[str, ReferencePatterns]
     deployment_names: list[str]
@@ -111,8 +100,8 @@ GLOBAL_FAILS: Final = 7
 AFFINITY_TTL: Final = 3600
 DEFAULT_TIMEOUT: Final = 6000.0
 EMPTY_FALLBACKS: Final[list[str]] = []
-MODEL_ALIASES: Final[dict[str, str | RouterModelGroupAliasItem]] = {"x": "y"}
-EMPTY_PLUGINS: Final[list[RoutingPlugin]] = []
+MODEL_ALIASES: Final[dict[str, str | router_types.RouterModelGroupAliasItem]] = {"x": "y"}
+EMPTY_PLUGINS: Final[list[router_types.RoutingPlugin]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -343,45 +332,31 @@ def test_build_endpoint() -> None:
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 def test_build_chat(provider: CompletionServer, *, asynchronous: bool) -> None:
-    model = deployment("chat", "openai/gpt-4o", provider.url, GOOD_KEY)
+    models = [
+        deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY),
+        deployment("other", "openai/gpt-4o-mini", provider.url, GOOD_KEY),
+    ]
     timeout = httpx.Timeout(8, connect=1)
-    defaults: dict[str, CallValue] = {"timeout": timeout}
+    defaults: dict[str, CallValue] = {"timeout": timeout, "model": "structured"}
     if asynchronous:
         defaults["acompletion"] = True
-    router = Router([model], default_litellm_params=defaults)
+    router = Router(models, default_litellm_params=defaults)
     assert router.chat.__class__ is RouterChat
     assert router.chat.params["timeout"] == timeout
     assert router.chat.completions.params["timeout"] == timeout
     assert "acompletion" not in router.chat.params
-    result = router.chat.completions.create(
-        model="chat", messages=[{"role": "user", "content": "routed chat"}]
-    )
+    create = router.chat.completions.create
+    asyncio.run(settle_outcome(create(messages=PROMPT, model="other")))
+    result = create(messages=PROMPT)
     assert inspect.isawaitable(result) is asynchronous
     match asyncio.run(settle_outcome(result)):
         case ModelResponse() as answer:
             assert answer.choices[0].message.content == CONTENT
         case CustomStreamWrapper():
             pytest.fail("expected a non-streaming completion")
-    (call,) = provider.calls
-    assert call["body"].get("messages") == [{"role": "user", "content": "routed chat"}]
-    assert router.chat.params["timeout"] == timeout
-
-
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
-def test_build_chat_default_model(provider: CompletionServer, *, asynchronous: bool) -> None:
-    models = [
-        deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY),
-        deployment("other", "openai/gpt-4o-mini", provider.url, GOOD_KEY),
-    ]
-    defaults: dict[str, CallValue] = {"model": "structured"}
-    if asynchronous:
-        defaults["acompletion"] = True
-    router = Router(models, default_litellm_params=defaults)
-    create = router.chat.completions.create
-    messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "hello"}]
-    asyncio.run(settle_outcome(create(messages=messages, model="other")))
-    asyncio.run(settle_outcome(create(messages=messages)))
     assert [call["body"].get("model") for call in provider.calls] == ["gpt-4o-mini", "gpt-4o"]
+    assert provider.calls[1]["body"].get("messages") == [{"role": "user", "content": "Hi"}]
+    assert router.chat.params["timeout"] == timeout
     assert router.chat.params["model"] == "structured"
 
 
@@ -404,7 +379,7 @@ def test_build_defaults() -> None:
     first.content_policy_fallbacks.append({"primary": ["safe"]})
     first.default_litellm_params["user"] = "alice"
     first.model_group_alias["alias"] = "primary"
-    first.model_group_retry_policy["primary"] = RetryPolicy(DefaultRetries=1)
+    first.model_group_retry_policy["primary"] = router_types.RetryPolicy(DefaultRetries=1)
     first.routing_strategy_args["ttl"] = 1
     first.cache_kwargs["ttl"] = 1
     first.router_general_settings.async_only_mode = True
@@ -672,7 +647,7 @@ def test_settings_validation() -> None:
 
 @pytest.mark.parametrize("mock", [ModelResponse(model="gpt-4o"), ValueError("failed mock")])
 def test_settings_deployment_mock(mock: ModelResponse | ValueError) -> None:
-    item: DeploymentTypedDict = {
+    item: router_types.DeploymentTypedDict = {
         "model_name": "demo",
         "litellm_params": {"model": "openai/gpt-4o", "mock_response": mock},
     }
@@ -759,23 +734,42 @@ def test_build_response_format(
     assert router.default_litellm_params["response_format"] is Answer
 
 
-def test_build_deployment_schema(provider: CompletionServer) -> None:
-    params: dict[str, CallValue] = {
-        "model": "openai/gpt-4o", "api_key": GOOD_KEY, "api_base": provider.url,
-        "response_format": Answer,
-    }
-    router = Router([{"model_name": "schema", "litellm_params": params}])
-    router.completion("schema", [{"role": "user", "content": "answer"}])
-    (sent,) = provider.calls
+def test_build_deployment_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    with ResponsesServer() as server:
+        monkeypatch.setenv("OPENAI_API_BASE", server.url)
+        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        params: dict[str, CallValue] = {
+            "model": "openai/gpt-4o", "api_key": GOOD_KEY, "api_base": server.url,
+            "response_format": Answer, "logit_bias": {12: -3},
+        }
+        router = Router([{"model_name": "schema", "litellm_params": params}])
+        router.completion("schema", PROMPT)
+        (sent,) = server.calls
     assert sent["body"].get("response_format") == response_format_value(Answer)
+    assert sent["body"].get("logit_bias") == {"12": -3}
     assert params["response_format"] is Answer
+    assert params["logit_bias"] == {12: -3}
+
+
+def test_build_mock_defaults() -> None:
+    router = Router(default_litellm_params={"mock_response": ValueError("failed mock")})
+    with pytest.raises(InternalServerError, match="failed mock"):
+        router.completion("mock", PROMPT)
+    mock = ModelResponseStream(model="mock", choices=[{"delta": {"content": "hello"}}])
+    router = Router(default_litellm_params={"mock_response": mock})
+    sync = stream_of(router.completion("mock", PROMPT, stream=True))
+    other = stream_of(asyncio.run(router.acompletion("mock", PROMPT, stream=True)))
+    for chunks in (list(sync), asyncio.run(drain(other))):
+        (chunk,) = chunks
+        assert chunk.id == mock.id
+        assert chunk.choices[0].delta.content == "hello"
 
 
 def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
     fields: dict[str, dt.time | str | tuple[str, ...]] = {
         "start": dt.time(9), "end": dt.time(17, 30), "team_ids": ("trial",), "timezone": "UTC",
     }
-    window = ModelAccessWindow.model_validate(fields)
+    window = router_types.ModelAccessWindow.model_validate(fields)
     updated = dt.datetime(2025, 6, 1, tzinfo=dt.UTC)
     entry: dict[str, CallValue] = {
         "model_name": "team", "litellm_params": {"model": "openai/gpt-4o"},
@@ -867,13 +861,13 @@ def test_settings_text_format() -> None:
 def test_settings_models() -> None:
     assert normalize_strategy(None) is None
     assert normalize_strategy("simple-shuffle") == "simple-shuffle"
-    assert normalize_strategy(RoutingStrategy.COST_BASED) == "cost-based-routing"
+    assert normalize_strategy(router_types.RoutingStrategy.COST_BASED) == "cost-based-routing"
     text = settings_text(
         SIGNATURE,
-        retry_policy=RetryPolicy(DefaultRetries=0),
+        retry_policy=router_types.RetryPolicy(DefaultRetries=0),
         allowed_fails_policy=AllowedFailsPolicy(TimeoutErrorAllowedFails=1),
         alerting_config=AlertingConfig(webhook_url="https://example.org", alerting_threshold=None),
-        routing_strategy=RoutingStrategy.LEAST_BUSY,
+        routing_strategy=router_types.RoutingStrategy.LEAST_BUSY,
     )
     assert JSON_OBJECT.validate_json(text) == {
         "retry_policy": {"DefaultRetries": 0},
@@ -882,7 +876,7 @@ def test_settings_models() -> None:
         "routing_strategy": "least-busy",
     }
     with pytest.raises(ValueError, match="least-busy"):
-        Router(routing_strategy=RoutingStrategy.LEAST_BUSY)
+        Router(routing_strategy=router_types.RoutingStrategy.LEAST_BUSY)
     with pytest.raises(ValueError, match="unknown-strategy"):
         Router(routing_strategy="unknown-strategy")
 
@@ -939,7 +933,7 @@ class RecordingRouter(Router):
 
     @override
     def apply_default_settings(self) -> None:
-        assert self.retry_policy == RetryPolicy(DefaultRetries=1)
+        assert self.retry_policy == router_types.RetryPolicy(DefaultRetries=1)
         assert self.native_endpoints.__class__ is NativeRouterEndpoints
         assert self.model_names == set()
         self.events = ["initialized"]
@@ -956,14 +950,14 @@ def test_methods_lifecycle() -> None:
     router = RecordingRouter(retry_policy={"DefaultRetries": 1})
     router.discard()
     before_reset = router.retry_policy
-    assert before_reset == RetryPolicy(DefaultRetries=1)
+    assert before_reset == router_types.RetryPolicy(DefaultRetries=1)
     assert router.events == ["initialized"]
     router.reset()
     assert router.retry_policy is None
     assert router.events == ["initialized", "flushed"]
-    other = Router(retry_policy=RetryPolicy(DefaultRetries=0))
+    other = Router(retry_policy=router_types.RetryPolicy(DefaultRetries=0))
     other.flush_cache()
-    assert other.retry_policy == RetryPolicy(DefaultRetries=0)
+    assert other.retry_policy == router_types.RetryPolicy(DefaultRetries=0)
 
 
 @pytest.mark.parametrize(
@@ -977,14 +971,14 @@ def test_methods_lifecycle() -> None:
 )
 def test_methods_mask(key: str, masked: str, *, redact: bool) -> None:
     betterlite.redact_user_api_key_info = redact
-    item: DeploymentTypedDict = {
+    item: router_types.DeploymentTypedDict = {
         "model_name": "primary",
         "litellm_params": {
             "api_key": key, "model": "openai/gpt-4o", "aws_secret_access_key": GOOD_KEY,
         },
         "model_info": {"id": "test"},
     }
-    expected: LiteLLMParamsTypedDict = {
+    expected: router_types.LiteLLMParamsTypedDict = {
         "api_key": masked, "model": "openai/gpt-4o", "aws_secret_access_key": GOOD_KEY,
     }
     printed = Router().print_deployment(item)
@@ -994,7 +988,9 @@ def test_methods_mask(key: str, masked: str, *, redact: bool) -> None:
 
 
 def test_methods_no_key() -> None:
-    item: DeploymentTypedDict = {"model_name": "primary", "litellm_params": {"model": "test"}}
+    item: router_types.DeploymentTypedDict = {
+        "model_name": "primary", "litellm_params": {"model": "test"},
+    }
     printed = Router().print_deployment(item)
     assert printed == item
     assert printed["litellm_params"] is not item["litellm_params"]
