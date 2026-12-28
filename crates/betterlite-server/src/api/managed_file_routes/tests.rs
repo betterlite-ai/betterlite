@@ -316,6 +316,34 @@ async fn native_file_delete(#[case] model: &str) {
     );
 }
 
+#[rstest]
+#[case::xai("xai/grok-3")]
+#[case::mistral("mistral/mistral-small-latest")]
+#[tokio::test]
+async fn native_delete_not_found(#[case] model: &str) {
+    let missing =
+        r#"{"error":{"message":"missing","type":"invalid_request_error","param":"file_id"}}"#;
+    let (base, seen, _tasks) = upstream(StatusCode::NOT_FOUND, missing).await;
+    let settings =
+        deployment("m", "d", base.trim_end_matches("/v1")).replace("openai/gpt-4o", model);
+    let (state, hooks) = gateway(&settings);
+    let app = router(state, Router::new(), Router::new());
+    let (status, body) = answer_of(app.oneshot(delete("/files/f?model=m")).await.unwrap()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body.pointer("/error/message").unwrap(), "missing");
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(body.pointer("/error/param").unwrap(), "file_id");
+    assert_eq!(body.pointer("/error/code").unwrap(), "404");
+    assert_eq!(
+        seen_lines(&seen),
+        ["DELETE /v1/files/f Bearer sk-batch-read"]
+    );
+    assert_eq!(hooks.calls().failures, 1);
+}
+
 #[tokio::test]
 async fn deleted_false_still_succeeds() {
     let (base, seen, _tasks) = upstream(

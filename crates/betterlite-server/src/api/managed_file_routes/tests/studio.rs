@@ -159,11 +159,16 @@ async fn studio_resumable(
 }
 
 #[rstest]
-#[case::success(StatusCode::OK)]
-#[case::failed_start(StatusCode::BAD_REQUEST)]
+#[case::success(StatusCode::OK, true, StatusCode::OK)]
+#[case::failed_start(StatusCode::BAD_REQUEST, true, StatusCode::BAD_REQUEST)]
+#[case::missing_session(StatusCode::OK, false, StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
-async fn studio_file_routes(#[case] status: StatusCode) {
-    let (base, mut requests, _tasks) = studio_mock(status, true).await;
+async fn studio_file_routes(
+    #[case] status: StatusCode,
+    #[case] location: bool,
+    #[case] expected: StatusCode,
+) {
+    let (base, mut requests, _tasks) = studio_mock(status, location).await;
     let app = family::file_app("gemini", "gemini/gemini-2.5-flash", &base);
     let request = family::upload("gemini", "assistants");
     let (created, record) = answer_of(app.clone().oneshot(request).await.unwrap()).await;
@@ -175,12 +180,11 @@ async fn studio_file_routes(#[case] status: StatusCode) {
         headers.get("x-goog-upload-header-content-length").unwrap(),
         "5"
     );
-    if status == StatusCode::BAD_REQUEST {
-        assert!(created.is_client_error(), "{record}");
+    assert_eq!(created, expected, "{record}");
+    if expected != StatusCode::OK {
         assert!(requests.try_recv().is_err());
         return;
     }
-    assert_eq!(created, StatusCode::OK, "{record}");
     assert_eq!(record.get("id").unwrap(), "files/f");
     let (url, sent, body, finalize) = requests.try_recv().unwrap();
     assert_eq!(finalize, Method::POST);
