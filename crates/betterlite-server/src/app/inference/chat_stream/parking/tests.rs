@@ -19,6 +19,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use rstest::rstest;
 
+use super::super::logging::ChatParking;
 use super::super::tests::{DONE, FIRST, LAST, booted, caller as api_key, config};
 use super::super::{ChatStreamInput, StreamCaller, chat_stream, logged_request};
 use super::chat_parking;
@@ -102,7 +103,8 @@ async fn parking_arms_one_parking_that_the_logged_request_holds() {
     let (server, _hooked) = guarded(Some(post_call()), true, Ok(None)).await;
     let state = request_state();
     let caller = caller_over(&server, &state);
-    let parking = chat_parking(&caller, &counter(&server), &api_key())
+    let tokens = Arc::clone(&server.chat_calls().unwrap().counter);
+    let parking = chat_parking(&caller, &tokens, &api_key())
         .await
         .unwrap()
         .expect("a post_call guardrail arms the stream");
@@ -112,15 +114,16 @@ async fn parking_arms_one_parking_that_the_logged_request_holds() {
         lock(&parking.request_data.0).get("model"),
         Some(&GuardrailValue::Text("chat".to_owned()))
     );
-    let logged = logged_request(&server, caller.logging.as_ref(), Some(&parking))
+    let chat = ChatParking {
+        counter: Arc::clone(&tokens),
+        deferred: Some(Arc::clone(&parking)),
+    };
+    let logged = logged_request(&server, caller.logging.as_ref(), Some(chat))
         .unwrap()
         .unwrap();
-    assert!(
-        logged
-            .parking
-            .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(held, &parking))
-    );
+    let held = logged.parking.unwrap();
+    assert!(Arc::ptr_eq(&held.counter, &tokens));
+    assert!(Arc::ptr_eq(&held.deferred.unwrap(), &parking));
 }
 
 #[rstest]

@@ -46,7 +46,7 @@ use crate::app::inference::chat_stream::{
     assembly::priced_items,
     end_of_stream::StreamEnd,
     logged_request,
-    logging::ChatRequestLogging,
+    logging::{ChatParking, ChatRequestLogging},
     snapshot::ChunkLog,
     tests::{DONE, booted, config},
 };
@@ -276,9 +276,13 @@ fn logged_end(server: &Arc<ServerState>) -> (StreamEnd, Arc<Mutex<LoggingState>>
     logging.parked.on_complete = Some(Arc::new(Park));
     let state = Arc::new(Mutex::new(logging));
     let tracker = TaskTracker::new();
+    let chat = ChatParking {
+        counter: Arc::clone(&server.chat_calls().unwrap().counter),
+        deferred: None,
+    };
     let end = StreamEnd {
         logging: Arc::new(ChatRequestLogging {
-            logged: logged_request(server, Some(&state), None).unwrap(),
+            logged: logged_request(server, Some(&state), Some(chat)).unwrap(),
             tracker: tracker.clone(),
             now: SystemTime::now,
         }),

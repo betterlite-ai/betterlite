@@ -14,7 +14,7 @@ use rust_decimal::Decimal;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
-use super::{ChatRequestLogging, LoggedRequest};
+use super::{ChatParking, ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::tests::{Counted, booted, config, logging_state};
 use crate::guardrails::proxy_stream_wrapper::env::SharedRequestData;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
@@ -59,7 +59,10 @@ fn parked_logging(
     let logging = ChatRequestLogging {
         logged: Some(LoggedRequest {
             state: shared,
-            parking: Some(Arc::clone(&parking)),
+            parking: Some(ChatParking {
+                counter: Arc::clone(&server.chat_calls().unwrap().counter),
+                deferred: Some(Arc::clone(&parking)),
+            }),
             success: Arc::clone(&Slot::wiring(server).unwrap().success),
         }),
         tracker: TaskTracker::new(),
@@ -439,4 +442,19 @@ async fn assembly_reads_the_passed_clock() {
         .await;
     let text = serde_json::to_string(&assembled.unwrap().unwrap()).unwrap();
     assert!(text.contains(r#""expires_at":1000003600"#), "{text}");
+}
+
+#[tokio::test]
+async fn partial_assembly_counts_with_the_served_model() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (logging, _parking) = parked_logging(&server, None, false);
+    let frame = r#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"你好"}}]}"#;
+    let chunk = serde_json::from_str(frame).unwrap();
+    let partial = logging
+        .assemble_partial(&JsonObject::new(), &[chunk], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = serde_json::to_value(partial).unwrap();
+    assert_eq!(reply.pointer("/usage/completion_tokens").unwrap(), 1_i64);
 }

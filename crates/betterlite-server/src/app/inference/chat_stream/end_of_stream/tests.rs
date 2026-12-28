@@ -18,7 +18,7 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::{StreamEnd, finish_stream};
-use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
+use crate::app::inference::chat_stream::logging::{ChatParking, ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
     Counted, CountedRelease, FIRST, LAST, booted, caller, config, logging_state,
@@ -81,7 +81,10 @@ fn ended(
     let logging = Arc::new(ChatRequestLogging {
         logged: Some(LoggedRequest {
             state: Arc::clone(&state),
-            parking: None,
+            parking: Some(ChatParking {
+                counter: Arc::clone(&server.chat_calls().unwrap().counter),
+                deferred: None,
+            }),
             success: Arc::new(success),
         }),
         tracker: tracker.clone(),

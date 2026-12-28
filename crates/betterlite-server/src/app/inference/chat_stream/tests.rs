@@ -154,7 +154,9 @@ pub(crate) async fn assert_invalid_content(event: &str) {
         let data = frame.strip_prefix("data: ").unwrap();
         serde_json::from_str(data).unwrap()
     });
-    let _error = assembled_chunks(&chunks, None, SystemTime::now())
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let calls = state.chat_calls().unwrap();
+    let _error = assembled_chunks(&chunks, None, SystemTime::now(), calls.counter.as_ref())
         .await
         .unwrap_err();
 }
@@ -728,13 +730,13 @@ async fn hidden_usage_is_billed() {
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(br#"{"model":"chat","messages":[],"stream":true}"#).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let selected = Some((0, counter, SystemTime::now()));
+    let selected = Some((0, Arc::clone(&counter), SystemTime::now()));
     let (items, _billing) =
         priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let client: Vec<_> = items.collect().await;
     assert_eq!(client.len(), 3);
     let stored = log.collected();
-    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now())
+    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now(), counter.as_ref())
         .await
         .unwrap()
         .unwrap();
@@ -850,10 +852,8 @@ async fn chunk_log_keeps_chunk_order() {
 
 fn assert_split_stop(bodies: &[JsonObject]) {
     let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
-    assert_eq!(
-        ids,
-        ["c1", "c2", "c2"].map(|id| Some(Json::Text(id.to_owned())))
-    );
+    let expected = ["c1", "c2", "c2"].map(|id| Some(Json::Text(id.to_owned())));
+    assert_eq!(ids, expected);
     let events = serde_json::to_value(bodies).unwrap();
     assert_eq!(events.pointer("/1/choices/0/delta/content").unwrap(), "bye");
     assert!(events.pointer("/1/choices/0/finish_reason").is_none());
