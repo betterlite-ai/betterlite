@@ -1,6 +1,7 @@
 use super::tokens::{database, reveal, rows};
 use super::{Ports, ScanSettings};
 use async_trait::async_trait;
+use betterlite_core::api::messages_compaction::convert::prompt_json;
 use betterlite_mcp::client::tools::progress::ProgressHost;
 use betterlite_mcp::client::tools::result::ToolCallResult;
 use betterlite_mcp::openapi_tools::output::OpenApiToolOutput;
@@ -96,7 +97,12 @@ impl LocalTools for &Ports {
         let context = local_auth(self, &request)
             .await
             .map_err(|error| local_auth_error(request.server, error))?;
-        match tool.handler.call(&request.arguments, &context).await {
+        let arguments = request
+            .arguments
+            .iter()
+            .map(|(name, value)| (name.clone(), prompt_json(value)))
+            .collect();
+        match tool.handler.call(&arguments, &context).await {
             Ok(OpenApiToolOutput::Text(text)) => Ok(ToolOutcome::Text(TextResult { text })),
             Ok(OpenApiToolOutput::Json {
                 value,
