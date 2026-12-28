@@ -169,10 +169,7 @@ where
 {
     let mut reply = client.send(request).await.map_err(|source| {
         let message = source.to_string();
-        if matches!(
-            source,
-            TransportError::ConnectTimeout(_) | TransportError::Deadline(_)
-        ) {
+        if let TransportError::ConnectTimeout(_) | TransportError::Deadline(_) = source {
             provider_error(408, message)
         } else if provider == "runwayml" {
             provider_error(500, message)
