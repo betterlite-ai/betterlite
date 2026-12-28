@@ -211,11 +211,11 @@ pub(super) fn ordinary(
     walk: &Walk<'_, '_>,
 ) -> Targets {
     let chains = Arc::clone(&successors.source.chains);
-    if let Some(client) = &chains.client {
-        return Arc::clone(client);
+    if chains.client_format {
+        return Arc::clone(&successors.client_targets);
     }
     let metadata = request_metadata(failed.request);
     let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
     let resolved = Successors::resolved(&chains, &lookup, walk);
-    successors.cache.shared(&resolved.ordinary)
+    successors.shared(&resolved.ordinary)
 }

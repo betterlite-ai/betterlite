@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::ptr::from_ref;
 use std::sync::Arc;
 
 use betterlite_config::sections::fallback_plans::Settings;
@@ -8,6 +7,7 @@ use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, Fa
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
+use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::targets::{
     has_client_fallback_format, target_model_group,
@@ -22,6 +22,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 
 use super::error_classes::context;
+use super::fallback_helpers::{AttemptKind, Source};
 
 pub(super) type Targets = Arc<[FallbackTarget]>;
 type Entries = Option<Arc<[FallbackChainEntry]>>;
@@ -32,7 +33,7 @@ pub(super) struct ParsedChains {
     pub(super) fallbacks: Entries,
     pub(super) context_window: Entries,
     pub(super) content_policy: Entries,
-    pub(super) client: Option<Targets>,
+    pub(super) client_format: bool,
     // The engine pops the raw flag and can only stamp it when a metadata bucket exists.
     pub(super) disabled: bool,
 }
@@ -51,7 +52,7 @@ impl ParsedChains {
     pub(super) fn new(run: &FallbackRun) -> Result<Self, RouterError> {
         let fallbacks = parse_chain("fallbacks", &run.fallbacks)?;
         Ok(Self {
-            client: client_targets(&run.fallbacks, fallbacks.as_deref()),
+            client_format: matches!(&run.fallbacks, Json::List(items) if has_client_fallback_format(Some(items))),
             fallbacks,
             context_window: parse_chain("context_window_fallbacks", &run.context_window_fallbacks)?,
             content_policy: parse_chain("content_policy_fallbacks", &run.content_policy_fallbacks)?,
@@ -60,36 +61,48 @@ impl ParsedChains {
     }
 }
 
-fn client_targets(value: &Json, entries: Option<&[FallbackChainEntry]>) -> Option<Targets> {
-    let Json::List(items) = value else {
-        return None;
-    };
-    has_client_fallback_format(Some(items)).then(|| {
-        entries
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|entry| match entry {
-                FallbackChainEntry::Target(target) => Some(target.clone()),
-                FallbackChainEntry::Group(_) => None,
-            })
-            .collect()
-    })
+pub(super) fn client_targets(entries: Option<&[FallbackChainEntry]>) -> Targets {
+    entries
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| match entry {
+            FallbackChainEntry::Target(target) => Some(target.clone()),
+            FallbackChainEntry::Group(_) => None,
+        })
+        .collect()
 }
 
 #[derive(Default)]
-pub(super) struct ChainCache {
-    nested: BTreeMap<String, (Entries, Option<Targets>)>,
-    groups: BTreeMap<usize, Targets>,
+pub(super) struct NestedChains {
+    by_value: BTreeMap<String, (Entries, Option<Targets>)>,
 }
 
-impl ChainCache {
-    // Parameterized targets override only the lists they supply. The engine restores the request for siblings.
+impl NestedChains {
     pub(super) fn for_hop(
         &mut self,
-        base: &ParsedChains,
+        source: &Source,
+        client: &Targets,
+        failed: &FailedHop<'_>,
+        walk: &Walk<'_, '_>,
+    ) -> Result<(ParsedChains, Targets), FallbackError> {
+        let mut chains = source.chains.as_ref().clone();
+        let mut targets = Arc::clone(client);
+        if walk.state.in_fallback
+            && let AttemptKind::Async(attempt) = &source.kind
+            && attempt.delegate_nested_fallbacks()
+        {
+            self.apply(&mut chains, &mut targets, failed.request)?;
+        }
+        Ok((chains, targets))
+    }
+
+    // Parameterized targets override only the lists they supply. The engine restores the request for siblings.
+    fn apply(
+        &mut self,
+        chains: &mut ParsedChains,
+        targets: &mut Targets,
         request: &RequestMap,
-    ) -> Result<ParsedChains, FallbackError> {
-        let mut chains = base.clone();
+    ) -> Result<(), FallbackError> {
         for (field, entries) in [
             ("fallbacks", &mut chains.fallbacks),
             ("context_window_fallbacks", &mut chains.context_window),
@@ -98,41 +111,38 @@ impl ChainCache {
             let Some(value) = request.get(field) else {
                 continue;
             };
-            let invalid = || FallbackError::InvalidField {
-                field: field.to_owned(),
-                expected: "a fallback list",
-            };
-            let wire = serde_json::to_string(value).map_err(|_error| invalid())?;
-            let cached = match self.nested.entry(wire) {
-                Entry::Occupied(held) => held.into_mut(),
-                Entry::Vacant(slot) => {
-                    let parsed = decode_chain(slot.key()).map_err(|_error| invalid())?;
-                    let client = client_targets(value, parsed.as_deref());
-                    slot.insert((parsed, client))
-                }
-            };
-            entries.clone_from(&cached.0);
+            let (parsed, direct) = self.cached(field, value)?;
+            entries.clone_from(parsed);
             if field == "fallbacks" {
-                chains.client.clone_from(&cached.1);
+                chains.client_format = direct.is_some();
+                if let Some(client) = direct {
+                    *targets = Arc::clone(client);
+                }
             }
         }
-        Ok(chains)
+        Ok(())
     }
 
-    pub(super) fn shared(&mut self, state: &ChainState<'_>) -> Targets {
-        let ChainState::Resolved(found) = state else {
-            return Arc::default();
+    fn cached(
+        &mut self,
+        field: &str,
+        value: &Json,
+    ) -> Result<&(Entries, Option<Targets>), FallbackError> {
+        let invalid = || FallbackError::InvalidField {
+            field: field.to_owned(),
+            expected: "a fallback list",
         };
-        let Some(first) = state.targets().first() else {
-            return Arc::default();
-        };
-        // A resolved group supplies its entire list. The source and nested cache keep plan addresses stable.
-        let key = from_ref(*first).addr();
-        let cached = self
-            .groups
-            .entry(key)
-            .or_insert_with(|| found.targets.iter().copied().cloned().collect());
-        Arc::clone(cached)
+        let wire = serde_json::to_string(value).map_err(|_error| invalid())?;
+        match self.by_value.entry(wire) {
+            Entry::Occupied(held) => Ok(held.into_mut()),
+            Entry::Vacant(slot) => {
+                let parsed = decode_chain(slot.key()).map_err(|_error| invalid())?;
+                let direct =
+                    matches!(value, Json::List(items) if has_client_fallback_format(Some(items)))
+                        .then(|| client_targets(parsed.as_deref()));
+                Ok(slot.insert((parsed, direct)))
+            }
+        }
     }
 }
 

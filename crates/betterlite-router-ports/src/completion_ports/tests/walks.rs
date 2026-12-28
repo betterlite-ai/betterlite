@@ -31,10 +31,11 @@ use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::{ChainCache, ParsedChains, resolve};
+use crate::completion_ports::chains::{ParsedChains, resolve};
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
+use crate::completion_ports::successors::Successors;
 use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
@@ -337,11 +338,9 @@ fn policy_receives_backup_target() {
     assert!(target.excluded_deployment_ids.is_empty());
 }
 
-#[test]
-fn hop_counts_keep_the_snapshot() {
+fn walk_source(run: &FallbackRun) -> Source {
     let router = with_backup();
-    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let source = Source {
+    Source {
         kind: AttemptKind::Async(Arc::new(Scripted {
             seen: Mutex::new(Vec::new()),
             script: Script::Ordinary(chat_fails_down),
@@ -351,8 +350,14 @@ fn hop_counts_keep_the_snapshot() {
         pending: Arc::default(),
         router,
         services: Arc::new(Services),
-        chains: Arc::new(ParsedChains::new(&run).unwrap()),
-    };
+        chains: Arc::new(ParsedChains::new(run).unwrap()),
+    }
+}
+
+#[test]
+fn hop_counts_keep_the_snapshot() {
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let source = walk_source(&run);
     *source.router.catalog.write().unwrap() = two_deployments().catalog_snapshot();
     assert_eq!(source.model_group_size("chat"), 2);
     assert_eq!(source.model_group_size("backup"), 1);
@@ -658,13 +663,14 @@ fn fallback_deadline_preserves_the_typed_timeout_cause() {
 
 #[test]
 fn wildcard_groups_share_the_same_target_storage() {
-    let tables = NameTables::new(&with_backup().catalog_snapshot());
     let run = run_of(
         chat_request("chat"),
         [r#"[{"*":["a","b","c"]}]"#, "null", "null"],
     );
-    let chains = ParsedChains::new(&run).unwrap();
-    let mut cache = ChainCache::default();
+    let source = Arc::new(walk_source(&run));
+    let tables = NameTables::new(&source.snapshot);
+    let chains = Arc::clone(&source.chains);
+    let mut successors = Successors::new(source, Arc::default(), &AppliedSettings::default());
     let mut targets = |group: &str| {
         let state = resolve(
             chains.fallbacks.as_deref(),
@@ -672,7 +678,7 @@ fn wildcard_groups_share_the_same_target_storage() {
             &tables.names(),
             &AttemptedTargets::default(),
         );
-        cache.shared(&state)
+        successors.shared(&state)
     };
     let initial = targets("chat");
     assert_eq!(initial.len(), 3);
