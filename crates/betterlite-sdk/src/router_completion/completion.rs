@@ -148,8 +148,8 @@ enum PythonMock {
         message: String,
     },
     Reply {
-        body: JsonObject,
-        chunks: [JsonObject; 2],
+        body: Box<JsonObject>,
+        chunks: Box<[JsonObject; 2]>,
     },
 }
 
@@ -210,7 +210,7 @@ impl CallTarget for PythonMockTarget {
             PythonMock::Reply { body, chunks } => {
                 let stream =
                     stream_flag(&arguments).map_err(|error| CallError::from(error.class))?;
-                Ok(mock_reply(model, stream, body, chunks))
+                Ok(mock_reply(model, stream, *body, *chunks))
             }
         }
     }
