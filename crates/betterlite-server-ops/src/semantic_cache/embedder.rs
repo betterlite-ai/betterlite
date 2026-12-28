@@ -195,9 +195,12 @@ enum QdrantFailure {
 
 impl From<QdrantFailure> for QdrantEmbedError {
     fn from(error: QdrantFailure) -> Self {
-        Self::Failed {
-            message: error.to_string(),
-        }
+        let message = if let QdrantFailure::Service(SemanticEmbeddingError::Call(source)) = &error {
+            source.to_string()
+        } else {
+            error.to_string()
+        };
+        Self::Failed { message }
     }
 }
 
