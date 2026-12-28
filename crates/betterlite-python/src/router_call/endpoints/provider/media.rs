@@ -1,16 +1,18 @@
 use super::{
     Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
-    error::{provider_status, status},
+    error::{EndpointError, provider_status, status},
     fields::{opt_text, reject_remaining},
 };
-use crate::embeddings::error::CallFailure;
-use crate::embeddings::session::header_map;
+use crate::embeddings::{error::CallFailure, session::header_map};
 use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
+use betterlite_config::sections::{Section as _, azure_endpoints};
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
 use betterlite_core::operation::moderation::route_error;
+use betterlite_core::{email_date, retry_after::should_retry};
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{
     JsonPost, ProxiedClient, UpstreamResponse, outbound::OutboundRequest,
     transport_error::TransportError,
@@ -31,7 +33,10 @@ use betterlite_openai::moderation_response::ModerationResponse;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use http::HeaderMap;
+use jiff::Timestamp;
+use rand::RngExt as _;
 use serde_json::Number;
+use std::ops::Div as _;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -67,7 +72,10 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
     reject_remaining(&args)?;
     let request = convert(&fields)?;
     let response = if model == Json::Null {
-        model_free(&state.client, &deployment, &request).await
+        let settings = azure_endpoints::Raw::default()
+            .convert(&state.environment)
+            .map_err(EndpointError::Invalid)?;
+        model_free(state, &deployment, &request, settings.default_max_retries).await
     } else {
         moderation_execution::send(&state.executor, &deployment, &request)
             .await
@@ -79,10 +87,6 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
         ("litellm_model_name".to_owned(), model),
         ("litellm_call_id".to_owned(), Json::Text(call_id)),
         ("response_cost".to_owned(), Json::Number(Number::from(0_u8))),
-        (
-            "additional_headers".to_owned(),
-            Json::Object(RequestMap::new()),
-        ),
     ]);
     let mut body: RequestMap = convert(&response)?;
     body.insert("_hidden_params".to_owned(), Json::Object(hidden));
@@ -200,9 +204,10 @@ impl ImageTransport<'_> {
 
 // The shared moderation executor would add a model the caller omitted.
 async fn model_free(
-    client: &ProxiedClient,
+    state: &SessionState,
     deployment: &ChatDeployment,
     request: &ModerationRequest,
+    retries: i64,
 ) -> Result<ModerationResponse, ModerationError> {
     let url = deployment
         .endpoint_for("moderations")
@@ -212,31 +217,83 @@ async fn model_free(
         .ok_or(ModerationError::MissingApiKey)?;
     let body =
         serde_json::to_vec(request).map_err(|source| ModerationRequestError::Encode { source })?;
-    let mut delays = [Duration::from_millis(500), Duration::from_secs(1)].into_iter();
+    let mut backoff = Duration::from_millis(500);
+    let mut attempt = 0_i64;
     loop {
         let post = JsonPost {
             url: url.clone(),
             authorization: authorization.clone(),
-            headers: Vec::new(),
+            headers: moderation_headers(state, attempt),
             body: body.clone(),
             timeout: deployment.timeout,
             body_limit: 0x0200_0000,
         };
-        let response = client
-            .post_json(post)
-            .await
-            .map_err(|source| ModerationError::Http { source })?;
+        let result = state.client.post_json(post).await;
+        if attempt < retries
+            && let Some(delay) = state.moderation_delay(&result, backoff, Timestamp::now())
+        {
+            sleep(delay).await;
+            attempt = attempt.saturating_add(1);
+            backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
+            continue;
+        }
+        let response = result.map_err(|source| ModerationError::Http { source })?;
         if response.status < 400 {
             return Ok(ModerationResponse::parse(&response.body)?);
         }
-        if matches!(response.status, 408 | 409 | 429 | 500..=599)
-            && let Some(delay) = delays.next()
-        {
-            sleep(delay).await;
-        } else {
-            return Err(ModerationError::Provider {
-                response: Box::new(response),
-            });
+        return Err(ModerationError::Provider {
+            response: Box::new(response),
+        });
+    }
+}
+
+fn moderation_headers(state: &SessionState, attempt: i64) -> Vec<(&'static str, String)> {
+    let mut headers = vec![("x-stainless-retry-count", attempt.to_string())];
+    for (name, key) in [
+        ("openai-organization", "OPENAI_ORG_ID"),
+        ("openai-project", "OPENAI_PROJECT_ID"),
+    ] {
+        if let Some(value) = state.environment.get(key).filter(|text| !text.is_empty()) {
+            headers.push((name, value.clone()));
         }
+    }
+    headers
+}
+
+impl SessionState {
+    pub(in crate::router_call::endpoints) fn moderation_delay(
+        &self,
+        result: &Result<UpstreamResponse, HttpError>,
+        backoff: Duration,
+        now: Timestamp,
+    ) -> Option<Duration> {
+        if let Ok(response) = result {
+            let header = |name| response.headers.get(name)?.to_str().ok();
+            let retry = header("x-should-retry")
+                .and_then(|value| value.parse::<bool>().ok())
+                .unwrap_or_else(|| should_retry(response.status));
+            if response.status < 400 || !retry {
+                return None;
+            }
+            let standard = header("retry-after");
+            let seconds = header("retry-after-ms")
+                .and_then(|text| text.parse::<f64>().ok())
+                .map(|milliseconds| milliseconds.div(1_000.0_f64))
+                .or_else(|| standard?.parse().ok())
+                .or_else(|| {
+                    let date = email_date::parsedate_tz(standard?)?;
+                    let target = Timestamp::from_second(email_date::mktime_tz(&date)?).ok()?;
+                    Some(target.duration_since(now).as_secs_f64())
+                });
+            if let Some(delay) = seconds.filter(|value| value.is_finite() && *value > 0.0) {
+                let duration = Duration::try_from_secs_f64(delay).ok()?;
+                return (delay <= 120.0).then_some(duration);
+            }
+        } else if !matches!(result, Err(HttpError::Timeout | HttpError::Request(_))) {
+            return None;
+        }
+        let rng = &self.executor.random;
+        let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(backoff.mul_f64(random.random::<f64>().mul_add(-0.25, 1.0)))
     }
 }

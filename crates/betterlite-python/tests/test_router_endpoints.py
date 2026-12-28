@@ -29,6 +29,7 @@ from test_videos_calls import VideoServer
 from typing_extensions import TypedDict
 
 import betterlite
+from betterlite import exceptions as errors
 from betterlite._completion.arguments import JSON_OBJECT, MESSAGES, SessionLike
 from betterlite._completion.errors import SdkAPIError
 from betterlite._endpoints.payload import CallValue
@@ -40,28 +41,11 @@ from betterlite._router.endpoints import RouterEndpoints
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
-from betterlite.exceptions import (
-    APIError,
-    AuthenticationError,
-    BadRequestError,
-    InternalServerError,
-    NotFoundError,
-    RateLimitError,
-    Timeout,
-)
+from betterlite.exceptions import APIError, BadRequestError, NotFoundError, RateLimitError, Timeout
 from betterlite.exceptions._openai_base import APIStatusError
-from betterlite.types.containers.main import (
-    ContainerFileObject,
-    ContainerObject,
-    DeleteContainerFileResponse,
-)
+from betterlite.types import utils as u
+from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIModerationResponse
-from betterlite.types.utils import (
-    EmbeddingResponse,
-    ImageResponse,
-    ModelResponse,
-    TextCompletionResponse,
-)
 from betterlite.types.videos.main import VideoObject
 
 
@@ -74,7 +58,9 @@ class Reference(Protocol):
 
 
 LITELLM: Reference = importlib.import_module("litellm")
-TEXT_REPLY: TypeAdapter[TextCompletionResponse] = TypeAdapter(InstanceOf[TextCompletionResponse])
+TEXT_REPLY: TypeAdapter[u.TextCompletionResponse] = TypeAdapter(
+    InstanceOf[u.TextCompletionResponse],
+)
 
 
 def router_for(
@@ -160,7 +146,7 @@ def test_calls_media() -> None:
         base = f"{server.url}/v1"
         embeddings = router_for(base, "text-embedding-3-small")
         match asyncio.run(embeddings.aembedding("public", ["hello"], extra_body={"foo": "bar"})):
-            case EmbeddingResponse() as embedding:
+            case u.EmbeddingResponse() as embedding:
                 assert embedding.model == "text-embedding-3-small"
                 hidden = embedding._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5930
                 assert hidden["api_base"] == base
@@ -190,6 +176,8 @@ def test_calls_moderation(options: dict[str, CallValue], monkeypatch: pytest.Mon
         base = f"{server.url}/v1"
         monkeypatch.setenv("OPENAI_BASE_URL", base)
         monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
+        monkeypatch.setenv("OPENAI_ORG_ID", "org-router")
+        monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-local")
         router = router_for(base, model)
         expected = f"openai/{model}" if "model" in options else None
         match asyncio.run(router.amoderation(input="hello", **options)):
@@ -207,6 +195,10 @@ def test_calls_moderation(options: dict[str, CallValue], monkeypatch: pytest.Mon
         body = {"input": "hello"}
         if expected is not None:
             body["model"] = model
+        else:
+            headers = httpx.Headers(moderate["headers"])
+            assert headers["openai-organization"] == "org-router"
+            assert headers["openai-project"] == "proj-local"
         assert JSON_OBJECT.validate_json(moderate["body"]) == body
 
 
@@ -248,7 +240,7 @@ def test_calls_configured_fallback() -> None:
         assert sent["path"] == "/v1/embeddings"
         assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
         match result:
-            case EmbeddingResponse():
+            case u.EmbeddingResponse():
                 assert result.model == "text-embedding-3-small"
             case object():
                 pytest.fail("expected the fallback embedding")
@@ -258,7 +250,7 @@ def test_calls_mock_embedding() -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", "text-embedding-3-small")
         match asyncio.run(router.aembedding("public", "hi", mock_response=[0.2])):
-            case EmbeddingResponse() as result:
+            case u.EmbeddingResponse() as result:
                 item = JSON_OBJECT.validate_python(result.data[0])
                 assert item["embedding"] == [0.2]
             case object():
@@ -276,7 +268,7 @@ def test_calls_images() -> None:
             image=[b"first-data", ("lake.png", b"lake-data", "image/webp")],
         ))
         match generated, edited:
-            case ImageResponse() as image, ImageResponse() as edit:
+            case u.ImageResponse() as image, u.ImageResponse() as edit:
                 assert image.data[0].url == "https://example.test/generated.png"
                 assert edit.data[0].url == "https://example.test/edited.png"
             case object():
@@ -370,22 +362,15 @@ def test_calls_vector_search() -> None:
     with vector.VectorServer() as server:
         router = router_for(server.url, "gpt-4o")
         limit = 4
+        args = {"model": "public", "vector_store_id": vector.STORE_ID, "query": vector.SEARCH_QUERY}
         results = (
-            asyncio.run(router.avector_store_search(
-                model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
-            )),
-            router.vector_store_search(
-                model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
-                max_num_results=limit,
-            ),
+            asyncio.run(router.avector_store_search(**args)),
+            router.vector_store_search(max_num_results=limit, **args),
         )
         for result in results:
-            match result:
-                case dict():
-                    assert set(result) == {"object", "search_query", "data"}
-                    assert result["data"] == vector.search_payload()["data"]
-                case object():
-                    pytest.fail("expected vector search data")
+            page = JSON_OBJECT.validate_python(result, strict=True)
+            assert set(page) == {"object", "search_query", "data"}
+            assert page["data"] == vector.search_payload()["data"]
         first, second = server.calls
         assert second["body"]["max_num_results"] == limit
         for call in (first, second):
@@ -436,7 +421,7 @@ def test_calls_chat_text(mode: str) -> None:
             "public", "hello", stream=mode != "buffered",
             complete_response=False if mode == "override" else None,
         )):
-            case TextCompletionResponse() as answer if mode != "override":
+            case u.TextCompletionResponse() as answer if mode != "override":
                 expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
                 assert answer.choices[0].text == expected
             case TextCompletionStreamWrapper() as stream if mode == "override":
@@ -456,7 +441,7 @@ def test_calls_text_stream(*, complete: bool) -> None:
         match router.text_completion("public", "hello", stream=True, complete_response=complete):
             case TextCompletionStreamWrapper() as stream if not complete:
                 assert [part.choices[0].text for part in stream][: len(expected)] == expected
-            case TextCompletionResponse() as reply if complete:
+            case u.TextCompletionResponse() as reply if complete:
                 assert reply.choices[0].text == "".join(expected)
             case object():
                 pytest.fail("expected a blocking stream")
@@ -467,10 +452,7 @@ def test_calls_batch_operations() -> None:
     with batch.BatchServer() as create, ListServer() as pages:
         router = router_for(create.url, GOOD_MODEL)
         timeout = httpx.Timeout(6, connect=2)
-        asyncio.run(router.acreate_batch(
-            "public", input_file_id=batch.INPUT_FILE_ID, endpoint=batch.ENDPOINT,
-            completion_window=batch.WINDOW, timeout=timeout,
-        ))
+        asyncio.run(sdk_call(router, "create", timeout=timeout))
         asyncio.run(router.aretrieve_batch("public", batch_id=batch.BATCH_ID, timeout=timeout))
         item = f"{batch.BATCH_PATH}/{batch.BATCH_ID}"
         assert [call["path"] for call in create.calls] == [batch.BATCH_PATH, item]
@@ -641,17 +623,9 @@ def test_calls_vector_create() -> None:
 
 class ProviderError(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        self.reject()
-
-    def do_GET(self) -> None:
-        self.reject()
-
-    def reject(self) -> None:
         parts = self.path.split("/")
         status = int(parts[1])
-        error = {
-            "message": "rejected", "type": parts[2], "param": "input",
-        }
+        error = {"message": "rejected", "type": parts[2], "param": "input"}
         if "no-code" not in parts:
             error["code"] = "denied"
         payload: dict[str, dict[str, str]] = {"error": error}
@@ -663,14 +637,22 @@ class ProviderError(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("X-Vendor", "vendor")
+        if (count := self.headers.get("x-stainless-retry-count")) is not None:
+            self.send_header("X-Should-Retry", parts[2])
+            self.send_header("X-Attempt", count)
+            self.send_header("Retry-After-Ms", "1")
         self.end_headers()
         self.wfile.write(content)
+
+    def do_GET(self) -> None:
+        self.do_POST()
 
 
 @contextmanager
 def rejecting_provider(
     status: int, model: str = GOOD_MODEL, *,
     with_code: bool = True, kind: str = "invalid_request_error",
+    env: pytest.MonkeyPatch | None = None,
 ) -> Generator[RouterEndpoints, None, None]:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError) as server:
         worker = threading.Thread(target=server.serve_forever)
@@ -678,10 +660,28 @@ def rejecting_provider(
         try:
             suffix = "" if with_code else "/no-code"
             base = f"http://127.0.0.1:{server.server_port}/{status}/{kind}{suffix}"
+            if env is not None:
+                env.setenv("OPENAI_BASE_URL", base)
+                env.setenv("OPENAI_API_KEY", GOOD_KEY)
             yield router_for(base, model)
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize(("retries", "directive", "last"), [
+    ("0", "true", "0"), ("1", "default", "1"), ("3", "true", "3"), ("2", "false", "0"),
+])
+def test_calls_moderation_retries(
+    monkeypatch: pytest.MonkeyPatch, retries: str, directive: str, last: str,
+) -> None:
+    monkeypatch.setenv("DEFAULT_MAX_RETRIES", retries)
+    server = rejecting_provider(429, kind=directive, env=monkeypatch)
+    with server as router, pytest.raises(RateLimitError) as raised:
+        asyncio.run(router.amoderation(input="hi"))
+    response = raised.value.response
+    assert response is not None
+    assert response.headers["x-attempt"] == last
 
 
 @pytest.mark.parametrize("status", [400, 429])
@@ -802,7 +802,8 @@ def test_calls_video_list() -> None:
         page = JSON_OBJECT.validate_python(router.video_list(model="public"))
         listed = JSON_OBJECT.validate_python(asyncio.run(router.avideo_list(model="public")))
     assert "_hidden_params" not in page
-    assert listed.pop("_hidden_params")
+    hidden = JSON_OBJECT.validate_python(listed.pop("_hidden_params"))
+    assert hidden["model_id"] == "east"
     assert page == listed
     assert page["data"]
 
@@ -830,7 +831,7 @@ def test_calls_video_get_errors() -> None:
 def test_calls_video_status() -> None:
     with (
         rejecting_provider(400, "sora-2", kind="bad_input") as router,
-        pytest.raises(InternalServerError) as raised,
+        pytest.raises(errors.InternalServerError) as raised,
     ):
         asyncio.run(router.avideo_status(model="public", video_id="vid-1"))
     error = raised.value
@@ -892,7 +893,7 @@ def test_calls_sdk_status(
 def test_calls_responses_error() -> None:
     with ResponsesServer() as server:
         router = router_for(server.url, GOOD_MODEL, "bad-key")
-        with pytest.raises(AuthenticationError) as raised:
+        with pytest.raises(errors.AuthenticationError) as raised:
             asyncio.run(router.aresponses(model="public", input="hi"))
         assert raised.value.status_code == HTTPStatus.UNAUTHORIZED
 
@@ -903,7 +904,7 @@ def test_calls_hidden_params() -> None:
         "_hidden_params": {"model_id": "east"},
     }
     match answer_from("acreate_container", json.dumps(fields)):
-        case ContainerObject() as result:
+        case ct.ContainerObject() as result:
             hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2159
             assert hidden == {"model_id": "east"}
             assert "_hidden_params" not in JSON_OBJECT.validate_json(result.model_dump_json())
@@ -948,7 +949,7 @@ def test_calls_container_mock() -> None:
 
 def check_container(result: Answer, base: str) -> None:
     match result:
-        case ContainerObject():
+        case ct.ContainerObject():
             assert result.name == CONTAINER_NAME
             hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L118
             assert hidden["api_base"] == base
@@ -967,7 +968,7 @@ def test_calls_container_files() -> None:
             model="public", container_id=CONTAINER_ID, file_id=FILE_ID,
         ))
         match retrieved, deleted:
-            case ContainerFileObject() as file, DeleteContainerFileResponse() as deletion:
+            case ct.ContainerFileObject() as file, ct.DeleteContainerFileResponse() as deletion:
                 assert file.id == deletion.id == FILE_ID
                 assert deletion.deleted
             case object():
@@ -983,14 +984,14 @@ def test_calls_batch_groups() -> None:
         ]
         succeeded, failed = asyncio.run(router.abatch_completion(["public"], messages))
         match succeeded, failed:
-            case [ModelResponse() as answer], [BadRequestError()]:
+            case [u.ModelResponse() as answer], [BadRequestError()]:
                 assert answer.choices[0].message.content == "first"
             case object():
                 pytest.fail("expected one successful group and one failed group")
         (reply,) = asyncio.run(router.abatch_completion(
             ["public"], [{"role": "user", "content": "first"}]))
         match reply:
-            case ModelResponse():
+            case u.ModelResponse():
                 assert reply.choices[0].message.content == "first"
             case Exception():
                 pytest.fail(f"batch completion raised {reply!r}")

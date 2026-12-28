@@ -1,15 +1,27 @@
 use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
+use crate::responses::session::SessionState;
+use betterlite_http::{error::HttpError, proxy::UpstreamResponse};
 use betterlite_http_fixture::server::serve_each;
+use http::HeaderMap;
+use jiff::Timestamp;
 
-fn model_free_call(replies: Vec<Vec<u8>>) -> (Result<GenericOutcome, GenericError>, usize) {
+fn model_free_call(
+    replies: Vec<Vec<u8>>,
+    settings: &[(&str, &str)],
+) -> (Result<GenericOutcome, GenericError>, Vec<SentRequest>) {
     let server = serve_each(replies).unwrap();
-    let env = BTreeMap::from([
+    let mut env = BTreeMap::from([
         (
             "OPENAI_BASE_URL".to_owned(),
             format!("http://{}/v1", server.address),
         ),
         ("OPENAI_API_KEY".to_owned(), "sk-test".to_owned()),
     ]);
+    env.extend(
+        settings
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned())),
+    );
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
     let mut ports =
@@ -19,25 +31,33 @@ fn model_free_call(replies: Vec<Vec<u8>>) -> (Result<GenericOutcome, GenericErro
     let executor = executors.executor("moderation").unwrap();
     let request = GenericRequest {
         call_type: "moderation".to_owned(),
-        args: arguments(r#"{"input":"hi"}"#),
+        args: arguments(r#"{"input":"hi","timeout":2,"organization":"ignored"}"#),
         logging: None,
         caller: None,
     };
     let answer = get_runtime().block_on(executor.call(request));
     let requests = server.finish().unwrap();
-    for sent in &requests {
+    for (count, sent) in requests.iter().enumerate() {
         assert!(sent.line.starts_with("POST /v1/moderations "));
         assert!(sent.head.contains("Bearer sk-test"));
+        assert!(
+            sent.head
+                .contains(&format!("x-stainless-retry-count: {count}"))
+        );
         assert_eq!(arguments(&sent.body), arguments(r#"{"input":"hi"}"#));
     }
-    (answer, requests.len())
+    (answer, requests)
 }
 
 #[test]
 fn endpoint_model_free_moderation() {
     let headers = [("content-type", "application/json")];
-    let (result, attempts) = model_free_call(vec![reply("200 OK", &headers, MODERATION)]);
-    assert_eq!(attempts, 1);
+    let (result, requests) = model_free_call(vec![reply("200 OK", &headers, MODERATION)], &[]);
+    let [sent] = requests.as_slice() else {
+        panic!("expected one request")
+    };
+    assert!(!sent.head.contains("openai-organization:"));
+    assert!(!sent.head.contains("openai-project:"));
     let GenericOutcome::Json(Json::Object(fields)) = result.unwrap() else {
         panic!("expected a moderation response");
     };
@@ -45,6 +65,10 @@ fn endpoint_model_free_moderation() {
         panic!("missing moderation metadata");
     };
     assert_eq!(hidden.get("litellm_model_name"), Some(&Json::Null));
+    assert_eq!(
+        hidden.get("additional_headers"),
+        Some(&Json::Object(RequestMap::new()))
+    );
 }
 
 #[test]
@@ -252,12 +276,15 @@ fn endpoint_embedding_resource_hidden_params() {
 #[test]
 fn endpoint_model_free_error() {
     let body = r#"{"error":{"message":"rejected","type":"bad_input","param":"input"}}"#;
-    let (result, attempts) = model_free_call(vec![reply(
-        "400 Bad Request",
-        &[("content-type", "application/json")],
-        body,
-    )]);
-    assert_eq!(attempts, 1);
+    let (result, requests) = model_free_call(
+        vec![reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            body,
+        )],
+        &[],
+    );
+    assert_eq!(requests.len(), 1);
     let Err(error) = result else {
         panic!("expected a rejection")
     };
@@ -269,14 +296,144 @@ fn endpoint_model_free_error() {
 #[test]
 fn endpoint_model_free_retry() {
     let headers = [("content-type", "application/json")];
-    let (answer, attempts) = model_free_call(vec![
-        reply("429 Too Many Requests", &headers, "{}"),
-        reply("500 Internal Server Error", &headers, "{}"),
-        reply("200 OK", &headers, MODERATION),
-    ]);
-    assert_eq!(attempts, 3);
+    let (answer, requests) = model_free_call(
+        vec![
+            reply("429 Too Many Requests", &headers, "{}"),
+            reply("500 Internal Server Error", &headers, "{}"),
+            reply("200 OK", &headers, MODERATION),
+        ],
+        &[
+            ("OPENAI_ORG_ID", "org-router"),
+            ("OPENAI_PROJECT_ID", "proj-local"),
+        ],
+    );
+    assert_eq!(requests.len(), 3);
+    for sent in requests {
+        assert!(sent.head.contains("openai-organization: org-router"));
+        assert!(sent.head.contains("openai-project: proj-local"));
+    }
     assert!(matches!(
         answer.unwrap(),
         GenericOutcome::Json(Json::Object(_))
     ));
+}
+
+#[rstest]
+#[case::disabled("429 Too Many Requests", "true", "0", 1)]
+#[case::veto("500 Server Error", "false", "3", 1)]
+#[case::force("400 Bad Request", "true", "1", 2)]
+#[case::empty("408 Request Timeout", "", "", 3)]
+#[case::unrecognized("409 Conflict", "False", "3", 4)]
+#[case::permanent("499 Error", "unknown", "3", 1)]
+fn endpoint_model_free_limits(
+    #[case] status: &str,
+    #[case] directive: &str,
+    #[case] retries: &str,
+    #[case] attempts: usize,
+) {
+    let headers = [
+        ("Content-Type", "application/json"),
+        ("X-Should-Retry", directive),
+        ("Retry-After-Ms", "1"),
+        ("Retry-After", "121"),
+    ];
+    let settings = [
+        ("OPENAI_ORG_ID", ""),
+        ("OPENAI_PROJECT_ID", ""),
+        ("DEFAULT_MAX_RETRIES", retries),
+    ];
+    let body =
+        r#"{"error":{"message":"denied","type":"bad_input","param":"input","code":"denied"}}"#;
+    let (answer, requests) =
+        model_free_call(vec![reply(status, &headers, body); attempts], &settings);
+    assert_eq!(requests.len(), attempts);
+    for sent in requests {
+        assert!(!sent.head.contains("openai-organization:"));
+        assert!(!sent.head.contains("openai-project:"));
+    }
+    let Err(error) = answer else {
+        panic!("expected the last rejection")
+    };
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    let code = status.split_whitespace().next().unwrap();
+    assert_eq!(payload.status_code, Some(code.parse::<u16>().unwrap()));
+    assert_eq!(payload.sdk_body.unwrap().param.as_deref(), Some("input"));
+}
+
+#[test]
+fn endpoint_model_free_delay_cap() {
+    let headers = [("retry-after", "121"), ("x-should-retry", "true")];
+    let (answer, requests) =
+        model_free_call(vec![reply("429 Too Many Requests", &headers, "{}")], &[]);
+    assert_eq!(requests.len(), 1);
+    let Err(error) = answer else {
+        panic!("expected a rate limit error")
+    };
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.status_code, Some(429));
+}
+
+#[rstest]
+#[case::seconds("1.125", "invalid", Some(1_125_000))]
+#[case::milliseconds("121", "12.5", Some(12_500))]
+#[case::date("Thu, 01 Jan 1970 00:01:00 GMT", "", Some(59_750_000))]
+#[case::limit("120", "", Some(120_000_000))]
+#[case::past_limit("120.001", "", None)]
+fn endpoint_model_free_wait(
+    #[case] seconds: &str,
+    #[case] milliseconds: &str,
+    #[case] expected: Option<u128>,
+) {
+    let tools = NativeToolCalls::new().unwrap();
+    let state = SessionState::build(r#"{"environment":{}}"#, tools.cache).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", seconds.parse().unwrap());
+    headers.insert("retry-after-ms", milliseconds.parse().unwrap());
+    let result = Ok(UpstreamResponse {
+        status: 429,
+        headers,
+        body: Vec::new(),
+    });
+    let now = Timestamp::from_millisecond(250).unwrap();
+    let delay = state.moderation_delay(&result, Duration::ZERO, now);
+    assert_eq!(delay.map(|wait| wait.as_micros()), expected);
+}
+
+#[rstest]
+#[case::malformed("invalid")]
+#[case::zero("0")]
+#[case::negative("-1")]
+#[case::nonfinite("inf")]
+fn endpoint_model_free_backoff(#[case] seconds: &str) {
+    let tools = NativeToolCalls::new().unwrap();
+    let state = SessionState::build(r#"{"environment":{}}"#, tools.cache).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", seconds.parse().unwrap());
+    let result = Ok(UpstreamResponse {
+        status: 500,
+        headers,
+        body: Vec::new(),
+    });
+    let delay = state.moderation_delay(&result, Duration::from_secs(8), Timestamp::UNIX_EPOCH);
+    assert!((Duration::from_secs(6)..=Duration::from_secs(8)).contains(&delay.unwrap()));
+}
+
+#[test]
+fn endpoint_model_free_transport() {
+    let tools = NativeToolCalls::new().unwrap();
+    let state = SessionState::build(r#"{"environment":{}}"#, tools.cache).unwrap();
+    let now = Timestamp::UNIX_EPOCH;
+    let wait = Duration::from_millis(500);
+    let delay = state.moderation_delay(&Err(HttpError::Timeout), wait, now);
+    assert!((Duration::from_millis(375)..=wait).contains(&delay.unwrap()));
+    let too_large = Err(HttpError::TooLarge { limit: 1 });
+    assert_eq!(state.moderation_delay(&too_large, wait, now), None);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-should-retry", "true".parse().unwrap());
+    let success = Ok(UpstreamResponse {
+        status: 399,
+        headers,
+        body: Vec::new(),
+    });
+    assert_eq!(state.moderation_delay(&success, wait, now), None);
 }
