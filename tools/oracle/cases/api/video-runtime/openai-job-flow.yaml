@@ -27,7 +27,7 @@ steps:
     capture: [{name: job, pointer: /body/id}]
     compare: &json
       body: whole
-      headers: [content-type, x-litellm-call-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
   - name: poll
@@ -51,7 +51,7 @@ steps:
         body: "frames\u0000one\r\ntwo"
     compare:
       body: whole
-      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      headers: [content-type, content-disposition, x-litellm-origin, x-litellm-call-id, x-litellm-version, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       upstream_headers: [authorization]
   - name: remix
     request:

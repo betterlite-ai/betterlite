@@ -16,7 +16,12 @@ request:
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body: {name: operations/scene1, done: false}
+    body:
+      name: operations/scene1
+      done: false
+      response:
+        generateVideoResponse:
+          generatedSamples: [{video: {uri: "{{upstream}}/artifacts/not-ready.mp4"}}]
 compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: [x-litellm-version]

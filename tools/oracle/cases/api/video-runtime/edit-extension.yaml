@@ -26,7 +26,7 @@ steps:
         body: {id: edit_1, object: video, status: queued}
     compare: &response
       body: whole
-      headers: [content-type, x-litellm-call-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
   - name: encoded-reference

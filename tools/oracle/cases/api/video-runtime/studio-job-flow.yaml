@@ -31,9 +31,26 @@ steps:
     capture: [{name: creation, pointer: /body/id}]
     compare: &operation
       body: whole
-      headers: [content-type, x-litellm-call-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       headers_present: [x-litellm-version]
       upstream_headers: [x-goog-api-key, authorization, content-type]
+  - name: image-and-options
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: veo-image, content-type: application/json}
+      body:
+        model: studio
+        prompt: river at noon
+        size: 1280x720
+        negativePrompt: haze
+        image: {bytesBase64Encoded: Y2xvdWR5, mimeType: image/png}
+        extra_body: {resolution: 1080p}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {name: operations/scene2, done: false}
+    compare: *operation
   - name: poll
     request:
       method: GET
@@ -63,5 +80,5 @@ steps:
         body: "veo\u0000frames"
     compare:
       body: whole
-      headers: [content-type, content-disposition, x-litellm-call-id, x-litellm-version, x-litellm-model-id]
+      headers: [content-type, content-disposition, x-litellm-call-id, x-litellm-version, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       upstream_headers: [x-goog-api-key, authorization, content-type]

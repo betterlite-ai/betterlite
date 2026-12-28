@@ -1,0 +1,6 @@
+task: B093
+deviations:
+  - what: A Studio video status lookup preserves the provider's HTTP 404 and returns invalid_request_error.
+    why: LiteLLM passes a failed lookup to the success transformer. Validating the error document as a video operation turns a missing resource into an HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L8783-L8797
+kept_bugs: []

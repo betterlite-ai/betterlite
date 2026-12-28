@@ -27,7 +27,7 @@ steps:
     capture: [{name: character, pointer: /body/id}]
     compare: &response
       body: whole
-      headers: [content-type, x-litellm-call-id, x-litellm-model-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
   - name: lookup

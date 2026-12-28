@@ -21,7 +21,7 @@ steps:
         body: {id: clip_a, object: video, status: queued, model: sora-2}
     compare: &response
       body: whole
-      headers: [content-type, x-litellm-call-id]
+      headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
   - name: deployment-id

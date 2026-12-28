@@ -355,7 +355,9 @@ mod all_video_entries {
     use axum::response::Response;
     use betterlite_config::sections::settings::JsonValue;
     use betterlite_core::api::video_router_calls::types::VideoCallKind;
+    use betterlite_http_fixture::error::FixtureError;
     use betterlite_http_fixture::reply::reply;
+    use betterlite_http_fixture::server::Serving;
     use betterlite_http_fixture::server::serve;
     use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
     use rstest::rstest;
@@ -496,11 +498,18 @@ mod all_video_entries {
         assert_eq!(data.pointer("/parameters/resolution").unwrap(), "720p");
     }
 
-    async fn studio_get(id: &str, suffix: &str, body: &str) -> Response {
-        let answer = reply("200 OK", &[("content-type", "application/json")], body);
-        let server = serve(answer, Duration::ZERO).unwrap();
+    async fn studio_get(id: &str, suffix: &str, body: &str, status: &str) -> Response {
+        let answer = reply(status, &[("content-type", "application/json")], body);
+        let server = serve(answer, Duration::from_millis(150)).unwrap();
         let base = format!("http://{}", server.address);
-        let (app, _state) = boot(&config(&base, Deployment::Studio, "")).await;
+        let mut source = config(&base, Deployment::Studio, "");
+        source
+            .model_list
+            .first_mut()
+            .unwrap()
+            .litellm_params
+            .timeout = Some(0.05);
+        let (app, _state) = boot(&source).await;
         let input = Request::get(format!("/videos/{id}{suffix}"))
             .header("authorization", "Bearer oracle-master")
             .body(Body::empty())
@@ -520,7 +529,7 @@ mod all_video_entries {
     async fn studio_poll() {
         let created = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
         let body = r#"{"name":"operations/scene1","done":true}"#;
-        let response = studio_get(&created, "", body).await;
+        let response = studio_get(&created, "", body, "200 OK").await;
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         assert_eq!(status, StatusCode::OK, "{bytes:?}");
@@ -537,7 +546,7 @@ mod all_video_entries {
             &[("content-type", "application/octet-stream")],
             "a\0b",
         );
-        let artifact = serve(answer, Duration::ZERO).unwrap();
+        let artifact = serve(answer, Duration::from_millis(150)).unwrap();
         let uri = format!("http://{}/scene.mp4", artifact.address);
         let body = format!(
             r#"{{
@@ -546,7 +555,7 @@ mod all_video_entries {
         }}"#
         );
         let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
-        let response = studio_get(&id, "/content", &body).await;
+        let response = studio_get(&id, "/content", &body, "200 OK").await;
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
         assert_eq!(headers.get("content-type").unwrap(), "video/mp4");
@@ -567,14 +576,164 @@ mod all_video_entries {
         );
     }
 
+    async fn check_error(response: Response, status: StatusCode, kind: &str) {
+        let actual = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(actual, status, "{bytes:?}");
+        let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result.pointer("/error/type").unwrap(), kind);
+        assert_eq!(result.pointer("/error/code").unwrap(), status.as_str());
+        assert_eq!(result.pointer("/error/param").unwrap(), &JsonValue::Null);
+    }
+
     #[tokio::test]
     async fn studio_pending() {
-        let body = r#"{"name":"operations/scene1","done":false}"#;
+        let artifact = serve(reply("200 OK", &[], "frames"), Duration::ZERO).unwrap();
+        let body = format!(
+            r#"{{
+            "name":"operations/scene1","done":false,
+            "response":{{"generateVideoResponse":{{"generatedSamples":[{{"video":{{"uri":"http://{}/pending.mp4"}}}}]}}}}
+        }}"#,
+            artifact.address
+        );
         let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
-        let response = studio_get(&id, "/content", body).await;
-        assert!(!response.status().is_success());
+        let response = studio_get(&id, "/content", &body, "200 OK").await;
+        check_error(
+            response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+        )
+        .await;
+        assert!(matches!(
+            captured(artifact).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
+
+    #[tokio::test]
+    async fn studio_missing_operation() {
+        let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+        let body = r#"{"error":{"code":404,"message":"operation not found"}}"#;
+        let response = studio_get(&id, "", body, "404 Not Found").await;
+        check_error(response, StatusCode::NOT_FOUND, "invalid_request_error").await;
+    }
+
+    async fn studio_post(body: String, delay: Duration) -> (Response, Serving) {
+        let answer = reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"name":"operations/scene1"}"#,
+        );
+        let server = serve(answer, delay).unwrap();
+        let base = format!("http://{}", server.address);
+        let mut source = config(
+            &base,
+            Deployment::Studio,
+            ", dangerously_allow_mock_testing_request_params: true",
+        );
+        if !delay.is_zero() {
+            source
+                .model_list
+                .first_mut()
+                .unwrap()
+                .litellm_params
+                .timeout = Some(0.05);
+        }
+        let (app, _state) = boot(&source).await;
+        let input = Request::post("/videos")
+            .header("authorization", "Bearer oracle-master")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        (app.oneshot(input).await.unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn studio_generation_timeout() {
+        let body = r#"{"model":"studio","prompt":"dusk"}"#;
+        let (response, server) = studio_post(body.to_owned(), Duration::from_millis(250)).await;
+        check_error(
+            response,
+            StatusCode::REQUEST_TIMEOUT,
+            "invalid_request_error",
+        )
+        .await;
+        assert!(
+            captured(server)
+                .await
+                .unwrap()
+                .line
+                .contains(":predictLongRunning")
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_options() {
+        let body = r#"{"model":"studio","prompt":"dusk","size":"1280x720","image":{"mimeType":"image/png","bytesBase64Encoded":"Y2xvdWR5"},"negativePrompt":"haze","extra_body":{"resolution":"1080p"}}"#;
+        let (response, server) = studio_post(body.to_owned(), Duration::ZERO).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = captured(server).await.unwrap();
+        let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(
+            data.pointer("/instances/0/image/bytesBase64Encoded")
+                .unwrap(),
+            "Y2xvdWR5"
+        );
+        assert_eq!(data.pointer("/parameters/negativePrompt").unwrap(), "haze");
+        assert_eq!(data.pointer("/parameters/resolution").unwrap(), "1080p");
+    }
+
+    #[tokio::test]
+    async fn studio_mock() {
+        let body = r#"{"model":"studio","prompt":"dusk","mock_response":{"id":"offline","object":"video","status":"queued"}}"#;
+        let (response, server) = studio_post(body.to_owned(), Duration::ZERO).await;
+        assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
-        assert!(result.pointer("/error/type").is_some());
+        assert_eq!(result.get("id").unwrap(), "offline");
+        assert!(matches!(
+            captured(server).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
+
+    #[tokio::test]
+    async fn studio_missing_prompt() {
+        let (response, server) =
+            studio_post(r#"{"model":"studio"}"#.to_owned(), Duration::ZERO).await;
+        check_error(response, StatusCode::BAD_REQUEST, "invalid_request_error").await;
+        assert!(matches!(
+            captured(server).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
+
+    #[rstest]
+    #[case::maximum(98, 1, StatusCode::OK)]
+    #[case::count(99, 1, StatusCode::BAD_REQUEST)]
+    #[case::bytes(1, 65536, StatusCode::BAD_REQUEST)]
+    #[tokio::test]
+    async fn studio_headers(
+        #[case] count: usize,
+        #[case] length: usize,
+        #[case] status: StatusCode,
+    ) {
+        let value = "v".repeat(length);
+        let headers = (0..count)
+            .map(|index| format!(r#""x-{index}":"{value}""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let body = format!(r#"{{"model":"studio","prompt":"sky","extra_headers":{{{headers}}}}}"#);
+        let (response, server) = studio_post(body, Duration::ZERO).await;
+        assert_eq!(response.status(), status);
+        if status.is_success() {
+            let sent = captured(server).await.unwrap();
+            assert!(sent.head.to_ascii_lowercase().contains("x-97: v"));
+        } else {
+            assert!(matches!(
+                captured(server).await,
+                Err(FixtureError::NoRequest)
+            ));
+        }
     }
 }

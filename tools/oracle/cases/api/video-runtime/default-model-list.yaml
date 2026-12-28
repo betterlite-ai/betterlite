@@ -17,7 +17,7 @@ upstream:
     headers: {content-type: application/json}
     body: {object: list, data: [{id: clip_b, object: video, status: completed}], has_more: false}
 compare:
-  headers: [content-type, x-litellm-call-id]
+  headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
   headers_present: [x-litellm-version]
   upstream_headers: [authorization]
   ignore: []
