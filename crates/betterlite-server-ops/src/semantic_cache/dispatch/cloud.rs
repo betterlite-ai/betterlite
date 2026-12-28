@@ -8,6 +8,7 @@ use betterlite_provider::data_cloud_dispatch::select::EmbeddingConfig;
 use betterlite_provider::data_cloud_dispatch::transport::Pooled;
 use betterlite_provider::oci_common::SystemClock;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 
 use super::{CallError, Extra, Params, Providers, Reply, embedding_options};
 
@@ -44,7 +45,10 @@ impl Providers {
             clock: &SystemClock,
         };
         let call = cloud_call(params, args, config)?;
-        let response = dispatch(&call, config, &context).await.map_err(Box::new)?;
+        let response = dispatch(&call, config, &context)
+            .boxed()
+            .await
+            .map_err(Box::new)?;
         let embedding = match response {
             EmbeddingReply::Databricks(reply) | EmbeddingReply::Oci(reply) => *reply,
             EmbeddingReply::Snowflake(reply) => reply.response,

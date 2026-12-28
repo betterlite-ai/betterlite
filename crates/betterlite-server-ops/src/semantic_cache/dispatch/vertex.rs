@@ -91,7 +91,7 @@ impl Providers {
             .vertex
             .as_ref()
             .ok_or_else(|| Box::new(VertexError::Unavailable))?;
-        let request = self.vertex_request(params, args)?;
+        let request = Self::vertex_request(params, args)?;
         let snapshot = self.tables.model_cost.load();
         let defaults = Defaults {
             vertex: &runtime.vertex,
@@ -138,11 +138,7 @@ impl Providers {
         Ok(counter)
     }
 
-    fn vertex_request(
-        &self,
-        params: &Params,
-        args: &Extra,
-    ) -> Result<VertexEmbeddingInput, CallError> {
+    fn vertex_request(params: &Params, args: &Extra) -> Result<VertexEmbeddingInput, CallError> {
         let names = [
             "input_type",
             "task_type",

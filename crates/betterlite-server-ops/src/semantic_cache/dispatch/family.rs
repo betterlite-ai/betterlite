@@ -35,6 +35,7 @@ use betterlite_provider::regional_host_dispatch::gateway::Regional;
 use betterlite_provider::self_hosted_dispatch::SelfHosted;
 use betterlite_provider::studio_dispatch::Gemini;
 use betterlite_provider::xai_mistral::XaiMistral;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
 use super::{CallError, Extra, Json, Params, Providers, Reply, embedding_options};
@@ -123,7 +124,7 @@ impl Providers {
             return Err(CallError::Unsupported(name.to_owned()));
         };
         if let Some(config) = cloud_embedding_config(*provider) {
-            return self.cloud_embedding(params, args, config).await;
+            return self.cloud_embedding(params, args, config).boxed().await;
         }
         let (mut deployment, request) = Self::family_inputs(params, args)?;
         let (adapter, request) = if let Some(family) = EmbeddingRerank::from_slug(name) {
@@ -165,6 +166,7 @@ impl Providers {
                 "title",
                 "modality",
                 "additional_drop_params",
+                "allowed_openai_params",
             ],
         ))?)?;
         Ok((deployment, request))
