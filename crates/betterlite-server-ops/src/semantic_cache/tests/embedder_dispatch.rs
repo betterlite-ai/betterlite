@@ -933,20 +933,23 @@ async fn embedder_calls_mistral_without_router() {
     );
 }
 
+#[rstest]
+#[case::sdk_key(None, "mistral-secret")]
+#[case::deployment_key(Some("mistral-secret"), "unused-sdk-key")]
 #[tokio::test]
-async fn embedder_routed_mistral_uses_sdk_key() {
+async fn embedder_routed_mistral_uses_sdk_key(#[case] key: Option<&str>, #[case] sdk_key: &str) {
     let (base, _server) = serve_routes(mistral_embedding_app()).await;
     let config = ConfigLoader {
         lookup: Default::default(),
     }
-    .load("litellm_settings: {api_key: mistral-secret}")
+    .load(&format!("litellm_settings: {{api_key: {sdk_key}}}"))
     .unwrap();
     let mut inputs = deps(&[]);
     inputs.sdk = config.sections.resource_sdk_settings;
     let models = Arc::new(Models::default());
     install(&models, &base);
     models.0.lock().unwrap().as_mut().unwrap().litellm_params =
-        deployment("mistral/mistral-embed", &base, None);
+        deployment("mistral/mistral-embed", &base, key);
     let _routing = attach(&mut inputs, &models);
     let (redis, _) = redis_and_qdrant(&inputs);
     assert_eq!(

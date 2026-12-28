@@ -186,6 +186,30 @@ fn vertex_inputs(base: &str) -> SemanticDeps {
 }
 
 #[rstest]
+#[case::float(r#"{"encoding_format":"float"}"#, false)]
+#[case::user(r#"{"user":"customer"}"#, true)]
+#[tokio::test]
+async fn embedder_vertex_checks_standard_parameters(#[case] options: &str, #[case] rejects: bool) {
+    let app = Router::new().fallback_service(prediction(false, "default-project"));
+    let (base, _server) = serve_routes(app).await;
+    let inputs = vertex_inputs(&base);
+    let mut args: RequestMap = serde_json::from_str(
+        r#"{"model":"vertex_ai/text-embedding-005","input":"hello","timeout":1}"#,
+    )
+    .unwrap();
+    args.extend(serde_json::from_str::<RequestMap>(options).unwrap());
+    let result = Providers::new(&inputs).embed(args).await;
+    if rejects {
+        let Err(error) = result else {
+            panic!("expected unsupported user");
+        };
+        assert!(error.to_string().contains("user"));
+    } else {
+        assert_eq!(result.unwrap().data[0].embedding, [0.75_f64, 0.25_f64]);
+    }
+}
+
+#[rstest]
 #[case::prediction("vertex_ai/text-embedding-005")]
 #[case::embed_content("vertex_ai/gemini-embedding-2-preview")]
 #[tokio::test]
