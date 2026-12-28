@@ -32,8 +32,7 @@ async fn session_requires_a_signed_ui_cookie_and_gateway_keys_are_checked_separa
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("master"));
     let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    let users = &mcp.oauth.flows.0.auth.users;
+    let users = &McpState::shared(&state).oauth.flows.0.auth.users;
     let mut req = RequestParts {
         method: "GET".to_owned(),
         uri: "/authorize".parse().unwrap(),
@@ -50,8 +49,7 @@ async fn session_requires_a_signed_ui_cookie_and_gateway_keys_are_checked_separa
     let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&key, input.as_bytes()).as_ref());
     let cookie = HeaderValue::from_str(&format!("token={input}.{signature}")).unwrap();
     req.headers.insert(header::COOKIE, cookie);
-    let session = users.session_user_id(&req).await;
-    assert_eq!(session.as_deref(), Some("amy"));
+    assert_eq!(users.session_user_id(&req).await.as_deref(), Some("amy"));
     let unknown = HeaderValue::from_static("Bearer sk-unknown");
     req.headers.insert(header::AUTHORIZATION, unknown);
     assert!(users.uses_gateway_credential(&req).await);
@@ -67,8 +65,8 @@ async fn binding_requires_identity_before_any_store() {
     let mut config = empty_config();
     config.general_settings.cipher.signing_key = Some(SecretString::from("salt"));
     let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    let auth = &mcp.oauth.flows.0.auth;
+    let flows = &McpState::shared(&state).oauth.flows;
+    let auth = &flows.0.auth;
     let server: MCPServer = serde_json::from_str(DOCS).unwrap();
     let mut resolved = auth.join.ensure_endpoints(&server).await.unwrap();
     assert_eq!(resolved.fields.server_id, "docs");
@@ -79,7 +77,6 @@ async fn binding_requires_identity_before_any_store() {
         token_endpoint_auth_method: None,
         upstream_code: "raw",
     };
-    let flows = &mcp.oauth.flows;
     let code = seal_passthrough_code(&parts, auth.cipher.as_ref());
     let result = flows.redeem_passthrough_code(Some(&code), &server, None);
     assert_eq!(result.unwrap_err().status, StatusCode::BAD_REQUEST);
@@ -102,8 +99,7 @@ async fn binding_requires_identity_before_any_store() {
     let keys = Keys { policy, binding };
     let metadata = keys.get_json("discovery").await.unwrap();
     let json = r#"{"jwks_uri":"http://127.0.0.1:0"}"#;
-    let expected: JsonValue = serde_json::from_str(json).unwrap();
-    assert_eq!(metadata, expected);
+    assert_eq!(metadata, serde_json::from_str::<JsonValue>(json).unwrap());
     keys.get_json(&policy.issuer).await.unwrap_err();
 }
 
@@ -135,10 +131,12 @@ async fn credential_and_cache_keep_the_identity_proof() {
     let binding = mcp.tokens.binding.as_ref();
     let remote = binding.oauth_credential("amy", "docs").await.unwrap();
     let saved = remote.unwrap();
+    assert!(saved.refresh_token.is_some());
     assert_eq!(saved.identity_binding_proof.as_deref(), Some("proof"));
     let cache = &mcp.tokens.caches.legacy;
     let cached = cache.get_token("amy", "docs").await.unwrap();
     assert_eq!(cached.access_token, "access");
+    assert!(cached.refresh_token.is_none());
     assert_eq!(cached.identity_binding_proof.as_deref(), Some("proof"));
     drop(mcp);
     drop(state);

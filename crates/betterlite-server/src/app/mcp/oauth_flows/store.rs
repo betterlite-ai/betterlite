@@ -213,15 +213,20 @@ impl UserTokenStore for Tokens {
     }
 
     async fn warm_cache(&self, write: &TokenWrite<'_>) -> Result<(), StoreFailure> {
-        let server_id = &write.server.fields.server_id;
-        invalidate_user_token_cache(self.caches.as_ref(), write.user_id, server_id).await;
+        let TokenWrite {
+            server,
+            user_id,
+            token,
+            identity_binding_proof,
+        } = *write;
+        let server_id = &server.fields.server_id;
+        invalidate_user_token_cache(self.caches.as_ref(), user_id, server_id).await;
         let entry = PerUserToken {
-            access_token: write.token.access_token.expose_secret(),
-            ttl_seconds: compute_per_user_token_ttl(write.server, write.token.expires_in),
-            identity_binding_proof: write.identity_binding_proof,
+            access_token: token.access_token.expose_secret(),
+            ttl_seconds: compute_per_user_token_ttl(server, token.expires_in),
+            identity_binding_proof,
         };
-        let cache = &self.caches.legacy;
-        cache.set(write.user_id, server_id, entry).await;
+        self.caches.legacy.set(user_id, server_id, entry).await;
         Ok(())
     }
 }
