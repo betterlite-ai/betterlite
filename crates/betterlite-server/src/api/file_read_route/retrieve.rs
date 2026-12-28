@@ -25,7 +25,6 @@ use super::flow::{self, Failure, Flow, Start};
 use super::ports::{FileReadFailure, FileReadState, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
-use crate::api::managed_file_routes::validate_provider_path;
 use crate::pre_call::route_type::RouteType;
 
 const MANAGED_FILE_ID_PREFIX: &str = "litellm_proxy";
@@ -84,8 +83,14 @@ where
     let custom_llm_provider = selected.unwrap_or_else(|| String::from("openai"));
     flow.pre_call(RouteType::FileRetrieve).await?;
 
-    let headers = &flow.parts.headers;
-    let routing = model_routing(flow.state, flow.principal, headers, file_id, query).await?;
+    let routing = model_routing(
+        flow.state,
+        flow.principal,
+        &flow.parts.headers,
+        file_id,
+        query,
+    )
+    .await?;
 
     if routing.model_enabled && routing.credentials.is_some() {
         return model_read(
@@ -102,8 +107,6 @@ where
         return Err(Failure::Refused(errors::managed_hook_missing()));
     }
 
-    validate_provider_path(provider_path)
-        .map_err(|error| Failure::Refused(FileReadFailure::Proxy(error)))?;
     unmanaged_read(flow, file_id, &custom_llm_provider).await
 }
 

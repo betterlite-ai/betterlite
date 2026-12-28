@@ -10,7 +10,9 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::{MASTER, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream};
+use super::{
+    LEGACY, MASTER, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream,
+};
 
 const FILE: &str = r#"{"id":"f","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
@@ -154,6 +156,53 @@ async fn unknown_provider_in_path(#[case] request: Request<Body>) {
     let (state, _) = gateway("files_settings: []");
     let app = router(state, Router::new(), Router::new());
     assert_invalid_request(app, request).await;
+}
+
+#[tokio::test]
+async fn invalid_upload_path_without_settings() {
+    let (state, _) = gateway("");
+    let app = router(state, Router::new(), Router::new());
+    let mut request = upload("openai", "assistants");
+    *request.uri_mut() = "/no%20such%20provider/v1/files".parse().unwrap();
+    assert_invalid_request(app, request).await;
+}
+
+#[rstest]
+#[case::no_key(Request::get("/unknown-provider/v1/files").body(Body::empty()).unwrap(), StatusCode::UNAUTHORIZED)]
+#[case::query(
+    get("/v1/files?custom_llm_provider=unknown-provider"),
+    StatusCode::INTERNAL_SERVER_ERROR
+)]
+#[case::legacy(get(&format!("/unknown-provider/v1/files/{LEGACY}")), StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::valid_path_without_settings({
+    let mut request = upload("openai", "assistants");
+    *request.uri_mut() = "/openai/v1/files".parse().unwrap();
+    request
+}, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn file_path_preserves_other_failures(
+    #[case] request: Request<Body>,
+    #[case] expected: StatusCode,
+) {
+    let (state, _) = gateway("");
+    let app = router(state, Router::new(), Router::new());
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, expected, "{body}");
+    assert_eq!(body.pointer("/error/code").unwrap(), expected.as_str());
+}
+
+#[tokio::test]
+async fn model_routed_provider_failure_is_preserved() {
+    // Same length as the local conversion error, but from the selected model's provider.
+    let failure = "'another-provider' is not a valid LlmProviders";
+    let (base, seen, _tasks) = upstream(StatusCode::INTERNAL_SERVER_ERROR, failure).await;
+    let (state, _) = gateway(&deployment("m", "d", &base));
+    let app = router(state, Router::new(), Router::new());
+    let request = get("/unknown-provider/v1/files/f?model=m");
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body.pointer("/error/message").unwrap(), failure);
+    assert_eq!(seen_lines(&seen), ["GET /v1/files/f Bearer sk-batch-read"]);
 }
 
 #[tokio::test]

@@ -49,7 +49,7 @@ struct Call<'request> {
 }
 type Failure = Box<ProxyException>;
 
-pub(super) fn validate_provider_path(provider: Option<&str>) -> Result<(), Failure> {
+pub(crate) fn validate_provider_path(provider: Option<&str>) -> Result<(), Failure> {
     if let Some(name) = provider
         && !is_declared_provider(name)
     {
