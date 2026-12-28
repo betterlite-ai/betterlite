@@ -40,6 +40,7 @@ use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::tiered_pricing::{Scalar, coerce_cost_per_token};
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
+use betterlite_models::token_rates::TokenRateError;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::chat_request;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -85,6 +86,7 @@ use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, re
 use crate::cost_service::deployment::{
     CostInputs, cost_request, deployment_lookup, registration_key,
 };
+use crate::cost_service::response::ChargeResult;
 use crate::cost_service::xai::XaiPricing;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::routes::tests::executor_and_shared;
@@ -154,7 +156,7 @@ impl PriceLookup for XaiRates {
     }
 }
 
-fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> PolicyError {
+fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> ChargeResult {
     let rates = XaiRates(PriceRecord::from([(
         field.to_owned(),
         Scalar::Text(rate.to_owned()),
@@ -182,7 +184,8 @@ fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> PolicyError {
         service_tier: None,
         vertex_location: None,
     };
-    policy.token_cost(&request).unwrap_err()
+    let error = CallPriceError::Policy(policy.token_cost(&request).unwrap_err());
+    policy.finish(Err(CompletionCostError::Price(error)))
 }
 
 #[rstest]
@@ -190,15 +193,34 @@ fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> PolicyError {
 #[case::prompt("input_cost_per_token", Decimal::MAX, 2)]
 #[case::completion("output_cost_per_token", Decimal::MAX, 1)]
 fn xai_overflow(#[case] field: &str, #[case] rate: Decimal, #[case] tokens: i64) {
-    let error = xai_failure(field, &rate.to_string(), tokens);
-    assert!(matches!(error, PolicyError::Overflow));
+    assert!(matches!(
+        xai_failure(field, &rate.to_string(), tokens),
+        Err(CompletionCostError::Price(CallPriceError::Policy(
+            PolicyError::Overflow
+        )))
+    ));
+}
+
+#[rstest]
+#[case::base("input_cost_per_token")]
+#[case::modality("cache_read_input_audio_token_cost")]
+fn xai_invalid_rate(#[case] field: &str) {
+    assert!(matches!(
+        xai_failure(field, "1e1000", 1),
+        Err(CompletionCostError::Price(CallPriceError::Policy(
+            PolicyError::InvalidPrice(DecimalLexemeError::Decimal(_))
+        )))
+    ));
 }
 
 #[test]
-fn xai_invalid_rate() {
+fn xai_retains_invalid_threshold() {
+    let field = "input_cost_per_token_above_bad_tokens";
     assert!(matches!(
-        xai_failure("input_cost_per_token", "1e1000", 1),
-        PolicyError::InvalidPrice(DecimalLexemeError::Decimal(_))
+        xai_failure(field, "1", 1),
+        Err(CompletionCostError::Price(CallPriceError::Generic(
+            TokenCostError::Rate(TokenRateError::InvalidThreshold { key })
+        ))) if key == field
     ));
 }
 

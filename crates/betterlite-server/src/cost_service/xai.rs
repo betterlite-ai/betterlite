@@ -6,9 +6,11 @@ use betterlite_core::cost::call_price::policy::{ProviderPricePolicy, TokenPriceR
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::modality_cost::error::ModalityCostError as Modality;
-use betterlite_models::off_peak::rate::OffPeakRateError;
+use betterlite_models::off_peak::rate::OffPeakRateError::{NonFinite, Unrepresentable};
 use betterlite_models::price_lookup::PriceLookup;
-use betterlite_models::tiered_pricing::TieredPricingError;
+use betterlite_models::tiered_pricing::TieredPricingError::{
+    MalformedRange, Rate as TierRate, UnsupportedRateShape,
+};
 use betterlite_models::token_cost::error::TokenCostError;
 use betterlite_models::token_cost::{self, GenericCostRequest, GenericCostResult};
 use betterlite_models::token_rates::TokenRateError;
@@ -44,38 +46,51 @@ impl XaiPricing<'_> {
         result
     }
 
-    fn policy_error(&self, error: XaiUsageError) -> PolicyError {
-        let XaiUsageError::Pricing(cause) = error else {
-            return PolicyError::Overflow;
-        };
+    fn policy_error(&self, cause: TokenCostError) -> PolicyError {
         match cause {
-            TokenCostError::Overflow
-            | TokenCostError::Rate(TokenRateError::Overflow)
-            | TokenCostError::Modality(
-                Modality::CacheAllocationOverflow
-                | Modality::ReasoningRemovalOverflow
-                | Modality::PromptCostOverflow
-                | Modality::CacheWritingCostOverflow
-                | Modality::Component(TokenRateError::Overflow),
-            ) => PolicyError::Overflow,
+            TokenCostError::Overflow | TokenCostError::Rate(TokenRateError::Overflow) => {
+                PolicyError::Overflow
+            }
             TokenCostError::InvalidGeoMultiplier { source, .. }
             | TokenCostError::Rate(
                 TokenRateError::Rate { source, .. }
-                | TokenRateError::Tier(TieredPricingError::Rate(source))
-                | TokenRateError::OffPeak(OffPeakRateError::Unrepresentable { source, .. }),
-            )
-            | TokenCostError::Modality(
-                Modality::Rate(TieredPricingError::Rate(source))
-                | Modality::Component(TokenRateError::Rate { source, .. }),
+                | TokenRateError::Tier(TierRate(source))
+                | TokenRateError::OffPeak(Unrepresentable { source, .. }),
             ) => PolicyError::InvalidPrice(source),
+            TokenCostError::Modality(error) => self.modality_error(error),
             TokenCostError::UnknownModel
             | TokenCostError::UnsupportedGeoMultiplierShape { .. }
-            | TokenCostError::Rate(_)
-            | TokenCostError::Modality(_) => {
-                *self.unmapped.lock().unwrap_or_else(PoisonError::into_inner) = Some(cause);
-                PolicyError::UnavailableAdapter(XAI_PROVIDER.to_owned())
-            }
+            | TokenCostError::Rate(
+                TokenRateError::InvalidThreshold { .. }
+                | TokenRateError::Tier(UnsupportedRateShape(_) | MalformedRange)
+                | TokenRateError::OffPeak(NonFinite { .. }),
+            ) => self.preserve(cause),
         }
+    }
+
+    fn modality_error(&self, cause: Modality) -> PolicyError {
+        match cause {
+            Modality::CacheAllocationOverflow
+            | Modality::ReasoningRemovalOverflow
+            | Modality::PromptCostOverflow
+            | Modality::CacheWritingCostOverflow
+            | Modality::Component(TokenRateError::Overflow) => PolicyError::Overflow,
+            Modality::Rate(TierRate(source))
+            | Modality::Component(TokenRateError::Rate { source, .. }) => {
+                PolicyError::InvalidPrice(source)
+            }
+            Modality::Rate(UnsupportedRateShape(_) | MalformedRange)
+            | Modality::Component(
+                TokenRateError::InvalidThreshold { .. }
+                | TokenRateError::Tier(UnsupportedRateShape(_) | MalformedRange | TierRate(_))
+                | TokenRateError::OffPeak(NonFinite { .. } | Unrepresentable { .. }),
+            ) => self.preserve(TokenCostError::Modality(cause)),
+        }
+    }
+
+    fn preserve(&self, cause: TokenCostError) -> PolicyError {
+        *self.unmapped.lock().unwrap_or_else(PoisonError::into_inner) = Some(cause);
+        PolicyError::UnavailableAdapter(XAI_PROVIDER.to_owned())
     }
 }
 
@@ -90,7 +105,10 @@ impl ProviderPricePolicy for XaiPricing<'_> {
         };
         let delegate = XaiTokens(self, input);
         let (prompt_cost, completion_cost) = cost_per_token(&delegate, input.model, &usage)
-            .map_err(|error| self.policy_error(error))?;
+            .map_err(|error| match error {
+                XaiUsageError::Overflow => PolicyError::Overflow,
+                XaiUsageError::Pricing(cause) => self.policy_error(cause),
+            })?;
         Ok(GenericCostResult {
             prompt_cost,
             completion_cost,
