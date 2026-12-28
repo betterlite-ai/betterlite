@@ -835,3 +835,67 @@ async fn boot_cache_reads_redis_names_through_live_secrets() {
     assert!(matches!(&slot.backend, Backend::Redis(_)));
     assert!(boot.usage_redis.is_some());
 }
+
+#[test]
+fn cache_semantic_environment_options() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[
+        ("VECTOR", "13"),
+        ("LIMIT", "-1"),
+        ("SCORE", "0.8"),
+        ("TLS", "true"),
+    ]);
+    let entries = config_object(vec![
+        (
+            "semantic_cache_embedding_max_input_tokens",
+            text("os.environ/LIMIT"),
+        ),
+        (
+            "qdrant_semantic_cache_vector_size",
+            text("os.environ/VECTOR"),
+        ),
+        ("similarity_threshold", text("os.environ/SCORE")),
+        ("semantic_cache_embedding_timeout", text("os.environ/SCORE")),
+        ("ssl", text("os.environ/TLS")),
+    ]);
+    let params = cache::resolve_cache_entries(&entries, &secrets, &vars)
+        .unwrap()
+        .into_params();
+    let score = Json::Number(Number::from_f64(0.8_f64).unwrap());
+    assert_eq!(params["semantic_cache_embedding_timeout"], score);
+    assert_eq!(params["similarity_threshold"], score);
+    assert_eq!(
+        params["semantic_cache_embedding_max_input_tokens"],
+        Json::Number(Number::from(-1_i64))
+    );
+    assert_eq!(
+        params["qdrant_semantic_cache_vector_size"],
+        Json::Number(Number::from(13_u32))
+    );
+    assert_eq!(params["ssl"], Json::Bool(true));
+}
+
+#[test]
+fn semantic_credentials_are_redacted_before_handoff() {
+    let secrets = SecretLookup::environment_only();
+    let vars = environment(&[("URL", "redis://user:hidden@cache:6379")]);
+    let entries = config_object(vec![
+        ("type", text("redis-semantic")),
+        ("redis_url", text("os.environ/URL")),
+        ("qdrant_api_key", text("private-qdrant-key")),
+    ]);
+    let resolved = cache::resolve_cache_entries(&entries, &secrets, &vars).unwrap();
+    let debug = format!("{resolved:?}");
+    assert!(!debug.contains("hidden"));
+    assert!(!debug.contains("private-qdrant-key"));
+    assert!(debug.contains("redis-semantic"));
+    let params = resolved.into_params();
+    assert_eq!(
+        params["redis_url"],
+        Json::Text("redis://user:hidden@cache:6379".to_owned())
+    );
+    assert_eq!(
+        params["qdrant_api_key"],
+        Json::Text("private-qdrant-key".to_owned())
+    );
+}
