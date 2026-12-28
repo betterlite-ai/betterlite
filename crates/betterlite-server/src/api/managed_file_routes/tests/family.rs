@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::{Extension, Router, middleware::from_fn, routing::any};
@@ -17,6 +19,7 @@ use crate::api::batch_create_route::tests::Seen;
 use crate::api::file_read_route::{PROVIDER_FILE_PATH, PROVIDER_FILES_PATH};
 use crate::auth::route_match::stage;
 use crate::error_body::json_error;
+use crate::state::ServerState;
 
 const FILE: &str = r#"{"id":"f","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
@@ -65,7 +68,12 @@ pub(super) fn file_app(provider: &str, model: &str, base: &str) -> Router {
         "{models}files_settings:\n  - custom_llm_provider: {provider}\n    api_base: {base}\n    api_key: sk-upload\n"
     );
     let (state, _hooks) = gateway(&settings);
-    router(state, Router::new(), Router::new())
+    file_router(state)
+}
+
+fn file_router(state: Arc<ServerState>) -> Router {
+    let tasks = state.shared.http.tracker.clone();
+    router(state, Router::new(), Router::new()).layer(Extension(tasks))
 }
 
 #[rstest]
@@ -131,8 +139,10 @@ async fn check_file_actions(app: Router, name: &str, purpose: &str, projected: &
         .oneshot(get(&format!("/{name}/v1/files/f/content")))
         .await
         .unwrap();
-    assert_eq!(download.status(), StatusCode::OK);
-    assert_eq!(to_bytes(download.into_body(), 1024).await.unwrap(), "hello");
+    let status = download.status();
+    let content = to_bytes(download.into_body(), 1024).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{content:?}");
+    assert_eq!(content, "hello");
     let collection = get(&format!("/files?custom_llm_provider={name}"));
     let (listed, files) = answer_of(app.clone().oneshot(collection).await.unwrap()).await;
     assert_eq!(listed, StatusCode::OK, "{files}");
@@ -174,14 +184,14 @@ async fn invalid_file_list(#[case] provider: &str, #[case] model: &str, #[case] 
 #[tokio::test]
 async fn unknown_provider_in_path(#[case] request: Request<Body>) {
     let (state, _) = gateway("files_settings: []");
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     assert_invalid_request(app, request).await;
 }
 
 #[tokio::test]
 async fn invalid_upload_path_without_settings() {
     let (state, _) = gateway("");
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let mut request = upload("openai", "assistants");
     *request.uri_mut() = "/no%20such%20provider/v1/files".parse().unwrap();
     assert_invalid_request(app, request).await;
@@ -205,7 +215,7 @@ async fn file_path_preserves_other_failures(
     #[case] expected: StatusCode,
 ) {
     let (state, _) = gateway("");
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, expected, "{body}");
     assert_eq!(body.pointer("/error/code").unwrap(), expected.as_str());
@@ -251,7 +261,7 @@ async fn unrelated_handler_failure(
 #[tokio::test]
 async fn upload_keeps_settings_failure() {
     let (state, _) = gateway("files_settings: [123]");
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let request = multipart("/abcde/v1/files", &[("purpose", "assistants")]);
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
@@ -297,7 +307,7 @@ async fn model_routed_provider_failure_is_preserved(
     let (base, seen, _tasks) = upstream(StatusCode::INTERNAL_SERVER_ERROR, failure).await;
     let settings = format!("{}files_settings: []", deployment("m", "d", &base));
     let (state, _) = gateway(&settings);
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let method = request.method().clone();
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
@@ -337,7 +347,7 @@ async fn unknown_model_provider(#[case] request: Request<Body>) {
     let (base, seen, _tasks) = upstream(StatusCode::OK, FILE).await;
     let models = deployment("m", "d", &base).replace("openai/gpt-4o", "veniceai/gpt-4o");
     let (state, _) = gateway(&format!("{models}files_settings: []"));
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(
@@ -410,10 +420,12 @@ async fn sdk_resolves_model_provider(
 
 async fn assert_model_request(models: &str, request: Request<Body>, path: &str, seen: &Seen) {
     let (state, _) = gateway(models);
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let method = request.method().clone();
     let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body:?}");
     assert_eq!(
         seen_lines(seen),
         [format!("{method} {path} Bearer sk-batch-read")]
@@ -424,7 +436,7 @@ async fn assert_model_request(models: &str, request: Request<Body>, path: &str, 
 async fn model_overrides_upload_path() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, FILE).await;
     let (state, _) = gateway(&deployment("m", "d", &base));
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let mut request = upload("azure", "assistants");
     *request.uri_mut() = "/unknown-provider/v1/files?model=m".parse().unwrap();
     let (status, record) = answer_of(app.oneshot(request).await.unwrap()).await;
@@ -446,7 +458,7 @@ async fn assert_invalid_request(app: Router, request: Request<Body>) {
 #[tokio::test]
 async fn non_native_file_list() {
     let (state, _) = gateway("");
-    let app = router(state, Router::new(), Router::new());
+    let app = file_router(state);
     let response = app.oneshot(get("/anthropic/v1/files")).await.unwrap();
     let (status, body) = answer_of(response).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
