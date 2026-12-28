@@ -89,7 +89,7 @@ struct Metadata {
     team_public_model_name: Option<String>,
 }
 
-fn deployment(spec: &DeploymentSpec) -> Result<Deployment, serde_json::Error> {
+pub(super) fn deployment(spec: &DeploymentSpec) -> Result<Deployment, serde_json::Error> {
     let metadata: Metadata = serde_json::from_value(serde_json::to_value(&spec.model_info)?)?;
     Ok(Deployment {
         model_name: spec.model_name.clone(),

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Catalog, Host, Prices, Resources, Rows, routes};
+use super::{Catalog, Host, Prices, Resources, Rows, live::deployment, routes};
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -117,6 +117,16 @@ fn check_deployment_view(host: &Host, state: &ServerState) {
     let record = view.deployment(id).unwrap().unwrap();
     assert_eq!(record.model_name, "chat");
     assert_eq!(host.deployment(&record).unwrap().deployment_id, id);
+    let catalog = &host.catalog.as_ref().unwrap().0;
+    let index = catalog.id_index[id];
+    let mut spec = catalog.models[index].clone();
+    spec.model_info.insert(
+        "access_groups".to_owned(),
+        Json::List(vec![Json::Text("internal".to_owned())]),
+    );
+    let projected = deployment(&spec).unwrap();
+    assert_eq!(projected.model_name, "chat");
+    assert_eq!(projected.access_groups, ["internal"]);
 }
 
 #[tokio::test]
