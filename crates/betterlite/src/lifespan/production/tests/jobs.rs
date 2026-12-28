@@ -8,10 +8,11 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{TimeZone as _, Utc};
+use futures_util::future::join;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::super::shutdown_ports::gateway_buffer;
 use super::lifespan_cases::{
@@ -183,6 +184,93 @@ async fn production_jobs_discard_delayed_insert_on_startup_rollback() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(workers(store).await, 0);
+    drop(blocker);
+    close_database(observer).await;
+    fixture.close_async().await.unwrap();
+}
+
+const DELAY_HEARTBEAT_COMMIT: &str = r#"
+    CREATE SEQUENCE heartbeat_deletes;
+    CREATE SEQUENCE heartbeat_rows_deleted;
+    CREATE FUNCTION delay_heartbeat_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        PERFORM pg_advisory_xact_lock(7814, 0);
+        RETURN NEW;
+    END; $$;
+    CREATE FUNCTION record_heartbeat_commit_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        IF EXISTS (SELECT FROM removed_heartbeats) THEN
+            PERFORM nextval('heartbeat_rows_deleted');
+        END IF;
+        PERFORM nextval('heartbeat_deletes');
+        RETURN NULL;
+    END; $$;
+    CREATE CONSTRAINT TRIGGER delay_heartbeat AFTER INSERT ON "LiteLLM_ProxyWorkerHeartbeat"
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_heartbeat_commit();
+    CREATE TRIGGER record_heartbeat_delete AFTER DELETE ON "LiteLLM_ProxyWorkerHeartbeat"
+        REFERENCING OLD TABLE AS removed_heartbeats
+        FOR EACH STATEMENT EXECUTE FUNCTION record_heartbeat_commit_cleanup();
+"#;
+
+const ROLLBACK_REACHED: &str = "
+    SELECT (SELECT is_called FROM heartbeat_deletes) OR EXISTS (
+        SELECT FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    )";
+
+#[tokio::test]
+async fn production_jobs_wait_for_delayed_heartbeat_commit_on_rollback() {
+    let fixture = provision().await;
+    let mut env = startup_database_environment(&fixture);
+    let observer = open_seeded_database(&env).await;
+    let store = &observer.handle.store;
+    let mut blocker = store.session().await.unwrap();
+    blocker.batch_execute(DELAY_HEARTBEAT_COMMIT).await.unwrap();
+    let held = blocker.transaction().await.unwrap();
+    held.batch_execute("SELECT pg_advisory_xact_lock(7814, 0)")
+        .await
+        .unwrap();
+    env.extend(environment_map(&[(
+        "PROXY_CONFIG_RELOAD_INTERVAL_SECONDS",
+        "invalid",
+    )]));
+    let mut inputs = lifespan_inputs(base_config(), env, Arc::new(detached_startup()));
+    // Release COMMIT only after rollback attempts the delete or waits for the worker lock.
+    let release = async move {
+        timeout(Duration::from_secs(10), async {
+            while !held
+                .query_one(ROLLBACK_REACHED, &[])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        held.rollback().await.unwrap();
+    };
+    let (result, ()) = timeout(
+        Duration::from_secs(18),
+        join(startup::start(&mut inputs), release),
+    )
+    .await
+    .unwrap();
+    let Err(LifespanError::Step(error)) = result else {
+        panic!("the reload interval must fail registration");
+    };
+    assert_eq!(error.step, "register_jobs");
+    let removed = "SELECT is_called FROM heartbeat_rows_deleted";
+    assert!(
+        blocker
+            .query_one(removed, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
     assert_eq!(workers(store).await, 0);
     drop(blocker);
     close_database(observer).await;

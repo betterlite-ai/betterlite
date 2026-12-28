@@ -7,15 +7,45 @@ use betterlite_db::worker_heartbeat::{
     HeartbeatDatabase, HeartbeatFuture, HostnameError, PostgresDatabase, ProxyWorkerHeartbeat,
     WorkerIdentity,
 };
-use deadpool_postgres::Client;
+use deadpool_postgres::{Client, Transaction};
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
+use tokio_postgres::IsolationLevel;
 
 use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::deployment_sync::ports::DatabaseHandle;
 
+const IO_LIMIT: Duration = Duration::from_secs(5);
+// The waiting client allows PostgreSQL's ten-second statement deadline to expire first.
+const COMMIT_WAIT: Duration = Duration::from_secs(11);
+const WORKER_LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('betterlite:worker-heartbeat:' || $1::text, 0))";
+
 // A checkout with an interrupted transaction must never return to the pool.
 struct Pending(Option<Client>);
+
+impl Pending {
+    async fn begin(
+        &mut self,
+        store: &PostgresStore,
+    ) -> Result<PostgresDatabase<Transaction<'_>>, DbError> {
+        let client = self.0.insert(store.session().await?);
+        let transaction = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::ReadCommitted)
+            .start()
+            .await
+            .map_err(backend)?;
+        // The server deadline stays on this transaction even through a transaction pooler.
+        transaction
+            .batch_execute("SET LOCAL statement_timeout = '10s'")
+            .await
+            .map_err(backend)?;
+        Ok(PostgresDatabase {
+            client: transaction,
+        })
+    }
+}
 
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -36,7 +66,6 @@ enum HeartbeatError {
 enum Statement<'args> {
     Upsert(&'args str, &'args str),
     Prune(f64),
-    Deregister(&'args str),
     Count(f64),
 }
 
@@ -45,22 +74,18 @@ struct HeartbeatStore<'database>(&'database PostgresStore);
 impl HeartbeatStore<'_> {
     async fn execute(&self, statement: Statement<'_>) -> Result<Vec<Option<i32>>, DbError> {
         let mut pending = Pending(None);
-        let client = pending.0.insert(self.0.session().await?);
-        let transaction = client.transaction().await.map_err(backend)?;
-        // The server deadline stays on this transaction even through a transaction pooler.
-        transaction
-            .batch_execute("SET LOCAL statement_timeout = '10s'")
-            .await
-            .map_err(backend)?;
-        let database = PostgresDatabase {
-            client: transaction,
-        };
+        let database = pending.begin(self.0).await?;
         let rows = match statement {
             Statement::Upsert(worker, host) => {
-                database.upsert(worker, host).await.map(|()| Vec::new())
+                database.upsert(worker, host).await.map_err(backend)?;
+                // Only an upsert that has responded can advance to the guarded commit.
+                database
+                    .client
+                    .query_one(WORKER_LOCK, &[&worker])
+                    .await
+                    .map(|_row| Vec::new())
             }
             Statement::Prune(seconds) => database.prune(seconds).await.map(|()| Vec::new()),
-            Statement::Deregister(worker) => database.deregister(worker).await.map(|()| Vec::new()),
             Statement::Count(seconds) => database.count_live_workers(seconds).await,
         }
         .map_err(backend)?;
@@ -71,9 +96,30 @@ impl HeartbeatStore<'_> {
     }
 
     async fn run(&self, statement: Statement<'_>) -> Result<Vec<Option<i32>>, HeartbeatError> {
-        timeout(Duration::from_secs(5), self.execute(statement))
+        timeout(IO_LIMIT, self.execute(statement))
             .await?
             .map_err(HeartbeatError::from)
+    }
+
+    async fn remove(&self, worker: &str) -> Result<(), HeartbeatError> {
+        let mut pending = Pending(None);
+        let database = timeout(IO_LIMIT, pending.begin(self.0)).await??;
+        // COMMIT can still be running after the writer's client deadline.
+        timeout(
+            COMMIT_WAIT,
+            database.client.query_one(WORKER_LOCK, &[&worker]),
+        )
+        .await?
+        .map_err(backend)?;
+        // DELETE takes a new Read Committed snapshot after the previous writer releases its lock.
+        timeout(IO_LIMIT, async {
+            database.deregister(worker).await?;
+            database.client.commit().await
+        })
+        .await?
+        .map_err(backend)?;
+        pending.0 = None;
+        Ok(())
     }
 }
 
@@ -93,7 +139,7 @@ impl HeartbeatDatabase for HeartbeatStore<'_> {
     }
 
     fn deregister<'db>(&'db self, worker: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
-        Box::pin(async move { self.run(Statement::Deregister(worker)).await.map(drop) })
+        Box::pin(self.remove(worker))
     }
 
     fn count_live_workers(
