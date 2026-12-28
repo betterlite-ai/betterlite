@@ -197,7 +197,7 @@ async fn chat_completion(
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
     };
-    let routed = prepared.routed(slot);
+    let routed = prepared.routed(slot, call.started);
     Box::pin(execute_chat(&state, routed, &deployment, &call)).await
 }
 

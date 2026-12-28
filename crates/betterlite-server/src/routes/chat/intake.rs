@@ -1,5 +1,6 @@
 use std::ptr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::response::Response;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
@@ -55,11 +56,11 @@ pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) ->
 }
 
 impl PreparedChat {
-    pub(super) fn routed(mut self, slot: DeploymentSlot) -> Self {
+    pub(super) fn routed(mut self, slot: DeploymentSlot, started: Instant) -> Self {
         if let Some(step) = &mut self.stepped {
-            step.parts.extensions.insert(slot);
+            step.parts.extensions.insert((slot, started));
         } else if let Some(stream) = &mut self.stream {
-            stream.parts.extensions.insert(slot);
+            stream.parts.extensions.insert((slot, started));
         } else {
             return self;
         }

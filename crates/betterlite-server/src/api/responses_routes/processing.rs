@@ -28,6 +28,7 @@ use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::openai_base_config::Object;
 
@@ -118,7 +119,7 @@ pub(crate) async fn priced(
     }
     if let Some(slot) = index
         && let Some(deployment) = server.executor.deployments.get(slot)
-        && let Ok(inputs) = cost_inputs(data, &stamped.response, hidden)
+        && let Ok(inputs) = cost_inputs(data, &stamped.response, hidden, deployment)
     {
         let empty = JsonObject::new();
         let request = cost_request(deployment, hidden, &inputs, &empty, CallType::Aresponses);
@@ -133,8 +134,24 @@ fn cost_inputs<'reply>(
     data: &Object,
     response: &'reply ResponsesApiResponse,
     hidden: &'reply JsonObject,
+    deployment: &ChatDeployment,
 ) -> Result<CostInputs<'reply>, ResponseRewriteError> {
-    let params = transcode(data)?;
+    let mut params: JsonObject = transcode(data)?;
+    let configured = &deployment.request_params;
+    for (name, value) in [
+        (
+            "service_tier",
+            configured.service_tier.clone().map(Json::Text),
+        ),
+        ("tools", configured.tools.clone()),
+        ("web_search_options", configured.web_search_options.clone()),
+    ] {
+        if let Some(default) = value
+            && matches!(params.get(name), None | Some(Json::Null))
+        {
+            params.insert(name.to_owned(), default);
+        }
+    }
     let usage = response.usage.as_ref();
     let view = ResponseView::Typed(TypedResponse {
         kind: ResponseKind::Responses,

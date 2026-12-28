@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::str;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
@@ -73,6 +73,8 @@ use tempfile::TempDir;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use uuid::Uuid;
+
+mod parity;
 
 use super::{
     CATALOG, Stored, bill_call, billing_args, chat_usage, clock, hf_response, hf_service,
@@ -398,7 +400,7 @@ async fn hidden_subscription_usage(#[case] quote: &str, #[case] expected: Decima
         panic!("expected a ChatGPT stream");
     };
     let rates = format!("{RATES}      output_cost_per_reasoning_token: 5\n");
-    let (_, usage) = relay(events.collect().await, false, &rates).await;
+    let (_, usage) = relay_with_clock(events.collect().await, false, &rates, SystemTime::now).await;
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (2, 3));
     assert_eq!(
         usage.completion_tokens_details.unwrap().reasoning_tokens,
@@ -435,7 +437,9 @@ async fn hidden_anthropic_usage() {
     drain_tasks(&state).await;
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
-    let report: Report = transcode(&logged.first().unwrap().response).unwrap();
+    let entry = logged.first().unwrap();
+    assert_eq!(entry.response_cost, Decimal::from(154_i32));
+    let report: Report = transcode(&entry.response).unwrap();
     assert_eq!(report.usage.prompt_tokens, 120);
     assert_eq!(report.usage.completion_tokens, 17);
     assert_eq!(report.usage.cost, Some(Decimal::from(154_i32)));
@@ -477,12 +481,12 @@ const CUSTOM: &str = r#"class Handler:
 handler = Handler()
 "#;
 
-fn custom_provider() -> (TempDir, PythonHooks, String) {
+fn custom_provider(source: &str, pricing: &str) -> (TempDir, PythonHooks, String) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let yaml = config("127.0.0.1:1", RATES).replace("openai/gpt-4o-mini", "custom-bill/my-model");
+    let yaml = config("127.0.0.1:1", pricing).replace("openai/gpt-4o-mini", "custom-bill/my-model");
     let handler = "litellm_settings:\n  custom_provider_map:\n    - {provider: custom-bill, custom_handler: billing_fixture.handler}\n";
-    let source = format!("{yaml}{OPT_OUT}{handler}");
+    let yaml_source = format!("{yaml}{OPT_OUT}{handler}");
     let path = root.join("config.yaml");
     fs::create_dir_all(root.join("betterlite/types")).unwrap();
     fs::write(root.join("betterlite/__init__.py"), "").unwrap();
@@ -492,14 +496,44 @@ fn custom_provider() -> (TempDir, PythonHooks, String) {
         "class ModelResponse: pass\n",
     )
     .unwrap();
-    fs::write(root.join("billing_fixture.py"), CUSTOM).unwrap();
-    fs::write(&path, &source).unwrap();
-    (directory, PythonHooks::new(Some(path)), source)
+    fs::write(root.join("billing_fixture.py"), source).unwrap();
+    fs::write(&path, &yaml_source).unwrap();
+    (directory, PythonHooks::new(Some(path)), yaml_source)
 }
 
+fn custom_request(tier_only: Option<bool>) -> (String, String) {
+    let Some(separate) = tier_only else {
+        return (CUSTOM.to_owned(), HIDDEN.to_owned());
+    };
+    let generic = CUSTOM.replace(r#", "cost": 0.13"#, "");
+    let tier = r#""provider_specific_fields": {"service_tier": "default"}"#;
+    let billed = if separate {
+        let last = r#"        yield {"text": "", "is_finished": True"#;
+        let marker = format!(
+            "        yield {{\"text\": \"\", \"is_finished\": False, \"finish_reason\": \"\", \"index\": 0, {tier}}}\n{last}"
+        );
+        generic.replace(last, &marker)
+    } else {
+        generic.replace(r#""usage": usage"#, &format!(r#""usage": usage, {tier}"#))
+    };
+    let priority = HIDDEN.replace(
+        r#""stream":true"#,
+        r#""stream":true,"service_tier":"priority""#,
+    );
+    (billed, priority)
+}
+
+#[rstest]
+#[case::reported(None, Decimal::new(13, 2))]
+#[case::served_default(Some(false), Decimal::from(85_i32))]
+#[case::tier_only(Some(true), Decimal::from(85_i32))]
 #[tokio::test]
-async fn hidden_custom_usage() {
-    let (_directory, hooks, source) = custom_provider();
+async fn hidden_custom_usage(#[case] tier_only: Option<bool>, #[case] charge: Decimal) {
+    let (python, body) = custom_request(tier_only);
+    let pricing = format!(
+        "{RATES}      input_cost_per_token_priority: 3\n      output_cost_per_token_priority: 4\n"
+    );
+    let (_directory, hooks, source) = custom_provider(&python, &pricing);
     let loader = ConfigLoader {
         lookup: BTreeMap::new(),
     };
@@ -515,7 +549,7 @@ async fn hidden_custom_usage() {
         .unwrap();
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
-    let request = posted("/v1/chat/completions", HIDDEN);
+    let request = posted("/v1/chat/completions", &body);
     let response = app.oneshot(request).await.unwrap();
     let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = str::from_utf8(&body).unwrap();
@@ -528,7 +562,7 @@ async fn hidden_custom_usage() {
         (report.usage.prompt_tokens, report.usage.completion_tokens),
         (49, 18)
     );
-    assert_eq!(report.usage.cost, Some(Decimal::new(13, 2)));
+    assert_eq!(report.usage.cost, Some(charge));
 }
 
 #[rstest]
@@ -576,16 +610,25 @@ async fn vertex_endpoint_cost(#[case] location: &str, #[case] micros: i64) {
 async fn relay(
     upstream: Vec<Result<Vec<u8>, HttpError>>,
     include: bool,
+) -> (Vec<Option<String>>, Usage) {
+    relay_with_clock(upstream, include, RATES, SystemTime::now).await
+}
+
+async fn relay_with_clock(
+    upstream: Vec<Result<Vec<u8>, HttpError>>,
+    include: bool,
     rates: &str,
+    now: fn() -> SystemTime,
 ) -> (Vec<Option<String>>, Usage) {
     let (_app, state) = booted(&config("127.0.0.1:1", rates)).await;
     let log = ChunkLog::default();
     let mut source = item_source(&state, upstream, &log, &TaskTracker::new());
+    Arc::get_mut(&mut source.end.logging).unwrap().now = now;
     source.include_usage = include;
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let selected = Some((0, counter));
+    let selected = Some((0, counter, UNIX_EPOCH));
     let (mut items, _billing) =
         priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let mut ids = Vec::new();
@@ -719,11 +762,18 @@ async fn interrupted_xai_margin(
 async fn reuses_hidden_params() {
     let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
+    let source = item_source(
+        &state,
+        Vec::new(),
+        &ChunkLog::default(),
+        &TaskTracker::new(),
+    );
     let billing = StreamBilling {
         pricing: Some((state, 0, JsonObject::new(), counter)),
         log: ChunkLog::default(),
         hidden: JsonObject::new(),
-        now: SystemTime::now,
+        logging: source.end.logging,
+        started: UNIX_EPOCH,
         records: Mutex::default(),
     };
     let mut chunk: Chunk = serde_json::from_str(
@@ -787,7 +837,7 @@ async fn explicit_zero_usage() {
         .replace("tokens\":2", "tokens\":0")
         .replace("tokens\":3", "tokens\":0")
         .replace("tokens\":5", "tokens\":0");
-    let (_, usage) = relay(sse(&[FIRST, &reported, DONE]), true, RATES).await;
+    let (_, usage) = relay(sse(&[FIRST, &reported, DONE]), true).await;
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (0, 0));
     assert_eq!(usage.cost, None);
 }
@@ -795,7 +845,7 @@ async fn explicit_zero_usage() {
 async fn partial_usage_on_error() {
     let mut upstream = sse(&[FIRST, USAGE]);
     upstream.push(Err(HttpError::Timeout));
-    let (ids, usage) = relay(upstream, false, RATES).await;
+    let (ids, usage) = relay(upstream, false).await;
     assert_eq!(ids, [Some("c1".to_owned()), None]);
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (2, 3));
     assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
@@ -806,7 +856,7 @@ async fn model_aware_tokens() {
     let first = FIRST
         .replace("good", "\u{4f60}\u{597d}")
         .replace("gpt-4o-mini", "gpt-4o");
-    let (_, usage) = relay(sse(&[&first, DONE]), true, RATES).await;
+    let (_, usage) = relay(sse(&[&first, DONE]), true).await;
     assert_eq!(usage.completion_tokens, 1);
     let expected = Decimal::from(usage.prompt_tokens).checked_add(Decimal::from(2_i32));
     assert_eq!(usage.cost, expected);
@@ -822,7 +872,7 @@ async fn model_aware_tokens() {
 async fn empty_usage_delta(#[case] delta: &str, #[case] visible: bool) {
     let choices = format!(r#"[{{"index":0,"delta":{delta},"finish_reason":null}}]"#);
     let reported = USAGE.replace("[]", &choices);
-    let (ids, usage) = relay(sse(&[FIRST, &reported, LAST, DONE]), true, RATES).await;
+    let (ids, usage) = relay(sse(&[FIRST, &reported, LAST, DONE]), true).await;
     let expected = if visible {
         ["c1", "c3", "c2", "c2"]
             .map(|id| Some(id.to_owned()))
@@ -842,7 +892,7 @@ async fn broken_content_keeps_usage() {
     );
     assert_invalid_content(&broken).await;
     let reported = USAGE.replace(r#""total_tokens":5"#, r#""total_tokens":5,"cost":0.07"#);
-    let (_, usage) = relay(sse(&[FIRST, &reported, &broken, DONE]), true, RATES).await;
+    let (_, usage) = relay(sse(&[FIRST, &reported, &broken, DONE]), true).await;
     assert_eq!(usage.total_tokens, 5);
     assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
 }
@@ -871,7 +921,7 @@ async fn bounded_usage_events(#[case] extra: usize, #[case] finished: bool) {
         remaining = remaining.checked_sub(size).unwrap();
     }
     frames.extend(sse(&[DONE]));
-    let (ids, usage) = relay(frames, finished, RATES).await;
+    let (ids, usage) = relay(frames, finished).await;
     assert_eq!(ids.len(), 1);
     assert_eq!(ids.first().unwrap().is_some(), finished);
     assert_eq!(usage.cost, Some(Decimal::from(8_i32)));

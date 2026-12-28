@@ -47,6 +47,7 @@ pub(crate) mod adjustments;
 pub mod calculation;
 pub(crate) mod deployment;
 pub mod response;
+pub(crate) mod stream_billing;
 mod tests;
 mod xai;
 

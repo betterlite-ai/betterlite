@@ -1,6 +1,5 @@
 use std::fmt::Display;
-use std::sync::Mutex;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
@@ -8,8 +7,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
-use betterlite_streaming::provider_chunk_decode::wrapper::is_stripped_chunk_empty;
-use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
@@ -60,7 +57,8 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
         pricing: None,
         log: source.end.log.clone(),
         hidden: source.hidden.clone(),
-        now: source.end.logging.now,
+        logging: Arc::clone(&source.end.logging),
+        started: (source.end.logging.now)(),
         records: Mutex::default(),
     };
     relay(source, deployment, Arc::new(billing))
@@ -193,18 +191,9 @@ impl Reader {
             return Decoded::Failed(relay_failure(&"chat stream exceeded the body limit"));
         };
         self.remaining = left;
-        let records = &self.billing.records;
-        match serde_json::from_slice::<Chunk>(&sanitized) {
-            Ok(chunk) => {
-                let skip = chunk.usage.is_some()
-                    && serde_json::from_slice(&sanitized)
-                        .is_ok_and(|record| is_stripped_chunk_empty(&record));
-                let mut log = records.lock().unwrap_or_else(PoisonError::into_inner);
-                log.push(chunk);
-                if skip {
-                    return Decoded::Skipped;
-                }
-            }
+        match self.billing.retain(&sanitized) {
+            Ok(true) => return Decoded::Skipped,
+            Ok(false) => {}
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         }
         match client_frame(&sanitized, &source.model, false, &self.origin) {

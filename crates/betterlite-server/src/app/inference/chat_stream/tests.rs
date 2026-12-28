@@ -48,7 +48,7 @@ use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::assembly::{BilledCleanup, Charge, assembled_chunks, priced_items};
+use super::assembly::{BilledCleanup, assembled_chunks, priced_items};
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
 use super::snapshot::{ChunkLog, chunk_log};
@@ -56,6 +56,7 @@ use super::{ProxySlotRelease, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
 use crate::api::responses_routes::processing::priced;
 use crate::app::inference::stream_generator::stream_generator;
+use crate::cost_service::stream_billing::Charge;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
@@ -120,7 +121,7 @@ pub(super) fn caller() -> UserAPIKeyAuth {
 }
 
 // a streamed acompletion's logging object, as the chat route's B012 state would hold it
-pub(super) fn logging_state() -> LoggingState {
+pub(crate) fn logging_state() -> LoggingState {
     let init: LoggingInit = serde_json::from_str(
         r#"{"model":"gpt-4o-mini","call_type":"acompletion","start_time":"2026-02-01T00:00:00+00:00","litellm_call_id":"call-end","function_id":"function-end","stream":true}"#,
     )
@@ -188,7 +189,7 @@ pub(crate) fn final_usage(text: &str) -> Usage {
 }
 
 // The router has the full model_info that a database sync would have registered, distinct from the YAML rates.
-async fn send(
+pub(crate) async fn send(
     path: &str,
     body: &'static str,
     mime: &str,
@@ -222,7 +223,7 @@ async fn send(
     response
 }
 
-async fn chat_usage(usage: &str, request: &'static str, defaults: &str) -> Usage {
+pub(crate) async fn chat_usage(usage: &str, request: &'static str, defaults: &str) -> Usage {
     let frames = format!("{FIRST}{usage}{DONE}");
     let path = "/v1/chat/completions";
     let response = send(path, request, "text/event-stream", &frames, defaults).await;
@@ -352,16 +353,6 @@ async fn reasoning_cost() {
     assert_eq!(details.reasoning_tokens, Some(1));
     assert_eq!(details.text_tokens, Some(2));
     assert_eq!(usage.cost, Some(Decimal::new(11, 1)));
-}
-
-#[rstest]
-#[case::deployment(WITH_USAGE, Decimal::new(18, 1))]
-#[case::caller(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"service_tier":"default","stream":true,"stream_options":{"include_usage":true}}"#, Decimal::new(8,1))]
-#[tokio::test]
-async fn deployment_tier(#[case] request: &'static str, #[case] expected: Decimal) {
-    let defaults = "      service_tier: priority\n";
-    let usage = chat_usage(&format!("{LAST}{USAGE}"), request, defaults).await;
-    assert_eq!(usage.cost, Some(expected));
 }
 
 enum Tail {
@@ -559,7 +550,7 @@ pub(crate) async fn billed_stream(
     source.include_usage = true;
     let request = ChatRequest::parse(body.as_bytes()).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let selected = Some((slot, counter));
+    let selected = Some((slot, counter, SystemTime::now()));
     let (items, _billing) = priced_items(source, deployment, Arc::clone(state), &request, selected);
     let last = items.collect::<Vec<_>>().await.pop().unwrap().unwrap();
     let StreamItem::Chunk(chunk) = last else {
@@ -737,7 +728,7 @@ async fn hidden_usage_is_billed() {
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(br#"{"model":"chat","messages":[],"stream":true}"#).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let selected = Some((0, counter));
+    let selected = Some((0, counter, SystemTime::now()));
     let (items, _billing) =
         priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let client: Vec<_> = items.collect().await;
@@ -782,7 +773,7 @@ async fn dropped_body_cleans_up_once() {
     let deployment = state.executor.deployments.first().unwrap();
     let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let selected = Some((0, counter));
+    let selected = Some((0, counter, SystemTime::now()));
     let (items, billing) = priced_items(source, deployment, Arc::clone(&state), &request, selected);
     let cleanup = SeenCleanup {
         inner: BilledCleanup(cleanup_for(&tracker, &released), billing),

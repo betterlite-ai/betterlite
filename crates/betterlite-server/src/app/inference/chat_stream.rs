@@ -7,7 +7,7 @@ pub(crate) mod tests;
 
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
@@ -237,8 +237,11 @@ fn stream_source(
         },
     };
     let parts = input.caller.parts;
-    let row = parts.extensions.get::<DeploymentSlot>();
-    let slot = row.map(|chosen| (chosen.0, input.counter));
+    let row = parts.extensions.get::<(DeploymentSlot, Instant)>();
+    let slot = row.and_then(|(chosen, started)| {
+        let start = (input.now)().checked_sub(started.elapsed())?;
+        Some((chosen.0, input.counter, start))
+    });
     let (items, billing) =
         priced_items(source, input.deployment, input.caller.server, request, slot);
     let generated = StreamSource {

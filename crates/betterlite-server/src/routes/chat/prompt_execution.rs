@@ -137,7 +137,7 @@ async fn send(
         }
     };
     apply_transport(&mut deployment, &mut data)?;
-    let prepared = prepare(caller, original, &data)?.routed(slot);
+    let prepared = prepare(caller, original, &data)?.routed(slot, call.started);
     Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
 }
 

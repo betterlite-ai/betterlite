@@ -15,7 +15,7 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
+    JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
@@ -162,15 +162,28 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
     let counted = matches!(frames.wrapper.usage_delivery, UsageDelivery::ClosingTotal)
         .then(|| reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks))
         .flatten();
-    match chat_chunk(
+    let served = match frames.wrapper.usage_delivery {
+        UsageDelivery::AsReported => chunk.extra.get("service_tier").and_then(JsonValue::as_str),
+        UsageDelivery::ClosingTotal => None,
+    };
+    let projected = chat_chunk(
         counted.as_ref().unwrap_or(chunk),
         &frames.model,
         frames.include_usage,
-    ) {
-        Ok(Some(value)) => match serde_json::to_string(&value) {
-            Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
-            Err(error) => failed(frames, &error, stage),
-        },
+    );
+    let encoded = projected.and_then(|frame| {
+        if let Some(tier) = served {
+            let mut fields = frame
+                .map(serde_json::from_value::<JsonObject>)
+                .transpose()?
+                .unwrap_or_default();
+            fields.insert("service_tier".to_owned(), Json::Text(tier.to_owned()));
+            return serde_json::to_string(&fields).map(Some);
+        }
+        frame.as_ref().map(serde_json::to_string).transpose()
+    });
+    match encoded {
+        Ok(Some(text)) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
         Ok(None) => Step::Retry,
         Err(error) => failed(frames, &error, stage),
     }

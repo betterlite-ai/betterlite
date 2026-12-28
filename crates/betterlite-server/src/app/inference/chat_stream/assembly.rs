@@ -5,10 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::recording::PortFailure;
-use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
-use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::request_params::merged_request;
@@ -18,13 +15,11 @@ use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
+use betterlite_streaming::provider_chunk_decode::wrapper::is_stripped_chunk_empty;
 use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as ShapedChunk;
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
-use betterlite_streaming::streamed_response_assembly::cost::{
-    CostError, CostInput, StreamLogging, XAI_PROVIDER, stamp_usage_cost,
-};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
@@ -32,8 +27,8 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 
+use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
-use crate::cost_service::deployment::{CostInputs, calculate, cost_request};
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::routes::chat::streaming::items::{UpstreamItems, relay, upstream_items};
 use crate::sse_data_generator::types::StreamSnapshot as _;
@@ -137,9 +132,9 @@ pub(crate) fn priced_items(
     deployment: &ChatDeployment,
     server: Arc<ServerState>,
     request: &ChatRequest,
-    selected: Option<(usize, Arc<Counter>)>,
+    selected: Option<(usize, Arc<Counter>, SystemTime)>,
 ) -> (ItemStream, Option<Arc<StreamBilling>>) {
-    let Some((slot, counter)) = selected else {
+    let Some((slot, counter, started)) = selected else {
         return (upstream_items(source, deployment), None);
     };
     let params = transcode(&merged_request(deployment, request)).unwrap_or_else(|error| {
@@ -150,7 +145,8 @@ pub(crate) fn priced_items(
         pricing: Some((server, slot, params, counter)),
         log: source.end.log.clone(),
         hidden: source.hidden.clone(),
-        now: source.end.logging.now,
+        logging: Arc::clone(&source.end.logging),
+        started,
         records: Mutex::default(),
     });
     let items = relay(source, deployment, Arc::clone(&billing));
@@ -161,7 +157,8 @@ pub(crate) struct StreamBilling {
     pub(crate) pricing: Option<(Arc<ServerState>, usize, JsonObject, Arc<Counter>)>,
     pub(crate) log: ChunkLog,
     pub(crate) hidden: JsonObject,
-    pub(crate) now: fn() -> SystemTime,
+    pub(crate) logging: Arc<ChatRequestLogging>,
+    pub(crate) started: SystemTime,
     pub(crate) records: Mutex<Vec<Chunk>>,
 }
 
@@ -173,6 +170,20 @@ impl ResponseCostService for PartialCharge {
 }
 
 impl StreamBilling {
+    pub(crate) fn retain(&self, event: &[u8]) -> serde_json::Result<bool> {
+        let chunk: Chunk = serde_json::from_slice(event)?;
+        let billing_only = if chunk.choices.is_empty() {
+            chunk.usage.is_some() || chunk.service_tier.is_some()
+        } else {
+            chunk.usage.is_some()
+                && serde_json::from_slice(event)
+                    .is_ok_and(|record| is_stripped_chunk_empty(&record))
+        };
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        records.push(chunk);
+        Ok(billing_only)
+    }
+
     pub(crate) fn prepare(&self, first: &mut Chunk) -> Option<&Counter> {
         let (server, slot, _, counter) = self.pricing.as_ref()?;
         let provider = Provider::slug(server.executor.deployments.get(*slot)?);
@@ -191,7 +202,7 @@ impl StreamBilling {
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
         let counter = self.prepare(chunks.first_mut()?);
-        let now = (self.now)();
+        let now = (self.logging.now)();
         let assembled = match assemble(&chunks, messages.as_deref(), now, counter).await {
             Ok(reply) => reply,
             Err(error) => {
@@ -207,66 +218,37 @@ impl StreamBilling {
         };
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
-        let price = self.cost(&reply, &usage).await;
-        if let Some(amount) = reply.usage.cost.or(price) {
+        let charge = self.cost(&reply, &usage, now).await;
+        let stamped = reply.usage.cost.or_else(|| charge?.for_usage(&reply));
+        if let Some(amount) = stamped {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
-        let mut last = chunks.pop()?;
-        last.choices.clear();
-        last.usage = None;
-        last.hidden_params = None;
-        last.service_tier = reply.service_tier;
-        let envelope = without_nulls(serde_json::to_value(last).ok()?);
-        let frame =
-            ClientFrame::parse(&serde_json::to_vec(&envelope).ok()?, model, true).ok()??;
-        let mut body: JsonObject = transcode(&frame).ok()?;
-        body.insert("usage".to_owned(), Json::Object(usage));
+        let body = closing_usage(chunks.pop()?, *reply, model, usage)?;
         records().clear();
-        Some((body, price.unwrap_or_default()))
-    }
-
-    async fn cost(&self, reply: &ChatResponse, usage: &JsonObject) -> Option<Decimal> {
-        let (server, slot, params, _) = self.pricing.as_ref()?;
-        let deployment = server.executor.deployments.get(*slot)?;
-        let provider = Provider::slug(deployment);
-        if reply.usage.cost.is_some() && provider != XAI_PROVIDER {
-            return reply.usage.cost;
-        }
-        let view = ResponseView::Typed(TypedResponse {
-            kind: ResponseKind::Chat,
-            model: Some(&reply.model),
-            usage: BillingUsage::Mapping(usage),
-            service_tier: reply.service_tier.as_deref(),
-            hidden_params: Some(&self.hidden),
-        });
-        let inputs = CostInputs::new(params.clone(), transcode(reply).ok()?, view);
-        let empty = JsonObject::new();
-        let kind = CallType::Acompletion;
-        let mut bill = cost_request(deployment, &self.hidden, &inputs, &empty, kind);
-        bill.custom_llm_provider = Some(provider);
-        let amount = Box::pin(calculate(server, *slot, bill)).await?;
-        if reply.usage.cost.is_some() {
-            return Some(amount);
-        }
-        let input = CostInput {
-            model: &reply.model,
-            usage: &reply.usage,
-            hidden_params: &reply.hidden_params,
-        };
-        stamp_usage_cost(&input, Some(&Charge(provider, amount))).ok()?
+        Some((body, self.record_charge(charge)))
     }
 }
 
-// The builder's stamping port is synchronous, so await the shared calculator before invoking it.
-pub(super) struct Charge<'call>(pub(super) &'call str, pub(super) Decimal);
-impl StreamLogging for Charge<'_> {
-    fn provider(&self) -> Option<&str> {
-        Some(self.0)
-    }
-
-    fn response_cost(&self, _input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
-        Ok(Some(self.1))
-    }
+fn closing_usage(
+    last: Chunk,
+    reply: ChatResponse,
+    model: &str,
+    usage: JsonObject,
+) -> Option<JsonObject> {
+    let named = Some(model).filter(|name| !name.is_empty());
+    let frame = ClientFrame {
+        id: last.id.unwrap_or(reply.id),
+        object: "chat.completion.chunk".to_owned(),
+        model: named.map_or_else(|| last.model.unwrap_or(reply.model), str::to_owned),
+        created: u64::try_from(last.created.unwrap_or(reply.created)).ok()?,
+        system_fingerprint: last.system_fingerprint.or(reply.system_fingerprint),
+        service_tier: reply.service_tier,
+        choices: Vec::new(),
+        usage: None,
+    };
+    let mut body: JsonObject = transcode(&frame).ok()?;
+    body.insert("usage".to_owned(), Json::Object(usage));
+    Some(body)
 }
 
 pub(super) struct BilledCleanup(
