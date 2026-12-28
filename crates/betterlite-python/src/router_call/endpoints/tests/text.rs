@@ -184,6 +184,11 @@ const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 #[case::chat("openai/gpt-4o", INVALID_AFFINITY, Some("BadRequestError"))]
 #[case::together_mock("together_ai/model", LOCAL_MOCK, None)]
 #[case::together_affinity("together_ai/model", INVALID_AFFINITY, Some("BadRequestError"))]
+#[case::together_unsupported(
+    "together_ai/model",
+    r#"{"reasoning_effort":"high","mock_response":"local"}"#,
+    Some("UnsupportedParamsError")
+)]
 #[case::inception_count(
     "text-completion-inception/mercury-coder",
     r#"{"n":2,"mock_response":"local"}"#,
