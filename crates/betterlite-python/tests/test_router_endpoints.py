@@ -679,11 +679,15 @@ def test_calls_moderation_retries(
     expected = Timeout if status == HTTPStatus.REQUEST_TIMEOUT else RateLimitError
     with server as router, pytest.raises(expected) as raised:
         asyncio.run(router.amoderation(input="hi"))
-    assert raised.value.status_code == status
-    assert raised.value.code == "denied"
-    response = raised.value.response
-    assert response is not None
-    assert response.headers["x-attempt"] == last
+    error = raised.value
+    assert error.code == "denied"
+    match error:
+        case Timeout() | RateLimitError():
+            assert error.status_code == status
+            assert error.response is not None
+            assert error.response.headers["x-attempt"] == last
+        case object():
+            pytest.fail("expected an HTTP moderation error")
 
 
 @pytest.mark.parametrize("status", [400, 429])
@@ -800,8 +804,7 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
 def test_calls_video_list(channel: str) -> None:
     limits = {"rpm": 7, "tpm": 120}
     with closing(VideoServer()) as server:
-        defaults: JsonValue = {"model_group": "misc"}
-        router = router_for(server.url, "sora-2", limits=limits, metadata=defaults)
+        router = router_for(server.url, "sora-2", limits=limits, metadata={"model_group": "misc"})
         marker: dict[str, CallValue] = {channel: {"_litellm_router_usage_counted_tokens": 0}}
         page = JSON_OBJECT.validate_python(router.video_list(model="public"))
         pending = router.avideo_list(model="public", **marker)
@@ -981,20 +984,17 @@ def test_calls_container_files() -> None:
                 pytest.fail("expected container file response models")
 
 
-def test_calls_batch_groups() -> None:
+@pytest.mark.parametrize("grouped", [False, True])
+def test_calls_batch_groups(*, grouped: bool) -> None:
+    first: JsonValue = [{"role": "user", "content": "first"}]
+    messages: JsonValue = [first, [{"role": "user", "content": "fail"}]] if grouped else first
     with RouterServer() as server:
         router = router_for(server.url, GOOD_MODEL)
-        messages: JsonValue = [
-            [{"role": "user", "content": "first"}],
-            [{"role": "user", "content": "fail"}],
-        ]
-        succeeded, failed = asyncio.run(router.abatch_completion(["public"], messages))
-        (reply,) = asyncio.run(router.abatch_completion(
-            ["public"], [{"role": "user", "content": "first"}]))
-        match succeeded, failed, reply:
-            case (
-                [models.ModelResponse() as row], [BadRequestError()], models.ModelResponse() as one,
-            ):
-                assert row.choices[0].message.content == one.choices[0].message.content == "first"
-            case object():
-                pytest.fail("expected a successful group, a failed group and a single reply")
+        results = asyncio.run(router.abatch_completion(["public"], messages))
+    match results:
+        case [[models.ModelResponse() as row], [BadRequestError()]] if grouped:
+            assert row.choices[0].message.content == "first"
+        case [models.ModelResponse() as reply] if not grouped:
+            assert reply.choices[0].message.content == "first"
+        case object():
+            pytest.fail("unexpected batch response shape")
