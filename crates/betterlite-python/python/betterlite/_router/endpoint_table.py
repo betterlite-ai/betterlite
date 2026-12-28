@@ -251,15 +251,15 @@ class BoundCall:
             failure = calls.FAILURE.validate_json(str(error))
             direct = self.call_type == "moderation" and kwargs.get("model") is None
             if direct and "response_headers" not in failure:
-                kind = failure["type"]
-                if kind == "AuthenticationError":
+                if (kind := failure["type"]) == "AuthenticationError":
                     raise OpenAIError("Missing credentials for moderation") from error
                 match failure.get("body"):
                     case {"type": "TypeError"}:
                         raise TypeError(failure["message"]) from error
-                if kind in {"Timeout", "APIConnectionError"}:
-                    exception = APITimeoutError if kind == "Timeout" else APIConnectionError
-                    raise exception(request=Request("POST", failure["message"])) from error
+                    case object():
+                        if kind in {"Timeout", "APIConnectionError"}:
+                            exception = APITimeoutError if kind == "Timeout" else APIConnectionError
+                            raise exception(request=Request("POST", failure["message"])) from error
             raise calls.router_error(error) from error
         return answer_from(self.call_type, raw, kwargs)
 
