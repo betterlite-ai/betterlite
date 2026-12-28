@@ -17,6 +17,10 @@ description: >-
   source. A LiteLLM bug fixed on the way gets a docs/deviations/B10651.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/chat/stepped.rs"
+    - "crates/betterlite-server/src/routes/chat.rs"
+    - "crates/betterlite-server/src/routes/chat/prompt_execution.rs"
+    - "crates/betterlite-server/src/routes/chat/intake.rs"
     - "crates/betterlite-server/src/app/inference/chat_stream.rs"
     - "crates/betterlite-server/src/routes/chat/streaming/items.rs"
     - crates/betterlite-server/src/cost_service.rs
