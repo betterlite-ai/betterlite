@@ -118,16 +118,24 @@ fn frame_usage(projected: &Json) -> &JsonObject {
     usage
 }
 
+fn assert_delta(projected: &Json, text: &str) {
+    let frame = serde_json::to_string(projected).unwrap();
+    assert!(frame.contains(&format!(r#""content":"{text}""#)), "{frame}");
+    assert!(!frame.contains(r#""usage""#), "{frame}");
+}
+
 #[test]
 fn replays_the_reported_cost_correction() {
     let origin = ProviderOrigin::new("openai");
     let initial = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"Plu"}}],"usage":{"cost":0.001}}"#;
     let interim = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"to"}}],"usage":{"cost":null}}"#;
+    let counts = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":" "}}],"usage":{"completion_tokens":2}}"#;
     let correction = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"."}}],"usage":{"cost":0}}"#;
     let totals = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":null}}"#;
-    let [first, middle, second, final_frame] = [
+    let [first, middle, counts_frame, second, final_frame] = [
         initial.as_slice(),
         interim.as_slice(),
+        counts.as_slice(),
         correction.as_slice(),
         totals.as_slice(),
     ]
@@ -137,15 +145,10 @@ fn replays_the_reported_cost_correction() {
             .unwrap()
             .unwrap()
     });
-    let first_text = serde_json::to_string(&first).unwrap();
-    let middle_text = serde_json::to_string(&middle).unwrap();
-    let second_text = serde_json::to_string(&second).unwrap();
-    assert!(first_text.contains(r#""content":"Plu""#));
-    assert!(middle_text.contains(r#""content":"to""#));
-    assert!(second_text.contains(r#""content":".""#));
-    assert!(!first_text.contains(r#""usage""#));
-    assert!(!middle_text.contains(r#""usage""#));
-    assert!(!second_text.contains(r#""usage""#));
+    assert_delta(&first, "Plu");
+    assert_delta(&middle, "to");
+    assert_delta(&counts_frame, " ");
+    assert_delta(&second, ".");
     let usage = frame_usage(&final_frame);
     assert!(matches!(usage.get("cost"), Some(Json::Number(cost)) if cost.as_u64() == Some(0)));
     assert!(
@@ -161,9 +164,7 @@ fn replays_the_empty_interim_usage_before_cost() {
         .project_frame(delta, "client", true)
         .unwrap()
         .unwrap();
-    let visible = serde_json::to_string(&first).unwrap();
-    assert!(visible.contains(r#""content":"Pear.""#));
-    assert!(!visible.contains(r#""usage""#));
+    assert_delta(&first, "Pear.");
     let report = include_bytes!("../../corpus/openai_chat_reply/frame-cost-only");
     let final_frame = origin
         .project_frame(report, "client", true)
@@ -215,15 +216,16 @@ async fn decode_openai_stream(body: &str) -> StreamResponse {
 #[tokio::test]
 async fn replays_the_reported_cost_before_bare_stop() {
     let body = concat!(
-        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Peach.\"}}],\"usage\":{\"cost\":0.001}}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Pea\"}}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":2,\"total_tokens\":10,\"cost\":0.001}}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ch.\"}}],\"usage\":{\"cost\":null}}\n\n",
         "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n"
     );
     let response = decode_openai_stream(body).await;
     let bytes = response.body_stream().try_concat().await.unwrap();
     let events = SseParser::default().push(&bytes).unwrap();
-    let [delta, stop, closing, done] = events.as_slice() else {
-        panic!("expected text, stop, closing usage and DONE");
+    let [delta, continuation, stop, closing, done] = events.as_slice() else {
+        panic!("expected two deltas, stop, closing usage and DONE");
     };
     let origin = ProviderOrigin::new("openai");
     let message = origin
@@ -235,17 +237,22 @@ async fn replays_the_reported_cost_before_bare_stop() {
         .project_frame(closing, "client", true)
         .unwrap()
         .unwrap();
-    assert!(
-        !serde_json::to_string(&message)
-            .unwrap()
-            .contains(r#""usage""#)
-    );
+    assert_delta(&message, "Pea");
+    let later = origin
+        .project_frame(continuation, "client", true)
+        .unwrap()
+        .unwrap();
+    assert_delta(&later, "ch.");
     assert!(
         serde_json::to_string(&terminal)
             .unwrap()
             .contains(r#""finish_reason":"stop""#)
     );
     let price: Json = serde_json::from_str("0.001").unwrap();
-    assert_eq!(frame_usage(&usage).get("cost"), Some(&price));
+    let fields = frame_usage(&usage);
+    assert_eq!(fields.get("cost"), Some(&price));
+    assert!(
+        matches!(fields.get("total_tokens"), Some(Json::Number(count)) if count.as_u64() == Some(10))
+    );
     assert_eq!(done.as_slice(), b"[DONE]");
 }
