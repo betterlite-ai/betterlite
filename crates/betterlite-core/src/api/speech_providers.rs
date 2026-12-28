@@ -25,28 +25,22 @@ fn retry_submission(
     httpx: bool,
 ) -> bool {
     if let TransportError::Connect(source) = error {
-        // A rejected CONNECT has no socket refusal in its error chain.
+        // Hyper-util's private tunnel error reports a clean CONNECT disconnect without an IO cause.
         return source.is_dns()
             || client.policy.route(source.url().unwrap_or(url)).is_none()
             || httpx
                 && successors(source.source(), |cause| cause.source()).any(|cause| {
-                    cause
-                        .downcast_ref::<IoError>()
-                        .is_some_and(|socket| socket.kind() == ErrorKind::ConnectionRefused)
+                    cause.to_string() == "tunnel error: unexpected end of file"
+                        || cause
+                            .downcast_ref::<IoError>()
+                            .is_some_and(|socket| socket.kind() == ErrorKind::ConnectionRefused)
                 });
     }
     let before_headers = matches!(error, TransportError::Request(_));
     if !(before_headers || httpx && matches!(error, TransportError::Body(_))) {
         return false;
     }
-    let mut cause = error.source();
-    while let Some(source) = cause {
-        if retry_cause(source, httpx) {
-            return true;
-        }
-        cause = source.source();
-    }
-    false
+    successors(error.source(), |source| source.source()).any(|source| retry_cause(source, httpx))
 }
 
 fn retry_error(failure: TransportError) -> TransportError {
@@ -58,21 +52,23 @@ fn retry_error(failure: TransportError) -> TransportError {
 }
 
 fn retry_cause(source: &(dyn StdError + 'static), httpx: bool) -> bool {
-    if let Some(socket) = source.downcast_ref::<IoError>() {
-        return if httpx {
-            matches!(
-                socket.kind(),
-                ErrorKind::UnexpectedEof | ErrorKind::InvalidInput | ErrorKind::InvalidData
-            )
-        } else {
-            socket.kind() == ErrorKind::ConnectionReset
-        };
-    }
     if !httpx {
-        return false;
+        return source
+            .downcast_ref::<IoError>()
+            .is_some_and(|socket| socket.kind() == ErrorKind::ConnectionReset);
     }
     if let Some(protocol) = source.downcast_ref::<HyperError>() {
-        return protocol.is_incomplete_message() || protocol.is_parse();
+        return protocol.is_incomplete_message()
+            || protocol.is_parse()
+            || protocol
+                .source()
+                .and_then(|cause| cause.downcast_ref::<IoError>())
+                .is_some_and(|socket| {
+                    matches!(
+                        socket.kind(),
+                        ErrorKind::UnexpectedEof | ErrorKind::InvalidInput | ErrorKind::InvalidData
+                    )
+                });
     }
     source
         .downcast_ref::<StreamError>()

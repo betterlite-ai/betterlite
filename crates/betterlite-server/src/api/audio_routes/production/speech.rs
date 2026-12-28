@@ -54,7 +54,7 @@ pub(super) async fn speech(
         deployment: has_slug(&deployment.litellm_model, &["minimax", "runwayml"])
             .then_some(deployment.model_id.as_str()),
         httpx: submission.httpx,
-        fresh: || submission.fresh(state),
+        fresh: || async { submission.client(state).await.ok() },
     };
     let operations = ProviderSpeechOperations {
         transport: &clients,
@@ -209,16 +209,10 @@ impl Submission {
         {
             return Ok(client.clone());
         }
-        build_client(
-            state,
-            self.tls.clone(),
-            self.limits,
-            Arc::clone(&self.policy),
-        )
-        .await
+        self.client(state).await
     }
 
-    async fn fresh(&self, state: &ServerState) -> Option<ProxiedClient> {
+    async fn client(&self, state: &ServerState) -> Result<ProxiedClient, AudioFailure> {
         // A retry must retain the deployment's verification settings even if the global policy is weaker.
         build_client(
             state,
@@ -227,7 +221,6 @@ impl Submission {
             Arc::clone(&self.policy),
         )
         .await
-        .ok()
     }
 }
 

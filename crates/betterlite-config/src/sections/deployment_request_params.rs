@@ -29,7 +29,7 @@ struct RawDeployment {
 // every OpenAI chat request param a deployment may carry; a flattened group would hide an unknown key from serde_ignored
 #[derive(Debug, Default, Deserialize)]
 struct RawParams {
-    model: Option<String>,
+    model: Option<RawParam>,
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
     #[serde(rename = "n")]
@@ -143,8 +143,9 @@ where
     L: EnvironmentLookup,
 {
     let mut params = DeploymentRequestParams::default();
-    if let (Some(model), Some(Json::Text(_))) = (&raw.model, &raw.response_format)
-        && model.starts_with("minimax/speech-")
+    let model = text_param(raw.model.take(), &format!("{prefix}.model"), lookup)?;
+    if let (Some(model), Some(Json::Text(_))) = (model, &raw.response_format)
+        && (model.starts_with("minimax/speech-") || model.starts_with("runwayml/"))
     {
         raw.response_format = None;
     }

@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::StatusCode;
@@ -8,16 +10,22 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_http_fixture::reply::reply;
+use futures_util::future::join;
 use rstest::rstest;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio::time::timeout;
 use url::Url;
 
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
 use crate::api::audio_routes::{render, transcription};
 
+use super::provider_reads::{AUDIO, MINIMAX, configured_routes, receive, speech_tls};
 use super::support::{
-    FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG, audio_state, body_json,
-    config_with, generic_failure, header_text, http_failure, multipart, post, post_json,
-    proxy_failure, transcription_form,
+    FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG, audio_state,
+    body_bytes, body_json, config_with, generic_failure, header_text, http_failure, multipart,
+    post, post_json, proxy_failure, transcription_form,
 };
 
 pub(super) async fn run() {
@@ -28,6 +36,43 @@ pub(super) async fn run() {
     speech_provider_failure().await;
     filename_none().await;
     empty_filename().await;
+}
+
+#[tokio::test]
+async fn speech_httpx_connect_eof() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://speech.test', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let serve_proxy = async {
+        let (mut initial, _peer) = proxy.accept().await.unwrap();
+        assert!(
+            receive(&mut initial)
+                .await
+                .starts_with("CONNECT speech.test:443 ")
+        );
+        drop(initial);
+        let (mut retry, _remote) = proxy.accept().await.unwrap();
+        assert!(
+            receive(&mut retry)
+                .await
+                .starts_with("CONNECT speech.test:443 ")
+        );
+        retry
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+        let mut tls = speech_tls(b"http/1.1").accept(retry).await.unwrap();
+        assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
+        tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, serve_proxy))
+        .await
+        .unwrap();
+    assert_eq!(body_bytes(response).await, b"ID3");
 }
 
 #[rstest]

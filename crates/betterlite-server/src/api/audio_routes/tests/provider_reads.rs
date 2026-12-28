@@ -61,7 +61,7 @@ fn audio_routes(base: &str, model: &str, key: &str, reader: &Arc<RecordingReader
     configured_routes(config_with(&source, &[]), Some(key), reader, None)
 }
 
-fn configured_routes(
+pub(super) fn configured_routes(
     config: Config,
     key: Option<&str>,
     reader: &Arc<RecordingReader>,
@@ -234,10 +234,10 @@ async fn provider_reads_transcription(
     assert_eq!(*reader.reads.lock().unwrap(), [key]);
 }
 
-const MINIMAX: &str = "minimax/speech-02-hd";
+pub(super) const MINIMAX: &str = "minimax/speech-02-hd";
 const RUNWAY: &str = "runwayml/eleven_multilingual_v2";
 const SPEECH: &str = "/v1/audio/speech";
-const AUDIO: &str = r#"{"status":0,"data":{"audio":"494433"}}"#;
+pub(super) const AUDIO: &str = r#"{"status":0,"data":{"audio":"494433"}}"#;
 
 fn speech_config(base: &str, model: &str) -> Config {
     let source = format!(
@@ -413,7 +413,7 @@ async fn accept_post(listener: &TcpListener) -> TcpStream {
     socket
 }
 
-async fn receive<T>(socket: &mut T) -> String
+pub(super) async fn receive<T>(socket: &mut T) -> String
 where
     T: AsyncRead + Unpin + Send,
 {
@@ -620,7 +620,7 @@ async fn speech_progressing_post(#[case] model: &str, #[case] body: &str) {
     }
 }
 
-fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
+pub(super) fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
     let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
     let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
     let mut server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::env_integer::timeout::RequestTimeout;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_integer, resolve_number, resolve_secret, resolve_string};
+use crate::resolve::{parse_integer, parse_money, resolve_number, resolve_secret, resolve_string};
 use crate::sections::Section;
 
 #[derive(Debug, Default, Deserialize)]
@@ -28,16 +28,23 @@ pub struct Raw {
 #[derive(Debug, Deserialize)]
 struct RawDeployment {
     #[serde(default)]
-    litellm_params: DeploymentOptions,
+    litellm_params: RawOptions,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+struct RawOptions {
+    voice: Option<DeploymentVoice>,
+    extra_headers: Option<IndexMap<String, String>>,
+    response_format: Option<Json>,
+    speed: Option<RawNumber>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct DeploymentOptions {
     pub voice: Option<DeploymentVoice>,
     pub extra_headers: Option<IndexMap<String, String>>,
     // The chat view validates object formats. Speech consumes the text form.
     pub response_format: Option<Json>,
-    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
     pub speed: Option<Decimal>,
 }
 
@@ -191,11 +198,19 @@ where
     let mut defaults = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
         let mut options = entry.litellm_params;
+        let path = |name| format!("model_list.{index}.litellm_params.{name}");
         if let Some(DeploymentVoice::Name(name)) = options.voice.as_mut() {
-            let path = format!("model_list.{index}.litellm_params.voice");
-            *name = resolve_string(mem::take(name), &path, lookup)?;
+            *name = resolve_string(mem::take(name), &path("voice"), lookup)?;
         }
-        defaults.push(options);
+        if let Some(Json::Text(format)) = options.response_format.as_mut() {
+            *format = resolve_string(mem::take(format), &path("response_format"), lookup)?;
+        }
+        defaults.push(DeploymentOptions {
+            voice: options.voice,
+            extra_headers: options.extra_headers,
+            response_format: options.response_format,
+            speed: resolve_number(options.speed, &path("speed"), lookup, parse_money)?,
+        });
     }
     Ok(defaults.into_boxed_slice())
 }

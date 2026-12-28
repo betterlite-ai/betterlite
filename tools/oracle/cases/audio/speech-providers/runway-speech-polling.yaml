@@ -13,6 +13,7 @@ config: |-
         api_base: "{{upstream}}"
         api_key: sk-runway
         voice: nova
+        response_format: wav
         extra_headers: {X-Provider: inherited, X-Deployment: present}
   general_settings:
     master_key: sk-test

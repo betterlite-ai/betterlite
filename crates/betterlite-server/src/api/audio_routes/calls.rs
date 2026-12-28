@@ -21,7 +21,6 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 
-use super::speech::speech_format;
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AudioCallType {
@@ -33,7 +32,7 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) input: &'call str,
     pub(crate) voice: Option<SpeechVoice>,
     pub(crate) headers_supplied: bool,
-    pub(crate) format_supplied: bool,
+    pub(crate) response_format: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) options: SpeechOptions,
 }
@@ -71,9 +70,7 @@ impl SpeechCallInput<'_> {
             max_retries: None,
             timeout_seconds: Some(timeout_seconds),
             metadata: None,
-            response_format: options
-                .response_format
-                .map(|format| format.wire_name().to_owned()),
+            response_format: self.response_format,
             speed: options.speed,
             instructions: options.instructions,
             headers: None,
@@ -86,10 +83,10 @@ impl SpeechCallInput<'_> {
 
     pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {
         self.options.speed = self.options.speed.or(defaults.speed);
-        if !self.format_supplied
+        if self.response_format.is_none()
             && let Some(Json::Text(format)) = &defaults.response_format
         {
-            self.options.response_format = speech_format(format);
+            self.response_format = Some(format.clone());
         }
         if self.voice.is_none() {
             self.voice = serde_json::to_value(&defaults.voice)

@@ -701,11 +701,15 @@ async fn speech_retry_exhausted() {
 }
 
 #[rstest]
-#[case::disconnect(b"")]
-#[case::malformed(b"HTTP/1.1 200 OK\r\nno-colon\r\n\r\n")]
-#[case::truncated(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")]
+#[case::disconnect(false, b"")]
+#[case::malformed(false, b"HTTP/1.1 200 OK\r\nno-colon\r\n\r\n")]
+#[case::truncated(false, b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")]
+#[case::invalid_gzip(
+    true,
+    b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 11\r\n\r\nplain bytes"
+)]
 #[tokio::test]
-async fn speech_no_replay(#[case] response: &[u8]) {
+async fn speech_no_replay(#[case] httpx: bool, #[case] response: &[u8]) {
     let server = serve(response.to_vec(), Duration::ZERO).unwrap();
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
@@ -714,7 +718,7 @@ async fn speech_no_replay(#[case] response: &[u8]) {
         shared: &client(),
         tasks: &client(),
         deployment: Some("voice"),
-        httpx: false,
+        httpx,
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("the provider already received the submission")
         },
