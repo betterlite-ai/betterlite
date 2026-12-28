@@ -94,8 +94,12 @@ pub(crate) async fn call(
         api_key,
         globals: &globals,
     };
-    let target = declared(&declared_facts);
-    let deployment = session.resolved(&target, &model, &provider, declared_facts.globals)?;
+    let deployment = session.resolved(
+        &declared(&declared_facts),
+        declared_facts.model,
+        declared_facts.provider,
+        declared_facts.globals,
+    )?;
     answer_for(session, &deployment, &arguments, &facts).await
 }
 

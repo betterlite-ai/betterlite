@@ -81,7 +81,6 @@ pub(in crate::router_call::endpoints) async fn prepare(
         filtered.extend(fields.extract_if(.., |key, _| MOCK_OPTIONS.contains(&key.as_str())));
     }
     if provider != "text-completion-inception" && !headers.is_empty() {
-        // The shared completion request and JSON object maps both sort header names.
         options.insert("extra_headers".to_owned(), convert(&headers)?);
     }
     arguments.extra = filtered;
@@ -220,11 +219,8 @@ fn set_retries(fields: &mut RequestMap) {
         matches!(fields.get(name), Some(Json::Object(data)) if data.contains_key("model_group"))
     });
     let retries = fields.shift_remove("num_retries");
-    if routed {
-        fields.insert("max_retries".to_owned(), Json::Number(Number::from(0_u8)));
-        return;
-    }
-    if let Some(count) = retries {
+    let selected = routed.then(|| Json::Number(Number::from(0_u8))).or(retries);
+    if let Some(count) = selected {
         fields.insert("max_retries".to_owned(), count);
     }
 }

@@ -32,6 +32,7 @@ from test_containers_crud import CONTAINER, CONTAINER_NAME, CONTAINERS_PATH, Con
 from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
+from typing_extensions import TypedDict
 from vector_server import (
     SEARCH_PATH,
     SEARCH_QUERY,
@@ -99,10 +100,8 @@ def router_for(
     if base is not None:
         params["api_base"] = base
     entry: JsonValue = {"model_name": group, "litellm_params": params, "model_info": {"id": "east"}}
-    settings: dict[str, JsonValue] = {"model_list": [entry], "num_retries": 0}
-    settings["default_litellm_params"] = defaults
-    native = NativeRouter(json.dumps(settings), TOOL_CALLS)
-    return RouterEndpoints(NativeRouterEndpoints(native))
+    settings = {"model_list": [entry], "num_retries": 0, "default_litellm_params": defaults}
+    return RouterEndpoints(NativeRouterEndpoints(NativeRouter(json.dumps(settings), TOOL_CALLS)))
 
 
 def functions(owner: SessionLike) -> dict[str, FunctionType]:
@@ -332,6 +331,13 @@ def test_calls_async_unknown() -> None:
         asyncio.run(router.atranscription(b"audio", "public"))
 
 
+class TextMocks(TypedDict, total=False):
+    mock_response: str
+    mock_tool_calls: JsonValue
+    max_completion_tokens: int
+    drop_params: bool
+
+
 @pytest.mark.parametrize(("model", "options", "want", "drop"), [
     (text.TEXT_MODEL, {}, "hello", False),
     (text.TEXT_MODEL, {"mock_response": text.MOCK_TEXT}, text.MOCK_TEXT, False),
@@ -341,7 +347,7 @@ def test_calls_async_unknown() -> None:
     (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2, "mock_response": "local"},
      "local", True),
 ])
-def test_calls_text(model: str, options: dict[str, CallValue], want: str, *, drop: bool) -> None:
+def test_calls_text(model: str, options: TextMocks, want: str, *, drop: bool) -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", model)
         original = betterlite.drop_params
@@ -363,8 +369,7 @@ def test_calls_text_bias(*, drop: bool) -> None:
     with closing(text.TextServer()) as server:
         router = router_for(server.url, "fireworks_ai/llama-v3p1-8b-instruct")
         router.text_completion("public", "hello", logit_bias={12: -3}, drop_params=drop)
-        (sent,) = server.calls
-        assert sent["body"]["logit_bias"] == {"12": -3}
+        assert [sent["body"]["logit_bias"] for sent in server.calls] == [{"12": -3}]
 
 
 def test_calls_text_timeout() -> None:
@@ -900,9 +905,8 @@ def test_calls_hidden_params() -> None:
         "id": "cntr_1", "object": "container", "created_at": 1, "status": "active",
         "_hidden_params": {"model_id": "east"},
     }
-    result = answer_from("acreate_container", json.dumps(fields))
-    match result:
-        case ContainerObject():
+    match answer_from("acreate_container", json.dumps(fields)):
+        case ContainerObject() as result:
             hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2159
             assert hidden == {"model_id": "east"}
             assert "_hidden_params" not in JSON_OBJECT.validate_json(result.model_dump_json())
@@ -923,8 +927,7 @@ def test_calls_bytes(kind: str) -> None:
     ('[{"data":[]}]', '[{"data":[]}]'), ("false", "false"), ("null", "null"),
 ])
 def test_calls_plain_json(wire: str, expected: str) -> None:
-    answer = answer_from("allm_passthrough_route", wire)
-    assert answer == JSON.validate_json(expected)
+    assert answer_from("allm_passthrough_route", wire) == JSON.validate_json(expected)
 
 
 def test_calls_container_server() -> None:
@@ -939,10 +942,9 @@ def test_calls_container_server() -> None:
 
 
 def test_calls_container_mock() -> None:
-    mock = router_for(None, GOOD_MODEL)
-    result = asyncio.run(mock.acreate_container(
-        model="public", name=CONTAINER_NAME, mock_response=CONTAINER,
-    ))
+    result = asyncio.run(
+        router_for(None, GOOD_MODEL).acreate_container(
+            model="public", name=CONTAINER_NAME, mock_response=CONTAINER))
     check_container(result, "https://api.openai.com")
 
 
@@ -987,10 +989,8 @@ def test_calls_batch_groups() -> None:
                 assert answer.choices[0].message.content == "first"
             case object():
                 pytest.fail("expected one successful group and one failed group")
-        flat = asyncio.run(router.abatch_completion(
-            ["public"], [{"role": "user", "content": "first"}],
-        ))
-        (reply,) = flat
+        (reply,) = asyncio.run(router.abatch_completion(
+            ["public"], [{"role": "user", "content": "first"}]))
         match reply:
             case ModelResponse():
                 assert reply.choices[0].message.content == "first"

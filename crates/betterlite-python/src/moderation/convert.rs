@@ -51,7 +51,6 @@ pub(crate) struct TextArguments {
     pub(crate) api_version: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) custom_llm_provider: Option<String>,
-    // Only the router supplies provider fields after filtering routing keys and applying body limits.
     #[serde(skip)]
     pub(crate) provider_options: Object,
     #[serde(flatten)]

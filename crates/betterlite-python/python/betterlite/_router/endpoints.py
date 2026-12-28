@@ -188,15 +188,17 @@ class RouterEndpoints(table.EndpointTable):
                         is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4975
                         is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4976
                         is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4977
-                        **kwargs: CallValue) -> table.Answer:
-        return self._bound("text_completion").sync(model=model, prompt=prompt, **kwargs)
+                        **kwargs: table.TextValue) -> table.Answer:
+        arguments = table.text_arguments(kwargs)
+        return self._bound("text_completion").sync(model=model, prompt=prompt, **arguments)
 
     async def atext_completion(self, model: str, prompt: str,
                                is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5011
                                is_fallback: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5012
                                is_async: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5013
-                               **kwargs: CallValue) -> table.Answer:
-        return await self._bound("atext_completion").acall(model=model, prompt=prompt, **kwargs)
+                               **kwargs: table.TextValue) -> table.Answer:
+        arguments = table.text_arguments(kwargs)
+        return await self._bound("atext_completion").acall(model=model, prompt=prompt, **arguments)
 
     async def aadapter_completion(self, adapter_id: str, model: str,
                                   is_retry: bool | None = False,  # noqa: ARG002, FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5090
