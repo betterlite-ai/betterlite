@@ -45,6 +45,10 @@ RANKED_ROWS: Final[list[dict[str, JsonValue]]] = [
     }
     for order, tier in enumerate(("cloud-smart", "deep"), 1)
 ]
+PRODUCTION: Final[CatalogRow] = {
+    "model_name": "prod", "litellm_params": {"model": "openai/gpt-4o"},
+    "model_info": {"id": "prod-1", "supported_environments": ["production"]},
+}
 
 
 class Dumpable(Protocol):
@@ -466,11 +470,10 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
 def test_select_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
     router = Router()
-    router.add_deployment(Deployment(
-        model_name="prod", litellm_params={"model": "openai/gpt-4o"},
-        model_info={"id": "prod-1", "supported_environments": ["production"]},
-    ))
-    assert router.get_available_deployment("prod")["model_info"]["id"] == "prod-1"
+    router.add_deployment(Deployment(**deepcopy(PRODUCTION)))
+    selected = router.get_available_deployment("prod")
+    assert selected["model_info"]["id"] == "prod-1"
+    assert asyncio.run(router.async_get_available_deployment("prod", {})) == selected
 
 
 @pytest.mark.parametrize(("team", "granted"), [("team", True), ("other", False)])
