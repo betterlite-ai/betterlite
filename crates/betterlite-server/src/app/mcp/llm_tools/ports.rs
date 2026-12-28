@@ -1,8 +1,6 @@
 use super::{McpLlmTools, listing};
 use crate::app::mcp::{
-    identity::access::{Snapshot, registry::union},
-    state::McpState,
-    toolsets::cache::AuthToolsetCache,
+    identity::access::registry::union, state::McpState, toolsets::cache::AuthToolsetCache,
 };
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth as Auth, user_api_key_has_admin_view};
@@ -30,10 +28,6 @@ pub(super) fn failed<E: Display>(error: E) -> UnionError {
     tracing::warn!(%error, "MCP access or listing failed");
     UnionError::Failed(error.to_string())
 }
-pub(super) async fn access(mcp: &McpState) -> Result<Snapshot<'_>, UnionError> {
-    let callers = mcp.identity.callers.as_ref().map_err(failed)?;
-    callers.sources.snapshot().await
-}
 
 impl<A: Send + Sync> McpServerRegistry for McpLlmTools<A> {
     fn registered_servers(&self) -> Vec<MCPServer> {
@@ -55,7 +49,8 @@ impl<A: Send + Sync> ToolsetCatalog for McpLlmTools<A> {
     }
     async fn toolset_by_name_cached(&self, name: &str) -> Result<Option<MCPToolset>, UnionError> {
         let area = self.area()?;
-        let data = access(&area).await?;
+        let callers = area.identity.callers.as_ref().map_err(failed)?;
+        let data = callers.sources.snapshot().await?;
         let Some(store) = data.tools.as_ref() else {
             return Ok(None);
         };
@@ -79,7 +74,8 @@ impl<A: Send + Sync> ToolsetPermissionSource for McpLlmTools<A> {
         ids: &[String],
     ) -> Result<BTreeMap<String, Vec<String>>, UnionError> {
         let area = self.area()?;
-        let data = access(&area).await?;
+        let callers = area.identity.callers.as_ref().map_err(failed)?;
+        let data = callers.sources.snapshot().await?;
         let models = data.models();
         let view = data.view(&models);
         union(&view).resolve_toolset_permissions(ids, false).await
@@ -119,7 +115,8 @@ impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
             return Ok(ToolsetLookup::Denied);
         };
         let area = self.area()?;
-        let data = access(&area).await?;
+        let callers = area.identity.callers.as_ref().map_err(failed)?;
+        let data = callers.sources.snapshot().await?;
         let models = data.models();
         let view = data.view(&models);
         let grants = view.session().granted_toolset_ids(key).await;
@@ -138,7 +135,8 @@ pub(super) async fn permissions(
     id: &str,
     key: Option<&Auth>,
 ) -> Result<Option<Vec<String>>, UnionError> {
-    let data = access(area).await?;
+    let callers = area.identity.callers.as_ref().map_err(failed)?;
+    let data = callers.sources.snapshot().await?;
     let models = data.models();
     let view = &data.view(&models);
     let checker = ToolAccess {

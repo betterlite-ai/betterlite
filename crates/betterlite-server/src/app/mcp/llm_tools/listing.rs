@@ -1,4 +1,4 @@
-use super::ports::{access, failed, permissions};
+use super::ports::{failed, permissions};
 use crate::app::mcp::{
     identity::access::registry::union, state::McpState, upstream::listing::Listing,
 };
@@ -76,7 +76,8 @@ pub(super) async fn servers(
     names: Option<&[String]>,
     scope: Option<&McpPermissionContext>,
 ) -> Result<Vec<MCPServer>, ScopeError> {
-    let data = access(area).await?;
+    let callers = area.identity.callers.as_ref().map_err(failed)?;
+    let data = callers.sources.snapshot().await?;
     let models = data.models();
     let view = data.view(&models);
     let registry = &area.core.registry;
