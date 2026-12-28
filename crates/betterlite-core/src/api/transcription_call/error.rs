@@ -41,6 +41,8 @@ where
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
     Secret(#[from] LiveChainError),
+    #[error("api_base is required for {provider} transcription")]
+    MissingApiBase { provider: String },
     #[error(transparent)]
     Audio(#[from] AudioFileError),
     #[error(transparent)]
@@ -112,6 +114,7 @@ where
     fn facts(&self) -> FailureFacts {
         match self {
             Self::Resolution(source) => FailureFacts::from_source(Some(400), source.to_string()),
+            Self::MissingApiBase { .. } => FailureFacts::from_source(Some(400), self.to_string()),
             Self::Params(source) => {
                 FailureFacts::from_source(Some(source.status_code()), source.to_string())
             }

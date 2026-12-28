@@ -184,7 +184,7 @@ fn openai_scopes_follow_the_call_the_globals_and_the_environment() {
         let config = runtime()
             .block_on(OpenAiSpeech::openai_config(
                 None,
-                Some(&SecretString::from("key")),
+                [Some(&SecretString::from("key")), None],
                 [call.organization.as_deref(), call.project.as_deref()],
                 settings,
                 &environment_only(env),

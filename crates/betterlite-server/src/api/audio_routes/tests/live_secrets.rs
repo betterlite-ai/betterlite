@@ -187,6 +187,27 @@ async fn live_multipart_rejects_non_text_keys_before_lookup(
 }
 
 #[tokio::test]
+async fn live_hosted_vllm_transcription_rejects_missing_api_base() {
+    let reader = Arc::new(RecordingReader::default());
+    let source = "model_list:\n  - model_name: whisper\n    litellm_params: {model: hosted_vllm/whisper-1, api_key: deployed, timeout: 5}";
+    let state = configured_routes(config_with(source, &[]), None, &reader, None);
+    let (content_type, payload) = transcription_form("whisper");
+    let response = post(
+        state,
+        TRANSCRIPTION,
+        &[("content-type", &content_type)],
+        None,
+        Body::from(payload),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body_json(response).await;
+    let message = error.pointer("/error/message").unwrap().as_str().unwrap();
+    assert!(message.contains("api_base"));
+    assert!(reader.reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
     let upstream = Upstream {
         calls: Arc::default(),

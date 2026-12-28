@@ -63,7 +63,7 @@ impl<'call> Destination<'call> {
     fn credentials(self, plan: &'call Plan) -> (Option<&'call str>, Option<&'call SecretString>) {
         match self {
             Self::Azure(secrets) => (secrets.api_base.as_deref(), secrets.api_key.as_ref()),
-            Self::OpenAi(secrets) => (Some(secrets.api_base.as_str()), secrets.api_key.as_ref()),
+            Self::OpenAi(secrets) => (secrets.api_base.as_deref(), secrets.api_key.as_ref()),
             Self::Injected { .. } => (plan.api_base.as_deref(), plan.api_key.as_ref()),
         }
     }
@@ -173,6 +173,11 @@ where
             route(service, branch, Destination::Azure(&secrets)).await
         }
         BranchCredentials::OpenAi(secrets) => {
+            if secrets.api_base.is_none() {
+                return Err(TranscriptionError::MissingApiBase {
+                    provider: branch.plan.slug.clone(),
+                });
+            }
             route(service, branch, Destination::OpenAi(&secrets)).await
         }
     }

@@ -215,7 +215,7 @@ pub(super) enum BranchCredentials {
 }
 
 pub struct OpenAiCredentials {
-    pub api_base: String,
+    pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub organization: Option<String>,
 }
@@ -238,7 +238,9 @@ pub(super) async fn credentials(
     let key = plan.api_key.as_ref();
     match scheme {
         CredentialScheme::OpenAi(provider) => {
-            let found = openai_credentials(provider, base, key, settings, secrets).await?;
+            let bases = [base, settings.api_base.as_deref()];
+            let selected = OpenAiSpeech::provider_key(bases, key).or(call.api_key.as_ref());
+            let found = openai_credentials(provider, base, selected, settings, secrets).await?;
             Ok(BranchCredentials::OpenAi(found))
         }
         CredentialScheme::Azure => {
@@ -273,11 +275,7 @@ pub async fn openai_credentials(
     secrets: &LiveSecrets,
 ) -> Result<OpenAiCredentials, LiveChainError> {
     let bases = [base, settings.api_base.as_deref()];
-    // B9210 permits the proxy to use OpenAI credentials for transcription.
-    if !matches!(
-        provider,
-        ProviderIdentity::Known(ProviderId::Openai | ProviderId::LitellmProxy)
-    ) {
+    if !OpenAiSpeech::CREDENTIAL_PROVIDERS.contains(provider) {
         let keys = [key, settings.api_key.as_ref()];
         let (api_base, api_key) = OpenAiSpeech::provider_connection(secrets, bases, keys).await?;
         return Ok(OpenAiCredentials {
@@ -293,7 +291,7 @@ pub async fn openai_credentials(
     let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
     let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], ReadAs::Secret).await?;
     Ok(OpenAiCredentials {
-        api_base,
+        api_base: Some(api_base),
         api_key,
         organization: organization.map(|value| value.expose_secret().to_owned()),
     })

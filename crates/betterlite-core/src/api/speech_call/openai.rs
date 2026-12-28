@@ -26,16 +26,36 @@ use super::service::{BranchCall, OpenAiSpeech, SpeechDispatch};
 pub(crate) const DEFAULT_OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
 impl OpenAiSpeech {
-    // Sharing the audio transport does not authorize a provider to receive OpenAI credentials.
-    pub(crate) async fn provider_connection(
+    // LiteLLM proxies can use OPENAI_API_KEY as their master key.
+    pub(crate) const CREDENTIAL_PROVIDERS: [ProviderIdentity; 2] = [
+        ProviderIdentity::Known(ProviderId::Openai),
+        ProviderIdentity::Known(ProviderId::LitellmProxy),
+    ];
+
+    // A proxy can use the OpenAI chain, but its own key belongs only to a configured destination.
+    pub(crate) fn provider_key<'key>(
+        bases: [Option<&str>; 2],
+        resolved: Option<&'key SecretString>,
+    ) -> Option<&'key SecretString> {
+        if bases.into_iter().flatten().all(str::is_empty) {
+            return None;
+        }
+        resolved
+    }
+
+    // A compatible transport must never send a provider's credentials or audio to an OpenAI fallback.
+    pub(crate) async fn provider_connection<const N: usize>(
         secrets: &LiveSecrets,
         bases: [Option<&str>; 2],
-        keys: [Option<&SecretString>; 2],
-    ) -> Result<(String, Option<SecretString>), LiveChainError> {
-        let api_base = Self::base(secrets, bases).await?;
+        keys: [Option<&SecretString>; N],
+    ) -> Result<(Option<String>, Option<SecretString>), LiveChainError> {
+        let Some(base) = live_value(secrets, &bases, &[], ReadAs::Secret).await? else {
+            return Ok((None, None));
+        };
+        let api_base = base.expose_secret().to_owned();
         let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
         let api_key = live_value(secrets, &tiers, &[], ReadAs::Secret).await?;
-        Ok((api_base, api_key))
+        Ok((Some(api_base), api_key))
     }
 
     // Speech and transcription share this chain but read the key and organization in opposite order.
@@ -53,14 +73,19 @@ impl OpenAiSpeech {
 
     pub async fn openai_config(
         base: Option<&str>,
-        key: Option<&SecretString>,
+        [key, provider_key]: [Option<&SecretString>; 2],
         [organization, project]: [Option<&str>; 2],
         settings: &Settings,
         secrets: &LiveSecrets,
     ) -> Result<Self, SpeechCallError> {
         let read = ReadAs::Secret;
         let api_base = Self::base(secrets, [base, settings.api_base.as_deref()]).await?;
-        let keys = [key, settings.api_key.as_ref(), settings.openai_key.as_ref()];
+        let keys = [
+            key,
+            settings.api_key.as_ref(),
+            provider_key,
+            settings.openai_key.as_ref(),
+        ];
         let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
         let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], read).await?;
         let org = [organization, settings.organization.as_deref()];
@@ -82,16 +107,23 @@ impl OpenAiSpeech {
     ) -> Result<Self, SpeechCallError> {
         let call = branch.call;
         let base = branch.resolved.api_base.as_deref();
-        let key = branch.resolved.api_key.as_ref().or(call.api_key.as_ref());
-        if branch.resolved.provider == ProviderIdentity::Known(ProviderId::Openai) {
+        let key = call.api_key.as_ref();
+        let global = settings.api_base.as_deref();
+        let resolved = branch.resolved.api_key.as_ref();
+        if Self::CREDENTIAL_PROVIDERS.contains(&branch.resolved.provider) {
             let scopes = [call.organization.as_deref(), call.project.as_deref()];
-            return Self::openai_config(base, key, scopes, settings, secrets).await;
+            let keys = [key, Self::provider_key([base, global], resolved)];
+            return Self::openai_config(base, keys, scopes, settings, secrets).await;
         }
-        let bases = [base, settings.api_base.as_deref()];
-        let keys = [key, settings.api_key.as_ref()];
+        let client_base = call.client.as_ref().map(|client| client.base_url.as_str());
+        let bases = [client_base.or(base), global];
+        let keys = [key, settings.api_key.as_ref(), resolved];
         let (api_base, api_key) = Self::provider_connection(secrets, bases, keys).await?;
+        let provider = branch.resolved.provider.slug();
         Ok(Self {
-            api_base,
+            api_base: api_base.ok_or_else(|| SpeechCallError::BadRequest {
+                message: format!("api_base is required for {provider} speech"),
+            })?,
             api_key,
             organization: None,
             project: None,

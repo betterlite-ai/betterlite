@@ -322,6 +322,62 @@ async fn live_custom_slug_cannot_claim_openai_credentials() {
 }
 
 #[tokio::test]
+async fn live_proxy_transcription_keeps_its_own_key_off_the_default_host() {
+    let reader = recording(&[(KEY, "openai-key")]);
+    let mut harness = managed(&reader);
+    harness.environment.insert(
+        String::from("LITELLM_PROXY_API_KEY"),
+        String::from("proxy-key"),
+    );
+    let mut call = request_for("litellm_proxy/whisper-1");
+    let default = transcribe(&harness, &call).await;
+    assert_eq!(
+        default.api_base.as_deref(),
+        Some("https://api.openai.com/v1")
+    );
+    assert_eq!(default.api_key.as_deref(), Some("openai-key"));
+    call.api_base = Some(String::from("https://proxy.test/v1"));
+    let proxy = transcribe(&harness, &call).await;
+    assert_eq!(proxy.api_base.as_deref(), Some("https://proxy.test/v1"));
+    assert_eq!(proxy.api_key.as_deref(), Some("proxy-key"));
+}
+
+#[tokio::test]
+async fn live_hosted_vllm_transcription_requires_a_destination() {
+    let reader = recording(&[("OPENAI_API_BASE", "https://openai.test/v1")]);
+    let mut harness = managed(&reader);
+    harness.environment.insert(
+        String::from("HOSTED_VLLM_API_KEY"),
+        String::from("vllm-only"),
+    );
+    let call = request_for("hosted_vllm/whisper-1");
+    let result = harness
+        .service()
+        .transcription(&call, AudioFile::Bytes(&wav(1)))
+        .await;
+    assert!(matches!(
+        result,
+        Err(TranscriptionError::MissingApiBase { .. })
+    ));
+    let wrapped = harness
+        .service()
+        .atranscription(Some(&call.model), &call, AudioFile::Bytes(&wav(1)), true)
+        .await;
+    let Err(AsyncTranscriptionError::Exception(error)) = wrapped else {
+        panic!("a provider without a destination must fail before dispatch");
+    };
+    assert!(matches!(error.class, ErrorClass::BadRequest(_)));
+    assert!(error.message.contains("api_base"));
+    assert!(harness.dispatch.targets().is_empty());
+    assert!(reads(&reader).is_empty());
+    harness.settings.api_base = Some(String::from("https://vllm.test/v1"));
+    let target = transcribe(&harness, &call).await;
+    assert_eq!(target.api_base.as_deref(), Some("https://vllm.test/v1"));
+    assert_eq!(target.api_key.as_deref(), Some("vllm-only"));
+    assert!(reads(&reader).is_empty());
+}
+
+#[tokio::test]
 async fn live_groq_never_receives_openai_credentials() {
     let reader = recording(&[(KEY, "private"), (ORG, "private")]);
     let harness = managed(&reader);
