@@ -45,7 +45,7 @@ async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
         &started.gateway_requests
     ));
     assert!(Arc::ptr_eq(&inputs.router, &started.router));
-    assert!(inputs.slack_alerting.is_none());
+    assert!((inputs.current_alerting)().is_none());
     inputs
         .gateway_requests
         .record("completion", "/v1/chat/completions", 200);
@@ -75,9 +75,8 @@ async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting(
     })
     .await;
     let inputs = handoff.take_job_inputs().unwrap();
-    assert!(inputs.slack_alerting.is_some());
+    assert!((inputs.current_alerting)().is_some());
     assert!(inputs.prometheus_budget.refresh.is_some());
-    assert!(inputs.ptu_rollup.registration().await.is_some());
     assert_eq!(inputs.defaults.max_instances, 7);
     let exports = &inputs.spend_exports;
     assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
@@ -111,5 +110,24 @@ async fn handoff_jobs_skip_registration_without_a_database() {
     assert!(handoff.started().stop.scheduler.is_none());
     assert_eq!(count(&handoff.entries(), "step BackgroundJobs"), 0);
     assert!(handoff.take_job_inputs().is_none());
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_jobs_recheck_ptu_in_the_shared_environment() {
+    let handoff = start_handoff(HandoffSetup {
+        config: REPORTS,
+        extras: &[Extra::Database],
+        ..PLAIN
+    })
+    .await;
+    let inputs = handoff.take_job_inputs().unwrap();
+    assert!(inputs.ptu_rollup.registration().await.is_some());
+    handoff.started().environment.lock().await.insert(
+        "LITELLM_ENABLE_PTU_COST_ATTRIBUTION".to_owned(),
+        "false".to_owned(),
+    );
+    assert!(inputs.ptu_rollup.registration().await.is_none());
+    drop(inputs);
     handoff.stop().await;
 }

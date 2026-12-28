@@ -5,7 +5,7 @@ mod live_settings;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::future::{Future, ready};
+use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -21,7 +21,6 @@ use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache};
-use betterlite_config::sections::alert_settings::types::SlackAlertingArgs;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -29,7 +28,7 @@ use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::key_management_settings::Settings as KeyManagementSettings;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
-use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::GeneralSettings;
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -49,6 +48,7 @@ use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
+use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
@@ -64,7 +64,7 @@ use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
-use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate, values};
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::jobs::ptu::PtuRollupRegistration;
@@ -103,7 +103,7 @@ use tokio_util::task::TaskTracker;
 use super::deployment::{
     DeploymentInputs, JobSettings, build_deployment_sync, reconcile_data, sync_ports,
 };
-use super::jobs::{JobParts, JobShared, job_inputs};
+use super::jobs::{JobParts, JobShared, job_inputs, live_general_settings};
 use super::object_store::{
     DatabaseObjectStore, ReloadInputs, StoreInputs, object_store, settings_reloads,
 };
@@ -113,9 +113,7 @@ use super::port::SyncPortAdapter;
 use super::read_through::{ReadThroughInputs, build_read_through};
 use super::values::{SyncValues, config_params, sync_values};
 use crate::background_jobs::adapters::spend_flush::tests::support::redis_cache;
-use crate::background_jobs::inputs::{
-    BackgroundJobHandles, CurrentGeneralSettings, LockedJobFactory, PrometheusBudget,
-};
+use crate::background_jobs::inputs::{BackgroundJobHandles, LockedJobFactory, PrometheusBudget};
 use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, GatewayFlush, PtuRollupJobs, SpendExportKind, SpendExportSetup,
     SpendExports, SpendLockManager, VantageSetup, WorkerHeartbeat,
@@ -598,11 +596,8 @@ fn job_handles() -> BackgroundJobHandles {
     }
 }
 
-fn job_parts(world: &World, slack_alerting: Option<SlackAlertingArgs>) -> JobParts {
-    let settings = SettingsStore::from(Section::GeneralSettings);
-    let current: CurrentGeneralSettings = Arc::new(move || -> BoxFuture<'static, SettingsStore> {
-        Box::pin(ready(settings.clone()))
-    });
+fn job_parts(world: &World) -> JobParts {
+    let current = live_general_settings(Arc::clone(&world.overlay.state));
     let flush: GatewayFlush = Arc::new(
         |_requests: Arc<GatewayRequestAccumulator>| -> BoxFuture<'static, ()> {
             Box::pin(async {})
@@ -612,7 +607,6 @@ fn job_parts(world: &World, slack_alerting: Option<SlackAlertingArgs>) -> JobPar
         additional_caches: Vec::new(),
         byok_credentials: Arc::clone(&world.registries.mcp.byok_credentials),
         logging: Arc::clone(&world.base.logging),
-        slack_alerting,
         tasks: TaskTracker::new(),
         clock: Arc::new(JobSystemClock),
         defaults: JobDefaults {
@@ -789,22 +783,29 @@ async fn the_read_through_exists_only_with_a_database(#[case] with_database: boo
 }
 
 #[rstest]
-#[case::with_slack_alerting(Some(SlackAlertingArgs::default()))]
-#[case::without_slack_alerting(None)]
+#[case::with_slack_alerting(true)]
+#[case::without_slack_alerting(false)]
 #[tokio::test]
-async fn the_job_inputs_carry_the_same_deployment_sync_and_router(
-    #[case] slack_alerting: Option<SlackAlertingArgs>,
-) {
+async fn the_job_inputs_carry_the_same_deployment_sync_and_router(#[case] with_slack: bool) {
     let world = world();
     let sync = build_deployment_sync(&world.deployment());
-    let with_slack = slack_alerting.is_some();
-    let inputs = job_inputs(&world.job_shared(&sync), job_parts(&world, slack_alerting)).await;
+    let inputs = job_inputs(&world.job_shared(&sync), job_parts(&world)).await;
     assert!(Arc::ptr_eq(&inputs.router, &world.registries.router));
     // the sync steps, the auth invalidation and the tuning gate each hold the one DeploymentSync
     assert_eq!(Arc::strong_count(&sync), 4_usize);
     let params: Arc<dyn ConfigParams> = Arc::<CachedConfigParams>::clone(&world.config_params);
     assert!(Arc::ptr_eq(&inputs.config_params, &params));
-    assert_eq!(inputs.slack_alerting.is_some(), with_slack);
+    if with_slack {
+        let args = serde_json::from_str(r#"{"user_spend_check_interval":71}"#).unwrap();
+        let update = ProxyLoggingUpdate {
+            alerting: Some(vec![AlertDestination::Slack]),
+            alerting_args: Some(args),
+            ..ProxyLoggingUpdate::default()
+        };
+        values::update_values(&world.base.logging, update).unwrap();
+    }
+    let interval = (inputs.current_alerting)().map(|slack| slack.args.user_spend_check_interval);
+    assert_eq!(interval, with_slack.then_some(71));
     assert_eq!(
         inputs.environment.get(ENV_NAME).map(String::as_str),
         Some(IDENTITY)
@@ -849,7 +850,7 @@ async fn auth_invalidation_evicts_the_registry_byok_cache(#[case] new_value: Opt
     let sync = build_deployment_sync(&world.deployment());
     let mut shared = world.job_shared(&sync);
     shared.redis = Some(&redis);
-    let mut parts = job_parts(&world, None);
+    let mut parts = job_parts(&world);
     let counters = Arc::new(LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap());
     parts.additional_caches.push(Arc::clone(&counters));
     let inputs = job_inputs(&shared, parts).await;

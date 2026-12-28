@@ -22,6 +22,7 @@ use betterlite_server_management::jobs::ptu::{
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture as FuturesBoxFuture;
 use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::yield_now;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -29,8 +30,8 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::inputs::{
-    BackgroundJobHandles, BackgroundJobInputs, CurrentGeneralSettings, LockedJobFactory,
-    PrometheusBudget,
+    BackgroundJobHandles, BackgroundJobInputs, CurrentAlerting, CurrentGeneralSettings,
+    LockedJobFactory, PrometheusBudget,
 };
 use crate::background_jobs::ports::{
     AuthInvalidation, BackgroundScheduler, CaptureRateJobs, DbObjectReloads, DeploymentSyncSteps,
@@ -564,9 +565,9 @@ pub(super) async fn register(
     Result<CleanupScheduleState, BackgroundJobError>,
 ) {
     let mut scheduler = recording(harness);
-    let inputs = harness.inputs();
+    let mut inputs = harness.inputs();
     let mut rng = FixedRng(sample);
-    let outcome = register_on(&mut scheduler, &inputs, &mut rng).await;
+    let outcome = register_on(&mut scheduler, &mut inputs, &mut rng).await;
     (scheduler, outcome)
 }
 
@@ -821,7 +822,9 @@ impl Harness {
             },
             ptu_rollup: ports.ptu_rollup,
             router: Arc::new(RouterHandle::default()),
-            slack_alerting: self.slack_alerting(),
+            current_environment: Arc::new(AsyncMutex::new(self.environment.clone())),
+            current_alerting: self.slack_alerting(),
+            slack_alerting: None,
             spend_capture_rate: ports.spend_capture_rate,
             spend_exports: ports.spend_exports,
             spend_lock: Arc::clone(&self.lock),
@@ -865,14 +868,14 @@ impl Harness {
         )
     }
 
-    fn slack_alerting(&self) -> Option<SlackAlerting> {
-        if !self.slack_enabled {
-            return None;
-        }
+    fn slack_alerting(&self) -> CurrentAlerting {
+        let enabled = self.slack_enabled;
         let spawner: Arc<dyn SpendReportSpawner> = Arc::<FakeSpawner>::clone(&self.spawner);
-        Some(SlackAlerting {
-            args: SlackAlertingArgs::default(),
-            spawner,
+        Arc::new(move || {
+            enabled.then(|| SlackAlerting {
+                args: SlackAlertingArgs::default(),
+                spawner: Arc::clone(&spawner),
+            })
         })
     }
 

@@ -19,7 +19,7 @@ mod startup;
 
 pub(crate) async fn register_on<R>(
     scheduler: &mut dyn BackgroundScheduler,
-    inputs: &BackgroundJobInputs,
+    inputs: &mut BackgroundJobInputs,
     rng: &mut R,
 ) -> Result<CleanupScheduleState, BackgroundJobError>
 where
@@ -27,6 +27,10 @@ where
 {
     startup::register(scheduler, inputs, &mut *rng).await?;
     reloads::register(scheduler, inputs).await?;
+    // The first add_deployment can replace all three before the remaining jobs are planned.
+    inputs.general_settings = (inputs.current_general_settings)().await;
+    inputs.environment = inputs.current_environment.lock().await.clone();
+    inputs.slack_alerting = (inputs.current_alerting)();
     alerting::register(scheduler, inputs, &mut *rng).await?;
     spend::register(scheduler, inputs).await?;
     finish::register(scheduler, inputs, &mut *rng)

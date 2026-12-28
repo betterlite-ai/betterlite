@@ -1,30 +1,95 @@
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::finops::metering::clock::SystemClock;
+use betterlite_logging::prometheus_query::clock::SystemClock as QueryClock;
+use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
+use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use betterlite_server_management::jobs::ptu::attribution::EnvironmentAttribution;
+use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
 use betterlite_server_management::jobs::ptu::task::{PtuRollupInputs, ScheduledPtuRollup};
 use betterlite_server_spend::finops::cloudzero_routes::transport::{
     ProxiedBillingTransport, SystemClock as BillingClock,
 };
+use futures_util::future::{FutureExt as _, Shared};
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::Jobs;
 use crate::background_jobs::adapters::capture_rate::{CaptureRate, CaptureRateParts};
+use crate::background_jobs::adapters::fallback_stats::PrometheusFallbackMetric;
 use crate::background_jobs::adapters::prometheus_jobs::PrometheusLoggers;
 use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments};
+use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
 use crate::background_jobs::bodies::finops::{CallbackNames, FinopsExports};
-use crate::background_jobs::ports::{CaptureRateJobs, PtuRollupJobs, SpendExports};
+use crate::background_jobs::bodies::ports::FallbackMetricPort;
+use crate::background_jobs::ports::{
+    CaptureRateJobs, ExportJob, PtuRollupJobs, SpendExportKind, SpendExportSetup, SpendExports,
+};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, Clock};
 use crate::lifespan::ports::Env;
 
+// The first setup call follows add_deployment. All four exports share the loggers it builds.
+struct LiveExports(Shared<BoxFuture<'static, Arc<dyn SpendExports>>>);
+
+#[async_trait]
+impl SpendExports for LiveExports {
+    async fn setup(&self) -> SpendExportSetup {
+        self.0.clone().await.setup().await
+    }
+
+    async fn job(&self, kind: SpendExportKind) -> Option<ExportJob> {
+        self.0.clone().await.job(kind).await
+    }
+
+    async fn register_vantage_from_db(&self) {
+        self.0.clone().await.register_vantage_from_db().await;
+    }
+}
+
+struct LiveAttribution(LiveSecrets);
+
+#[async_trait]
+impl PtuAttribution for LiveAttribution {
+    async fn enabled(&self) -> bool {
+        matches!(
+            self.0.secret_bool(PTU_COST_ATTRIBUTION_ENV_VAR).await,
+            Ok(Some(true))
+        )
+    }
+}
+
+pub(super) struct LiveFallback {
+    pub(super) environment: Arc<AsyncMutex<Env>>,
+    pub(super) client: ProxiedClient,
+}
+
+#[async_trait]
+impl FallbackMetricPort for LiveFallback {
+    async fn fallback_metric(&self) -> Result<String, JobBodyError> {
+        let settings = PrometheusSettings::from_lookup(&*self.environment.lock().await);
+        let metric = PrometheusFallbackMetric {
+            query: PrometheusQuery {
+                settings,
+                transport: HttpPrometheusTransport {
+                    client: self.client.clone(),
+                },
+                clock: QueryClock,
+            },
+        };
+        metric.fallback_metric().await
+    }
+}
+
 impl Jobs<'_> {
-    pub(super) fn ptu(&self, config: &Config, database: &DatabaseHandle) -> Arc<dyn PtuRollupJobs> {
+    pub(super) fn ptu(&self, database: &DatabaseHandle) -> Arc<dyn PtuRollupJobs> {
         let shared = &self.assembled.shared;
         let inputs = PtuRollupInputs {
             store: PostgresStore::clone(&database.store),
@@ -33,10 +98,7 @@ impl Jobs<'_> {
             }),
             lock: Arc::clone(&self.model.spend_leases.manager),
             alerts: Some(Arc::clone(&self.first.failure_alerts)),
-            attribution: Arc::new(EnvironmentAttribution {
-                configured: config.environment_variables.clone(),
-                secrets: Arc::clone(&shared.secrets),
-            }),
+            attribution: Arc::new(LiveAttribution(shared.live_secrets.clone())),
             clock: Arc::new(SystemWallClock),
         };
         Arc::new(PtuRollup::new(Arc::new(ScheduledPtuRollup { inputs })))
@@ -61,41 +123,61 @@ impl Jobs<'_> {
         }))
     }
 
-    pub(super) fn exports(
-        &self,
-        database: &DatabaseHandle,
-        environment: Env,
-    ) -> Arc<dyn SpendExports> {
+    pub(super) fn exports(&self, database: &DatabaseHandle) -> Arc<dyn SpendExports> {
         let client = Arc::new(self.assembled.chat.client.clone());
-        let focus_factory = FocusEngines {
-            parts: EngineParts {
-                environment: Arc::new(environment.clone()),
-                client: Arc::clone(&client),
-                aws: Arc::clone(&self.assembled.aws),
-                store: Arc::clone(&database.store),
-            },
-        };
         let manager = &self.model.spend_leases.manager;
         let lock = Arc::clone(manager);
         let lease = Arc::clone(manager);
-        Arc::new(FinopsExports {
-            database: database.clone(),
-            cipher: Arc::clone(&self.assembled.loaded.values.cipher),
-            vantage_loggers: Arc::clone(&self.assembled.shared.vantage_loggers),
-            names: self.callback_names(),
-            cloudzero_loggers: Mutex::default(),
-            focus_loggers: Mutex::default(),
-            mavvrik_loggers: Vec::new(),
-            mavvrik_factory: MavvrikEngines::from(focus_factory.clone()),
-            focus_factory,
-            environment,
-            clock: Arc::new(SystemClock),
-            pod_lock: Some(lock),
-            tasks: self.first.tasks.clone(),
-            cloudzero_transport: ProxiedBillingTransport { client },
-            cloudzero_clock: BillingClock,
-            timezone_database: self.model.job_settings.timezones.clone(),
-            lease: Some(lease),
+        let cipher = Arc::clone(&self.assembled.loaded.values.cipher);
+        let vantage_loggers = Arc::clone(&self.assembled.shared.vantage_loggers);
+        let names = self.callback_names();
+        let tasks = self.first.tasks.clone();
+        let timezone_database = self.model.job_settings.timezones.clone();
+        let engines = self.engines(database, Arc::clone(&client));
+        let handle = database.clone();
+        let build = async move {
+            let (focus_factory, environment) = engines.await;
+            let exports: Arc<dyn SpendExports> = Arc::new(FinopsExports {
+                database: handle,
+                cipher,
+                vantage_loggers,
+                names,
+                cloudzero_loggers: Mutex::default(),
+                focus_loggers: Mutex::default(),
+                mavvrik_loggers: Vec::new(),
+                mavvrik_factory: MavvrikEngines::from(focus_factory.clone()),
+                focus_factory,
+                environment,
+                clock: Arc::new(SystemClock),
+                pod_lock: Some(lock),
+                tasks,
+                cloudzero_transport: ProxiedBillingTransport { client },
+                cloudzero_clock: BillingClock,
+                timezone_database,
+                lease: Some(lease),
+            });
+            exports
+        };
+        Arc::new(LiveExports(build.boxed().shared()))
+    }
+
+    fn engines(
+        &self,
+        database: &DatabaseHandle,
+        client: Arc<ProxiedClient>,
+    ) -> BoxFuture<'static, (FocusEngines, Env)> {
+        let shared = Arc::clone(&self.assembled.shared.environment);
+        let aws = Arc::clone(&self.assembled.aws);
+        let store = Arc::clone(&database.store);
+        Box::pin(async move {
+            let environment = shared.lock().await.clone();
+            let parts = EngineParts {
+                environment: Arc::new(environment.clone()),
+                client,
+                aws,
+                store,
+            };
+            (FocusEngines { parts }, environment)
         })
     }
 

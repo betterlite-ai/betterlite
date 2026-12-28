@@ -5,7 +5,6 @@ use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::worker_heartbeat::{
     HostnameError, PostgresDatabase, ProxyWorkerHeartbeat, WorkerIdentity,
 };
-
 use deadpool_postgres::Client;
 use tokio::time::timeout;
 

@@ -40,14 +40,14 @@ pub(crate) const PROMETHEUS_BUDGET_JOB_ID: &str = "prometheus_budget_metrics_job
 pub(crate) const MODEL_INFO_REFRESH_JOB_ID: &str = "refresh_model_info";
 
 pub async fn register_background_jobs<R>(
-    inputs: BackgroundJobInputs,
+    mut inputs: BackgroundJobInputs,
     rng: &mut R,
 ) -> Result<RegisteredJobs, BackgroundJobError>
 where
     R: Rng + Send + ?Sized,
 {
     let mut scheduler = ProxyScheduler::new(inputs.defaults, Arc::clone(&inputs.clock));
-    let cleanup = register::register_on(&mut scheduler, &inputs, rng).await?;
+    let cleanup = register::register_on(&mut scheduler, &mut inputs, rng).await?;
     Ok(inputs::RegisteredJobs {
         scheduler,
         heartbeat: Arc::clone(&inputs.heartbeat),

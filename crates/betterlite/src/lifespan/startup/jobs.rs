@@ -1,22 +1,19 @@
 use std::sync::{Arc, PoisonError};
 
+use betterlite_config::sections::settings::{DbRow, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_logging::logging_service_events::pod_lock::PipelineSlot;
-use betterlite_logging::prometheus_query::clock::SystemClock as QueryClock;
-use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
-use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 
+use self::reports::LiveFallback;
 use super::first::First;
 use super::redis::RedisSelection;
 use super::runner::Assembled;
 use crate::background_jobs::BackgroundJobInputs;
 use crate::background_jobs::adapters::daily_tags::{MemoryDailyTags, RedisDailyTags};
-use crate::background_jobs::adapters::fallback_stats::{
-    PrometheusFallbackMetric, ProxyAlertSender,
-};
+use crate::background_jobs::adapters::fallback_stats::ProxyAlertSender;
 use crate::background_jobs::adapters::prometheus_jobs::{PrometheusLoggers, prometheus_budget};
 use crate::background_jobs::adapters::reset_caches::ResetCaches;
 use crate::background_jobs::adapters::reset_phases::{
@@ -79,22 +76,24 @@ impl Jobs<'_> {
             periodic_reloads: Arc::clone(&shared.reloads),
             reload_sources: self.model.reload_sources.clone(),
             reload_rows: Arc::clone(reload_rows),
-            fallback_metric: Arc::new(PrometheusFallbackMetric {
-                query: PrometheusQuery {
-                    settings: PrometheusSettings::from_lookup(&environment),
-                    transport: HttpPrometheusTransport {
-                        client: self.assembled.chat.client.clone(),
-                    },
-                    clock: QueryClock,
-                },
+            fallback_metric: Arc::new(LiveFallback {
+                environment: Arc::clone(&shared.environment),
+                client: self.assembled.chat.client.clone(),
             }),
             model_alert: Arc::new(ProxyAlertSender {
                 logging: Arc::clone(&shared.proxy_logging),
             }),
             cleanup: Arc::clone(&self.model.cleanup_job),
         };
-        let parts = self.parts(config, body, environment, runtime)?;
+        let parts = self.parts(config, body, &environment, runtime)?;
         Ok(self.bind(database, parts).await)
+    }
+
+    pub(super) async fn refresh_settings(&self, mut settings: SettingsStore) -> SettingsStore {
+        let overlay = &self.assembled.config_sync.overlay;
+        let current = live_general_settings(Arc::clone(overlay))().await;
+        settings.apply_db_row(DbRow::GeneralSettings, current.resolved());
+        settings
     }
 
     async fn bind(&self, database: &DatabaseHandle, parts: JobParts) -> BackgroundJobInputs {
@@ -121,7 +120,7 @@ impl Jobs<'_> {
         &self,
         config: &Config,
         body: JobBodyInputs,
-        environment: Env,
+        environment: &Env,
         runtime: &SpendRuntime,
     ) -> Result<JobParts, StepError> {
         let shared = &self.assembled.shared;
@@ -132,15 +131,13 @@ impl Jobs<'_> {
             callbacks: Arc::clone(&shared.callbacks),
         });
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let logging = &shared.proxy_logging;
         let spend_lock = Arc::clone(&self.model.spend_leases.manager);
         Ok(JobParts {
             additional_caches: vec![Arc::clone(&self.first.spend_counter_cache.in_memory_cache)],
             byok_credentials: Arc::clone(&self.assembled.mcp.byok_credentials),
-            logging: Arc::clone(logging),
-            slack_alerting: logging.alerting().map(|_| logging.alerting_args()),
+            logging: Arc::clone(&shared.proxy_logging),
             tasks: self.first.tasks.clone(),
-            defaults: JobDefaults::from_env(&environment)
+            defaults: JobDefaults::from_env(environment)
                 .map_err(|error| StepError::new("register_jobs", error))?,
             spend_lock,
             current_general_settings: Arc::clone(&body.current_general_settings),
@@ -148,10 +145,10 @@ impl Jobs<'_> {
             gateway_requests: Arc::clone(&shared.gateway_requests),
             heartbeat: Arc::new(heartbeat),
             prometheus_budget: self.budget(config, database, Arc::clone(&loggers)),
-            ptu_rollup: self.ptu(config, database),
+            ptu_rollup: self.ptu(database),
             spend_capture_rate: self.capture(database, loggers, Arc::clone(&clock)),
             clock,
-            spend_exports: self.exports(database, environment),
+            spend_exports: self.exports(database),
             handles: job_handles(body),
         })
     }

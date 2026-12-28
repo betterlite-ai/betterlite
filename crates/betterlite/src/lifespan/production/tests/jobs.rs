@@ -1,9 +1,16 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+use axum::Router;
+use axum::routing::get;
 
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
-use tokio::task::yield_now;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use rstest::rstest;
+use tokio::net::TcpListener;
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::{Instant, timeout};
 
 use super::super::shutdown_ports::gateway_buffer;
@@ -11,9 +18,12 @@ use super::lifespan_cases::{
     base_config, close_database, lifespan_inputs, open_seeded_database, run_shutdown,
     startup_database_environment,
 };
-use super::support::{detached_startup, environment_map, provision};
+use super::support::{
+    detached_startup, environment_map, execute_sql, load_config, provision, set_general_settings,
+};
 use crate::background_jobs::heartbeat::PostgresHeartbeat;
 use crate::background_jobs::ports::WorkerHeartbeat as _;
+use crate::lifespan::LifespanInputs;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::startup;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, start_handoff};
@@ -194,5 +204,122 @@ async fn production_jobs_discard_a_blocked_heartbeat_and_bound_pool_waits() {
     drop(blocker);
     drop(heartbeat);
     close_database(observer).await;
+    fixture.close_async().await.unwrap();
+}
+
+const DATABASE_MODE: &[(&str, &str)] = &[("STORE_MODEL_IN_DB", "true")];
+const MASTER: &str = "general_settings:\n  master_key: sk-test\n";
+const INSERT_ENV: &str = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES ('environment_variables', $1::text::jsonb)"#;
+
+async fn stored_inputs(
+    fixture: &PostgresFixture,
+    yaml: &str,
+    general: &str,
+    variables: &str,
+) -> LifespanInputs {
+    let mut env = startup_database_environment(fixture);
+    env.extend(environment_map(DATABASE_MODE));
+    let opened = open_seeded_database(&env).await;
+    set_general_settings(&opened.handle.store, general).await;
+    execute_sql(&opened.handle.store, INSERT_ENV, &[&variables]).await;
+    close_database(opened).await;
+    let config = load_config(yaml, DATABASE_MODE);
+    lifespan_inputs(config, env, Arc::new(detached_startup()))
+}
+
+#[rstest]
+#[case::disabled("true", false)]
+#[case::enabled("false", true)]
+#[tokio::test]
+async fn production_jobs_apply_database_retention_ptu_and_refresh_on_first_sync(
+    #[case] disabled: &str,
+    #[case] refresh: bool,
+) {
+    let fixture = provision().await;
+    let row = format!(
+        r#"{{"maximum_spend_logs_retention_period":"7d","disable_model_info_refresh":{disabled}}}"#
+    );
+    let variables = r#"{"LITELLM_ENABLE_PTU_COST_ATTRIBUTION":"true"}"#;
+    let mut inputs = stored_inputs(&fixture, MASTER, &row, variables).await;
+    let started = startup::start(&mut inputs).await.unwrap().started;
+    let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
+    assert!(scheduler.get_job("spend_log_cleanup_job").is_some());
+    assert!(scheduler.get_job("ptu_flat_cost_rollup_job").is_some());
+    assert_eq!(scheduler.get_job("refresh_model_info").is_some(), refresh);
+    drop(scheduler);
+    run_shutdown(&inputs, started).await;
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::capture(r#"{"spend_capture_rate_check":{"threshold":2}}"#)]
+#[case::slack(r#"{"alerting":["slack"],"spend_report_frequency":"0d"}"#)]
+#[tokio::test]
+async fn production_jobs_validate_the_first_database_settings(#[case] general: &str) {
+    let fixture = provision().await;
+    let mut inputs = stored_inputs(&fixture, MASTER, general, "{}").await;
+    let Err(LifespanError::Step(error)) = startup::start(&mut inputs).await else {
+        panic!("invalid database settings must fail registration");
+    };
+    assert_eq!(error.step, "register_jobs");
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::database_slack(MASTER, r#"{"alerting":["slack"]}"#)]
+#[case::yaml_slack(
+    "general_settings:\n  master_key: sk-test\n  alerting: [slack]\n",
+    "{}"
+)]
+#[tokio::test]
+async fn production_jobs_query_and_schedule_fallbacks_with_database_prometheus(
+    #[case] yaml: &str,
+    #[case] general: &str,
+) {
+    let fixture = provision().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let queries = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&queries);
+    let app = Router::new().route(
+        "/api/v1/query",
+        get(move || async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            r#"{"data":{"result":[]}}"#
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let variables = format!(r#"{{"PROMETHEUS_URL":"http://{address}"}}"#);
+    let mut inputs = stored_inputs(&fixture, yaml, general, &variables).await;
+    let started = startup::start(&mut inputs).await.unwrap().started;
+    assert_eq!(queries.load(Ordering::SeqCst), 2);
+    let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
+    assert!(scheduler.get_job("prometheus_fallback_stats_job").is_some());
+    drop(scheduler);
+    run_shutdown(&inputs, started).await;
+    server.shutdown().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn production_jobs_configure_exports_with_the_database_environment() {
+    let fixture = provision().await;
+    let variables = r#"{"CLOUDZERO_EXPORT_INTERVAL_MINUTES":"13"}"#;
+    let mut inputs = stored_inputs(&fixture, MASTER, "{}", variables).await;
+    let opened = open_seeded_database(&inputs.environment).await;
+    let exports = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
+        ('litellm_settings', '{"callbacks":["cloudzero"]}'),
+        ('vantage_settings', '{}')"#;
+    execute_sql(&opened.handle.store, exports, &[]).await;
+    close_database(opened).await;
+    let started = startup::start(&mut inputs).await.unwrap().started;
+    let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
+    let job = scheduler.get_job("cloudzero_export_usage_data").unwrap();
+    assert_eq!(job.period_seconds, Some(780));
+    assert!(scheduler.get_job("vantage_export_usage_data").is_some());
+    assert_eq!(started.vantage_loggers.snapshot().len(), 1);
+    drop(scheduler);
+    run_shutdown(&inputs, started).await;
     fixture.close_async().await.unwrap();
 }

@@ -268,7 +268,8 @@ async fn runtime(
     let general_settings = if let Some(handle) = database {
         registration.register(startup, config, handle, jobs).await?;
         startup.default_team_budgets(handle, config).await?;
-        startup.ui_settings(handle, config).await?
+        let settings = startup.ui_settings(handle, config).await?;
+        jobs.refresh_settings(settings).await
     } else {
         startup.general_settings_store(config)
     };
