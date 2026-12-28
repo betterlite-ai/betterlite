@@ -1,6 +1,6 @@
+use std::mem;
 use std::sync::Arc;
 use std::time::Instant;
-use std::{mem, ptr::addr_eq};
 
 use axum::Json;
 use axum::http::request::Parts;
@@ -9,7 +9,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
@@ -26,14 +25,11 @@ use crate::routes::chat::call_hooks::failure::{
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::provider_fields::provider_body;
-use crate::routing::router_weights::scope;
 use crate::routing::router_weights::strip_untrusted_root_controls;
-use crate::server::chat_setup::entry::RowError;
 use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
-use super::{Dispatch, NoRules, TracingCallLog, vertex::Bound};
 use super::{EmbeddingState, StepParts, execute, internal_message, read_through, render};
 
 pub(super) struct StepRequest<'req> {
@@ -79,61 +75,6 @@ pub(super) async fn stepped_embedding(
     }
 }
 
-pub(super) fn adapter_group(server: &ServerState, model: Option<&str>) -> bool {
-    let groups = &server.embeddings.groups;
-    let name = model.unwrap_or("None");
-    let settings = &server.config.sections;
-    let aliases = &settings.deployment_catalog.model_group_alias;
-    let teams = &settings.model_info_v1.deployments;
-    !groups.is_empty()
-        && (groups.contains_key(name)
-            || aliases.contains_key(name)
-            || teams
-                .iter()
-                .any(|row| row.team_public_model_name.as_deref() == Some(name)))
-}
-
-async fn selected(
-    state: &mut EmbeddingState,
-    server: &Arc<ServerState>,
-    model: Option<&str>,
-    caller: &IntakeCaller,
-    call_id: &str,
-) -> Result<ChatDeployment, Box<Response>> {
-    let embeddings = &server.embeddings;
-    let rows = &embeddings.executor;
-    if adapter_group(server, model) {
-        let selection = scope(caller, model).await.pick(rows);
-        if let Ok(row) = selection
-            && let Some(index) = rows.deployments.iter().position(|item| addr_eq(item, row))
-        {
-            if embeddings.rows.get(index).is_some_and(Option::is_some) {
-                let log = Arc::new(TracingCallLog);
-                state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
-                state.calls = Arc::new(Bound(Arc::clone(server), index));
-            }
-            return Ok(row.clone());
-        }
-        if let Err(ChatError::UnknownModel { model: group }) = selection
-            && let Some(errors) = embeddings.groups.get(&group)
-        {
-            state.executor = Arc::clone(rows);
-            if let Some(source) = errors.first() {
-                let message = match source {
-                    RowError::Encode(_) => "the embedding deployment could not be decoded",
-                    RowError::Section(_) => "the embedding deployment settings are invalid",
-                    RowError::Setup(_) => "the embedding deployment could not be resolved",
-                };
-                let error = internal_message(message, call_id, None, &rows.redactor);
-                return Err(Box::new(error));
-            }
-        }
-    }
-    read_through::route(state, model, caller)
-        .await
-        .map_err(|missing| Box::new(read_through::not_found_response(missing, call_id)))
-}
-
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
 async fn routed_embedding(
     state: &EmbeddingState,
@@ -157,9 +98,9 @@ async fn routed_embedding(
     strip_untrusted_root_controls(&mut parsed.passthrough);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let mut bound = state.clone();
-    let deployment = match selected(&mut bound, &request.server, model, caller, &call_id).await {
+    let deployment = match read_through::route(&mut bound, model, caller, Some(&hooked)).await {
         Ok(deployment) => deployment,
-        Err(response) => return *response,
+        Err(error) => return read_through::not_found_response(error, &call_id),
     };
     let logging = Some(&hooked.logging);
     let exit = match SuccessExit::for_step(&request.server, logging, false).await {

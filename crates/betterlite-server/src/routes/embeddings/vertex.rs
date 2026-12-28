@@ -1,8 +1,13 @@
+use crate::server::chat_setup::policy_key;
+use crate::state::ServerState;
 use axum::http::HeaderMap;
+use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_provider::provider::embedding::{Adapter, Context};
+use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -13,67 +18,22 @@ use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::provider::embedding::{Adapter, Context};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
-use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
+use super::{EmbeddingState, embedding_port_failure};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
-
-pub(super) struct Bound(pub Arc<ServerState>, pub usize);
-type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
-#[async_trait]
-impl EmbeddingCall for Bound {
-    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
-        let Self(server, index) = self;
-        let chat = &server.executor;
-        let catalog = &chat.model_cost.load().catalog;
-        let (adapter, model) =
-            Adapter::select(&call.deployment, catalog).ok_or(EmbeddingFailure::Mismatched)?;
-        let embeddings = &server.embeddings;
-        let Some(Some(row)) = embeddings.rows.get(*index) else {
-            return Err(EmbeddingFailure::Mismatched);
-        };
-        let (requested, _) = client_mock(&call.request.passthrough, chat.mock.permission)
-            .map_err(|source| EmbeddingError::Body { source })?;
-        if let Some(mock) = requested.as_ref().or(row.mock.as_ref()) {
-            let response =
-                (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
-            return Ok(EmbeddingResult {
-                response,
-                upstream_headers: HeaderMap::new(),
-                upstream_time: Duration::ZERO,
-            });
-        }
-        let runtimes = server.embedding_runtimes();
-        let pooled = &embeddings.executor.client.deployments;
-        let client = match row.verify {
-            Some(verify) if !chat.client.network_mock => pooled
-                .get(&verify.to_string())
-                .ok_or(EmbeddingFailure::Mismatched)?,
-            Some(_) | None => &chat.client,
-        };
-        let context = Context {
-            client,
-            shared: runtimes.anthropic.map(Arc::as_ref),
-            azure: runtimes.azure,
-            workers: &embeddings.workers,
-            settings: &row.aws,
-            token: row.token.as_ref(),
-            config: &server.config,
-        };
-        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
-    }
-}
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
     executor: Arc<ChatExecutor>,
     azure: Arc<Composition>,
+    anthropic: Option<Arc<AnthropicRuntime>>,
     regional: Option<Arc<RegionalRuntime>>,
     self_hosted: Option<Arc<SelfHostedRuntime>>,
     subscription: Option<Arc<SubscriptionRuntime>>,
@@ -106,8 +66,9 @@ impl EmbeddingCall for EmbeddingCalls {
                 &self.executor,
                 &call.deployment,
                 call.request,
+                None,
                 Runtimes {
-                    anthropic: None,
+                    anthropic: self.anthropic.as_ref(),
                     regional: self.regional.as_ref(),
                     self_hosted: self.self_hosted.as_ref(),
                     subscription: self.subscription.as_ref(),
@@ -172,10 +133,94 @@ pub(crate) fn calls(
     Arc::new(EmbeddingCalls {
         executor,
         azure: Arc::clone(runtimes.azure),
+        anthropic: runtimes.anthropic.cloned(),
         regional: runtimes.regional.cloned(),
         self_hosted: runtimes.self_hosted.cloned(),
         subscription: runtimes.subscription.cloned(),
         legacy: runtimes.legacy.cloned(),
         vertex,
     })
+}
+
+pub(super) type Clients = [Option<ProxiedClient>; 2];
+
+pub(super) fn policy_clients(chat: &ChatExecutor) -> Clients {
+    [false, true].map(|verify| {
+        let key = policy_key(&chat.deployments, verify);
+        chat.client.deployments.get(&key).cloned()
+    })
+}
+
+pub(super) struct Settings {
+    pub verify: Option<bool>,
+    pub mock: Option<MockResponse>,
+    pub aws: AwsSettings,
+    pub token: Option<SecretString>,
+}
+pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
+type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
+#[async_trait]
+impl EmbeddingCall for Selected {
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+        let Self(state, server, settings) = self;
+        let chat = &server.executor;
+        // The stepped route strips client mock controls before selection.
+        if let Some(mock) = &settings.mock {
+            let name = &call.deployment.litellm_model;
+            let model = name
+                .split_once('/')
+                .map_or(name.as_str(), |(_, model)| model);
+            let response =
+                (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?;
+            return Ok(EmbeddingResult {
+                response,
+                upstream_headers: HeaderMap::new(),
+                upstream_time: Duration::ZERO,
+            });
+        }
+        if let DeploymentProvider::Unsupported { model } = &call.deployment.provider
+            && model.starts_with("vertex_ai/")
+            && let Some(vertex) = &state.vertex
+        {
+            return vertex.embed(call).await;
+        }
+        let client = match settings.verify {
+            Some(verify) if !chat.client.network_mock => state
+                .clients
+                .get(usize::from(verify))
+                .and_then(Option::as_ref)
+                .ok_or(EmbeddingFailure::Mismatched)?,
+            Some(_) | None => &chat.client,
+        };
+        self.send(call, client).await
+    }
+}
+impl Selected {
+    async fn send(&self, call: EmbeddingCallInput<'_>, client: &ProxiedClient) -> Outcome {
+        let Self(state, server, settings) = self;
+        let runtimes = server.embedding_runtimes();
+        let chat = &server.executor;
+        let catalog = &chat.model_cost.load().catalog;
+        if let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) {
+            let context = Context {
+                client,
+                shared: server.anthropic_runtime.runtime.as_deref().ok(),
+                azure: runtimes.azure,
+                workers: &state.workers,
+                settings: &settings.aws,
+                token: settings.token.as_ref(),
+                config: &server.config,
+            };
+            return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
+        }
+        let row = &call.deployment;
+        let sent = provider_embedding_with(chat, row, call.request, Some(client), runtimes);
+        let (response, upstream_headers, upstream_time) =
+            sent.await.map_err(embedding_port_failure)?;
+        Ok(EmbeddingResult {
+            response,
+            upstream_headers,
+            upstream_time,
+        })
+    }
 }

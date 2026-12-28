@@ -1,3 +1,4 @@
+use self::vertex::policy_clients;
 use crate::api::request_intake::IntakeCaller;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -20,6 +21,7 @@ use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::Instant;
@@ -60,13 +62,8 @@ pub(crate) fn embedding_routes(
     read_through: Option<Arc<dyn ModelReadThrough>>,
     runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(Arc::clone(&executor), vertex, runtimes);
-    let log = Arc::new(TracingCallLog);
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        log,
-    ));
+    let calls = vertex::calls(Arc::clone(&executor), vertex.clone(), runtimes);
+    let clients = Arc::new(policy_clients(&executor));
     let mut router = Router::new();
     router = router.route("/embeddings", post(embeddings));
     router = router.route("/v1/embeddings", post(embeddings));
@@ -75,7 +72,9 @@ pub(crate) fn embedding_routes(
     router.with_state(EmbeddingState {
         executor,
         calls,
-        dispatch,
+        vertex,
+        workers: Arc::default(),
+        clients,
         read_through,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),
@@ -87,7 +86,9 @@ pub(crate) fn embedding_routes(
 struct EmbeddingState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn EmbeddingCall>,
-    dispatch: Arc<Dispatch>,
+    vertex: Option<Arc<dyn EmbeddingCall>>,
+    workers: Arc<Workers>,
+    clients: Arc<vertex::Clients>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
     step: StepSlot,
     cache: CacheStepSlot,
@@ -108,7 +109,7 @@ pub(crate) fn parse_request(body: &[u8]) -> Result<EmbeddingRequest, EmbeddingEr
 }
 
 async fn embeddings(
-    State(state): State<EmbeddingState>,
+    State(mut state): State<EmbeddingState>,
     model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
     parts: Parts,
@@ -135,7 +136,7 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
+    let deployment = match read_through::route(&mut state, model.as_deref(), &caller, None).await {
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
@@ -178,7 +179,9 @@ async fn execute(
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     };
-    match dispatch_embedding(&state.dispatch, dispatch_request, call.stepped.as_mut()).await {
+    let log = Arc::new(TracingCallLog);
+    let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
+    match dispatch_embedding(&dispatch, dispatch_request, call.stepped.as_mut()).await {
         Ok(result) => {
             let served = finished(pending, result);
             Box::pin(answered(served, requested, deployment, call, redactor)).await

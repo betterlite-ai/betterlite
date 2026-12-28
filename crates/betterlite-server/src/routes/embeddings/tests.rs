@@ -4,7 +4,6 @@ use axum::body::{Body, to_bytes};
 use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Router};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
@@ -16,7 +15,7 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server_base::auth_context::{AuthContext, testing::master_caller};
+use betterlite_server_base::auth_context::{AuthContext, testing::caller_through_key_stage};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
@@ -28,7 +27,7 @@ use std::time::Duration;
 use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
-use super::stepped::adapter_group;
+use super::read_through::resolve;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::api::request_intake::IntakeCaller;
 use crate::proxy_router::tests::router_over;
@@ -51,33 +50,82 @@ struct ErrorEnvelope {
     error: ErrorFields,
 }
 
+fn installed(list: &str, admitted: &str) -> Arc<ServerState> {
+    let lookup = [
+        ("EMBED_KEY", "loader"),
+        ("MODEL", "openai/embed"),
+        ("LITELLM_DROP_PARAMS", "always"),
+    ];
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from(lookup.map(|(key, value)| (key.to_owned(), value.to_owned()))),
+    };
+    let config = loader.load(&format!("router_settings: {{ignore_invalid_deployments: true, model_group_alias: {{public: emb}}}}\nmodel_list:\n{list}")).unwrap();
+    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
+    let entries = serde_saphyr::from_str(admitted).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
+}
+
+#[rstest]
+#[case::generated("")]
+#[case::duplicate("id: shared")]
+#[tokio::test]
+async fn rejected_openai_endpoint_cannot_intercept_the_admitted_row(#[case] info: &str) {
+    let rejected = serve(reply("403 Forbidden", &[], "{}"), Duration::ZERO).unwrap();
+    let kept = serve(reply("200 OK", &[], EMBEDDING_ANSWER), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb
+  model_info: {{ptu_count: -1, {info}}}
+  litellm_params: {{model: openai/embed, weight: 1, api_base: http://{}, api_key: rejected}}
+- model_name: emb
+  model_info: {{{info}}}
+  litellm_params: {{model: openai/embed, weight: 1, api_base: http://{}, api_key: selected}}
+- model_name: emb
+  litellm_params: {{model: huggingface/a/b, mock_response: [1]}}",
+        rejected.address, kept.address
+    );
+    let state = installed(&list, &list);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    let (headers, _) = exchange(adapters::routes(state), adapters::TEXT, StatusCode::OK).await;
+    let id = catalog.models[0].id().unwrap();
+    assert_eq!(headers["x-litellm-model-id"], id);
+    let sent = kept.finish().unwrap();
+    assert!(sent.head.contains("authorization: Bearer selected"));
+    assert!(matches!(rejected.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn installed_model_reference_reaches_the_hub() {
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: os.environ/MODEL, api_base: http://{}/hub, api_key: own}}",
+        upstream.address
+    );
+    let state = installed(&list, &list.replace("os.environ/MODEL", "huggingface/a/b"));
+    assert_eq!(state.executor.deployments[0].litellm_model, "openai/embed");
+    let body = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
+    let answer = post(adapters::routes(state), body, StatusCode::OK).await;
+    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.data[0].embedding, [0.25_f64, 0.5_f64]);
+    assert_eq!(upstream.finish().unwrap().line, "POST /hub HTTP/1.1");
+}
+
 #[tokio::test]
 async fn managed_openai_key_keeps_the_startup_mock_in_a_mixed_group() {
     let upstream = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
-    let list = format!(
-        "- model_name: emb
-  litellm_params: {{model: openai/embed, weight: 1, api_key: skipped, mock_response: [9], tag_regex: ['(']}}
-- model_name: emb
-  litellm_params: {{model: openai/embed, weight: 1, api_base: http://{}, api_key: os.environ/EMBED_KEY, mock_response: [9]}}
-- model_name: emb
-  litellm_params: {{model: openai/embed, mock_response: [7]}}
+    let list = format!("- model_name: emb
+  litellm_params: {{model: openai/embed, weight: 0, api_base: http://{}, api_key: os.environ/EMBED_KEY, mock_response: [9]}}
 - model_name: emb
   litellm_params: {{model: huggingface/org/embed, mock_response: [1]}}", upstream.address);
-    let installed = list.replace("os.environ/EMBED_KEY", &adapters::managed_key().await);
-    let lookup = BTreeMap::from([("EMBED_KEY".to_owned(), "loader".to_owned())]);
-    let loader = ConfigLoader { lookup };
-    let config = loader.load(&format!("model_list:\n{list}")).unwrap();
-    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
-    let entries = serde_saphyr::from_str(&installed).unwrap();
-    assert!(shared.router.install(router_over(&config, entries)));
-    let id = chat.deployments[1].model_id.clone();
-    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
-    assert_eq!(state.embeddings.executor.deployments.len(), 3);
-    let router = adapters::routes(Arc::new(state));
-    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
-    assert_eq!(headers["x-litellm-model-id"], id.as_str());
-    let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(result.data[0].embedding, [9.0_f64]);
+    let managed = list
+        .replace("os.environ/EMBED_KEY", &adapters::managed_key().await)
+        .replace("weight: 0", "weight: 3");
+    let state = installed(&list, &managed);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(state.executor.deployments[0].weight, 0);
+    let id = catalog.models[0].id().unwrap();
+    assert_mock(adapters::routes(state), adapters::TEXT, id, &[9.0]).await;
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
@@ -104,67 +152,54 @@ async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
 
 fn weighted(group: &str, id: &str) -> AuthContext {
     let saved = format!(r#"{{"router_settings":{{"weights":{{"{group}":{{"{id}":1}}}}}}}}"#);
-    let mut auth = master_caller();
-    let fields = serde_json::from_str(&saved).unwrap();
-    auth.principal.source_key.0 = Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
-    auth
+    caller_through_key_stage(&saved)
 }
 
 fn installed_hub(extra: &str) -> Arc<ServerState> {
-    let lookup = BTreeMap::from([("LITELLM_DROP_PARAMS".to_owned(), "always".to_owned())]);
-    let loader = ConfigLoader { lookup };
     let row = "model: huggingface/a/b, mock_response: [1]";
     let list = |suffix: &str| format!("- {{model_name: emb, litellm_params: {{{row}{suffix}}}}}");
-    let aliases = "router_settings: {model_group_alias: {public: emb}}";
-    let config = loader
-        .load(&format!("{aliases}\nmodel_list:\n{}", list("")))
-        .unwrap();
-    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
-    let entries = serde_saphyr::from_str(&list(extra)).unwrap();
-    assert!(shared.router.install(router_over(&config, entries)));
-    Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
+    installed(&list(""), &list(extra))
 }
 
-#[tokio::test]
-async fn installed_embedding_keeps_the_normalized_drop_policy() {
-    let state = installed_hub("");
-    let router = adapters::routes(Arc::clone(&state));
-    let answer = post(router, adapters::TEXT, StatusCode::OK).await;
-    assert!(state.embeddings.executor.deployments[0].global_drop_params);
-    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(reply.data[0].embedding, [1.0_f64]);
+async fn assert_mock(router: Router, body: &str, id: &str, vector: &[f64]) {
+    let (headers, answer) = exchange(router, body, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-model-id"], id);
+    let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(result.data[0].embedding, vector);
 }
 
 #[tokio::test]
 async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
     let state = installed_hub(", weight: 3");
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
+    assert_eq!(row.model_id, catalog.models[0].id().unwrap());
     assert_eq!(state.executor.deployments[0].weight, 0);
-    assert_eq!(state.embeddings.executor.deployments[0].weight, 3);
+    assert_eq!(row.weight, 3);
+    assert!(row.global_drop_params);
     let body = r#"{"model":"public","input":"hello"}"#;
-    let (headers, answer) = exchange(adapters::routes(state), body, StatusCode::OK).await;
-    let id = catalog.models[0].id().unwrap();
-    assert_eq!(headers["x-litellm-model-id"], id);
-    let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(result.data[0].embedding, [1.0_f64]);
+    assert_mock(adapters::routes(state), body, &row.model_id, &[1.0]).await;
 }
 
-#[test]
-fn adapter_groups_include_team_names_and_exclude_unrelated_models() {
-    let source = "model_list:
-- model_name: emb
-  litellm_params: {model: huggingface/org/embed}
-  model_info: {team_id: red, team_public_model_name: served}";
-    let state = state_for(&config_for(source));
-    assert!(adapter_group(&state, Some("served")));
-    assert!(!adapter_group(&state, Some("unrelated")));
+#[tokio::test]
+async fn adapter_groups_include_team_names_and_exclude_unrelated_models() {
+    let list = "- model_name: emb
+  model_info: {team_id: red, team_public_model_name: served, id: private}
+  litellm_params: {model: huggingface/a/b, mock_response: [1]}";
+    let key = caller_through_key_stage(r#"{"team_id":"red"}"#);
+    let router = adapters::routes(installed(list, list)).layer(Extension(key));
+    let body = r#"{"model":"served","input":"hello"}"#;
+    assert_mock(router.clone(), body, "private", &[1.0]).await;
+    let missing = body.replace("served", "unrelated");
+    let _answer = post(router, &missing, StatusCode::BAD_REQUEST).await;
 }
 
 #[tokio::test]
 async fn invalid_installed_embedding_retains_its_typed_cause() {
     let state = installed_hub(", timeout: private-value");
-    let errors = &state.embeddings.groups["emb"];
-    assert!(matches!(errors.as_slice(), [RowError::Encode(error)] if error.is_data()));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let result = resolve(&state, &catalog.models[0]);
+    assert!(matches!(result, Err(RowError::Encode(error)) if error.is_data()));
     let router = adapters::routes(state);
     let body = post(router, adapters::TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
@@ -182,12 +217,13 @@ async fn admitted_openai_keeps_its_mock_and_weight(#[case] info: &str) {
         "model: huggingface/org/embed, mock_response: [1]",
     ];
     let state = Arc::new(adapters::paired(rows, [info, ""]));
-    let id = &state.executor.deployments[0].model_id;
-    let router = adapters::routes(Arc::clone(&state));
-    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
-    assert_eq!(headers["x-litellm-model-id"], id.as_str());
-    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(reply.data[0].embedding, [9.0_f64]);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let id = catalog.models[0].id().unwrap();
+    let router = adapters::routes(state);
+    assert_mock(router.clone(), adapters::TEXT, id, &[9.0]).await;
+    let scoped = catalog.models[1].id().unwrap();
+    let saved = router.layer(Extension(weighted("emb", scoped)));
+    assert_mock(saved, adapters::TEXT, scoped, &[1.0]).await;
 }
 
 #[tokio::test]
@@ -197,12 +233,8 @@ async fn skipped_openai_weight_cannot_steal_a_huggingface_embedding() {
         "model: huggingface/org/embed, mock_response: [1]",
     ];
     let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
-    assert_eq!(state.embeddings.executor.deployments.len(), 1);
     let router = adapters::routes(Arc::new(state));
-    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
-    assert_eq!(headers["x-litellm-model-id"], "kept");
-    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(reply.data[0].embedding, [1.0_f64]);
+    assert_mock(router, adapters::TEXT, "kept", &[1.0]).await;
 }
 
 #[tokio::test]
@@ -212,14 +244,11 @@ async fn skipped_embedding_cannot_supply_the_survivors_mock() {
         "model: huggingface/org/embed, timeout: 0.125, mock_response: [0.25, 0.5]",
     ];
     let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
-    let installed = &state.embeddings.executor.deployments;
-    assert_eq!(installed.len(), 1);
-    assert_eq!(installed[0].timeout, Duration::from_millis(125));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
+    assert_eq!(row.timeout, Duration::from_millis(125));
     let router = adapters::routes(Arc::new(state)).layer(Extension(weighted("emb", "kept")));
-    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
-    assert_eq!(headers["x-litellm-model-id"], "kept");
-    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(reply.data[0].embedding, [0.25_f64, 0.5_f64]);
+    assert_mock(router, adapters::TEXT, "kept", &[0.25, 0.5]).await;
 }
 
 #[tokio::test]
@@ -261,8 +290,8 @@ fn embedding_reuses_the_startup_client_pool() {
     .unwrap();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(services));
     assert!(state.executor.client.tracker.close());
-    let pooled = &state.embeddings.executor.client.deployments["true"];
-    assert!(pooled.tracker.is_closed());
+    let [_, pooled] = super::policy_clients(&state.executor);
+    assert!(pooled.unwrap().tracker.is_closed());
 }
 
 #[test]
@@ -292,15 +321,9 @@ fn embedding_failure_returns_bad_request() {
     let error = EmbeddingError::Body {
         source: serde_json::from_str::<String>("not-json").expect_err("invalid JSON"),
     };
-    let response = render(
-        route_error(
-            &error,
-            &Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor"),
-        ),
-        "embedding-test",
-        None,
-        None,
-    );
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let route = route_error(&error, &redactor);
+    let response = render(route, "embedding-test", None, None);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         response.headers().get("x-litellm-call-id").unwrap(),
@@ -318,15 +341,9 @@ async fn embedding_provider_failure_preserves_message() {
                 .to_vec(),
         }),
     };
-    let response = render(
-        route_error(
-            &error,
-            &Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor"),
-        ),
-        "embedding-provider",
-        None,
-        None,
-    );
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let route = route_error(&error, &redactor);
+    let response = render(route, "embedding-provider", None, None);
     let body = to_bytes(response.into_body(), 4096)
         .await
         .expect("error body");
@@ -712,31 +729,22 @@ async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
     (response.status(), vertex.calls.load(Ordering::SeqCst))
 }
 
+#[rstest]
+#[case::vertex("vertex_ai/text-embedding-004", 1, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::mock(
+    "vertex_ai/text-embedding-004, mock_response: [0.1]",
+    0,
+    StatusCode::OK
+)]
+#[case::other("nlp_cloud/embed, api_key: k", 0, StatusCode::NOT_IMPLEMENTED)]
 #[tokio::test]
-async fn a_vertex_ai_embedding_reaches_the_installed_vertex_call() {
-    let (_status, calls) =
-        status_with_vertex("model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'")
-            .await;
-    assert_eq!(calls, 1);
-}
-
-#[tokio::test]
-async fn a_mocked_vertex_ai_embedding_never_reaches_the_vertex_call() {
-    let (status, calls) = status_with_vertex(
-        "model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1', mock_response: [0.1]",
-    )
-    .await;
-    assert_eq!(calls, 0);
-    assert_eq!(status, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn another_provider_never_reaches_the_vertex_call() {
-    let (status, calls) =
-        status_with_vertex("model: nlp_cloud/embed, api_base: 'http://127.0.0.1:1', api_key: k")
-            .await;
-    assert_eq!(calls, 0);
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+async fn only_live_vertex_embeddings_reach_the_vertex_call(
+    #[case] model: &str,
+    #[case] calls: usize,
+    #[case] status: StatusCode,
+) {
+    let params = format!("model: {model}, api_base: 'http://127.0.0.1:1'");
+    assert_eq!(status_with_vertex(&params).await, (status, calls));
 }
 
 // The installed vertex call answers the upstream model name, and the route restamps the reply with the model the client sent.
@@ -911,34 +919,18 @@ async fn unknown_model_answers_litellm_text_on_an_engines_path() {
     assert_eq!(reply.error.message, litellm_text("nope"));
 }
 
+#[rstest]
+#[case::retry(true)]
+#[case::declined(false)]
 #[tokio::test]
-async fn unknown_model_retries_once_when_the_read_through_answers() {
-    let recorder = RecordingReadThrough::new(true);
+async fn unknown_model_asks_read_through_once(#[case] retry: bool) {
+    let recorder = RecordingReadThrough::new(retry);
     let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
-    let (status, reply) = ask(
-        "/v1/embeddings",
-        r#"{"model":"nope","input":"hi"}"#,
-        Some(port),
-    )
-    .await;
+    let body = r#"{"model":"nope","input":"hi"}"#;
+    let (status, reply) = ask("/v1/embeddings", body, Some(port)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error.message, litellm_text("nope"));
-    assert_eq!(recorder.asked(), vec![String::from("nope")]);
-}
-
-#[tokio::test]
-async fn unknown_model_keeps_the_first_answer_when_the_read_through_declines() {
-    let recorder = RecordingReadThrough::new(false);
-    let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
-    let (status, reply) = ask(
-        "/v1/embeddings",
-        r#"{"model":"nope","input":"hi"}"#,
-        Some(port),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(reply.error.message, litellm_text("nope"));
-    assert_eq!(recorder.asked(), vec![String::from("nope")]);
+    assert_eq!(recorder.asked(), ["nope"]);
 }
 
 #[tokio::test]

@@ -217,8 +217,8 @@ pub(super) fn paired(params: [&str; 2], ids: [&str; 2]) -> ServerState {
     assert!(shared.router.install(router_over(&config, entries)));
     ServerState::new(&config, Arc::new(chat), Arc::new(shared))
 }
-fn select_row(state: &ServerState, index: usize) -> &str {
-    let executor = &state.embeddings.executor;
+fn select_row(state: &ServerState, index: usize) -> String {
+    let executor = &state.executor;
     let row = &executor.deployments[index];
     // Replay the seeded draw that selects this row without changing its credentials or weight.
     let draw = (0_u32..100)
@@ -228,7 +228,8 @@ fn select_row(state: &ServerState, index: usize) -> &str {
         })
         .unwrap();
     *executor.random.lock().unwrap() = draw;
-    &row.model_id
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    catalog.models[index].id().unwrap().to_owned()
 }
 
 async fn call_pair(server: ServerState, body: &str, tokens: (u64, u64, u64)) {
@@ -238,7 +239,7 @@ async fn call_pair(server: ServerState, body: &str, tokens: (u64, u64, u64)) {
         let id = select_row(&state, index);
         let (headers, answer) = exchange(router.clone(), body, StatusCode::OK).await;
         check_reply(&answer, tokens);
-        assert_eq!(headers["x-litellm-model-id"], id);
+        assert_eq!(headers["x-litellm-model-id"], id.as_str());
     };
     ask(0).await;
     ask(1).await;
@@ -267,7 +268,7 @@ async fn identical_hub_rows_follow_live_key_rotation() {
 
 #[rstest]
 #[case::strict(0, StatusCode::INTERNAL_SERVER_ERROR, [""; 2])]
-#[case::collision(0, StatusCode::INTERNAL_SERVER_ERROR, ["", r#"id: "\0embedding:0""#])]
+#[case::collision(0, StatusCode::INTERNAL_SERVER_ERROR, ["", r#"id: "\0embedding:true""#])]
 #[case::same_id_strict(0, StatusCode::INTERNAL_SERVER_ERROR, ["id: shared"; 2])]
 #[case::same_id_relaxed(1, StatusCode::OK, ["id: shared"; 2])]
 #[case::relaxed(1, StatusCode::OK, [""; 2])]
@@ -370,10 +371,9 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
 fn sagemaker_rows_keep_distinct_catalog_ids(#[case] first: &str, #[case] second: &str) {
     let params = [first, second].map(|field| format!("model: sagemaker/endpoint, {field}"));
     let state = paired(params.each_ref().map(String::as_str), [""; 2]);
-    let executor = &state.embeddings.executor;
-    let rows = &executor.deployments;
-    assert_ne!(rows[0].model_id, rows[1].model_id);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let rows = [0, 1].map(|index: usize| super::resolve(&state, &catalog.models[index]).unwrap().0);
+    assert_ne!(rows[0].model_id, rows[1].model_id);
     assert_eq!(rows[0].model_id, catalog.models[0].id().unwrap());
     assert_eq!(rows[1].model_id, catalog.models[1].id().unwrap());
 }
@@ -662,7 +662,6 @@ async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Ve
     let catalog = shared.router.get().unwrap().catalog_snapshot();
     let id = catalog.models[0].id().unwrap();
     let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
-    assert_eq!(state.embeddings.executor.deployments.len(), 1);
     let answer = exchange(routes(Arc::new(state)), body, StatusCode::OK).await;
     assert_eq!(answer.0["x-litellm-model-id"], id);
     answer
@@ -940,8 +939,9 @@ fn explicit_embedding_deployment_ids_survive_credential_binding(
 ) {
     let params = format!("model: {model}, {auth}");
     let state = paired([params.as_str(); 2], ["id: pinned", ""]);
-    let executor = &state.embeddings.executor;
-    assert_eq!(executor.deployments[0].model_id, "pinned");
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let (row, _) = super::resolve(&state, &catalog.models[0]).unwrap();
+    assert_eq!(row.model_id, "pinned");
     assert!(state.executor.client.deployments.contains_key("pinned"));
 }
 

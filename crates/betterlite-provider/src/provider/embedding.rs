@@ -67,6 +67,10 @@ impl Adapter {
         let DeploymentProvider::Unsupported { model } = &row.provider else {
             return None;
         };
+        Self::named(model, catalog)
+    }
+    #[must_use]
+    pub fn named<'row>(model: &'row str, catalog: &ModelCatalog) -> Option<(Self, &'row str)> {
         match model.split_once('/') {
             Some(("azure_ai", name)) => Some((Self::Foundry, name)),
             Some(("bedrock", name)) => Some((Self::Bedrock, name)),
