@@ -4,11 +4,11 @@ use super::{Access, denial, required_team, route::rejection, teams::database_fau
 use crate::app::mcp::state::McpState;
 use crate::auth::{
     auth_model_patterns::ModelAccessRejection,
-    failures::{StageFailure, stage_failure_response, unreadable_body_response},
+    failures::{
+        StageFailure, body_too_large_response, stage_failure_response, unreadable_body_response,
+    },
 };
 use crate::routes::tests::{empty_config, state_for};
-use crate::virtual_key_auth::Denied;
-use axum::body::Body;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
 use betterlite_auth::{auth_read::table::AuthReadError, auth_team_lookup::ports::TeamStoreError};
 use betterlite_core::api::request_destination::RequestData;
@@ -78,21 +78,32 @@ fn only_browser_requests_can_borrow_a_bearer_from_the_cookie() {
         client_ip: None,
     };
     let key = "Bearer sk-session";
-    let direct = access.request(&request, key, Body::empty(), None).unwrap();
+    let direct = access.request(&request, key, None).unwrap();
     assert!(!direct.headers().contains_key(header::AUTHORIZATION));
     request.uri = "/docs/token".parse().unwrap();
-    let anonymous = access.request(&request, "", Body::empty(), None).unwrap();
+    let anonymous = access.request(&request, "", None).unwrap();
     assert!(!anonymous.headers().contains_key(header::AUTHORIZATION));
-    let cookie = access.request(&request, key, Body::empty(), None).unwrap();
+    let cookie = access.request(&request, key, None).unwrap();
     assert_eq!(cookie.headers()[header::AUTHORIZATION], key);
     assert!(cookie.headers()[header::AUTHORIZATION].is_sensitive());
+    request
+        .headers
+        .insert("x-api-key", HeaderValue::from_static("alternate"));
+    request.headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer original"),
+    );
+    let custom = access
+        .request(&request, key, Some("Authorization"))
+        .unwrap();
+    assert_eq!(custom.headers()[header::AUTHORIZATION], "Bearer original");
+    assert!(!custom.headers().contains_key("x-api-key"));
+    let supplied = access.request(&request, key, None).unwrap();
+    assert_eq!(supplied.headers()[header::AUTHORIZATION], "Bearer original");
 }
 
-#[rstest]
-#[case::stage(true)]
-#[case::response_only(false)]
 #[tokio::test]
-async fn route_auth_preserves_the_model_denial_exception(#[case] with_stage: bool) {
+async fn route_auth_preserves_the_model_denial_exception() {
     let source = AuthFailure::ModelAccessDenied {
         detail: "access refused".to_owned(),
         internal_message: "private details".to_owned(),
@@ -102,11 +113,7 @@ async fn route_auth_preserves_the_model_denial_exception(#[case] with_stage: boo
         panic!("expected a model denial");
     };
     let failed = StageFailure::ModelAccess(Box::new(ModelAccessRejection::Denied(Box::new(model))));
-    let result = rejection(Denied {
-        response: Box::new(stage_failure_response(&failed)),
-        failure: with_stage.then(|| Box::new(failed)),
-    })
-    .await;
+    let result = rejection(stage_failure_response(&failed)).await;
     let public = as_proxy_exception(&result);
     assert_eq!(public.exception(), as_proxy_exception(&source).exception());
 }
@@ -213,10 +220,53 @@ async fn browser_rejects_an_alternate_key_alone_and_a_forbidden_form_field() {
 
 #[tokio::test]
 async fn final_status_survives_without_an_exception_or_json() {
-    let result = rejection(Denied {
-        response: Box::new(unreadable_body_response()),
-        failure: None,
-    })
-    .await;
+    let result = rejection(unreadable_body_response()).await;
     assert_eq!(as_proxy_exception(&result).exception().code, "400");
+}
+
+#[tokio::test]
+async fn explicit_authorization_header_cannot_be_borrowed_from_a_cookie() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    config.sections.auth_headers.custom_key_header_name = Some("Authorization".to_owned());
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let request = browser("token");
+    let refusal = area
+        .oauth
+        .route_auth
+        .authenticate(&request, "Bearer sk-master", &RequestData::new())
+        .await
+        .unwrap_err();
+    assert_eq!(as_proxy_exception(&refusal).exception().code, "401");
+}
+
+#[tokio::test]
+async fn populated_authorize_query_does_not_count_as_body_bytes() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_012_f64);
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let mut request = browser("authorize?client_id=long-query-string");
+    request.method = "GET".to_owned();
+    request.headers.remove(header::CONTENT_TYPE);
+    let populated =
+        serde_json::from_str(r#"{"client_id":"long-query-string","server_id":"docs"}"#).unwrap();
+    area.oauth
+        .route_auth
+        .authenticate(&request, "Bearer sk-master", &populated)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn textual_wire_code_preserves_the_rendered_status() {
+    let result = rejection(body_too_large_response(13, 12)).await;
+    let public = as_proxy_exception(&result);
+    assert_eq!(public.exception().code, "413");
+    assert_eq!(
+        public.exception().openai_code.as_deref(),
+        Some("request_too_large")
+    );
 }

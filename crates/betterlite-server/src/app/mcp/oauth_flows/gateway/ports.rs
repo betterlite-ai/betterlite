@@ -79,9 +79,8 @@ impl MintProxyCredential for Users {
         user_id: &str,
         team_id: Option<&str>,
     ) -> Result<MintedProxyCredential, ProxyCredentialMintFailure> {
-        let Some(callers) = &self.0 else {
-            return Err(ProxyCredentialMintFailure::Unavailable);
-        };
+        let unavailable = ProxyCredentialMintFailure::Unavailable;
+        let callers = self.0.as_ref().ok_or(unavailable)?;
         callers.bridge.subjects.mint(user_id, team_id).await
     }
 }
@@ -114,37 +113,29 @@ impl AuthorizeSubjectToken for Access {
             database_cause: None,
         };
         let facts = current().ok_or_else(unavailable)?;
-        let state = self
-            .state
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or_else(unavailable)?;
-        state
-            .jwt_auth
-            .install(&state)
-            .await
-            .map_err(|error| denial(*error))?;
+        let owner = self.state.get().ok_or_else(unavailable)?;
+        let state = owner.upgrade().ok_or_else(unavailable)?;
+        let install = state.jwt_auth.install(&state);
+        install.await.map_err(|error| denial(*error))?;
         let cause = Arc::default();
         let backend = teams::backend(&state, &cause).ok_or_else(unavailable)?;
         let empty = JsonObject::new();
         let request = RequestContext {
             route: EXCHANGE_ROUTE,
             method: Some("POST"),
-            headers: &safe_headers(Some(&facts.parts.headers)),
+            headers: &safe_headers(Some(facts.request.headers())),
             body: &empty,
             query: &empty,
         };
-        let authorized = backend
-            .jwt(SecretString::from(subject_token), request)
-            .await
-            .map_err(|error| {
-                let mut rejected = denial(*errors::denied(error));
-                let team = request.headers.get("x-litellm-team-id").map(String::as_str);
-                if required_team(&rejected.source, team) {
-                    rejected.database_cause = cause.get().cloned();
-                }
-                rejected
-            })?;
+        let verification = backend.jwt(SecretString::from(subject_token), request);
+        let authorized = verification.await.map_err(|error| {
+            let mut rejected = denial(*errors::denied(error));
+            let team = request.headers.get("x-litellm-team-id").map(String::as_str);
+            if required_team(&rejected.source, team) {
+                rejected.database_cause = cause.get().cloned();
+            }
+            rejected
+        })?;
         let identity = source_identity(&authorized.token);
         Ok(AuthorizedSubject {
             user_id: identity.user_id.map(str::to_owned),

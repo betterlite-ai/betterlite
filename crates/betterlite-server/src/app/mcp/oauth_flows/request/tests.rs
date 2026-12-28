@@ -1,21 +1,28 @@
 #![cfg(test)]
 
 use crate::app::mcp::state::McpState;
+use crate::auth::failures::stage_failure_response;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::{
+    authenticate,
+    ports::{CustomAuth, CustomRequest},
+};
 use async_trait::async_trait;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    extract::ConnectInfo,
+    extract::{ConnectInfo, State},
+    middleware::{Next, from_fn_with_state},
     response::Response,
 };
 use betterlite_auth::auth_errors::{
     conversion::AuthFailure,
     ports::{FailureHookCall, HookError},
 };
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
@@ -26,12 +33,15 @@ use betterlite_mcp::gateway_dcr::{
     models::GatewayDcrClient,
     sealed::seal,
 };
+use betterlite_models::decisions::Json;
+use betterlite_server_base::auth_context::master_key_context;
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use form_urlencoded::Serializer;
 use http::{Request, StatusCode, header, request::Builder};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 
@@ -345,14 +355,18 @@ async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
     db.close().await;
 }
 
-struct Refuse;
+struct Refuse {
+    when_model: Option<&'static str>,
+}
 
 #[async_trait]
 impl AuthFailureHook for Refuse {
-    async fn transform(
-        &self,
-        _call: FailureHookCall<'_>,
-    ) -> Result<Option<AuthFailure>, HookError> {
+    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
+        if let Some(model) = self.when_model
+            && call.request_data.get("model_list") != Some(&Json::Text(model.to_owned()))
+        {
+            return Ok(None);
+        }
         Ok(Some(AuthFailure::Http {
             detail: "access forbidden".to_owned(),
             param: Some("credential".to_owned()),
@@ -367,7 +381,7 @@ async fn introspection_uses_the_failure_hook_replacement() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
-    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse));
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse { when_model: None }));
     let request = Request::post("/introspect")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from("token=opaque"))
@@ -380,15 +394,21 @@ async fn introspection_uses_the_failure_hook_replacement() {
     assert_eq!(body.error.code, "403");
 }
 
+#[rstest]
+#[case::body("/introspect", "token=opaque&model_list=foo")]
+#[case::query("/introspect?model_list=foo", "token=opaque")]
 #[tokio::test]
-async fn introspection_checks_the_submitted_form_before_parsing_the_token() {
+async fn introspection_checks_the_submitted_form_before_parsing_the_token(
+    #[case] path: &str,
+    #[case] form: &'static str,
+) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
-    let request = Request::post("/introspect")
+    let request = Request::post(path)
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("token=opaque&model_list=foo"))
+        .body(Body::from(form))
         .unwrap();
     let response = app(&state).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -450,4 +470,93 @@ async fn skipped_team_outage_does_not_replace_the_final_membership_denial() {
     drop(router);
     drop(state);
     db.close().await;
+}
+
+#[rstest]
+#[case::body_wins("token=opaque&model_list=foo", StatusCode::FORBIDDEN)]
+#[case::query_only("token=opaque", StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn policy_hook_sees_the_submitted_fields(
+    #[case] form: &'static str,
+    #[case] expected: StatusCode,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let state = state_for(&config);
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when_model: Some("foo"),
+    }));
+    let request = Request::post("/introspect?model_list=bar")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}
+
+struct Counting(AtomicUsize);
+
+#[async_trait]
+impl CustomAuth for Counting {
+    async fn authenticate(&self, _request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(JsonData::Object(BTreeMap::from([(
+            "user_id".to_owned(),
+            JsonData::String("custom-user".to_owned()),
+        )])))
+    }
+}
+
+async fn standard_auth(
+    State(state): State<Arc<ServerState>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let master = state.config.general_settings.master_key.clone();
+    Box::pin(authenticate(
+        state,
+        master,
+        request,
+        next,
+        stage_failure_response,
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn introspection_reuses_the_middleware_caller() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let mut state = state_for(&config);
+    let counter = Arc::new(Counting(AtomicUsize::new(0)));
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom =
+        Some(Arc::<Counting>::clone(&counter));
+    let router = app(&state).layer(from_fn_with_state(Arc::clone(&state), standard_auth));
+    let request = Request::post("/introspect")
+        .extension(Arc::clone(&state))
+        .header(header::AUTHORIZATION, "Bearer sk-custom")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("token=opaque"))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn introspection_needs_a_token_to_reuse_the_caller() {
+    let mut config = empty_config();
+    let key = SecretString::from(MASTER);
+    let context = master_key_context(Some(&key), &key).unwrap().unwrap();
+    config.general_settings.master_key = Some(key);
+    let state = state_for(&config);
+    let request = Request::post("/introspect")
+        .extension(context)
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("token=opaque"))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }

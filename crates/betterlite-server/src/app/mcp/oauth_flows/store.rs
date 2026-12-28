@@ -20,8 +20,6 @@ use betterlite_db::{
         request::{FieldsSet, McpServerRequest},
     },
     mcp_stored_contracts::{JsonValue, MCPCredentials},
-};
-use betterlite_db::{
     mcp_user_credentials::{store_user_oauth_credential, types::StoreOAuthCredential},
     oauth_token_resolution::invalidate_user_token_cache,
 };
@@ -31,10 +29,8 @@ use betterlite_redis::config_sync::{publish::PublishChange, table_actions::Table
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 use betterlite_server_mcp::mcp::{
     auth_flows::{TokenWrite, UserTokenStore},
-    oauth_caches::{compute_per_user_token_ttl, per_user::PerUserToken},
-};
-use betterlite_server_mcp::mcp::{
     dcr_flows::{ClientStore, DcrUpdate, DcrUpdateOutcome, DiscoveryJoin, ServerRow, StoreFailure},
+    oauth_caches::{compute_per_user_token_ttl, per_user::PerUserToken},
     oauth_routes::ports::FlowError,
     server_admin::ports::McpRegistryAdmin as _,
     server_writes::{UpdatedServer, store::PostgresServerWrites, update::update_mcp_server},

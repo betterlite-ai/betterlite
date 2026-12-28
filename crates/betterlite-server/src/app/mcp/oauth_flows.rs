@@ -104,12 +104,8 @@ impl McpOauth {
         let dcr = registration(core, config, shared, &redirect_allowlists);
         let flows = build_flows(core, identity, tokens, dcr, Arc::<Base>::clone(&base));
         let redis = shared.redis.usage.clone().or_else(|| {
-            shared
-                .cache
-                .redis_cache
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+            let cache = &shared.cache.redis_cache;
+            cache.read().unwrap_or_else(PoisonError::into_inner).clone()
         });
         let server = build_root(&flows, &base, config, shared, redis.as_ref());
         Self {
