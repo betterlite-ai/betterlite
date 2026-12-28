@@ -1,18 +1,39 @@
 #![cfg(test)]
 
+use std::future::ready;
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_generic::RouterGeneric;
 
 use super::{RetryTool, services};
+use crate::call_ports::fallbacks::GenericFallbacksAdapter;
+use crate::completion_ports::routing::RoutingAdapter;
 use crate::completion_ports::tests::applied::install_applied;
-use crate::completion_ports::tests::support::{entry, parts, text};
+use crate::completion_ports::tests::support::{
+    Cooldowns, cooled_walk, entry, parts, routing_config, text,
+};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
+
+async fn run_passthrough(generic: &RouterGeneric, recorder: &Arc<RetryTool>, args: RequestMap) {
+    let executor: Executor = Arc::<RetryTool>::clone(recorder);
+    let request = GenericRequest {
+        call_type: String::from("acreate_container"),
+        args,
+        logging: None,
+        caller: None,
+    };
+    generic
+        .generic_call_with_fallbacks(executor, None, request)
+        .await
+        .unwrap();
+}
 
 #[tokio::test]
 async fn applied_flags_weighted_passthrough_consumes_exclusions() {
@@ -29,23 +50,14 @@ async fn applied_flags_weighted_passthrough_consumes_exclusions() {
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
     let generic = RouterGeneric::new(services(router, &source), Vec::new()).unwrap();
     let recorder = Arc::new(RetryTool::default());
-    let executor: Executor = Arc::<RetryTool>::clone(&recorder);
-    let request = GenericRequest {
-        call_type: String::from("acreate_container"),
-        args: RequestMap::from([
-            (String::from("model"), text("chat")),
-            (
-                String::from("passthrough_on_no_deployment"),
-                Json::Bool(true),
-            ),
-        ]),
-        logging: None,
-        caller: None,
-    };
-    generic
-        .generic_call_with_fallbacks(executor, None, request)
-        .await
-        .unwrap();
+    let args = RequestMap::from([
+        (String::from("model"), text("chat")),
+        (
+            String::from("passthrough_on_no_deployment"),
+            Json::Bool(true),
+        ),
+    ]);
+    run_passthrough(&generic, &recorder, args).await;
     let calls = recorder.0.lock().unwrap();
     let [first, retry] = calls.as_slice() else {
         panic!("expected the selected attempt and the passthrough retry");
@@ -53,4 +65,86 @@ async fn applied_flags_weighted_passthrough_consumes_exclusions() {
     assert_eq!(first.args.get("model"), Some(&text("openai/gpt-4o")));
     assert_eq!(retry.args.get("model"), Some(&text("chat")));
     assert!(!retry.args.contains_key("_excluded_deployment_ids"));
+}
+
+struct CoolingAfterFailure {
+    recorder: Arc<RetryTool>,
+}
+
+impl RouteServices for CoolingAfterFailure {
+    fn cooling_deployments<'read>(
+        &'read self,
+        ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        let failed = !self.recorder.0.lock().unwrap().is_empty();
+        let cooling = ids
+            .iter()
+            .filter(|id| failed && id.as_str() == "dep-west")
+            .cloned()
+            .collect();
+        Box::pin(ready(cooling))
+    }
+}
+
+fn tagged(deployment: &str, model: &str, tag: &str) -> ModelEntry {
+    let mut candidate = entry("chat", deployment, model);
+    candidate
+        .litellm_params
+        .insert(String::from("tags"), Json::List(vec![text(tag)]));
+    candidate
+}
+
+fn cooled_generic(router: Arc<ProxyRouter>, recorder: &Arc<RetryTool>) -> RouterGeneric {
+    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
+    let mut ports = services(Arc::clone(&router), &source);
+    let cooling: Arc<dyn RouteServices> = Arc::new(CoolingAfterFailure {
+        recorder: Arc::clone(recorder),
+    });
+    let walk = cooled_walk(router, Arc::clone(&cooling));
+    ports.fallbacks = Arc::new(GenericFallbacksAdapter {
+        source: walk.source,
+        config: walk.config,
+    });
+    let mut routing = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    routing.services = cooling;
+    Arc::get_mut(&mut ports.completion.parts).unwrap().routing = Arc::new(RoutingAdapter {
+        source,
+        config: Arc::new(routing),
+    });
+    RouterGeneric::new(ports, Vec::new()).unwrap()
+}
+
+#[tokio::test]
+async fn applied_flags_weighted_passthrough_keeps_exclusions_on_tag_error() {
+    let entries = vec![
+        tagged("dep-west", "openai/gpt-4o", "west"),
+        tagged("dep-east", "openai/gpt-4o-mini", "east"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    install_applied(
+        &router,
+        &[
+            ("enable_weighted_failover", "true"),
+            ("enable_tag_filtering", "true"),
+            ("num_retries", "0"),
+        ],
+    );
+    let recorder = Arc::new(RetryTool::default());
+    let generic = cooled_generic(router, &recorder);
+    let args = serde_json::from_str(
+        r#"{"model":"chat","litellm_metadata":{"tags":["west"]},"passthrough_on_no_deployment":true}"#,
+    )
+    .unwrap();
+    run_passthrough(&generic, &recorder, args).await;
+    let calls = recorder.0.lock().unwrap();
+    let [first, retry] = calls.as_slice() else {
+        panic!("expected the selected attempt and the passthrough retry");
+    };
+    assert_eq!(first.args.get("model"), Some(&text("openai/gpt-4o")));
+    assert_eq!(retry.args.get("model"), Some(&text("chat")));
+    let exclusions = Json::List(vec![text("dep-west")]);
+    assert_eq!(
+        retry.args.get("_excluded_deployment_ids"),
+        Some(&exclusions)
+    );
 }

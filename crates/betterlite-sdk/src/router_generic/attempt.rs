@@ -21,7 +21,9 @@ use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
 use crate::router_completion::ports::CallCompaction;
-use crate::router_completion::types::{AttemptScope, Deployment, DeploymentSlot, Selection};
+use crate::router_completion::types::{
+    AttemptScope, Deployment, DeploymentSlot, RouterError, Selection,
+};
 
 // One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
 struct DeploymentCall<'call> {
@@ -57,7 +59,7 @@ pub(super) async fn generic_attempt(
     let routing = &parts.completion.parts.routing;
     let deployment = match routing.select_editing(&selection).await {
         Ok(picked) => picked.apply(&mut request, &mut messages),
-        Err(_) if passthrough => return passthrough_call(plain, &group, request).await,
+        Err(error) if passthrough => return passthrough_call(plain, &group, request, &error).await,
         Err(error) => {
             return Err(fail_selection(
                 parts,
@@ -83,8 +85,12 @@ async fn passthrough_call(
     plain: &PlainAttempt,
     group: &str,
     mut request: RequestMap,
+    selection_error: &RouterError,
 ) -> Result<GenericOutcome, GenericError> {
-    request.shift_remove("_excluded_deployment_ids");
+    // A depleted pool has passed the exclusion filter, while earlier selection errors leave its argument intact.
+    if selection_error.no_deployment.is_some() {
+        request.shift_remove("_excluded_deployment_ids");
+    }
     let answer = plain
         .executor
         .call(GenericRequest {
