@@ -650,7 +650,7 @@ def rejecting_provider(
 
 
 @pytest.mark.parametrize("expected", [APIConnectionError, APITimeoutError])
-def test_calls_moderation_transport(
+def test_calls_moderation_io(
     expected: type[APIConnectionError], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError, bind_and_activate=False) as server:
