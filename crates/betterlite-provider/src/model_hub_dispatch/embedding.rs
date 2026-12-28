@@ -50,7 +50,6 @@ pub struct EmbeddingDeps<'deps> {
     pub timeout: Duration,
     pub scalar: bool,
 }
-
 impl<'deps> From<&'deps DispatchDeps<'_>> for EmbeddingDeps<'deps> {
     fn from(deps: &'deps DispatchDeps<'_>) -> Self {
         Self {
@@ -64,7 +63,6 @@ impl<'deps> From<&'deps DispatchDeps<'_>> for EmbeddingDeps<'deps> {
         }
     }
 }
-
 struct PreparedCall {
     request: PreparedRequest,
     data: BodyObject,

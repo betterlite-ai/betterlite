@@ -7,8 +7,8 @@ use betterlite_bedrock::sagemaker_runtime::runtime::SagemakerEnvironment;
 pub(super) async fn embed(call: Call<'_>) -> Reply {
     let shared = call.shared;
     let identity = call.aws;
-    let runtime = identity.runtime;
-    let region = identity.settings.region_name.clone();
+    let runtime = identity.0;
+    let region = identity.1.region_name.clone();
     let client = call.context.client;
     let transport = Pooled { client };
     let engine = shared.engine.clone();

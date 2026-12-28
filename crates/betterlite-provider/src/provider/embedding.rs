@@ -82,7 +82,7 @@ impl Adapter {
     }
     pub async fn embed(self, model: &str, input: &Input<'_>, context: Context<'_>) -> Answer {
         let started = Instant::now();
-        let mut call = prepare(model, input, &owned_names(), &context)?;
+        let mut call = prepare((model, input), &context)?;
         let shared = call.shared;
         let decoded;
         if !matches!(self, Self::Foundry)
@@ -93,7 +93,7 @@ impl Adapter {
             decoded = EmbeddingInput::Texts(texts.map_err(|_error| invalid("input"))?);
             call.input = &decoded;
         }
-        let now = DateTime::<Utc>::from((call.aws.runtime.sources.now)()).fixed_offset();
+        let now = DateTime::<Utc>::from((call.aws.0.sources.now)()).fixed_offset();
         let id = (shared.new_id)();
         let logged = logging::state(&logging::TracingSink, &shared.redactor, model, &id, now);
         let (state, env) = &mut logged.map_err(internal)?;
@@ -116,16 +116,13 @@ impl Adapter {
 const EXTRA: &str = "extra_headers";
 const SKIP: &str = "azure_ad_token mock_tool_calls default_headers deployment_id stream headers";
 fn prepare<'call>(
-    model: &'call str,
-    input: &'call Input<'_>,
-    owned: &[String],
+    (model, input): (&'call str, &'call Input<'_>),
     context: &'call Context<'call>,
 ) -> Result<Call<'call>, Error> {
     let deployment = &input.deployment;
     let missing = || unavailable(deployment);
     let shared = context.shared.ok_or_else(missing)?;
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
-    let settings = context.settings;
     let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
     let mut fields: Object = convert(merged_request(deployment, &defaults)).map_err(internal)?;
     let body = |source| Error::Body { source };
@@ -137,6 +134,7 @@ fn prepare<'call>(
     }
     let headers = defaults.supplied_headers().map_err(body)?;
     fields.extend(convert::<_, Object>(input.request).map_err(internal)?);
+    let owned = owned_names();
     fields.retain(|name, value| {
         !matches!(value, Json::Null)
             && !owned.contains(name)
@@ -148,7 +146,7 @@ fn prepare<'call>(
     Ok(Call {
         deployment,
         shared,
-        aws: Identity { runtime, settings },
+        aws: Identity(runtime, context.settings),
         context,
         model,
         input: &input.request.input,
@@ -167,16 +165,12 @@ impl<'call> Call<'call> {
     }
 }
 #[derive(Clone, Copy)]
-struct Identity<'aws> {
-    runtime: &'aws BedrockRuntime,
-    settings: &'aws AwsSettings,
-}
-// Only the selected deployment may supply signing credentials or choose the AWS endpoint.
+struct Identity<'aws>(&'aws BedrockRuntime, &'aws AwsSettings);
 #[async_trait]
 impl AwsCredentials for Identity<'_> {
     async fn resolve(&self, _: AwsSettings, region: String) -> Result<Credentials, AwsError> {
-        let aws = &self.runtime.credentials;
-        aws.resolve_with_region(self.settings, Some(&region)).await
+        let aws = &self.0.credentials;
+        aws.resolve_with_region(self.1, Some(&region)).await
     }
 }
 fn unavailable(deployment: &Row) -> Error {
@@ -201,7 +195,8 @@ fn refused(status: u16, headers: HeaderMap) -> Error {
 #[derive(Debug, ThisError)]
 #[error("the embedding adapter failed")]
 struct Failure<E>(#[source] E);
-fn internal<E>(error: E) -> Error
+#[must_use]
+pub fn internal<E>(error: E) -> Error
 where
     E: Cause + Send + Sync + 'static,
 {

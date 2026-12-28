@@ -1,6 +1,6 @@
 use super::{
-    Call, Error, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient, Reply,
-    Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
+    Call, Error, Identity, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient,
+    Reply, Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
 };
 use crate::bedrock_dispatch::{gateway::stream_failure::stream_error, runtime::Sources};
 use crate::bedrock_other_dispatch::call::{
@@ -100,10 +100,10 @@ fn operation<'call>(
     call: Call<'call>,
     headers: &'call [(String, String)],
 ) -> Result<BedrockOtherOperation<'call, 'call, 'call, (), ()>, Error> {
-    let runtime = call.aws.runtime;
+    let Identity(runtime, settings) = call.aws;
     let input = Input::Multiple(call.texts()?);
     let mut options = mapped(call.model, call.options)?;
-    if let Some(region) = &call.aws.settings.region_name {
+    if let Some(region) = &settings.region_name {
         options.insert(String::from("aws_region_name"), Json::Text(region.clone()));
     }
     let deployment = call.deployment;
@@ -121,7 +121,7 @@ fn operation<'call>(
         environment: EmbeddingEnvironment {
             variables: &runtime.credentials.native.environment,
             runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
-            bearer_token: call.aws.settings.bearer_token.as_ref(),
+            bearer_token: settings.bearer_token.as_ref(),
         },
     }))
 }
@@ -151,7 +151,7 @@ pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'
         transport: &bounded,
         encoding: &Tokenizer { engine },
         signing: &workers.signing,
-        clock: Arc::new(identity.runtime.sources),
+        clock: Arc::new(identity.0.sources),
         files: &(),
     };
     let headers: Vec<_> = mem::take(&mut call.headers).into_iter().collect();
