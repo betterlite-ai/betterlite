@@ -14,6 +14,7 @@ use betterlite_foundry::embeddings::reply::{EmbeddingReply, decode_foundry_embed
 use betterlite_foundry::embeddings::request::FoundryEmbeddingOptions;
 use betterlite_foundry::{chat::sources::NoSources, credentials::params::EntraParams};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_http::proxy::transport_error::TransportError::{ConnectTimeout, Deadline};
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
@@ -81,14 +82,12 @@ pub(super) async fn embed(call: Call<'_>, out: &mut HeaderMap) -> Reply {
 }
 async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) -> Reply {
     let key = resolve_key(call.deployment.api_key.as_ref(), globals);
+    let mut options = FoundryEmbeddingOptions::default();
+    mem::swap(&mut options.passthrough, &mut call.options);
     let request = Wire {
         model: call.model,
         input: call.texts()?,
-        options: FoundryEmbeddingOptions {
-            input_type: None,
-            truncate: None,
-            passthrough: mem::take(&mut call.options),
-        },
+        options,
         api_base: call.base,
         api_key: key.as_ref().or(call.context.token),
         params: &Object::new(),
@@ -107,6 +106,11 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) ->
     })
 }
 fn failure(error: ErrKind) -> Error {
+    if let ErrKind::Embedding(Fault::Transport { source, .. }) = &error
+        && matches!(source, Deadline(_) | ConnectTimeout(_))
+    {
+        return refused(408, HeaderMap::new());
+    }
     if let ErrKind::Embedding(Fault::Provider { status } | Fault::ReplyError { status }) = error {
         return refused(status, HeaderMap::new());
     }

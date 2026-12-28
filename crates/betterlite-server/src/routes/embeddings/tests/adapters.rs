@@ -11,7 +11,6 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{serve, serve_each};
-use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
@@ -39,6 +38,9 @@ use crate::state::ServerState;
 
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 const THROTTLED: StatusCode = StatusCode::TOO_MANY_REQUESTS;
+const DEADLINE: StatusCode = StatusCode::REQUEST_TIMEOUT;
+const FAILED: &str = "500 Internal Server Error";
+const INVALID: &str = "invalid_request_error";
 const SAGEMAKER: &str = "runtime.sagemaker.eu-west-1.amazonaws.com";
 const AWS: &str = "aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret";
 const FEATURE: &str = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
@@ -303,8 +305,7 @@ async fn inferred_titan_rows_sign_with_the_selected_credentials() {
         service.address
     ));
     let state = paired(params.each_ref().map(String::as_str), [""; 2]);
-    let costs = Arc::new(CatalogSnapshot::default());
-    state.executor.model_cost.store(costs);
+    state.executor.model_cost.store(Arc::default());
     call_pair(state, TEXT, (1, 0, 1)).await;
     let requests = service.finish().unwrap();
     assert!(requests[0].head.contains("Credential=first/"));
@@ -552,11 +553,8 @@ async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
 #[case::foundry("azure_ai/embed", TEXT)]
 #[tokio::test]
 async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'static str) {
-    let service = serve(
-        reply("429 Too Many Requests", &[("Retry-After", "7")], "{}"),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let response = reply("429 Too Many Requests", &[("Retry-After", "7")], "{}");
+    let service = serve(response, Duration::ZERO).unwrap();
     let router = endpoint(service.address, model, "api_key: key");
     let (headers, answer) = exchange(router, body, StatusCode::TOO_MANY_REQUESTS).await;
     if model.starts_with("azure_ai/") {
@@ -567,26 +565,24 @@ async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'stat
 }
 
 #[rstest]
-#[case::denied("403 Forbidden", StatusCode::FORBIDDEN, "permission_error")]
-#[case::unavailable("500 Internal Server Error", UNAVAILABLE, "internal_server_error")]
+#[case::denied("private", "403 Forbidden", StatusCode::FORBIDDEN, "permission_error")]
+#[case::unavailable("private", FAILED, UNAVAILABLE, "internal_server_error")]
+#[case::timeout("Request timed out", FAILED, DEADLINE, INVALID)]
 #[tokio::test]
 async fn sagemaker_refusal_keeps_status(
+    #[case] message: &str,
     #[case] status: &str,
     #[case] expected: StatusCode,
     #[case] kind: &str,
 ) {
     let (listener, router) = sagemaker_gateway().await;
-    let response = reply(status, &[], r#"{"message":"private"}"#);
+    let response = reply(status, &[], &format!(r#"{{"message":"{message}"}}"#));
     let serve = sagemaker_request(listener, response);
     let upstream = timeout(Duration::from_secs(10), serve);
     let (received, answer) = join(upstream, post(router, TEXT, expected)).await;
     assert_failure(&answer, expected.as_str(), kind);
-    assert!(
-        received
-            .unwrap()
-            .0
-            .starts_with("POST /endpoints/hf-endpoint/invocations ")
-    );
+    let (head, _) = received.unwrap();
+    assert!(head.starts_with("POST /endpoints/hf-endpoint/invocations "));
 }
 
 #[rstest]
@@ -790,16 +786,20 @@ fn assert_failure(body: &[u8], code: &str, kind: &str) {
     assert!(!parsed.error.message.contains("private"));
 }
 
+#[rstest]
+#[case::throttled("Rate limit reached", THROTTLED, "throttling_error")]
+#[case::timeout("Request timed out", DEADLINE, INVALID)]
 #[tokio::test]
-async fn hub_throttle_in_success_body_is_a_rate_limit() {
-    let service = serve(
-        reply("200 OK", &[], r#"{"error":"Rate limit reached"}"#),
-        Duration::ZERO,
-    )
-    .unwrap();
+async fn hub_error_in_success_body(
+    #[case] message: &str,
+    #[case] status: StatusCode,
+    #[case] kind: &str,
+) {
+    let error = format!(r#"{{"error":"{message}"}}"#);
+    let service = serve(reply("200 OK", &[], &error), Duration::ZERO).unwrap();
     let router = endpoint(service.address, "huggingface/hub", "api_key: key");
-    let answer = post(router, HUB, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_failure(&answer, "429", "throttling_error");
+    let answer = post(router, HUB, status).await;
+    assert_failure(&answer, status.as_str(), kind);
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
 
@@ -827,12 +827,14 @@ async fn bedrock_inference_and_parameters(
 }
 
 #[rstest]
-#[case::refusal("500 Internal Server Error", 0, UNAVAILABLE, "internal_server_error")]
-#[case::retry("429 Too Many Requests", 0, THROTTLED, "throttling_error")]
-#[case::timeout("200 OK", 500, StatusCode::REQUEST_TIMEOUT, "invalid_request_error")]
-#[case::throttled("400 Bad Request", 0, THROTTLED, "throttling_error")]
+#[case::refusal(TITAN_V1, FAILED, 0, UNAVAILABLE, "internal_server_error")]
+#[case::retry(TITAN_V1, "429 Too Many Requests", 0, THROTTLED, "throttling_error")]
+#[case::timeout(TITAN_V1, "200 OK", 500, DEADLINE, INVALID)]
+#[case::throttled(TITAN_V1, "400 Bad Request", 0, THROTTLED, "throttling_error")]
+#[case::foundry_timeout("azure_ai/embed", "200 OK", 500, DEADLINE, INVALID)]
 #[tokio::test]
-async fn bedrock_error_details(
+async fn embedding_error_details(
+    #[case] model: &str,
     #[case] status: &str,
     #[case] pause: u64,
     #[case] expected: StatusCode,
@@ -843,13 +845,10 @@ async fn bedrock_error_details(
     } else {
         "private"
     };
-    let service = serve(
-        reply(status, &[("Retry-After", "7")], message),
-        Duration::from_millis(pause),
-    )
-    .unwrap();
+    let response = reply(status, &[("Retry-After", "7")], message);
+    let service = serve(response, Duration::from_millis(pause)).unwrap();
     let params = format!("{REGION_KEY}, timeout: 0.2");
-    let router = endpoint(service.address, TITAN_V1, &params);
+    let router = endpoint(service.address, model, &params);
     let (headers, answer) = exchange(router, TEXT, expected).await;
     assert_failure(&answer, expected.as_str(), kind);
     if expected == StatusCode::TOO_MANY_REQUESTS {

@@ -50,9 +50,8 @@ impl LegacyEmbeddingTransport for Client<'_> {
 }
 impl EmbeddingTransport for Client<'_> {
     async fn post(&self, request: EmbeddingRequest) -> Result<EmbeddingReply, TransferError> {
-        let http = &self.0.client;
+        let (http, elapsed) = (&self.0.client, self.0.limits.read_timeout);
         let (url, headers) = text_request(http, &Method::POST, &request.url, &request.headers)?;
-        let elapsed = self.0.limits.read_timeout;
         let outbound = OutboundRequest {
             url,
             method: Method::POST,
@@ -86,8 +85,7 @@ fn mapped(model: &str, options: Object) -> Result<Object, Error> {
     Ok(match (model, embedding_provider(model)) {
         (_, Some(Family::Twelvelabs)) => {
             let version = is_marengo_3_model(Some(model));
-            let fields = convert(typed).map_err(internal)?;
-            let extra = convert(other).map_err(internal)?;
+            let (fields, extra) = convert((typed, other)).map_err(internal)?;
             return convert(map_openai_params(version, &fields, extra)).map_err(internal);
         }
         ("amazon.titan-embed-text-v2:0", _) => v2::map_openai_params(&typed, other),
@@ -101,12 +99,11 @@ fn operation<'call>(
     headers: &'call [(String, String)],
 ) -> Result<BedrockOtherOperation<'call, 'call, 'call, (), ()>, Error> {
     let Identity(runtime, settings) = call.aws;
-    let input = Input::Multiple(call.texts()?);
+    let (deployment, input) = (call.deployment, Input::Multiple(call.texts()?));
     let mut options = mapped(call.model, call.options)?;
     if let Some(region) = &settings.region_name {
         options.insert(String::from("aws_region_name"), Json::Text(region.clone()));
     }
-    let deployment = call.deployment;
     let drop_params = deployment.drop_policy.drop_params;
     Ok(BedrockOtherOperation::Embedding(EmbeddingOperation {
         model: call.model,
@@ -126,12 +123,10 @@ fn operation<'call>(
     }))
 }
 pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
-    let identity = call.aws;
-    let region = &workers.region;
+    let (identity, region) = (call.aws, &workers.region);
     let worker = region.get_or_try_init(|| async { ManagedRegionWorker::new() });
     let mut bounded = call.context.client.clone();
-    let count = call.texts()?.len();
-    let model = call.model;
+    let (model, count) = (call.model, call.texts()?.len());
     let batch = embedding_provider(model) == Some(Family::Cohere);
     let requests = if batch { 1 } else { count };
     let size = serde_json::to_vec(&call.options).map_err(internal)?.len();

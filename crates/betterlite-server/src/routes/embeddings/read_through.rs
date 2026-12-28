@@ -119,8 +119,7 @@ pub(super) async fn selected(
 type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
 async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Raised, id: &str) -> Response {
     let (server, hook) = step;
-    let redactor = &state.executor.redactor;
-    let sections = &server.config.sections;
+    let (redactor, sections) = (&state.executor.redactor, &server.config.sections);
     let exit = match route_exit(&state.failure, server).await {
         Ok(exit) => exit,
         Err(error) => return internal_message(&error.to_string(), id, None, redactor),
@@ -198,8 +197,7 @@ fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settin
     Adapter::select(row, &server.executor.model_cost)?;
     let mut rows = server.executor.deployments.iter();
     let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
-    let config = &server.config;
-    let sections = &config.sections;
+    let (config, sections) = (&server.config, &server.config.sections);
     let azure = sections.azure_credentials.deployments.get(index)?;
     Some(Settings {
         verify: config.model_list.get(index)?.litellm_params.ssl_verify,
@@ -210,8 +208,7 @@ fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settin
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
-    let (request, query) = pool;
-    let chat = &server.executor;
+    let ((request, query), chat) = (pool, &server.executor);
     let refused = |status, message| Some(Err(Raised { status, message }));
     let allowed = access::filter_by_access_groups(request, query.access_groups, &query.lookup)
         .inspect_err(|error| tracing::warn!(%error, "invalid embedding access groups"))

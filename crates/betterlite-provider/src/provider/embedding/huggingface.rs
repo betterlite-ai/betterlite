@@ -1,6 +1,6 @@
 use super::{
-    AnthropicRuntime, Call, EmbeddingInput, Error, LogContext, Reply, convert, header_map,
-    internal, refused,
+    AnthropicRuntime, Call, EmbeddingInput, Error, LogContext, Reply, classify, convert,
+    header_map, internal, refused,
 };
 use crate::model_hub_dispatch::embedding::{EmbeddingCall, EmbeddingDeps, embed as dispatch};
 use crate::model_hub_dispatch::{HubDispatchError, credentials::Globals, transport::Pooled};
@@ -19,8 +19,7 @@ impl OrdinaryEncoder for Call<'_> {
     }
 }
 pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply {
-    let shared = call.shared;
-    let client = call.context.client;
+    let (shared, client) = (call.shared, call.context.client);
     let transport = Pooled { client };
     let query = call.base.zip(call.deployment.endpoint.query());
     let endpoint = query.map(|(base, suffix)| format!("{base}?{suffix}"));
@@ -52,8 +51,8 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
         encoder: &call,
         timeout: call.deployment.timeout,
     };
-    let reply = dispatch(&request, deps, log).await.map_err(failure)?;
-    convert(reply).map_err(internal)
+    let sent = dispatch(&request, deps, log).await;
+    convert(sent.map_err(|error| failure(shared, error))?).map_err(internal)
 }
 async fn environment(shared: &AnthropicRuntime) -> BTreeMap<String, String> {
     let live = shared.secrets.environment.lock().await;
@@ -61,10 +60,9 @@ async fn environment(shared: &AnthropicRuntime) -> BTreeMap<String, String> {
     let read = |name: &str| Some((name.to_owned(), live.get(name)?.clone()));
     bases.into_iter().filter_map(read).collect()
 }
-fn failure(error: HubDispatchError) -> Error {
+fn failure(shared: &AnthropicRuntime, error: HubDispatchError) -> Error {
     if let HubDispatchError::Embedding(HuggingfaceEmbeddingError::Huggingface(source)) = &error {
-        let limited = source.message.contains("Rate limit reached");
-        let status = if limited { 429 } else { source.status_code };
+        let status = classify(shared, "huggingface", source.status_code, &source.message);
         return header_map(&source.headers)
             .map_or_else(internal, |headers| refused(status, headers));
     }

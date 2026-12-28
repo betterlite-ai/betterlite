@@ -9,7 +9,9 @@ use betterlite_bedrock::credentials::error::CredentialError as AwsError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::{sections::bedrock_settings::AwsSettings, types::Config};
 use betterlite_context::owned_parameter_names::owned_names;
+use betterlite_core::api::rerank_provider_plan::dispatch::provider_failure;
 use betterlite_core::operation::embedding::{EmbeddingCallInput as Input, EmbeddingResult};
+use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::resolution::{CatalogTables, inferred::inferred_provider};
@@ -186,6 +188,11 @@ fn invalid(name: &str) -> Error {
     Error::Unsupported {
         name: name.to_owned(),
     }
+}
+fn classify(runtime: &AnthropicRuntime, provider: &str, status: u16, message: &str) -> u16 {
+    let raw = provider_failure(status, message, "", provider, "");
+    let input = DispatchInput::Raw(Box::new(raw));
+    dispatch(&input, &runtime.redactor).metadata().status_code
 }
 fn refused(status: u16, headers: HeaderMap) -> Error {
     Error::Provider {

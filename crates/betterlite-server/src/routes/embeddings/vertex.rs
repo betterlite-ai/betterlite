@@ -205,8 +205,7 @@ impl EmbeddingCall for Selected {
 impl Selected {
     async fn send(&self, call: EmbeddingCallInput<'_>, client: &ProxiedClient) -> Outcome {
         let Self(state, server, settings) = self;
-        let runtimes = server.embedding_runtimes();
-        let chat = &server.executor;
+        let (chat, runtimes) = (&server.executor, server.embedding_runtimes());
         if let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) {
             let context = Context {
                 client,
