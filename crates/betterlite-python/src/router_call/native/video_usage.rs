@@ -4,12 +4,10 @@ use async_trait::async_trait;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::resolution::ResolutionError;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::fallback_attempts::metadata::ROUTER_METADATA_BUCKETS;
-use betterlite_router::model_group_info::error::GroupInfoError;
-use betterlite_router::model_group_info::group::ModelGroupInfo;
+use betterlite_router::model_group_info::group::ModelGroupInfo as GroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router::model_group_usage::counters::UsageCounterCache;
@@ -21,19 +19,18 @@ use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
-use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::RequestMap as Args;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor, GenericOutcome, GenericRequest, error::GenericError,
-};
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
-use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
+use betterlite_sdk::router_completion::types::{FallbackRun, RouterError as Error};
 use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use futures_util::FutureExt as _;
 use serde_json::Number;
 
-use super::{ProxyRouter, RouterCaches, WrapperClock};
+use super::{GenericOutcome, ProxyRouter, RouterCaches, WrapperClock};
 
 const LIST: &str = "avideo_list";
 struct Observed<T>(T, Arc<Usage>);
@@ -74,12 +71,7 @@ impl GenericCallExecutor for Fresh {
 }
 #[async_trait]
 impl GenericFallbacks for Observed<Arc<dyn GenericFallbacks>> {
-    fn update(
-        &self,
-        model: &str,
-        request: &mut RequestMap,
-        metadata_key: &str,
-    ) -> Result<(), RouterError> {
+    fn update(&self, model: &str, request: &mut Args, metadata_key: &str) -> Result<(), Error> {
         self.0.update(model, request, metadata_key)
     }
 
@@ -94,27 +86,25 @@ impl GenericFallbacks for Observed<Arc<dyn GenericFallbacks>> {
 }
 #[async_trait]
 impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
-    async fn call(&self, request: RequestMap) -> Answer {
+    async fn call(&self, request: Args) -> Answer {
         // Deployment defaults can replace model_group, and every fallback chooses a new model.
-        let group = request.get("model").and_then(as_text).map(str::to_owned);
-        let kwargs = ROUTER_METADATA_BUCKETS
-            .into_iter()
-            .filter_map(|key| Some((key.to_owned(), request.get(key)?.clone())))
-            .collect();
-        let result = self.0.call(request).await?;
+        let model_group = request.get("model").and_then(as_text);
+        let result = self.0.call(request.clone()).await?;
         let GenericOutcome::Json(Json::Object(page)) = result else {
             return Ok(result);
         };
         let usage = self.1.as_ref();
-        let snapshot = usage.router.catalog_snapshot();
-        let lookup = usage.router.catalog_queries(&snapshot).lookup;
-        let rows = lookup
-            .get_model_list(group.as_deref(), None)
+        let router = &usage.router;
+        let snapshot = router.catalog_snapshot();
+        let rows = router
+            .catalog_queries(&snapshot)
+            .lookup
+            .get_model_list(model_group, None)
             .map_err(|error| plain_error(&error.to_string()))?;
         let headers = ResponseHeadersRequest {
             response: Response::Object(page),
-            model_group: group.as_deref(),
-            request_kwargs: Some(&kwargs),
+            model_group,
+            request_kwargs: Some(&request),
             model_list: Some(&rows),
             metadata: usage,
             cache: usage,
@@ -129,21 +119,10 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
         Ok(GenericOutcome::Json(Json::Object(body)))
     }
 }
-
-#[derive(Debug, thiserror::Error)]
-enum MetadataError {
-    #[error("the local video model group lookup did not finish synchronously")]
-    Pending,
-    #[error(transparent)]
-    Group(#[from] GroupInfoError<ResolutionError>),
-}
 #[async_trait]
 impl GroupMetadata for Usage {
-    type Error = MetadataError;
-    async fn cached_group_info(
-        &self,
-        model_group: &str,
-    ) -> Result<Option<ModelGroupInfo>, Self::Error> {
+    type Error = GenericError;
+    async fn cached_group_info(&self, model_group: &str) -> Result<Option<GroupInfo>, Self::Error> {
         let installed = InstalledRouter::new(&self.router);
         let catalog = CatalogSnapshot {
             catalog: &installed.snapshot,
@@ -165,20 +144,16 @@ impl GroupMetadata for Usage {
         // The Python router uses only the local cost map. Its registry lock cannot cross an await.
         let read = queries.cached_model_group_info(&sources, model_group, &mut keys);
         read.now_or_never()
-            .ok_or(MetadataError::Pending)?
-            .map_err(MetadataError::Group)
+            .ok_or_else(|| plain_error("pending local group lookup"))?
+            .map_err(|error| GenericError::from(plain_error(&error.to_string())))
     }
 }
 #[async_trait]
 impl UsageCounterCache for Usage {
     type Error = Infallible;
     async fn batch_get(&self, keys: &[String]) -> Result<Option<Vec<Option<Json>>>, Self::Error> {
-        let counters = &self.caches.counters;
-        let values = keys.iter().map(|key| {
-            counters
-                .read(key)
-                .map(|count| Json::Number(Number::from(count)))
-        });
+        let counts = keys.iter().map(|key| self.caches.counters.read(key));
+        let values = counts.map(|value| value.map(Number::from).map(Json::Number));
         Ok(Some(values.collect()))
     }
 }
