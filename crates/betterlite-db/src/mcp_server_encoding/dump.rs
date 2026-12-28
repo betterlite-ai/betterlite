@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
+use serde_json::value::RawValue;
 
 use super::McpEncodingError;
 use super::request::{EnvVarRequest, McpServerRequest, PrepareMode, PreparedServerData};
@@ -21,9 +22,21 @@ impl Dumper<'_, '_> {
 
     fn request_fields(&self) -> Result<PreparedServerData, McpEncodingError> {
         let text = serde_json::to_string(self.request).map_err(McpEncodingError::Json)?;
-        let mut fields: PreparedServerData =
+        let columns: BTreeMap<String, &RawValue> =
             serde_json::from_str(&text).map_err(McpEncodingError::Json)?;
-        fields.retain(|name, value| self.keeps(name, value));
+        let mut fields = PreparedServerData::new();
+        for (name, raw) in columns {
+            // MCPInfo bounds each value independently, including when the row is read back.
+            let value = if name == "mcp_info" && raw.get().starts_with('{') {
+                serde_json::from_str(raw.get()).map(JsonValue::Object)
+            } else {
+                serde_json::from_str(raw.get())
+            }
+            .map_err(McpEncodingError::Json)?;
+            if self.keeps(&name, &value) {
+                fields.insert(name, value);
+            }
+        }
         Ok(fields)
     }
 

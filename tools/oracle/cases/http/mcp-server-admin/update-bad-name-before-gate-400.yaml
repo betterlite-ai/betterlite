@@ -1,0 +1,21 @@
+name: mcp-server-admin-update-bad-name-before-gate-400
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-update-bad-name-before-gate-400}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-user}]
+    keys:
+      - {token: sk-mcp-user, user_id: mcp-user, role: internal_user}
+steps:
+  - request:
+      method: PUT
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-user, content-type: application/json}
+      body: {server_id: docs, server_name: bad-name}
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
