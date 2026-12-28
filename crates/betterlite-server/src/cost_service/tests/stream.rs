@@ -501,20 +501,27 @@ fn custom_provider(source: &str, pricing: &str) -> (TempDir, PythonHooks, String
     (directory, PythonHooks::new(Some(path)), yaml_source)
 }
 
-fn custom_request(tier_only: Option<bool>) -> (String, String) {
-    let Some(separate) = tier_only else {
-        return (CUSTOM.to_owned(), HIDDEN.to_owned());
-    };
+enum CustomTier {
+    ReportedCost,
+    WithUsage,
+    Separate,
+}
+
+fn custom_request(tier: CustomTier) -> (String, String) {
     let generic = CUSTOM.replace(r#", "cost": 0.13"#, "");
-    let tier = r#""provider_specific_fields": {"service_tier": "default"}"#;
-    let billed = if separate {
-        let last = r#"        yield {"text": "", "is_finished": True"#;
-        let marker = format!(
-            "        yield {{\"text\": \"\", \"is_finished\": False, \"finish_reason\": \"\", \"index\": 0, {tier}}}\n{last}"
-        );
-        generic.replace(last, &marker)
-    } else {
-        generic.replace(r#""usage": usage"#, &format!(r#""usage": usage, {tier}"#))
+    let fields = r#""provider_specific_fields": {"service_tier": "default"}"#;
+    let billed = match tier {
+        CustomTier::ReportedCost => return (CUSTOM.to_owned(), HIDDEN.to_owned()),
+        CustomTier::WithUsage => {
+            generic.replace(r#""usage": usage"#, &format!(r#""usage": usage, {fields}"#))
+        }
+        CustomTier::Separate => {
+            let last = r#"        yield {"text": "", "is_finished": True"#;
+            let marker = format!(
+                "        yield {{\"text\": \"\", \"is_finished\": False, \"finish_reason\": \"\", \"index\": 0, {fields}}}\n{last}"
+            );
+            generic.replace(last, &marker)
+        }
     };
     let priority = HIDDEN.replace(
         r#""stream":true"#,
@@ -524,12 +531,12 @@ fn custom_request(tier_only: Option<bool>) -> (String, String) {
 }
 
 #[rstest]
-#[case::reported(None, Decimal::new(13, 2))]
-#[case::served_default(Some(false), Decimal::from(85_i32))]
-#[case::tier_only(Some(true), Decimal::from(85_i32))]
+#[case::reported(CustomTier::ReportedCost, Decimal::new(13, 2))]
+#[case::served_default(CustomTier::WithUsage, Decimal::from(85_i32))]
+#[case::tier_only(CustomTier::Separate, Decimal::from(85_i32))]
 #[tokio::test]
-async fn hidden_custom_usage(#[case] tier_only: Option<bool>, #[case] charge: Decimal) {
-    let (python, body) = custom_request(tier_only);
+async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) {
+    let (python, body) = custom_request(tier);
     let pricing = format!(
         "{RATES}      input_cost_per_token_priority: 3\n      output_cost_per_token_priority: 4\n"
     );

@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment};
-use betterlite_openai::stream::chunk::Chunk as ClientFrame;
+use betterlite_openai::stream::chunk::{Choice, Chunk as ClientFrame, Delta};
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -243,7 +243,12 @@ fn closing_usage(
         created: u64::try_from(last.created.unwrap_or(reply.created)).ok()?,
         system_fingerprint: last.system_fingerprint.or(reply.system_fingerprint),
         service_tier: reply.service_tier,
-        choices: Vec::new(),
+        choices: vec![Choice {
+            index: 0,
+            delta: Delta::default(),
+            finish_reason: None,
+            logprobs: None,
+        }],
         usage: None,
     };
     let mut body: JsonObject = transcode(&frame).ok()?;
