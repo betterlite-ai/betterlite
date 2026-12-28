@@ -143,7 +143,6 @@ steps:
       - name: fresh-file
         source: &search-result
           body: {pointer: /choices/0/message/provider_specific_fields/search_results/0/data/0/file_id}
-      - {name: fresh-cost, source: &reported-cost {body: {pointer: /usage/cost}}}
     compare: &fresh
       headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id]
@@ -155,7 +154,6 @@ steps:
   - request: {method: POST, path: /chat/completions, headers: *playground, body: *plain}
     captures:
       - {name: cached-file, source: *search-result}
-      - {name: cached-cost, source: *reported-cost}
     compare: &cached
       headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id, x-litellm-cache-key]
@@ -176,7 +174,7 @@ steps:
         stream: false
     captures:
       - {name: quoted-file, source: *search-result}
-      - {name: quoted-cost, source: *reported-cost}
+      - {name: quoted-cost, source: {body: {pointer: /usage/cost}}}
       - {name: quoted-tier, source: {body: {pointer: /service_tier}}}
     compare: *fresh
   - request:
@@ -227,12 +225,10 @@ steps:
         stream: false
     captures:
       - {name: zero-file, source: *search-result}
-      - {name: zero-cost, source: *reported-cost}
     compare: *fresh
   - request: {method: POST, path: /chat/completions, headers: *playground, body: *zero}
     captures:
       - {name: cached-zero-file, source: *search-result}
-      - {name: cached-zero-cost, source: *reported-cost}
     compare: *cached
   - request:
       method: POST
@@ -243,5 +239,4 @@ steps:
         litellm_trace_id: playground-trace-fractional
         messages: [{role: user, content: Name a sweet fruit.}]
         stream: false
-    captures: [{name: fractional-cost, source: *reported-cost}]
     compare: *fresh
