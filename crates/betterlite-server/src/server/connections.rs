@@ -17,7 +17,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt as _, join, split};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -116,6 +115,13 @@ pub(super) fn configure_connection_builder(options: &ListenerOptions) -> Builder
     };
     http1.header_read_timeout(timeout);
     http1.keep_alive(keep_alive);
+    // The upgrade driver ignores http1_only, so refuse HTTP/2 streams and expire idle peers.
+    builder
+        .http2()
+        .max_concurrent_streams(0_u32)
+        .timer(TokioTimer::new())
+        .keep_alive_interval(timeout)
+        .keep_alive_timeout(HEADER_READ_TIMEOUT);
     builder
 }
 
@@ -147,12 +153,9 @@ pub(super) async fn serve_connection(
     let service = gated.map_request(|request: Request<Incoming>| request.map(Body::new));
     // boxed so hyper does not build its HTTP/1 and HTTP/2 machinery for the whole middleware type
     let handler = TowerToHyperService::new(Extension(scheme).layer(service).boxed_clone());
-    // Upgrade detection ignores http1_only and precedes the header timer. A leading empty line selects HTTP/1 immediately.
-    let (reader, writer) = split(transport);
-    let http1 = join(b"\r\n".as_slice().chain(reader), writer);
     let connection = listening
         .builder
-        .serve_connection_with_upgrades(TokioIo::new(http1), handler);
+        .serve_connection_with_upgrades(TokioIo::new(transport), handler);
     if let Err(error) = watcher.watch(connection).await {
         tracing::debug!(address = ?remote, error = ?error, "HTTP connection stopped");
     }

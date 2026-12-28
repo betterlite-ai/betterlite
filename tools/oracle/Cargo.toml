@@ -71,6 +71,7 @@ hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 percent-encoding.workspace = true
 quick-xml.workspace = true
 rand = { version = "0.10.3", default-features = false, features = ["std", "std_rng", "sys_rng"] }
@@ -89,6 +90,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.17"
 tl = "0.7.8"
 tokio = { version = "=1.53.3", features = ["rt", "net", "sync", "test-util", "time", "io-util", "macros", "process", "fs"] }
+tokio-postgres.workspace = true
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
@@ -102,7 +104,6 @@ uuid = { version = "1.28.0", default-features = false }
 betterlite-redis-fixture = { path = "../redis-fixture" }
 http-body-util = "0.1.5"
 rstest = "=0.27.0"
-tokio-postgres.workspace = true
 [[test]]
 name = "otlp_normalization"
 path = "src/helpers/logging/otlp_normalization/tests.rs"
