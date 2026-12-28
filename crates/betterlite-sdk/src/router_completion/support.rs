@@ -59,11 +59,9 @@ pub(crate) fn finish_arguments(
         ClientKind::Async => clients.async_client(&context.deployment, &context.request),
     };
     let client = model_client(potential, &context.request);
+    let cache_responses = router.settings.cache_responses;
     params.insert(String::from("messages"), context.messages.clone());
-    params.insert(
-        String::from("caching"),
-        Json::Bool(router.settings.cache_responses),
-    );
+    params.insert(String::from("caching"), Json::Bool(cache_responses));
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
     params.shift_remove(ATTEMPTED_TARGETS);
