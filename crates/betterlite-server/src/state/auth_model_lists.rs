@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
 use betterlite_auth::auth_model_lists::listing::ListingService;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::{ProviderModels, provider_list};
-use betterlite_auth::auth_model_lists::wildcard::WildcardError;
+use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
 use betterlite_config::types::Config;
 use betterlite_models::available_models::cache::AvailableModelsCache;
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
@@ -16,9 +16,13 @@ use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::block_in_place;
+use tokio::time::Instant;
 
+use crate::proxy_router::handle::RouterHandle;
 use crate::state::shared::Shared;
 
+use self::deployments::RouterListing;
 use self::endpoint::{EndpointCall, ProviderEndpointListing, ollama_catalog};
 
 pub(crate) mod deployments;
@@ -27,6 +31,7 @@ mod tests;
 
 pub struct Slot {
     pub(crate) service: ListingService,
+    router: Arc<RouterHandle>,
     // the one models_by_provider of the process, which the model_info_v1 listing reads too
     pub(crate) sets: Arc<ProviderSets>,
     // the one provider listing of the process, which /model_group/info expands its wildcards through too
@@ -41,6 +46,7 @@ impl Slot {
         });
         Self {
             service: ListingService::from_config(config),
+            router: Arc::clone(&shared.router),
             providers: Arc::new(CatalogModels::from_config(
                 config,
                 shared,
@@ -54,8 +60,12 @@ impl Slot {
         &self,
         request: &ListingRequest<'_>,
     ) -> Result<Vec<String>, WildcardError> {
+        let listing = RouterListing::current(&self.router);
+        let deployments = listing
+            .as_ref()
+            .map(|router| -> &dyn DeploymentLookup { router });
         self.service
-            .authorized_models(request, &*self.providers, None)
+            .authorized_models(request, &*self.providers, deployments)
     }
 }
 
@@ -78,15 +88,20 @@ pub(crate) struct CatalogModels {
     environment: EnvironmentSnapshot,
     check_provider_endpoint: bool,
     endpoint: ProviderEndpointListing,
+    cache: Mutex<AvailableModelsCache>,
 }
 impl CatalogModels {
     fn from_config(config: &Config, shared: &Shared, sets: Arc<ProviderSets>) -> Self {
+        let started = Instant::now();
+        let cache =
+            AvailableModelsCache::with_clock(Arc::new(move || started.elapsed().as_secs_f64()));
         Self {
             sets,
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
             endpoint: ProviderEndpointListing::new(config, shared),
+            cache: Mutex::new(cache),
         }
     }
 }
@@ -136,8 +151,14 @@ impl ProviderModels for CatalogModels {
             endpoint: &self.endpoint,
             ollama_catalog: &listings.ollama,
         };
-        // the cache lives for one enumeration, so the clock never has to advance for an entry to live
-        let mut cache = AvailableModelsCache::with_clock(Arc::new(|| 0.0_f64));
+        // A cache miss can be waiting on a provider, so let Tokio run other tasks during contention.
+        let mut cache = match self.cache.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                block_in_place(|| self.cache.lock().unwrap_or_else(PoisonError::into_inner))
+            }
+        };
         let enumeration = get_valid_models(&request, &mut cache, &endpoint);
         Some(enumeration.models)
     }

@@ -11,19 +11,23 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::task::{JoinSet, yield_now};
+use tokio::time::{advance, timeout};
 
 use super::Slot;
-use crate::routes::tests::snapshot_over;
+use crate::app::inference::router_completion::tests::install_router;
+use crate::routes::tests::{snapshot_over, state_for};
 use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 const CATALOG: &str = r#"{"ollama/llama3": {"litellm_provider": "ollama"}}"#;
 const TAGS: &str =
@@ -106,7 +110,7 @@ async fn loopback() -> (TcpListener, String) {
 }
 
 // The one loopback reply the listing's GET reaches, with the request head it read back.
-async fn serve_once(listener: TcpListener, reply: Reply) -> String {
+async fn serve_once(listener: &TcpListener, reply: Reply) -> String {
     let Ok(Ok((mut socket, _))) = timeout(Duration::from_secs(5), listener.accept()).await else {
         return String::new();
     };
@@ -135,7 +139,7 @@ async fn listed(
     call: Call<'_>,
 ) -> (Vec<String>, String) {
     let mut server = JoinSet::new();
-    server.spawn(serve_once(listener, reply));
+    server.spawn(async move { serve_once(&listener, reply).await });
     let models = match call {
         Call::Authorized(groups) => slot
             .authorized_models(&request(groups))
@@ -151,6 +155,164 @@ async fn listed(
         .expect("the mock task")
         .expect("the mock server");
     (models, wire)
+}
+
+fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState> {
+    let config = ConfigLoader { lookup }.load(source).unwrap();
+    let state = state_for(&config);
+    assert!(install_router(&state, false));
+    state
+}
+
+fn ollama_rows(base: &str, private_path: &str) -> String {
+    format!(
+        "{CHECKED}model_list:
+  - model_name: ollama/*
+    litellm_params: {{model: ollama/*, api_base: '{base}'}}
+    model_info: {{id: '*'}}
+  - model_name: ollama/*
+    litellm_params: {{model: ollama/*, api_base: '{base}{private_path}', api_key: sk-explicit}}
+    model_info: {{id: private-tags}}
+"
+    )
+}
+
+async fn serve_pair(
+    listener: TcpListener,
+    first: Reply,
+    second: Reply,
+) -> (String, String, TcpListener) {
+    let first_request = serve_once(&listener, first).await;
+    let second_request = serve_once(&listener, second).await;
+    (first_request, second_request, listener)
+}
+
+fn authorization(wire: &str) -> Vec<&str> {
+    wire.lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim())
+        .collect()
+}
+
+#[rstest]
+#[case::distinct_bases("/private")]
+#[case::same_base_distinct_keys("")]
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_cache_tags(#[case] private_path: &str) {
+    let (listener, base) = loopback().await;
+    let environment = env_map(&[("OLLAMA_API_KEY", "sk-ambient"), ("OLLAMA_API_BASE", &base)]);
+    let state = installed(&ollama_rows(&base, private_path), environment);
+    let mut server = JoinSet::new();
+    let first = Reply {
+        status: 200,
+        body: TAGS,
+    };
+    let second = Reply {
+        status: 200,
+        body: r#"{"models":[{"name":"llama3"},{"name":"falcon"}]}"#,
+    };
+    server.spawn(serve_pair(listener, first, second));
+    let groups = IndexMap::new();
+    let listing = request(&groups);
+    let slot = &state.auth_model_lists;
+    let names = slot.authorized_models(&listing).unwrap();
+    let expected = [
+        "ollama/llama3",
+        "ollama/qwen",
+        "ollama/falcon",
+        "ollama/llama3",
+    ];
+    assert_eq!(names, expected);
+    let (public, private, pending) = server.join_next().await.unwrap().unwrap();
+    assert!(public.starts_with("GET /api/tags "));
+    assert!(authorization(&public).is_empty());
+    assert!(private.starts_with(&format!("GET {private_path}/api/tags ")));
+    assert_eq!(authorization(&private), ["Bearer sk-explicit"]);
+    assert_eq!(slot.authorized_models(&listing).unwrap(), names);
+    timeout(Duration::from_millis(100), pending.accept())
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_without_router() {
+    let (listener, base) = loopback().await;
+    let ambient = format!("{base}/ambient");
+    let environment = env_map(&[
+        ("OLLAMA_API_BASE", &ambient),
+        ("OLLAMA_API_KEY", "sk-ambient"),
+    ]);
+    let slot = slot(&ollama_rows(&base, "/private"), &environment, CATALOG);
+    let groups = IndexMap::new();
+    let reply = Reply {
+        status: 200,
+        body: TAGS,
+    };
+    let (names, wire) = listed(listener, reply, &slot, Call::Authorized(&groups)).await;
+    assert_eq!(names, ["ollama/llama3", "ollama/qwen"]);
+    assert!(wire.starts_with("GET /ambient/api/tags "));
+    assert_eq!(authorization(&wire), ["Bearer sk-ambient"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_retry_error() {
+    let (listener, base) = loopback().await;
+    let source = format!(
+        "{CHECKED}model_list:
+  - model_name: local/*
+    litellm_params: {{model: lemonade/*, api_base: '{base}/lemonade'}}
+"
+    );
+    let state = installed(&source, BTreeMap::new());
+    let mut server = JoinSet::new();
+    let failure = Reply {
+        status: 500,
+        body: "{}",
+    };
+    let success = Reply {
+        status: 200,
+        body: LEMONADE_MODELS,
+    };
+    server.spawn(serve_pair(listener, failure, success));
+    let groups = IndexMap::new();
+    let listing = request(&groups);
+    let slot = &state.auth_model_lists;
+    assert!(slot.authorized_models(&listing).unwrap().is_empty());
+    assert_eq!(
+        slot.authorized_models(&listing).unwrap(),
+        ["local/test-model"]
+    );
+    let (failed, retried, _listener) = server.join_next().await.unwrap().unwrap();
+    assert!(failed.starts_with("GET /lemonade/models "));
+    assert!(retried.starts_with("GET /lemonade/models "));
+}
+
+#[tokio::test(start_paused = true)]
+async fn deployment_rows_cache_expiry() {
+    let slot = slot(
+        &wildcard_source("openai/*", "openai/*"),
+        &BTreeMap::new(),
+        CATALOG,
+    );
+    let groups = IndexMap::new();
+    let listing = request(&groups);
+    yield_now().await;
+    // The stateless OpenAI adapter returns an empty list once this entry expires.
+    slot.providers
+        .cache
+        .lock()
+        .unwrap()
+        .set(
+            ProviderId::Openai,
+            Some(&LiteLlmParams::default()),
+            &["cached".to_owned()],
+        )
+        .unwrap();
+    advance(Duration::from_secs(1000)).await;
+    assert_eq!(slot.authorized_models(&listing).unwrap(), ["openai/cached"]);
+    advance(Duration::from_millis(1)).await;
+    assert!(slot.authorized_models(&listing).unwrap().is_empty());
 }
 
 #[derive(Clone, Copy)]
