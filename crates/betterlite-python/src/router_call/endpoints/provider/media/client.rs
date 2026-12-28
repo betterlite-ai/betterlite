@@ -46,10 +46,13 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
             content_type: None,
         })
         .collect();
-    let params = header.to_str().map_err(Invalid)?.split(';');
-    if let Some((_, boundary)) = params
-        .filter_map(|parameter| parameter.trim_ascii().split_once('='))
-        .find(|(key, _)| key.eq_ignore_ascii_case("boundary"))
+    let value = header.to_str().map_err(Invalid)?;
+    // The SDK checks the literal before HTTPX parses parameter names case-insensitively.
+    if value.contains("boundary")
+        && let Some((_, boundary)) = value
+            .split(';')
+            .filter_map(|parameter| parameter.trim_ascii().split_once('='))
+            .find(|(key, _)| key.eq_ignore_ascii_case("boundary"))
     {
         let data = encode(boundary.trim_matches('"'), &parts).map_err(transport)?;
         header.set_sensitive(false);

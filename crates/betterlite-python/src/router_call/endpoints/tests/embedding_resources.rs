@@ -232,6 +232,7 @@ fn endpoint_gemini_bad_params(#[case] args: &str, #[case] field: &str) {
 }
 
 const GEMINI_REPLY: &str = r#"{"embeddings":[{"values":[0.1,0.2]}]}"#;
+const CHOSEN_MULTIPART: &str = "multipart/form-data; boundary=chosen";
 
 #[rstest]
 #[case::count("headers", 257, 1, "256 header fields")]
@@ -636,9 +637,16 @@ fn endpoint_moderation_headers() {
     }));
 }
 
+fn multipart_input(delimiter: &str, input: &str) -> String {
+    format!(
+        "--{delimiter}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\n{input}\r\n--{delimiter}--\r\n"
+    )
+}
+
 #[rstest]
 #[case::generated("multipart/form-data", None, "hi")]
-#[case::explicit("multipart/form-data; boundary=chosen", Some("chosen"), "a--chosenb")]
+#[case::mixed_case("multipart/form-data; Boundary=chosen", None, "hi")]
+#[case::explicit(CHOSEN_MULTIPART, Some("chosen"), "a--chosenb")]
 #[case::quoted(r#"multipart/form-data; boundary="Route-42""#, Some("Route-42"), "hi")]
 #[case::whitespace(
     "multipart/form-data; boundary=chosen ; charset=UTF-8",
@@ -663,28 +671,20 @@ fn endpoint_moderation_multipart(
     get_runtime().block_on(executor.call(request)).unwrap();
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/moderations "));
-    let prefix = "content-type: multipart/form-data; boundary=";
-    let boundary = sent
-        .head
-        .lines()
-        .find_map(|line| line.strip_prefix(prefix))
-        .unwrap();
-    assert!(!boundary.is_empty());
-    if expected.is_some() {
-        assert!(
-            sent.head
-                .lines()
-                .any(|line| line == format!("content-type: {content_type}"))
-        );
-    }
-    let delimiter = expected.unwrap_or(boundary);
     assert_eq!(sent.head.matches("content-type:").count(), 1);
-    assert_eq!(
-        sent.body,
-        format!(
-            "--{delimiter}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\n{input}\r\n--{delimiter}--\r\n"
-        )
-    );
+    let delimiter = if let Some(explicit) = expected {
+        let header = format!("content-type: {content_type}");
+        assert!(sent.head.lines().any(|line| line == header));
+        explicit
+    } else {
+        let prefix = "content-type: multipart/form-data; boundary=";
+        let mut lines = sent.head.lines();
+        let boundary = lines.find_map(|line| line.strip_prefix(prefix)).unwrap();
+        assert!(!boundary.is_empty());
+        assert_ne!(boundary, "chosen");
+        boundary
+    };
+    assert_eq!(sent.body, multipart_input(delimiter, input));
 }
 
 #[rstest]
@@ -794,8 +794,10 @@ fn endpoint_redirect_isolated() {
     assert!(!retry.head.contains("cookie:"));
 }
 
-#[test]
-fn endpoint_redirect_credentials() {
+#[rstest]
+#[case::json(None, r#"{"input":"hi"}"#.to_owned())]
+#[case::multipart(Some(CHOSEN_MULTIPART), multipart_input("chosen", "hi"))]
+fn endpoint_redirect_credentials(#[case] kind: Option<&str>, #[case] body: String) {
     let remote_headers = [("Location", "/final"), ("Set-Cookie", "remote=y; Path=/")];
     let target = serve_each(vec![
         reply("307 Temporary Redirect", &remote_headers, ""),
@@ -809,9 +811,9 @@ fn endpoint_redirect_credentials() {
     ];
     let redirect = reply("307 Temporary Redirect", &headers, "");
     let source = serve(redirect, Duration::ZERO).unwrap();
-    let custom = "X-Secret: only-first\nContent-Type: multipart/form-data; boundary=chosen";
-    let settings = [("OPENAI_CUSTOM_HEADERS", custom)];
-    send_moderation(source.address, &settings).unwrap();
+    let extra = kind.map_or_else(String::new, |value| format!("\nContent-Type: {value}"));
+    let custom = format!("X-Secret: only-first{extra}");
+    send_moderation(source.address, &[("OPENAI_CUSTOM_HEADERS", &custom)]).unwrap();
     let original = source.finish().unwrap();
     let hops = target.finish().unwrap();
     let [forwarded, final_hop] = hops.as_slice() else {
@@ -820,10 +822,10 @@ fn endpoint_redirect_credentials() {
     assert!(original.head.contains("only-first"));
     assert!(forwarded.line.starts_with("POST /next "));
     assert!(forwarded.head.contains("accept: application/json"));
-    let content_type = "content-type: multipart/form-data; boundary=chosen";
+    let content_type = format!("content-type: {}", kind.unwrap_or("application/json"));
     assert!(forwarded.head.lines().any(|line| line == content_type));
     assert_eq!(forwarded.body, original.body);
-    assert!(forwarded.body.ends_with("\r\n--chosen--\r\n"));
+    assert_eq!(forwarded.body, body);
     assert!(!forwarded.head.contains("authorization:"));
     assert!(!forwarded.head.contains("cookie:"));
     assert!(!forwarded.head.contains("only-first"));
