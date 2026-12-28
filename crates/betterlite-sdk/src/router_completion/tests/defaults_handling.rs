@@ -2,18 +2,9 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
+use crate::call_setup::RequestMap;
 
-#[rstest]
-#[case::sync_deployment(false, None, "8")]
-#[case::async_deployment(true, None, "8")]
-#[case::sync_explicit(false, Some("15"), "15")]
-#[case::async_explicit(true, Some("15"), "15")]
-#[tokio::test]
-async fn completion_merges_defaults_after_deployment(
-    #[case] asynchronous: bool,
-    #[case] request_timeout: Option<&str>,
-    #[case] expected_timeout: &str,
-) {
+fn defaults_harness() -> Harness {
     let mut options = settings();
     options.default_litellm_params = object(&[
         ("api_base", text("https://default.example")),
@@ -30,7 +21,21 @@ async fn completion_merges_defaults_after_deployment(
     picked
         .litellm_params
         .insert(String::from("timeout"), json("8"));
-    let harness = Harness::new(options, picked);
+    Harness::new(options, picked)
+}
+
+#[rstest]
+#[case::sync_deployment(false, None, "8")]
+#[case::async_deployment(true, None, "8")]
+#[case::sync_explicit(false, Some("15"), "15")]
+#[case::async_explicit(true, Some("15"), "15")]
+#[tokio::test]
+async fn completion_merges_defaults_after_deployment(
+    #[case] asynchronous: bool,
+    #[case] request_timeout: Option<&str>,
+    #[case] expected_timeout: &str,
+) {
+    let harness = defaults_harness();
     let mut request = chat_request("group");
     if let Some(timeout) = request_timeout {
         request.insert(String::from("timeout"), json(timeout));
@@ -59,6 +64,10 @@ async fn completion_merges_defaults_after_deployment(
     let [arguments] = calls.as_slice() else {
         panic!("expected one provider call")
     };
+    assert_provider_args(arguments, expected_timeout);
+}
+
+fn assert_provider_args(arguments: &RequestMap, expected_timeout: &str) {
     assert_eq!(
         arguments.get("api_base"),
         Some(&text("https://dep.example"))
