@@ -210,6 +210,14 @@ impl Options<'_> {
             embedding_timeout: Some(embedder.timeout),
             scalar_quantile: None,
         };
+        self.open_qdrant(options, QdrantEmbedder(embedder))
+    }
+
+    fn open_qdrant(
+        &self,
+        options: QdrantSemanticOptions,
+        embedder: QdrantEmbedder,
+    ) -> Result<QdrantSemanticCache, SemanticBuildError> {
         let env = QdrantEnv {
             values: self.deps.env.clone(),
             vector_size: self.numeric("QDRANT_VECTOR_SIZE")?,
@@ -217,15 +225,12 @@ impl Options<'_> {
         };
         // The constructor resolves environment references before it hands the base and key to the transport.
         let client = self.deps.client.clone();
+        let transport = LiveQdrantTransport::new(client.clone(), String::new(), None)?;
         let mut cache = QdrantSemanticCache::new(
             options,
             &env,
-            Arc::new(QdrantEmbedder(embedder)),
-            Arc::new(LiveQdrantTransport::new(
-                client.clone(),
-                String::new(),
-                None,
-            )?),
+            Arc::new(embedder),
+            Arc::new(transport),
             Arc::new(SystemUuid),
         )?;
         cache.http_client = Arc::new(LiveQdrantTransport::new(

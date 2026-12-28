@@ -766,13 +766,29 @@ async fn qdrant_server() -> (SemanticDeps, JoinSet<()>, Arc<AtomicBool>) {
     (inputs, tasks, checked)
 }
 
+#[rstest]
+#[case::environment(false)]
+#[case::explicit_references(true)]
 #[tokio::test]
-async fn response_cache_qdrant_initialization() {
-    let (inputs, _server, checked) = qdrant_server().await;
-    let params = serde_json::from_str(
+async fn response_cache_qdrant_initialization(#[case] references: bool) {
+    let (mut inputs, _server, checked) = qdrant_server().await;
+    let mut params: CacheParams = serde_json::from_str(
         r#"{"type":"qdrant-semantic","qdrant_collection_name":"books","similarity_threshold":1}"#,
     )
     .unwrap();
+    if references {
+        let url = inputs.env.remove("QDRANT_URL").unwrap();
+        inputs.env.insert("STORE_URL".to_owned(), url);
+        inputs.env.extend([
+            ("STORE_KEY".to_owned(), "token".to_owned()),
+            ("QDRANT_API_KEY".to_owned(), "wrong".to_owned()),
+        ]);
+        let extra: CacheParams = serde_json::from_str(
+            r#"{"qdrant_api_base":"os.environ/STORE_URL","qdrant_api_key":"os.environ/STORE_KEY"}"#,
+        )
+        .unwrap();
+        params.extend(extra);
+    }
     let defaults = CacheSettings::default();
     let settings = CacheSettings {
         cache_type: LiteLlmCacheType::QdrantSemantic,
