@@ -216,30 +216,31 @@ impl PasswordTransport for AzureHttp {
         self.form_exchange(Exchange::try_from(request)?)
     }
 
-    fn send_grant(&self, request: &PasswordRequest) -> io::Result<GrantReply> {
+    fn send_grant(&self, grant: &PasswordRequest) -> io::Result<GrantReply> {
         let timeout = io::ErrorKind::TimedOut;
         let start = Instant::now();
-        let mut delays = GRANT_BACKOFFS.into_iter();
-        loop {
-            let mut exchange = Exchange::try_from(request)?;
+        let post = || {
+            let mut exchange = Exchange::try_from(grant)?;
             exchange.deadline = TOKEN_TIMEOUT.checked_sub(start.elapsed()).ok_or(timeout)?;
-            let reply = self.exchange(exchange)?;
+            self.exchange(exchange)
+        };
+        let mut reply = post()?;
+        for backoff in GRANT_BACKOFFS {
             let now = self.now_unix_seconds();
-            let Some(delay) = delays
-                .next()
-                .and_then(|base| retry_delay(reply.status, &reply.headers, now, base))
-            else {
-                return Ok(GrantReply {
-                    status: reply.status,
-                    content_type: content_type(&reply.headers),
-                    body: SecretSlice::from(reply.body),
-                });
+            let Some(delay) = retry_delay(reply.status, &reply.headers, now, backoff) else {
+                break;
             };
             if delay >= TOKEN_TIMEOUT.saturating_sub(start.elapsed()) {
                 return Err(io::Error::from(timeout));
             }
             self.runtime.block_on(async { sleep(delay).await });
+            reply = post()?;
         }
+        Ok(GrantReply {
+            status: reply.status,
+            content_type: content_type(&reply.headers),
+            body: SecretSlice::from(reply.body),
+        })
     }
 }
 

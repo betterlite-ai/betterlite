@@ -255,6 +255,33 @@ mod azure_http {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retry_stops_on_oauth_rejection() {
+        let server = serve_replies(vec![
+            http_response(503, "unavailable", Some("text/plain")),
+            http_response(
+                403,
+                r#"{"error":"invalid_grant"}"#,
+                Some("application/json"),
+            ),
+        ])
+        .await;
+        let reply = post_password(&server).await.unwrap();
+        let error = reply.decode("client", 0).unwrap_err();
+        assert!(matches!(
+            error,
+            UsernamePasswordError::Authentication {
+                status: 403,
+                sdk_status: Some(403),
+                source: PasswordTokenError::OAuth { code: Some(code), .. },
+            } if code == "invalid_grant"
+        ));
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].uri, seen[0].uri);
+        assert_eq!(seen[1].body, seen[0].body);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retry_exhaustion_preserves_last_reply() {
         let replies = [408, 500, 503, 504].map(|status| {
             let mut response = http_response(status, "unavailable", Some("text/plain"));
