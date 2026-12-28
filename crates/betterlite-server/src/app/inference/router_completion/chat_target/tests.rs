@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::fields::timestamps::{Moment, timestamp_seconds};
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_failure::deployment::{
@@ -16,6 +16,7 @@ use betterlite_logging::logging_failure::deployment::{
 };
 use betterlite_logging::logging_failure::events::map_to_payload;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -38,9 +39,9 @@ use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::slot::chat_calls;
 use crate::app::inference::router_completion::inputs::Inputs;
-use crate::app::inference::router_completion::tests::{chat_request, state_from};
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::app::inference::router_completion::{
-    assemble_with_targets, proxy_seam, router_completion,
+    assemble_with_targets, attempt_exit, proxy_seam, router_completion,
 };
 use crate::app::inference::user_router::UserRouterSource;
 use crate::proxy_logging::failure_ports::tests::record_failures;
@@ -64,21 +65,16 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
         (String::from("JITTER"), String::from("0")),
     ]);
     let state = state_from(&config(address), &environment);
-    let construction = RouterConstruction::default();
-    let router = &state.shared.router;
-    assert!(
-        router
-            .install_from_config(&state.config, false, construction)
-            .unwrap()
-    );
+    assert!(install_router(&state, false));
     state
 }
 
 fn target(state: &ServerState) -> ChatTarget {
-    let calls = chat_calls(state).unwrap();
+    let seam = proxy_seam(state).unwrap();
+    let exit = attempt_exit(state, &seam).unwrap();
     ChatTarget {
-        client: Arc::new(Client::over_calls(state, calls)),
-        failure: Arc::new(FailureExit::for_server(state).unwrap()),
+        client: Arc::new(Client::over_calls(state, seam.calls)),
+        failure: Arc::new(exit),
         rows: Arc::new(RowInputs::new(
             &state.config,
             state.shared.environment.clone(),
@@ -136,6 +132,28 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
     assert!(executor.client.deployments.contains_key(&picked.model_id));
     let outcome = chat.call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
+    assert_bearer(upstream, "startup-key");
+}
+
+#[tokio::test]
+async fn the_routers_generated_id_also_names_the_startup_client() {
+    let upstream = answering();
+    let yaml = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: startup-key\n",
+        upstream.address
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0);
+    router
+        .acompletion(chat_request(), Some(&handle), None)
+        .await
+        .unwrap();
+    let params = handle.state.lock().unwrap().litellm_params.clone();
+    let id = request_facts(&params).deployment_id.unwrap();
+    assert_eq!(id, state.executor.deployments[0].model_id);
+    assert!(state.executor.client.deployments.contains_key(id));
     assert_bearer(upstream, "startup-key");
 }
 
@@ -207,6 +225,14 @@ fn observed(state: &Arc<ServerState>, exceptions: &Arc<Exceptions>) -> RouterCom
         .completion
 }
 
+fn failed_payload(state: &LoggingState) -> StandardLoggingPayload {
+    let Some(Json::Object(payload)) = state.model_call_details.get("standard_logging_object")
+    else {
+        panic!("the failed attempt should leave its payload on this request");
+    };
+    map_to_payload(payload).unwrap()
+}
+
 #[tokio::test]
 async fn provider_headers_of_a_failed_attempt_stay_on_the_router_error() {
     let headers = [
@@ -235,6 +261,12 @@ async fn provider_headers_of_a_failed_attempt_stay_on_the_router_error() {
     assert_eq!(logged.class_name, class_name(&error.class));
     assert_eq!(logged.litellm_response_headers.as_ref(), Some(&kept.0));
     drop(events);
+    let failed = failed_payload(&handle.state.lock().unwrap());
+    let details = failed.error_information.unwrap();
+    assert_eq!(
+        details.error_provider_request_id.flatten().as_deref(),
+        Some("req-7")
+    );
     assert_bearer(upstream, "startup-key");
 }
 
@@ -246,11 +278,7 @@ fn assert_retry_log(
     let state = handle.state.lock().unwrap();
     assert!(!should_run_logging(&state, LoggingEvent::SyncFailure));
     assert!(!should_run_logging(&state, LoggingEvent::AsyncFailure));
-    let Some(Json::Object(payload)) = state.model_call_details.get("standard_logging_object")
-    else {
-        panic!("the failed attempt should leave its payload on this request");
-    };
-    let failed = map_to_payload(payload).unwrap();
+    let failed = failed_payload(&state);
     assert_eq!(failed.model_id.as_deref(), Some("dep-one"));
     assert_eq!(failed.model_group.as_deref(), Some("chat"));
     assert!(failed.start_time >= timestamp_seconds(&Moment::DateTime(before)));
@@ -371,6 +399,23 @@ async fn blocking_failure_leaves_the_route_nothing_to_log() {
     route.log_call(&handle.state, repeated).await;
     assert_eq!(seen.call_ids(), vec![Some("state-call".to_owned())]);
     assert_bearer(upstream, "startup-key");
+}
+
+#[tokio::test]
+async fn a_streaming_request_keeps_the_failure_handlers_available() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let seen = record_failures(&state);
+    let chat = target(&state);
+    let handle = logging(0.0);
+    handle.state.lock().unwrap().stream = Some(true);
+    let request = attempt(r#","model_info":{"id":"unknown"},"api_base":"invalid","stream":true"#);
+    chat.call(request.clone(), Some(&handle)).await.unwrap_err();
+    chat.retry(request, Some(&handle)).await.unwrap_err();
+    let id = Some("state-call".to_owned());
+    assert_eq!(seen.call_ids(), vec![id.clone(), id]);
+    let state_log = handle.state.lock().unwrap();
+    assert!(should_run_logging(&state_log, LoggingEvent::SyncFailure));
+    assert!(should_run_logging(&state_log, LoggingEvent::AsyncFailure));
 }
 
 #[tokio::test]
