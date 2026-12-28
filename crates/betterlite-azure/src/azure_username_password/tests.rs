@@ -223,16 +223,23 @@ fn rejection_cause(
 }
 
 fn replay_header(name: &str, bytes: &[u8]) {
-    let media = name.strip_prefix("media_").unwrap();
     let header = str::from_utf8(bytes).unwrap();
-    let reply = GrantReply {
+    let mut reply = GrantReply {
         retry_after: None,
         status: 403,
         content_type: Some(header.to_owned()),
         body: SecretSlice::from(br#"{"error":"invalid_grant"}"#.to_vec()),
     };
+    if let Some(ttl) = name.strip_prefix("throttle_") {
+        reply.retry_after = reply.content_type.take();
+        assert_eq!(
+            reply.throttle_seconds().unwrap(),
+            ttl.parse::<i64>().unwrap()
+        );
+        return;
+    }
     let rejection = reply.decode(CLIENT, fixture::NOW).unwrap_err();
-    if media.starts_with("json_") {
+    if name.starts_with("media_json_") {
         assert!(matches!(
             rejection,
             UsernamePasswordError::Authentication {
@@ -476,6 +483,7 @@ impl Transport for ThrottledEndpoint {
 
 #[rstest]
 #[case::integer("2", 2)]
+#[case::separator("1_0", 10)]
 #[case::negative("-1", 0)]
 #[case::clamped("3601", 3600)]
 #[case::fraction(".5", 60)]

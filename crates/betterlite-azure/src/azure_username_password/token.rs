@@ -90,7 +90,7 @@ struct ClaimsEnvelope<Claims = IdentityClaims> {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum TextField {
-    Text(String),
+    Text(SecretString),
     Service { code: String },
     Other(IgnoredAny),
 }
@@ -98,7 +98,7 @@ enum TextField {
 impl TextField {
     fn into_text(self, attached: bool) -> Option<String> {
         match self {
-            Self::Text(text) => Some(text),
+            Self::Text(text) => Some(text.expose_secret().to_owned()),
             Self::Other(_ignored) => None,
             Self::Service { code } => attached.then_some(code),
         }
@@ -164,7 +164,7 @@ pub(super) fn decode_password_token(
     }
     let claims = identity_claims(bytes, &envelope, client_id, now)?;
     let access_token = match envelope.access_token {
-        Some(TextField::Text(token)) => SecretString::from(token),
+        Some(TextField::Text(token)) => token,
         Some(TextField::Other(_) | TextField::Service { .. }) => {
             return Err(PasswordTokenError::FieldType {
                 field: "access_token",
@@ -267,11 +267,7 @@ pub fn request_token(
     let reply = transport.send_grant(&request, clock)?;
     let received = clock.now_unix_seconds();
     let result = reply.decode(&input.client_id, received);
-    let ttl = match &reply.retry_after {
-        Some(value) => value.trim().parse::<i64>().unwrap_or(60).min(3600),
-        None if matches!(reply.status, 400 | 429 | 500..) => 60,
-        None => 0,
-    };
+    let ttl = reply.throttle_seconds()?;
     *throttle = (ttl > 0).then(|| (received..received.saturating_add(ttl), reply));
     result
 }

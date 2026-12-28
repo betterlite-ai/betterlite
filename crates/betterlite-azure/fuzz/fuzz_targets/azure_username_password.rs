@@ -16,5 +16,7 @@ fuzz_target!(|bytes: &[u8]| {
         reply.content_type = Some(header.to_owned());
         reply.body = SecretSlice::from(br#"{"error":"invalid_grant"}"#.to_vec());
         let _response = reply.decode("client", 0);
+        reply.retry_after = reply.content_type.take();
+        let _throttle = reply.throttle_seconds();
     }
 });

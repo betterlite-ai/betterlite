@@ -79,6 +79,33 @@ fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> Gran
 }
 
 impl GrantReply {
+    // MSAL caches terminal replies for integer seconds even though Azure Core accepts fractional waits.
+    pub fn throttle_seconds(&self) -> Result<i64, GrantError> {
+        let Some(header) = &self.retry_after else {
+            return Ok(if matches!(self.status, 400 | 429 | 500..) {
+                60
+            } else {
+                0
+            });
+        };
+        let integer = Regex::new(r"^[+-]?[0-9](_?[0-9])*$").map_err(|error| {
+            rejected(
+                self.status,
+                self.content_type.clone(),
+                ReplyError::Pattern(error),
+            )
+        })?;
+        let raw = header.trim();
+        if !integer.is_match(raw) {
+            return Ok(60);
+        }
+        if raw.starts_with('-') {
+            return Ok(0);
+        }
+        let seconds = raw.replace('_', "").parse::<u32>().unwrap_or(3600);
+        Ok(i64::from(seconds.min(3600)))
+    }
+
     fn json_body(&self) -> Result<&str, ReplyError> {
         let header = self.content_type.as_deref().unwrap_or_default();
         let lower = header.trim().to_ascii_lowercase();
@@ -148,6 +175,9 @@ fn delay(
         return date().ok_or(ReplyError::RetryAfter);
     }
     let raw = header.replace('_', "").to_ascii_lowercase();
+    if matches!(raw.trim_start_matches('+'), "inf" | "infinity") {
+        return Ok(Decimal::MAX);
+    }
     let (base, power) = raw.split_once('e').unwrap_or((&raw, "0"));
     let limit = power.strip_prefix('-').map_or(i32::MAX, |_| i32::MIN);
     let exponent = power.parse::<i32>().unwrap_or(limit);
@@ -156,7 +186,6 @@ fn delay(
     let half = Decimal::from_i128_with_scale(24_703_282_292_062_327_208_828_439_643, 28);
     let midpoint = half.saturating_mul(Decimal::new(if shift == 321 { 1001 } else { 1000 }, 3));
     Ok(match base.trim_matches(['+', '0', '.']) {
-        "inf" | "infinity" => Decimal::MAX,
         value if value.starts_with('-') || matches!(value, "" | "nan") => Decimal::ZERO,
         _ if parse(&shifted).is_ok_and(|value| value <= midpoint) => Decimal::ZERO,
         _ => parse(&raw).unwrap_or(Decimal::MAX).max(Decimal::new(1, 28)),
@@ -183,8 +212,8 @@ pub fn retry_delay(
     };
     let raw = value.trim();
     let amount = delay(raw, shift, &|| {
-        let seconds = Decimal::from(date(raw)?).saturating_sub(Decimal::from(now.as_secs()));
-        Some(seconds.saturating_sub(Decimal::new(i64::from(now.subsec_nanos()), 9)))
+        let difference = Decimal::from(date(raw)?).saturating_sub(Decimal::from(now.as_secs()));
+        Some(difference.saturating_sub(Decimal::new(i64::from(now.subsec_nanos()), 9)))
     })
     .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
     let scale = Decimal::new(1, places);
@@ -222,7 +251,8 @@ pub fn retry_post(
                 wait
             }
             Err(error) => {
-                let budget = match error.get_ref().and_then(|inner| inner.downcast_ref()) {
+                let cause = error.get_ref().and_then(|err| err.downcast_ref::<Wire>());
+                let budget = match cause {
                     Some(Wire::Connect(_) | Wire::ConnectTimeout(_)) => &mut connections,
                     Some(Wire::Deadline(_) | Wire::Request(_) | Wire::Body(_)) => &mut reads,
                     Some(_) | None => return Err(GrantError::from(error)),
