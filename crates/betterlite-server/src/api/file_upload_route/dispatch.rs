@@ -129,9 +129,9 @@ impl Call<'_> {
             self.route(request).await
         })
     }
-    async fn route(
+    async fn route<'request>(
         &self,
-        request: RouteRequest<'_, (), ()>,
+        request: RouteRequest<'request, (), (), Provider<'request>>,
     ) -> Result<Option<FileObject>, Failure> {
         let (shared, sections) = (&self.server.shared, &self.server.config.sections);
         let tables = CatalogTables::new(Arc::clone(&shared.model_cost));

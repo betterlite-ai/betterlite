@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::provider::Provider;
 use super::{admit, target};
 use crate::api::file_credentials::routing::RoutingOutcome;
 use betterlite_auth::auth_identity::records::Principal;
@@ -11,6 +12,14 @@ use rstest::rstest;
 use std::collections::BTreeMap;
 
 const MANAGED: &str = "bGl0ZWxsbV9wcm94eTpm";
+
+#[test]
+fn plain_provider_name_is_a_hint() {
+    let name = String::from("unknown-provider");
+    let provider = Provider::from(&name);
+    assert_eq!(provider, Provider::Hint(name.as_str()));
+    assert_eq!(provider.validate().unwrap_err().exception().status, 500);
+}
 
 #[rstest]
 #[case::ordinary("s3://bucket/key", "internal_user", false, 403)]

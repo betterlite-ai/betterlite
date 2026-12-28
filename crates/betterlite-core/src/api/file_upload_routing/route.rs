@@ -59,14 +59,14 @@ pub struct RouteDeps<'deps, Catalog, Grants, Providers, Repo, Balancer> {
 }
 
 // route_create_file's arguments; upload is the _create_file_request with the caller's kwargs in its params
-pub struct RouteRequest<'request, Logger, Client> {
+pub struct RouteRequest<'request, Logger, Client, Selection = &'request str> {
     pub upload: UploadInput<Logger, Client>,
     pub principal: &'request Principal,
     pub team_id: Option<&'request str>,
     pub target_model_names: &'request [String],
     pub is_router_model: bool,
     pub router_model: Option<&'request str>,
-    pub custom_llm_provider: Provider<'request>,
+    pub custom_llm_provider: Selection,
     pub model: Option<&'request str>,
     pub target_storage: Option<&'request str>,
 }
@@ -92,9 +92,9 @@ type Routed<Catalog, Grants, Providers, Balancer> = Result<
 >;
 
 // route_create_file: explicit or executed storage, then the named model, managed targets, the legacy balancer, files_settings
-pub async fn route_create_file<Catalog, Grants, Providers, Repo, Balancer>(
+pub async fn route_create_file<'request, Catalog, Grants, Providers, Repo, Balancer, Selection>(
     deps: RouteDeps<'_, Catalog, Grants, Providers, Repo, Balancer>,
-    request: RouteRequest<'_, Providers::Logger, Providers::Client>,
+    request: RouteRequest<'request, Providers::Logger, Providers::Client, Selection>,
 ) -> Routed<Catalog, Grants, Providers, Balancer>
 where
     Catalog: CredentialCatalog + Sync,
@@ -102,6 +102,8 @@ where
     Providers: FileWriteProviders<Logger: Send, Client: Send>,
     Repo: FileContentRepository,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
+    Provider<'request>: From<Selection>,
+    Selection: Send,
 {
     let explicit = request
         .target_storage
@@ -141,9 +143,9 @@ where
 }
 
 // the branches past storage: the named model's credentials, then managed targets, the legacy balancer, or files_settings
-async fn provider_upload<Catalog, Grants, Providers, Repo, Balancer>(
+async fn provider_upload<'request, Catalog, Grants, Providers, Repo, Balancer, Selection>(
     deps: &RouteDeps<'_, Catalog, Grants, Providers, Repo, Balancer>,
-    request: RouteRequest<'_, Providers::Logger, Providers::Client>,
+    request: RouteRequest<'request, Providers::Logger, Providers::Client, Selection>,
 ) -> Routed<Catalog, Grants, Providers, Balancer>
 where
     Catalog: CredentialCatalog + Sync,
@@ -151,6 +153,8 @@ where
     Providers: FileWriteProviders<Logger: Send, Client: Send>,
     Repo: Sync,
     Balancer: RouterFileCreate<Providers::Logger, Providers::Client>,
+    Provider<'request>: From<Selection>,
+    Selection: Send,
 {
     if let Some(model) = request.model {
         let call = ModelUpload {
@@ -172,7 +176,7 @@ where
         let file = balancer.acreate_file(model, &upload).await;
         return file.map(RoutedFile::Provider).map_err(RouteError::Router);
     }
-    let selected = request.custom_llm_provider;
+    let selected = Provider::from(request.custom_llm_provider);
     let provider = selected.name();
     let team =
         get_team_provider_credentials(deps.router, request.principal, provider, deps.expansion)?;

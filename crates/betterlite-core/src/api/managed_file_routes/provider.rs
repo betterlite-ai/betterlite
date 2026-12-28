@@ -10,6 +10,12 @@ pub enum Provider<'name> {
     Hint(&'name str),
 }
 
+impl<'name, Name: AsRef<str> + ?Sized> From<&'name Name> for Provider<'name> {
+    fn from(name: &'name Name) -> Self {
+        Self::Hint(name.as_ref())
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("'{}' is not a valid LlmProviders", .0.name())]
 pub struct Rejected<'name>(Provider<'name>);

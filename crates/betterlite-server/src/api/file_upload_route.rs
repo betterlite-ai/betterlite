@@ -118,8 +118,10 @@ async fn run<'call>(
     let (source, model) = balance(call.server, checked.file).await?;
     checked.file = source;
     let facts: KeyFacts = transcode(call.key).map_err(internal)?;
-    let team = facts.team_metadata.as_ref();
-    let enforced = team.and_then(|bag| bag.get("enforced_file_expires_after"));
+    let enforced = facts
+        .team_metadata
+        .as_ref()
+        .and_then(|bag| bag.get("enforced_file_expires_after"));
     let expires = expiry::enforce(enforced, client)?;
     tracing::debug!("create_file expires_after: {expires:?}");
     let hint = path.map_or(Provider::Hint(&provider), Provider::Path);
