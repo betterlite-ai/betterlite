@@ -154,22 +154,20 @@ pub(super) async fn next_batch(
     parser: &mut SseParser,
     origin: &Origin,
     usage: &Accumulator,
-) -> io::Result<(Vec<Vec<u8>>, bool)> {
+) -> io::Result<Vec<Vec<u8>>> {
     let read = upstream.next().await.transpose().map_err(timed_out);
     if matches!(read, Err(HttpError::Request(_)))
         && let Origin::Provider(provider) = origin
         && usage.accepts_disconnect(&provider.slug)
     {
-        return Ok((Vec::new(), true));
+        return Ok(vec![b"[DONE]".to_vec()]);
     }
-    let next = read.map_err(io::Error::other)?;
-    let mut events = match next.as_deref() {
-        Some(bytes) => parser.push(bytes).map_err(io::Error::other)?,
-        None => parser.finish(),
-    };
-    let done = events.iter().position(|event| event == b"[DONE]");
-    events.truncate(done.unwrap_or(events.len()));
-    Ok((events, next.is_none() || done.is_some()))
+    if let Some(bytes) = read.map_err(io::Error::other)? {
+        return parser.push(&bytes).map_err(io::Error::other);
+    }
+    let mut last = parser.finish();
+    last.push(b"[DONE]".to_vec());
+    Ok(last)
 }
 
 pub(super) async fn close(

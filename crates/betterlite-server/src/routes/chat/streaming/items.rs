@@ -134,13 +134,15 @@ impl Reader {
 
     async fn read(&mut self) -> Read {
         let upstream = &mut self.source.upstream;
-        let batch = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
-        let (events, finished) = match batch {
-            Ok(pair) => pair,
-            Err(error) => return failed_read(Vec::new(), relay_failure(&error)),
-        };
+        let mut events =
+            match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
+                Ok(batch_events) => batch_events,
+                Err(error) => return failed_read(Vec::new(), relay_failure(&error)),
+            };
+        let done = events.iter().position(|event| event == b"[DONE]");
+        events.truncate(done.unwrap_or(events.len()));
         let mut read = self.decoded(events);
-        if !finished || matches!(read.ending, Ending::Failed) {
+        if done.is_none() || matches!(read.ending, Ending::Failed) {
             return read;
         }
         let source = &self.source;
@@ -152,9 +154,8 @@ impl Reader {
             Some(_) => Box::pin(self.billing.finish(&source.model)).await.unzip().0,
             None => frames.pop(),
         };
-        for frame in frames {
-            read.items.push(Ok(self.logged_chunk(frame)));
-        }
+        read.items
+            .extend(frames.into_iter().map(|frame| Ok(self.logged_chunk(frame))));
         let item = report.map(|body| self.logged_chunk(body));
         if self.source.include_usage {
             read.items.extend(item.map(Ok));

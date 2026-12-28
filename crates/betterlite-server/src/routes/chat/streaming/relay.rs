@@ -58,9 +58,17 @@ impl FrameSource<io::Error> for RelaySource {
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
         let upstream = &mut self.upstream;
-        let (events, finished) =
-            next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?;
+        let events = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await?;
         for event in events {
+            if event == b"[DONE]" {
+                let tracker = &self.executor.client.tracker;
+                for frame in close(&mut self.usage, &self.counter, tracker).await? {
+                    let text = serde_json::to_string(&frame)?;
+                    pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                }
+                pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+                return Ok(true);
+            }
             let redactor = &self.executor.redactor;
             let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))?
             {
@@ -78,15 +86,7 @@ impl FrameSource<io::Error> for RelaySource {
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
             }
         }
-        if finished {
-            let tracker = &self.executor.client.tracker;
-            for frame in close(&mut self.usage, &self.counter, tracker).await? {
-                let text = serde_json::to_string(&frame)?;
-                pending.push_back(Bytes::from(format!("data: {text}\n\n")));
-            }
-            pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-        }
-        Ok(finished)
+        Ok(false)
     }
 }
 
