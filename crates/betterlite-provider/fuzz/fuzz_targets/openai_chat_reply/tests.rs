@@ -746,6 +746,7 @@ fn registers_model_info_output_character_rate() {
     "0.00009625"
 )]
 #[case::priority_only("input_cost_per_token_priority: 0.00001", "null", "0.00005")]
+#[case::flat_input_only("input_cost_per_token: 0.00001", "null", "0.00005525")]
 #[tokio::test]
 async fn bills_priority_rates(#[case] fields: &str, #[case] base: &str, #[case] expected: &str) {
     let row = format!(
