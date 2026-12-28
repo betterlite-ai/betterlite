@@ -9,4 +9,10 @@ deviations:
   - what: Each HTTP hop of a Runway speech poll or artifact download has a 6000-second total deadline in addition to the configured per-read timeout and five-second connect timeout.
     why: A peer sending occasional data could otherwise keep the request open indefinitely. The shared HTTP transport also starts its first read timer when the request starts, so a short read timeout can expire during connection setup.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L170-L175
+  - what: Speech submission retries retain the selected deployment's TLS verification policy when constructing a fresh client.
+    why: Falling back to disabled global verification would let an untrusted server receive the retried speech request and its credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L838
+  - what: Each MiniMax and Runway speech POST has a 6000-second safety deadline per HTTP hop in addition to deployment-specific connection and read timeouts.
+    why: A peer sending occasional data cannot keep the request open indefinitely. The shared HTTP client also starts its first read timer during connection setup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/aiohttp_transport.py#L389-L393
 kept_bugs: []

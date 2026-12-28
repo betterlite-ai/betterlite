@@ -292,6 +292,7 @@ async fn speech_retries_connect() {
         shared: &provider_at(refused.address),
         tasks: &client(),
         deployment: Some("voice"),
+        httpx: false,
         fresh: || ready(Some(provider_at(server.address))),
     };
     let operations = ProviderSpeechOperations {
@@ -336,6 +337,7 @@ async fn speech_uses_deployment_tls() {
         shared: &shared,
         tasks: &client(),
         deployment: Some("voice"),
+        httpx: false,
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("the deployment client must handle this submission")
         },

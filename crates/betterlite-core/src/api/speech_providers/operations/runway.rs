@@ -36,6 +36,7 @@ use crate::api::runway::tasks::settings::RunwaySettings;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
+use crate::api::speech_providers::runway_config::version_header;
 
 const KEY_NAMES: &[&str] = &["RUNWAYML_API_SECRET", "RUNWAYML_API_KEY"];
 // Bound a continuously trickling response separately from the client's resettable read timeout.
@@ -162,6 +163,8 @@ where
             )
             .map_err(|error| failure(&RunwaySpeechError::Task(error)))?;
         headers.extend(extra_headers(call.extra_headers)?);
+        version_header(&mut headers, call.extra_headers, &self.settings.api_version)
+            .map_err(|error| failure(&RunwaySpeechError::Task(error)))?;
         if let Some(bearer) = headers.get_mut(AUTHORIZATION) {
             bearer.set_sensitive(true);
         }
@@ -201,14 +204,20 @@ where
 }
 
 fn failure(error: &RunwaySpeechError) -> SpeechCallError {
-    let message = error.to_string();
+    let mut message = error.to_string();
     let class = match error {
         RunwaySpeechError::Submission { status, .. } => return provider_error(*status, message),
         // Poll and download use raise_for_status outside the submission exception handler.
         RunwaySpeechError::DownloadStatus { .. }
         | RunwaySpeechError::Task(RunwayTaskError::HttpStatus { .. }) => "HTTPStatusError",
         RunwaySpeechError::Task(RunwayTaskError::TimedOut { .. }) => "TimeoutError",
-        RunwaySpeechError::Download(_) | RunwaySpeechError::Task(RunwayTaskError::Transport(_)) => {
+        RunwaySpeechError::Download(transport)
+        | RunwaySpeechError::Task(RunwayTaskError::Transport(transport)) => {
+            if let TransportError::Deadline(source) = transport
+                && source.url().is_some_and(|url| url.scheme() == "https")
+            {
+                "The read operation timed out".clone_into(&mut message);
+            }
             "APIConnectionError"
         }
         RunwaySpeechError::MissingTaskId
@@ -275,6 +284,15 @@ where
         request: OutboundRequest,
         max_bytes: usize,
     ) -> Result<UpstreamResponse, TransportError> {
-        self.tasks.fetch(request, max_bytes).await
+        let reply = self.tasks.send_following(request).await?;
+        // A body timeout lacks the URL that the initial request error carries.
+        let url = reply.response.url().clone();
+        reply.buffered(max_bytes).await.map_err(|error| {
+            if let TransportError::Deadline(source) = error {
+                TransportError::Deadline(source.with_url(url))
+            } else {
+                error
+            }
+        })
     }
 }

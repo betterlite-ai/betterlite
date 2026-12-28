@@ -13,6 +13,8 @@ config: |-
     num_retries: 0
     disable_cooldowns: true
 env:
+  DISABLE_AIOHTTP_TRUST_ENV: "true"
+  NO_PROXY: "127.0.0.1,localhost"
   HTTPS_PROXY: "{{runway_proxy}}"
   SSL_CERT_FILE: "{{upstream_ca}}"
   RUNWAYML_POLLING_TIMEOUT: "15"
@@ -171,6 +173,23 @@ steps:
       - status: 403
         headers: {content-type: application/json}
         body: {detail: forbidden}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+  - name: failed-task-no-deployments
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo, extra_headers: {x-runway-version: "2029-01-01"}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: unavailable}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: FAILED, failure: No deployments available}
     compare:
       headers: [content-type]
       headers_present: [x-litellm-call-id]

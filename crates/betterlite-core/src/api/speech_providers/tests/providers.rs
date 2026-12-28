@@ -134,7 +134,12 @@ pub(super) fn assert_submission_error(
 pub(super) fn provider_at(address: SocketAddr) -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let builder = base_builder().resolve("speech.test", address);
-    ProxiedClient::build(builder, &Arc::new(policy), TransportLimits::DEFAULT).unwrap()
+    let limits = TransportLimits {
+        connect_timeout: Duration::from_millis(250),
+        read_timeout: Duration::from_millis(250),
+        ..TransportLimits::DEFAULT
+    };
+    ProxiedClient::build(builder, &Arc::new(policy), limits).unwrap()
 }
 
 pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool, attempts: usize) {
@@ -152,6 +157,7 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
         tasks: &client(),
         // Single attempts also exercise timeouts while consuming a streaming speech reply.
         deployment: refused.as_ref().map(|_| "voice"),
+        httpx: false,
         fresh: || ready(Some(provider_at(address))),
     };
     let operations = ProviderSpeechOperations {

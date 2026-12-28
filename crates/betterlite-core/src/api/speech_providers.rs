@@ -8,4 +8,64 @@ mod runway_config;
 pub mod settings;
 pub mod soniox;
 
+use std::error::Error as StdError;
+use std::io::{Error as IoError, ErrorKind};
+
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::transport_error::TransportError;
+use h2::Error as StreamError;
+use hyper::Error as HyperError;
+use url::Url;
+
+fn retry_submission(
+    client: &ProxiedClient,
+    url: &Url,
+    error: &TransportError,
+    httpx: bool,
+) -> bool {
+    if let TransportError::Connect(source) = error {
+        // A redirect can change the proxy route. DNS failure is distinct from proxy refusal.
+        return source.is_dns() || client.policy.route(source.url().unwrap_or(url)).is_none();
+    }
+    let before_headers = matches!(error, TransportError::Request(_));
+    if !(before_headers || httpx && matches!(error, TransportError::Body(_))) {
+        return false;
+    }
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        if retry_cause(source, httpx) {
+            return true;
+        }
+        cause = source.source();
+    }
+    false
+}
+
+fn retry_error(failure: TransportError) -> TransportError {
+    if let TransportError::Deadline(source) | TransportError::ConnectTimeout(source) = failure {
+        TransportError::Request(source)
+    } else {
+        failure
+    }
+}
+
+fn retry_cause(source: &(dyn StdError + 'static), httpx: bool) -> bool {
+    if let Some(socket) = source.downcast_ref::<IoError>() {
+        return if httpx {
+            socket.kind() == ErrorKind::UnexpectedEof
+        } else {
+            socket.kind() == ErrorKind::ConnectionReset
+        };
+    }
+    if !httpx {
+        return false;
+    }
+    if let Some(protocol) = source.downcast_ref::<HyperError>() {
+        return protocol.is_incomplete_message() || protocol.is_parse();
+    }
+    source
+        .downcast_ref::<StreamError>()
+        .is_some_and(StreamError::is_remote)
+}
+
 mod tests;

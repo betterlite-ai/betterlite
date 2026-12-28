@@ -19,14 +19,25 @@ use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::refused_port::RefusedPort;
-use futures_util::future::join;
+use futures_util::future::{Either, join, select};
+use h2::Reason;
+use h2::server::handshake;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rcgen::generate_simple_self_signed;
 use rstest::rstest;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+};
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
 
 use super::support::{
     BodyPreparation, FakeHooks, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post,
@@ -54,14 +65,20 @@ fn configured_routes(
     reader: &Arc<RecordingReader>,
     first_client: Option<ProxiedClient>,
 ) -> AudioState {
-    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let environment = config
+        .environment_variables
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.clone(), value.as_ref()?.expose_secret().to_owned()))
+        })
+        .collect();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let mut client = executor.client.clone();
     if let Some(initial) = first_client {
         let id = executor.deployments.first().unwrap().model_id.clone();
         client.deployments = Arc::new(BTreeMap::from([(id, initial)]));
     }
-    let mut dependencies =
-        shared(Arc::clone(&executor.model_cost), client, BTreeMap::new()).unwrap();
+    let mut dependencies = shared(Arc::clone(&executor.model_cost), client, environment).unwrap();
     let local = key
         .into_iter()
         .map(|name| (name.to_owned(), String::from("shadowed")))
@@ -94,8 +111,7 @@ fn refused_provider(port: u16) -> (TcpSocket, ProxiedClient) {
     socket.bind(address).unwrap();
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let builder = base_builder().resolve("localhost", address);
-    let client =
-        ProxiedClient::build(builder, &Arc::new(policy), TransportLimits::DEFAULT).unwrap();
+    let client = ProxiedClient::build(builder, &Arc::new(policy), submission_limits()).unwrap();
     (socket, client)
 }
 
@@ -308,7 +324,8 @@ async fn speech_proxy_refusal(#[case] model: &str, #[case] kind: JsonValue) {
     let refused = RefusedPort::bind().unwrap();
     let environment = BTreeMap::from([(String::from("HTTP_PROXY"), refused.address.to_string())]);
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
-    let proxied = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let proxied =
+        ProxiedClient::build(base_builder(), &Arc::new(policy), submission_limits()).unwrap();
     let state = configured_routes(
         speech_config(&base, model),
         None,
@@ -369,13 +386,21 @@ const TRUNCATED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{";
 async fn accept_post(listener: &TcpListener) -> TcpStream {
     let (mut socket, _address) = listener.accept().await.unwrap();
     // Drain the entire POST so closing the socket sends a clean EOF instead of a reset.
+    let request = receive(&mut socket).await;
+    assert!(request.starts_with("POST "));
+    socket
+}
+
+async fn receive<T>(socket: &mut T) -> String
+where
+    T: AsyncRead + Unpin + Send,
+{
     let mut buffer = Vec::new();
     while read_request(&mut buffer.as_slice()).is_err() {
         assert!(buffer.len() < 8192);
         assert_ne!(socket.read_buf(&mut buffer).await.unwrap(), 0);
     }
-    assert!(buffer.starts_with(b"POST "));
-    socket
+    String::from_utf8(buffer).unwrap()
 }
 
 #[rstest]
@@ -474,4 +499,241 @@ async fn speech_invalid_task_timeout() {
         error.pointer("/error/message").and_then(JsonValue::as_str),
         Some("could not initialize the speech client")
     );
+}
+
+fn submission_limits() -> TransportLimits {
+    let timeout = Duration::from_secs(1);
+    TransportLimits {
+        connect_timeout: timeout,
+        read_timeout: timeout,
+        ..TransportLimits::DEFAULT
+    }
+}
+
+#[rstest]
+#[case::reset(false, b"")]
+#[case::httpx_disconnect(true, b"")]
+#[case::httpx_truncated(true, TRUNCATED)]
+#[case::httpx_invalid(true, b"HTTP/1.1 200 OK\r\nbad\r\n\r\n")]
+#[tokio::test]
+async fn speech_protocol_retry(#[case] http2: bool, #[case] first: &[u8]) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = speech_config(&base, MINIMAX);
+    config.environment_variables.insert(
+        String::from("LITELLM_HTTP2"),
+        Some(SecretString::from(http2.to_string())),
+    );
+    let state = configured_routes(config, None, &Arc::default(), None);
+    let serve_posts = async {
+        let mut initial = accept_post(&listener).await;
+        if http2 {
+            initial.write_all(first).await.unwrap();
+        } else {
+            initial.set_zero_linger().unwrap();
+        }
+        drop(initial);
+        let mut retry = accept_post(&listener).await;
+        retry.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
+    };
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, serve_posts))
+        .await
+        .unwrap();
+    assert_eq!(body_bytes(response).await, b"ID3");
+}
+
+#[rstest]
+#[case::minimax(MINIMAX, AUDIO)]
+#[case::runway(RUNWAY, "invalid")]
+#[tokio::test]
+async fn speech_progressing_post(#[case] model: &str, #[case] body: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let state = configured_routes(speech_config(&base, model), None, &Arc::default(), None);
+    let progressing = async {
+        let mut socket = accept_post(&listener).await;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        socket.write_all(head.as_bytes()).await.unwrap();
+        for chunk in body.as_bytes().chunks(body.len().div_ceil(4)) {
+            sleep(Duration::from_millis(400)).await;
+            socket.write_all(chunk).await.unwrap();
+        }
+    };
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, progressing))
+        .await
+        .unwrap();
+    if model == MINIMAX {
+        assert_eq!(body_bytes(response).await, b"ID3");
+    } else {
+        assert_envelope(response, 200, &JsonValue::Null).await;
+    }
+}
+
+fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
+    let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+    let mut server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
+        .unwrap();
+    server.alpn_protocols.push(protocol.to_vec());
+    TlsAcceptor::from(Arc::new(server))
+}
+
+#[tokio::test]
+async fn speech_retry_keeps_tls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (_socket, initial) = refused_provider(port);
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://localhost:{port}', api_key: deployed, ssl_verify: true, timeout: 1}}\nlitellm_settings: {{ssl_verify: false}}"
+    );
+    let state = configured_routes(
+        config_with(&source, &[]),
+        None,
+        &Arc::default(),
+        Some(initial),
+    );
+    let accept = async {
+        let (socket, _peer) = listener.accept().await.unwrap();
+        // Trusting the global setting would allow this self-signed certificate.
+        speech_tls(b"http/1.1").accept(socket).await.unwrap_err();
+    };
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, accept))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn speech_http2_stream_reset() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://{address}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{ssl_verify: false}}\nenvironment_variables: {{LITELLM_HTTP2: 'true'}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let serve_posts = async {
+        let (initial, _first) = listener.accept().await.unwrap();
+        let tls = speech_tls(b"h2").accept(initial).await.unwrap();
+        let mut connection = handshake(tls).await.unwrap();
+        let (request, mut sender) = connection.accept().await.unwrap().unwrap();
+        assert_eq!(request.method(), "POST");
+        sender.send_reset(Reason::PROTOCOL_ERROR);
+        let retry = async {
+            let (fresh, _second) = listener.accept().await.unwrap();
+            let mut socket = speech_tls(b"http/1.1").accept(fresh).await.unwrap();
+            assert!(receive(&mut socket).await.starts_with("POST "));
+            socket
+                .write_all(&reply("200 OK", &[], AUDIO))
+                .await
+                .unwrap();
+        };
+        // Poll the original connection to flush the reset while the new client reconnects.
+        if let Either::Right((_closed, pending)) =
+            select(Box::pin(retry), Box::pin(connection.accept())).await
+        {
+            pending.await;
+        }
+    };
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(6), join(request, serve_posts))
+        .await
+        .unwrap();
+    assert_eq!(body_bytes(response).await, b"ID3");
+}
+
+const TASK_HOST: &str = "api.dev.runwayml.com";
+
+async fn runway_poll(proxy: &TcpListener) -> TlsStream<TcpStream> {
+    let (mut socket, _peer) = proxy.accept().await.unwrap();
+    let tunnel = receive(&mut socket).await;
+    assert!(tunnel.starts_with(&format!("CONNECT {TASK_HOST}:443 HTTP/1.1")));
+    socket
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .unwrap();
+    let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+    let request = receive(&mut tls).await;
+    assert!(request.starts_with("GET /v1/tasks/job HTTP/1.1"));
+    assert!(request.contains("authorization: Bearer deployed"));
+    assert!(request.contains("x-runway-version: 2029-01-01, 2024-11-06"));
+    tls
+}
+
+#[derive(Clone, Copy)]
+enum TaskFailure {
+    Poll,
+    Artifact,
+    Failed,
+}
+
+async fn runway_response(proxy: &TcpListener, stage: TaskFailure) {
+    let mut poll = runway_poll(proxy).await;
+    if matches!(stage, TaskFailure::Failed) {
+        let body = r#"{"status":"FAILED","failure":"No deployments available"}"#;
+        poll.write_all(&reply("200 OK", &[], body)).await.unwrap();
+        return;
+    }
+    if matches!(stage, TaskFailure::Poll) {
+        sleep(Duration::from_secs(1)).await;
+        return;
+    }
+    // A GET to the loopback artifact must bypass HTTPS_PROXY via NO_PROXY.
+    let artifact = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = artifact.local_addr().unwrap();
+    let done = format!(r#"{{"status":"SUCCEEDED","output":["https://{address}/audio"]}}"#);
+    poll.write_all(&reply("200 OK", &[], &done)).await.unwrap();
+    let (socket, _peer) = artifact.accept().await.unwrap();
+    let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+    let request = receive(&mut tls).await;
+    assert!(request.starts_with("GET /audio HTTP/1.1"));
+    assert!(!request.contains("authorization:"));
+    tls.write_all(TRUNCATED).await.unwrap();
+    sleep(Duration::from_secs(1)).await;
+}
+
+#[rstest]
+#[case::poll(TaskFailure::Poll, 408)]
+#[case::artifact(TaskFailure::Artifact, 408)]
+#[case::failed(TaskFailure::Failed, 429)]
+#[tokio::test]
+async fn speech_tls_task_errors(#[case] stage: TaskFailure, #[case] status: u16) {
+    let task = reply("200 OK", &[], r#"{"id":"job"}"#);
+    let server = serve_each(vec![task]).unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap();
+    let base = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{RUNWAY}', api_base: 'http://{base}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{ssl_verify: false, request_timeout: 0.5}}\nenvironment_variables:\n  DISABLE_AIOHTTP_TRUST_ENV: 'true'\n  HTTPS_PROXY: 'http://{address}'\n  NO_PROXY: '127.0.0.1'"
+    );
+    let mut state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let hooks = FakeHooks::new();
+    state.hooks = Arc::<FakeHooks>::clone(&hooks);
+    let body =
+        r#"{"model":"tts","input":"hello","extra_headers":{"x-runway-version":"2029-01-01"}}"#;
+    let request = post_json(state, SPEECH, body);
+    let (response, ()) = timeout(
+        Duration::from_secs(6),
+        join(request, runway_response(&proxy, stage)),
+    )
+    .await
+    .unwrap();
+    assert_envelope(response, status, &JsonValue::Null).await;
+    let calls = server.finish().unwrap();
+    assert!(
+        calls[0]
+            .head
+            .contains("x-runway-version: 2029-01-01, 2024-11-06")
+    );
+    let AudioFailure::Other(failure) = hooks.only_failure() else {
+        panic!("expected the speech provider error")
+    };
+    assert_eq!(failure.code, status.to_string());
+    assert!(!failure.message.contains("No deployments available"));
 }

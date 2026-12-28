@@ -2,18 +2,18 @@ use std::fmt::Display;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
+use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::runway::speech::response::task_limits;
 use betterlite_core::api::speech_call::call::SpeechCall;
-use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
+use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_core::api::speech_call::service::SpeechDispatch;
 use betterlite_core::api::speech_chat_bridge::{
     SpeechCompletionCall, SpeechCompletionOutput, SpeechCompletions,
 };
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
-use betterlite_core::api::speech_providers::operations::runway::map_failure;
 use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperations, SpeechClients};
-use betterlite_error::envelope::WireField;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
@@ -21,12 +21,12 @@ use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_redact::secret::Redactor;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
 
 use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
+use super::provider_error::failure;
 use super::support::{Routing, call_logging, has_slug};
 use crate::state::ServerState;
 
@@ -36,17 +36,20 @@ pub(super) async fn speech(
     deployment: &ChatDeployment,
 ) -> Result<ServedSpeech, AudioFailure> {
     let tasks = task_client(state, &deployment.litellm_model).await?;
+    let submission = Submission::resolve(state, deployment)?;
+    let initial = submission.initial(state, deployment).await?;
     let routing = Routing::new(state);
     let snapshot = state.shared.model_cost.load();
     let context = routing.context(&snapshot.catalog);
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
     let clients = SpeechClients {
-        shared: &state.shared.client,
+        shared: &initial,
         tasks: &tasks,
         deployment: has_slug(&deployment.litellm_model, &["minimax", "runwayml"])
             .then_some(deployment.model_id.as_str()),
-        fresh: || fresh_client(state, deployment),
+        httpx: submission.httpx,
+        fresh: || submission.fresh(state),
     };
     let operations = ProviderSpeechOperations {
         transport: &clients,
@@ -79,34 +82,117 @@ async fn task_client(state: &ServerState, model: &str) -> Result<ProxiedClient, 
     }
     let limits =
         task_limits(state.config.sections.routing_timeouts.global).map_err(client_failure)?;
-    build_client(state, None, limits).await
+    let tls = TlsPolicy::resolve(&state.config, &state.shared.environment, None)
+        .map_err(client_failure)?;
+    build_client(state, tls, limits, httpx_proxy(state)?).await
 }
 
-async fn fresh_client(state: &ServerState, deployment: &ChatDeployment) -> Option<ProxiedClient> {
-    let index = state
-        .executor
-        .deployments
+fn httpx_proxy(state: &ServerState) -> Result<Arc<ProxyPolicy>, AudioFailure> {
+    // HTTPX uses the environment proxies independently of the aiohttp trust switches.
+    let proxies = state
+        .shared
+        .environment
         .iter()
-        .position(|entry| entry.model_id == deployment.model_id)?;
-    let entry = state.config.model_list.get(index)?;
-    build_client(
-        state,
-        entry.litellm_params.ssl_verify,
-        TransportLimits::DEFAULT,
-    )
-    .await
-    .ok()
+        .filter(|(name, _)| {
+            name.to_ascii_lowercase().ends_with("_proxy") || name.as_str() == "REQUEST_METHOD"
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    ProxyPolicy::resolve(&ProxyTrust::default(), &proxies)
+        .map(Arc::new)
+        .map_err(client_failure)
+}
+
+struct Submission {
+    tls: TlsPolicy,
+    limits: TransportLimits,
+    policy: Arc<ProxyPolicy>,
+    httpx: bool,
+}
+
+impl Submission {
+    fn resolve(state: &ServerState, deployment: &ChatDeployment) -> Result<Self, AudioFailure> {
+        let verify = state
+            .executor
+            .deployments
+            .iter()
+            .position(|entry| entry.model_id == deployment.model_id)
+            .and_then(|index| state.config.model_list.get(index))
+            .and_then(|entry| entry.litellm_params.ssl_verify);
+        let tls = TlsPolicy::resolve(&state.config, &state.shared.environment, verify)
+            .map_err(client_failure)?;
+        let httpx = tls.http2
+            || state
+                .config
+                .sections
+                .aiohttp_transport_toggle
+                .disable_aiohttp_transport;
+        let policy = if httpx {
+            httpx_proxy(state)?
+        } else {
+            Arc::clone(&state.shared.client.policy)
+        };
+        let limits = TransportLimits {
+            connect_timeout: deployment.timeout,
+            read_timeout: deployment.timeout,
+            ..TransportLimits::DEFAULT
+        };
+        Ok(Self {
+            tls,
+            limits,
+            policy,
+            httpx,
+        })
+    }
+
+    async fn initial(
+        &self,
+        state: &ServerState,
+        deployment: &ChatDeployment,
+    ) -> Result<ProxiedClient, AudioFailure> {
+        let shared = &state.shared.client;
+        if shared.network_mock || !has_slug(&deployment.litellm_model, &["minimax", "runwayml"]) {
+            return Ok(shared.clone());
+        }
+        let client = shared
+            .deployments
+            .get(&deployment.model_id)
+            .unwrap_or(shared);
+        if !self.httpx
+            && client.limits.connect_timeout == self.limits.connect_timeout
+            && client.limits.read_timeout == self.limits.read_timeout
+        {
+            return Ok(client.clone());
+        }
+        build_client(
+            state,
+            self.tls.clone(),
+            self.limits,
+            Arc::clone(&self.policy),
+        )
+        .await
+    }
+
+    async fn fresh(&self, state: &ServerState) -> Option<ProxiedClient> {
+        // A retry must retain the deployment's verification settings even if the global policy is weaker.
+        build_client(
+            state,
+            self.tls.clone(),
+            self.limits,
+            Arc::clone(&self.policy),
+        )
+        .await
+        .ok()
+    }
 }
 
 async fn build_client(
     state: &ServerState,
-    verify: Option<bool>,
+    tls: TlsPolicy,
     limits: TransportLimits,
+    policy: Arc<ProxyPolicy>,
 ) -> Result<ProxiedClient, AudioFailure> {
     let shared = &state.shared.client;
-    let tls = TlsPolicy::resolve(&state.config, &state.shared.environment, verify)
-        .map_err(client_failure)?;
-    let policy = Arc::clone(&shared.policy);
     // Applying TLS policy can read SSL_CERT_FILE synchronously.
     let mut client = shared
         .tracker
@@ -192,47 +278,6 @@ fn content_type(headers: &IndexMap<String, String>) -> Option<String> {
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
         .map(|(_, value)| value.clone())
-}
-
-fn failure(mut exception: SpeechException, model: &str, redactor: &Redactor) -> AudioFailure {
-    if let Some(name) = model.strip_prefix("runwayml/")
-        && let SpeechFailure::Class { class } = &exception.failure
-    {
-        exception.failure =
-            SpeechFailure::Mapped(map_failure(class, &exception.message, name, redactor));
-    }
-    let (status, error_type, param) = match &exception.failure {
-        SpeechFailure::Mapped(class) => {
-            let metadata = class.metadata();
-            (metadata.status_code, metadata.error_type, metadata.param)
-        }
-        // aspeech wraps a provider exception without a status in APIConnectionError.
-        SpeechFailure::Class { .. } => (500, WireField::Null, WireField::Null),
-    };
-    if !has_slug(model, &["minimax", "runwayml"]) {
-        return AudioFailure::Other(generic_failure(
-            exception.message,
-            None,
-            None,
-            Some(status),
-            None,
-        ));
-    }
-    // Classification needs the provider text, but an echoed credential must never reach hooks or callers.
-    let message = format!("the speech provider request failed with status {status}");
-    let mut response = generic_failure(message, None, None, Some(status), None);
-    // The shared audio renderer carries an explicit null type as an empty string.
-    response.error_type = match error_type {
-        WireField::Text(value) => value,
-        WireField::Null => String::new(),
-        WireField::Missing(_) => String::from("None"),
-    };
-    response.param = match param {
-        WireField::Text(value) => Some(value),
-        WireField::Null => None,
-        WireField::Missing(_) => Some(String::from("None")),
-    };
-    AudioFailure::Other(response)
 }
 
 struct NoCompletions;

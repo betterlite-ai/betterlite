@@ -75,6 +75,7 @@ impl LocalRunway {
             shared: &self.http,
             tasks: &self.http,
             deployment: Some("voice"),
+            httpx: false,
             fresh: || ready(None),
         }
     }
@@ -564,6 +565,7 @@ async fn speech_retries_proxy_dns() {
         shared: &shared,
         tasks: &shared,
         deployment: Some("voice"),
+        httpx: false,
         fresh: || {
             let builder = base_builder().resolve(&host, proxy.address);
             ready(Some(
@@ -607,6 +609,7 @@ async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
         shared: &shared,
         tasks: &shared,
         deployment: Some("voice"),
+        httpx: false,
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("a refused proxy connection must not trigger a retry")
         },
@@ -631,6 +634,7 @@ async fn speech_retry_exhausted() {
         shared: &with_proxy(&proxy.address.to_string()),
         tasks: &client(),
         deployment: Some("voice"),
+        httpx: false,
         fresh: || ready(Some(retry.lock().unwrap().take().expect("only one retry"))),
     };
     let operations = ProviderSpeechOperations {
@@ -663,6 +667,7 @@ async fn speech_no_replay(#[case] response: &[u8]) {
         shared: &client(),
         tasks: &client(),
         deployment: Some("voice"),
+        httpx: false,
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("the provider already received the submission")
         },

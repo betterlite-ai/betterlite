@@ -10,6 +10,7 @@ use std::mem;
 
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, timed_out};
@@ -25,6 +26,7 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::live_reads::{AudioProvider, CallValues, lookup, provider_answers};
+use super::{retry_error, retry_submission};
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
@@ -36,6 +38,7 @@ pub struct SpeechClients<'call, Fresh> {
     pub shared: &'call ProxiedClient,
     pub tasks: &'call ProxiedClient,
     pub deployment: Option<&'call str>,
+    pub httpx: bool,
     pub fresh: Fresh,
 }
 
@@ -62,13 +65,10 @@ where
             deadline: request.deadline,
         };
         let result = post(client, first).await;
-        // A disconnect or malformed response can follow a billable submission.
-        let Err(TransportError::Connect(source)) = &result else {
+        let Err(error) = &result else {
             return result;
         };
-        // A redirect can change the proxy route. LiteLLM never retries a refused proxy.
-        let target = source.url().unwrap_or(&request.url);
-        if !source.is_dns() && client.policy.route(target).is_some() {
+        if !retry_submission(client, &request.url, error, self.httpx) {
             return result;
         }
         let Some(fresh) = (self.fresh)().await else {
@@ -79,19 +79,13 @@ where
     }
 }
 
-fn retry_error(failure: TransportError) -> TransportError {
-    if let TransportError::Deadline(source) | TransportError::ConnectTimeout(source) = failure {
-        TransportError::Request(source)
-    } else {
-        failure
-    }
-}
-
 // Buffer within each attempt so a payload read failure cannot replay an accepted submission.
 async fn post(
     client: &ProxiedClient,
-    request: OutboundRequest,
+    mut request: OutboundRequest,
 ) -> Result<StreamReply, TransportError> {
+    // The client enforces connect and idle timeouts independently of this safety bound.
+    request.deadline = TransportLimits::DEFAULT.read_timeout;
     let reply = client
         .send_following(request)
         .await?
