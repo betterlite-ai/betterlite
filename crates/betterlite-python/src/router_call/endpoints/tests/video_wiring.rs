@@ -213,7 +213,8 @@ fn endpoint_video_list_fallback() {
     let primary = serve(reply("500 Server Error", &[], "{"), Duration::ZERO).unwrap();
     let backup = serve(reply("200 OK", &[], r#"{"data":[]}"#), Duration::ZERO).unwrap();
     let settings = format!(
-        r#"{{"num_retries":0,"fallbacks":[{{"public":["backup"]}}],"model_list":[
+        r#"{{"num_retries":0,"fallbacks":[{{"public":["backup"]}}],
+        "default_litellm_params":{{"metadata":{{"model_group":"misc","_litellm_router_usage_counted_tokens":0}}}},"model_list":[
         {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"api_base":"http://{}/v1","api_key":"sk-first"}}}},
         {{"model_name":"backup","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":12,"tpm":200,"api_base":"http://{}/v1","api_key":"sk-second"}}}}
     ]}}"#,

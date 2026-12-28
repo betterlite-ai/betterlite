@@ -1,10 +1,10 @@
 use super::{GenericOutcome, ProxyRouter, RouterCaches, WrapperClock};
 use async_trait::async_trait;
-use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
 use betterlite_models::{
     decisions::Json, model_catalog_keys::ModelCostKeys, resolution::ResolutionError,
 };
 use betterlite_provider::api::chat_params::ChatParams;
+use betterlite_router::deployment_affinity::json::deployment_model_name;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::fallback_attempts::metadata::ROUTER_METADATA_BUCKETS;
 use betterlite_router::model_group_info::error::GroupInfoError;
@@ -69,9 +69,7 @@ impl GenericCallExecutor for Usage {
 impl Usage {
     async fn stamp(&self, args: &Args, page: Args) -> Answer {
         // The selected deployment survives a fallback even if metadata defaults override model_group.
-        let group = mapping_field(args, "litellm_metadata")
-            .and_then(|metadata| metadata.get("deployment_model_name"))
-            .and_then(as_text);
+        let group = deployment_model_name(args);
         let snapshot = self.router.catalog_snapshot();
         let rows = self
             .router
