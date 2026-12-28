@@ -1,10 +1,6 @@
-use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
-use crate::azure_dispatch::call::Composition;
-use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
-use crate::legacy_dispatch::settings::LegacyInputs;
-use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
-use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use crate::{operation::OperationError, prepared::body::convert, provider::Provider};
+use std::sync::Arc;
+use std::time::{Duration, TryFromFloatSecsError};
+
 use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_config::types::Config;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -19,10 +15,16 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Deployment
 use betterlite_openai::credentials::{DataResidency, infer_openai_data_residency};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::sync::Arc;
-use std::time::{Duration, TryFromFloatSecsError};
 use thiserror::Error;
 use url::Url;
+
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::azure_dispatch::call::Composition;
+use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
+use crate::legacy_dispatch::settings::LegacyInputs;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use crate::{operation::OperationError, prepared::body::convert, provider::Provider};
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
 const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";

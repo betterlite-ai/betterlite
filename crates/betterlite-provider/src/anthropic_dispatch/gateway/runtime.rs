@@ -1,10 +1,7 @@
-use super::context;
-use crate::anthropic_dispatch::base::Globals;
-use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
-use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
-use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
-use crate::operation::OperationError;
-use crate::prepared::deployment::StreamPrices;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
 use betterlite_anthropic::{credentials::AnthropicSettings, option_primitives::OptionDefaults};
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::cost_adjustments::{AdjustmentKind, Settings};
@@ -40,10 +37,16 @@ use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+use super::context;
+use crate::anthropic_dispatch::base::Globals;
+use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
+use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
+use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
+use crate::operation::OperationError;
+use crate::prepared::deployment::StreamPrices;
+
 pub struct AnthropicBases {
     pub globals: Globals,
 }
