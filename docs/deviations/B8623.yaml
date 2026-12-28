@@ -1,0 +1,15 @@
+task: B8623
+deviations:
+  - what: The two redirect lists are read once from configuration when MCP state is built.
+    why: Registration, authorization and browser routes must use the same policy for the lifetime of the state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_utils.py#L309-L385
+  - what: Each server state keeps its startup Redis or local replay authority through cache reconfiguration.
+    why: Changing authorities could make a previously spent code usable again.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L2067
+  - what: Without a configured proxy base URL the flow uses the request origin even behind a trusted ingress.
+    why: RequestParts carries the resolved client IP. Without the peer address the flow cannot verify who supplied forwarding headers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_utils.py#L138-L160
+  - what: Subject-token validation uses an empty header map and JWT admission errors give a generic token rejection.
+    why: OauthRoot carries one exchange context across requests and JwtAdmission returns a sanitized validation error without the underlying outage classification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/idp_token_exchange.py#L121-L171
+kept_bugs: []

@@ -65,20 +65,18 @@ pub struct Clients {
 
 impl Clients {
     fn database(&self) -> Result<&RoutedStores, StoreFailure> {
-        self.registry
-            .parts
-            .database
-            .get()
-            .ok_or_else(|| StoreFailure {
-                message: "No MCP database connected".to_owned(),
-            })
+        let database = &self.registry.parts.database;
+        database.get().ok_or_else(|| StoreFailure {
+            message: "No MCP database connected".to_owned(),
+        })
     }
 }
 
 // StoreFailure is logged by the flow, so never forward an exception containing credential data.
 fn failure<E>(_error: E) -> StoreFailure {
+    tracing::warn!(cause = type_name::<E>(), "MCP OAuth storage failed");
     StoreFailure {
-        message: format!("MCP OAuth storage failed ({})", type_name::<E>()),
+        message: "MCP OAuth storage failed".to_owned(),
     }
 }
 
@@ -167,12 +165,8 @@ impl ClientStore for Clients {
         encrypt_credentials(&mut blob, self.registry.parts.cipher.as_ref()).map_err(failure)?;
         let sealed = serde_json::to_string(&blob).map_err(failure)?;
         let fields = RowFields::texts(&[("server_id", server_id), ("credentials", &sealed)]);
-        drop(
-            actions
-                .upsert(KeyValues::new(), fields)
-                .await
-                .map_err(failure)?,
-        );
+        let stored = actions.upsert(KeyValues::new(), fields).await;
+        drop(stored.map_err(failure)?);
         Ok(())
     }
 
@@ -182,11 +176,9 @@ impl ClientStore for Clients {
     }
 
     fn is_config_declared(&self, server_id: &str) -> bool {
-        self.registry
-            .config_servers
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(server_id)
+        let servers = &self.registry.config_servers;
+        let configured = servers.read().unwrap_or_else(PoisonError::into_inner);
+        configured.contains_key(server_id)
     }
 }
 
@@ -214,14 +206,10 @@ impl UserTokenStore for Tokens {
             identity_binding_proof: write.identity_binding_proof,
             skip_byok_guard: false,
         };
-        store_user_oauth_credential(
-            &table,
-            &self.credentials.cipher,
-            &record,
-            self.clock.now().with_timezone(&Utc),
-        )
-        .await
-        .map_err(failure)
+        let now = self.clock.now().with_timezone(&Utc);
+        store_user_oauth_credential(&table, &self.credentials.cipher, &record, now)
+            .await
+            .map_err(failure)
     }
 
     async fn warm_cache(&self, write: &TokenWrite<'_>) -> Result<(), StoreFailure> {
@@ -232,10 +220,8 @@ impl UserTokenStore for Tokens {
             ttl_seconds: compute_per_user_token_ttl(write.server, write.token.expires_in),
             identity_binding_proof: write.identity_binding_proof,
         };
-        self.caches
-            .legacy
-            .set(write.user_id, server_id, entry)
-            .await;
+        let cache = &self.caches.legacy;
+        cache.set(write.user_id, server_id, entry).await;
         Ok(())
     }
 }

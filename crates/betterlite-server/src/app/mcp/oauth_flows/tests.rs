@@ -1,0 +1,114 @@
+#![cfg(test)]
+
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{empty_config, state_for};
+use betterlite_core::api::request_destination::RequestData;
+use betterlite_mcp::{
+    gateway_authorize::reply::ConsentPage,
+    gateway_dcr::{
+        ports::{
+            MintProxyCredential as _, ProxyCredentialMintFailure, ReloadUser as _,
+            ReloadUserFailure,
+        },
+        single_use::ClaimOutcome,
+        subject_token::{ExchangeSubjectToken as _, RefusalCode},
+    },
+    idp_token_exchange::AuthorizeSubjectToken as _,
+};
+use betterlite_server_mcp::mcp::{
+    auth_flows::Random as _,
+    oauth_root::JwtSigner as _,
+    oauth_routes::ports::{OauthFlows as _, RequestParts, RouteAuth as _},
+};
+use http::HeaderMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+const CURSOR: &str = "cursor://anysphere.cursor-mcp/oauth/callback";
+
+#[tokio::test]
+async fn config_only_root_uses_live_slots_and_one_guard() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let oauth = &mcp.oauth;
+    let root = oauth.root.lock().unwrap().take().unwrap();
+    assert!(Arc::ptr_eq(&root.registry, &mcp.core.registry.servers));
+    assert!(Arc::ptr_eq(&root.signer.slot, &state.shared.jwt_signer));
+    assert_eq!(root.signer.jwks(), None);
+    assert!(root.clock.now().timestamp() > 0);
+    assert!(Arc::ptr_eq(&root.flows.0, &oauth.flows.0));
+    assert!(Arc::ptr_eq(&root.seal_cipher, &oauth.flows.0.auth.cipher));
+    assert!(oauth.redirect_allowlists.origins.is_empty());
+    assert_eq!(oauth.redirect_allowlists.native_callbacks, [CURSOR]);
+    assert_eq!(oauth.flows.0.dcr.http.deadline, Duration::from_secs(600));
+    assert_eq!(root.guard.claim("grant", 60).await, ClaimOutcome::First);
+    assert_eq!(root.guard.claim("grant", 60).await, ClaimOutcome::Replayed);
+    let reload = root.reload_user.reload_user("amy").await;
+    assert_eq!(reload, Some(ReloadUserFailure::Unresolvable));
+    let mint = root.mint_proxy_credential.mint("amy", None).await;
+    assert_eq!(mint.unwrap_err(), ProxyCredentialMintFailure::Unresolvable);
+    let grants = &root.subject_tokens;
+    let result = grants.exchange("opaque", &root.exchange_context).await;
+    let denial = result.unwrap_err();
+    assert_eq!(denial.error, RefusalCode::UnsupportedGrantType);
+    assert!(!oauth.token_exchange_available);
+}
+
+#[tokio::test]
+async fn one_redirect_policy_and_timeout_reach_both_flows() {
+    let mut config = empty_config();
+    let trust = &mut config.sections.mcp_redirect_trust;
+    trust.trusted_origins = " HTTPS://Example.org:443/cb, *.Company.COM ".to_owned();
+    trust.native_redirect_uris = "App://Host/OAUTH/*,app://host/oauth/*".to_owned();
+    config.sections.routing_timeouts.global.explicitly_set = true;
+    config.sections.routing_timeouts.global.seconds = 17.0_f64;
+    let state = state_for(&config);
+    let mcp = McpState::shared(&state);
+    let lists = &mcp.oauth.redirect_allowlists;
+    let flows = &mcp.oauth.flows.0;
+    assert!(Arc::ptr_eq(lists, &flows.auth.redirect_allowlists));
+    assert!(Arc::ptr_eq(lists, &flows.dcr.redirect_allowlists));
+    assert_eq!(lists.origins, ["example.org", "*.company.com"]);
+    assert_eq!(lists.native_callbacks, [CURSOR, "app://host/oauth/*"]);
+    assert_eq!(flows.dcr.http.deadline, Duration::from_secs(17));
+    assert_eq!(flows.auth.form.deadline, Duration::from_secs(17));
+    let value = serde_json::from_str(r#"["app://host/oauth/cli"]"#).unwrap();
+    let uris = mcp.oauth.flows.client_supplied_redirect_uris(Some(&value));
+    assert_eq!(uris.unwrap(), ["app://host/oauth/cli"]);
+}
+
+#[tokio::test]
+async fn browser_uses_os_tokens_and_renders_the_client() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let oauth = &mcp.oauth;
+    let handle = oauth.tokens.fresh_token();
+    assert_eq!(handle.len(), 32);
+    assert_ne!(handle, oauth.tokens.fresh_token());
+    assert_eq!(oauth.flows.0.auth.entropy.url_safe_token(32).len(), 43);
+    let page = oauth.consent_page.render(ConsentPage {
+        client_origin: "https://cli.example",
+        user_id: "amy",
+        teams: &[],
+        flow_handle: &handle,
+        complete_url: "/authorize/complete",
+    });
+    assert!(page.contains("https://cli.example"));
+    assert!(page.contains(&handle));
+    let request = RequestParts {
+        method: "GET".to_owned(),
+        uri: "https://gateway.test/authorize".parse().unwrap(),
+        headers: HeaderMap::new(),
+        client_ip: None,
+    };
+    let base = oauth.flows.request_base_url(&request);
+    assert_eq!(base, "https://gateway.test");
+    let root = oauth.root.lock().unwrap().take().unwrap();
+    let auth = &root.subject_tokens.authorizer;
+    let proof = auth.authorize("invalid", &request.headers).await;
+    proof.unwrap_err();
+    let gateway = &root.route_auth;
+    let data = RequestData::new();
+    let invalid = gateway.authenticate(&request, "bad\nkey", &data).await;
+    invalid.unwrap_err();
+}

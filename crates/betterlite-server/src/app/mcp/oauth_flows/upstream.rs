@@ -5,9 +5,11 @@ use betterlite_mcp::faults::{
     render::{dcr_fault_detail, render_token_fault},
     types::{CredentialSource as Source, UpstreamOAuthFault},
 };
+use betterlite_mcp::oauth_resource::base_url::normalize_proxy_base_url;
+use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_mcp::mcp::{
     dcr_flows::{CredentialSource, FaultRenderer, TokenFaultOutcome},
-    oauth_routes::ports::{FlowBody, FlowReply},
+    oauth_routes::ports::{FlowBody, FlowReply, RequestParts},
 };
 use http::StatusCode;
 use indexmap::IndexMap;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
-use betterlite_server_mcp::mcp::auth_flows::UpstreamForm;
+use betterlite_server_mcp::mcp::auth_flows::{RequestBase, UpstreamForm};
 use betterlite_server_mcp::mcp::dcr_flows::{TransportFailure, UpstreamHttp, UpstreamReply};
 use form_urlencoded::Serializer;
 use http::Method;
@@ -30,6 +32,7 @@ const JSON_MEDIA_TYPE: &str = "application/json";
 const FORM_MEDIA_TYPE: &str = "application/x-www-form-urlencoded";
 
 // One of LiteLLM's special-provider clients over the shared transport: the Oauth2Register value posts JSON, the Oauth2Check value posts forms
+#[derive(Clone)]
 pub struct UpstreamOauthClient {
     pub client: ProxiedClient,
     pub deadline: Duration,
@@ -129,16 +132,15 @@ impl UpstreamForm for UpstreamOauthClient {
 
 pub struct Faults;
 
-fn rejected(reply: &UpstreamReply) -> RejectedReply<'_> {
-    RejectedReply {
-        status: reply.status,
-        body: &reply.body,
-    }
-}
-
 impl FaultRenderer for Faults {
     fn dcr_rejection(&self, reply: &UpstreamReply, log_context: &str) -> (u16, Json) {
-        let fault = classify_dcr_rejection(rejected(reply), log_context);
+        let fault = classify_dcr_rejection(
+            RejectedReply {
+                status: reply.status,
+                body: &reply.body,
+            },
+            log_context,
+        );
         let (status, detail) = dcr_fault_detail(&fault);
         (status, Json::Text(detail))
     }
@@ -153,7 +155,14 @@ impl FaultRenderer for Faults {
             CredentialSource::GatewayStored => Source::GatewayStored,
             CredentialSource::CallerSupplied => Source::CallerSupplied,
         };
-        let fault = classify_token_rejection(rejected(reply), credentials, log_context);
+        let fault = classify_token_rejection(
+            RejectedReply {
+                status: reply.status,
+                body: &reply.body,
+            },
+            credentials,
+            log_context,
+        );
         TokenFaultOutcome {
             invalid_grant: matches!(&fault, UpstreamOAuthFault::CallerRejected { code, .. } if code == "invalid_grant"),
             reply: token_reply(&fault),
@@ -187,5 +196,17 @@ fn token_reply(fault: &UpstreamOAuthFault) -> FlowReply {
         status: StatusCode::from_u16(rendered.status).unwrap_or(StatusCode::BAD_GATEWAY),
         body: FlowBody::Json(Json::Object(fields)),
         headers,
+    }
+}
+
+pub(super) struct Base(pub String);
+
+impl RequestBase for Base {
+    fn request_base_url(&self, request: &RequestParts) -> String {
+        // A resolved client IP cannot prove that the forwarding peer was trusted.
+        normalize_proxy_base_url(&self.0).unwrap_or_else(|| {
+            let host = RequestHost::read(&request.uri, &request.headers);
+            host.base_url("").trim_end_matches('/').to_owned()
+        })
     }
 }

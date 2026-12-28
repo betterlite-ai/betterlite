@@ -7,7 +7,9 @@ use betterlite_mcp::dcr_hydration::parse_persisted_credentials;
 use betterlite_mcp::registry::table::EMPTY_ROW;
 use betterlite_mcp::server_build::Decryptor as _;
 use betterlite_mcp::server_record::OAuth2Flow;
-use betterlite_server_mcp::mcp::dcr_flows::{ClientStore as _, DcrUpdate, ServerRow};
+use betterlite_server_mcp::mcp::dcr_flows::{
+    ClientStore as _, DcrUpdate, DcrUpdateOutcome, ServerRow,
+};
 use secrecy::SecretString;
 
 use super::update_request;
@@ -25,39 +27,22 @@ async fn no_database_fails_all_client_operations() {
     let failure = store.server_row("docs").await.unwrap_err();
     assert!(failure.message.contains("database"));
     assert_eq!(store.store_client("docs").await.unwrap_err(), failure);
-    let update = DcrUpdate {
-        server_id: "docs".to_owned(),
-        credentials: serde_json::from_str(CLIENT).unwrap(),
-        oauth2_flow: OAuth2Flow::AuthorizationCode,
-        token_url: None,
-    };
-    assert_eq!(
-        store
-            .upsert_store_client("docs", &update.credentials)
-            .await
-            .unwrap_err(),
-        failure
-    );
-    assert_eq!(
-        store.update_server_credentials(update).await.unwrap_err(),
-        failure
-    );
-    let row = ServerRow {
-        row: EMPTY_ROW,
-        credentials: None,
-    };
-    assert_eq!(store.refresh_registry(row).await.unwrap_err(), failure);
-    assert!(!store.is_config_declared("docs"));
-}
-
-#[test]
-fn dcr_update_preserves_an_omitted_token_endpoint() {
     let mut update = DcrUpdate {
         server_id: "docs".to_owned(),
         credentials: serde_json::from_str(CLIENT).unwrap(),
         oauth2_flow: OAuth2Flow::AuthorizationCode,
         token_url: None,
     };
+    let inserted = store.upsert_store_client("docs", &update.credentials).await;
+    assert_eq!(inserted.unwrap_err(), failure);
+    let attempted = store.update_server_credentials(update.clone()).await;
+    assert_eq!(attempted.unwrap_err(), failure);
+    let row = ServerRow {
+        row: EMPTY_ROW,
+        credentials: None,
+    };
+    assert_eq!(store.refresh_registry(row).await.unwrap_err(), failure);
+    assert!(!store.is_config_declared("docs"));
     let (request, fields) = update_request(update.clone()).unwrap();
     assert_eq!(request.server_id.as_deref(), Some("docs"));
     assert!(fields.contains("credentials"));
@@ -74,26 +59,33 @@ async fn config_client_is_encrypted_and_reusable() {
     let db = AgentDatabase::start().await;
     let mut config = empty_config();
     config.general_settings.cipher.signing_key = Some(SecretString::from("salt"));
-    let state = state_over(
-        &config,
-        Some(RoutedStores::writer_only(Arc::new(db.store()))),
-    );
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let state = state_over(&config, Some(stores));
     let mcp = McpState::shared(&state);
     let dcr = &mcp.oauth.flows.0.dcr;
     let credentials = serde_json::from_str(CLIENT).unwrap();
-    dcr.store
-        .upsert_store_client("docs", &credentials)
-        .await
-        .unwrap();
+    let store = &dcr.store;
+    let saved = store.upsert_store_client("docs", &credentials).await;
+    saved.unwrap();
     let blob = dcr.store.store_client("docs").await.unwrap().unwrap();
     let parsed = parse_persisted_credentials(&blob).unwrap();
     let secret = parsed.client_secret.unwrap();
     assert_ne!(secret, "server-secret");
-    assert_eq!(
-        dcr.decryptor.decrypt(&secret, "client_secret"),
-        "server-secret"
-    );
+    let clear = dcr.decryptor.decrypt(&secret, "client_secret");
+    assert_eq!(clear, "server-secret");
     assert_eq!(dcr.decryptor.decrypt("plain", "client_id"), "plain");
+    let insert = r#"INSERT INTO "LiteLLM_MCPServerTable" (server_id,url) VALUES ('docs','https://docs.test')"#;
+    db.run(insert).await;
+    let change = DcrUpdate {
+        server_id: "docs".to_owned(),
+        credentials,
+        oauth2_flow: OAuth2Flow::AuthorizationCode,
+        token_url: None,
+    };
+    let result = store.update_server_credentials(change).await.unwrap();
+    assert!(matches!(result, DcrUpdateOutcome::Updated(_)));
+    let row = store.server_row("docs").await.unwrap().unwrap();
+    assert!(row.credentials.is_some());
     drop(mcp);
     drop(state);
     db.close().await;

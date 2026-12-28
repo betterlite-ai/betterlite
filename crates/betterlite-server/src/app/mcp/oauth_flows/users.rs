@@ -78,9 +78,8 @@ impl UserAccess for Users {
         server_id: &str,
     ) -> Option<String> {
         let method = request.method.parse::<Method>().ok()?;
-        self.0
-            .as_ref()?
-            .writes
+        let writes = &self.0.as_ref()?.writes;
+        writes
             .authorize_oauth_credential_request(&request.headers, &method, server_id)
             .await
     }
@@ -90,20 +89,14 @@ impl UserAccess for Users {
             // An unavailable credential check must never fall back to a browser cookie.
             return true;
         };
-        callers
-            .writes
-            .subjects
-            .uses_gateway_credential(&request.headers)
-            .await
+        let active = &callers.writes.subjects;
+        active.uses_gateway_credential(&request.headers).await
     }
 
     async fn extract_user_id(&self, request: &RequestParts) -> Option<String> {
         let method = request.method.parse::<Method>().ok()?;
-        self.0
-            .as_ref()?
-            .writes
-            .extract_user_id(&request.headers, &method)
-            .await
+        let writes = &self.0.as_ref()?.writes;
+        writes.extract_user_id(&request.headers, &method).await
     }
 
     async fn can_store_credential(
@@ -161,17 +154,14 @@ impl BridgeMint for Users {
         server: &MCPServer,
         identity: Option<&BridgeAuthorizationCode>,
     ) -> Result<BridgeMintReady, OauthError> {
-        let callers = self
-            .0
-            .as_ref()
-            .ok_or_else(|| BridgeMintError::IdentityUnavailable.to_oauth_error())?;
+        let Some(callers) = &self.0 else {
+            return Err(BridgeMintError::IdentityUnavailable.to_oauth_error());
+        };
+        let id = &server.fields.server_id;
+        let user = identity.map(|code| code.litellm_user_id.as_str());
         callers
             .bridge
-            .prepare_bridge_mint(
-                &request.headers,
-                &server.fields.server_id,
-                identity.map(|code| code.litellm_user_id.as_str()),
-            )
+            .prepare_bridge_mint(&request.headers, id, user)
             .await
             .map_err(BridgeMintError::to_oauth_error)
     }
@@ -181,17 +171,13 @@ impl BridgeMint for Users {
         server: &MCPServer,
         refresh_token: Option<&str>,
     ) -> Result<BridgeRefreshReady, OauthError> {
-        let callers = self
-            .0
-            .as_ref()
-            .ok_or_else(|| BridgeMintError::IdentityUnavailable.to_oauth_error())?;
+        let Some(callers) = &self.0 else {
+            return Err(BridgeMintError::IdentityUnavailable.to_oauth_error());
+        };
         let bridge = &callers.bridge;
+        let now = bridge.subjects.clock.now();
         bridge
-            .prepare_bridge_refresh(
-                &server.fields.server_id,
-                refresh_token,
-                bridge.subjects.clock.now(),
-            )
+            .prepare_bridge_refresh(&server.fields.server_id, refresh_token, now)
             .await
             .map_err(BridgeMintError::to_oauth_error)
     }
@@ -203,14 +189,9 @@ impl BridgeMint for Users {
         token_response: &TokenResponse,
         now: DateTime<Utc>,
     ) -> Result<BridgeTokenBody, OauthError> {
-        finish_bridge_mint(
-            ready,
-            &server.fields.server_id,
-            token_response,
-            now,
-            &OsNonces,
-        )
-        .map_err(BridgeMintError::to_oauth_error)
+        let id = &server.fields.server_id;
+        finish_bridge_mint(ready, id, token_response, now, &OsNonces)
+            .map_err(BridgeMintError::to_oauth_error)
     }
 }
 
@@ -225,25 +206,17 @@ struct Keys<'call> {
 impl JsonGet for Keys<'_> {
     async fn get_json(&self, url: &str) -> Result<JsonValue, JsonGetError> {
         let policy = self.policy;
-        if policy.jwks_url.as_deref().is_none_or(str::is_empty) && url != policy.issuer {
-            let location = JsonValue::String(policy.issuer.clone());
-            return Ok(JsonValue::Object(BTreeMap::from([(
-                "jwks_uri".to_owned(),
-                location,
-            )])));
-        }
-        let keys = self
-            .binding
-            .jwks
-            .issuer_keys(policy)
-            .await
-            .map_err(|error| JsonGetError {
-                message: error.to_string(),
-            })?;
-        Ok(JsonValue::Object(BTreeMap::from([(
-            "keys".to_owned(),
-            JsonValue::Array(keys),
-        )])))
+        let (key, value) =
+            if policy.jwks_url.as_deref().is_none_or(str::is_empty) && url != policy.issuer {
+                ("jwks_uri", JsonValue::String(policy.issuer.clone()))
+            } else {
+                let fetched = self.binding.jwks.issuer_keys(policy).await;
+                let keys = fetched.map_err(|error| JsonGetError {
+                    message: error.to_string(),
+                })?;
+                ("keys", JsonValue::Array(keys))
+            };
+        Ok(JsonValue::Object(BTreeMap::from([(key.to_owned(), value)])))
     }
 }
 
