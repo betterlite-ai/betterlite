@@ -110,6 +110,16 @@ where
     run_async_fallback(source, successors, hop, &mut branch, random).await
 }
 
+fn walk_targets<'hop>(
+    ordered: &'hop [FallbackTarget],
+    shared: &'hop [FallbackTarget],
+) -> Box<dyn Iterator<Item = &'hop FallbackTarget> + Send + 'hop> {
+    if ordered.is_empty() {
+        return Box::new(shared.iter());
+    }
+    Box::new(ordered.iter().chain(shared.iter()))
+}
+
 #[async_trait]
 impl FallbackSuccessors for Successors {
     async fn fallback_after_failure<S, R>(
@@ -146,7 +156,7 @@ impl FallbackSuccessors for Successors {
             }
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let chain = ordered.iter().chain(shared.iter());
+        let chain = walk_targets(&ordered, &shared);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         WalkErrors::finish_chain(&self.errors, result, original, was_retaining)

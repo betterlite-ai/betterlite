@@ -59,27 +59,16 @@ impl AppliedSettings {
     }
 
     fn apply(&mut self, key: &str, value: &JsonValue) -> Result<(), AppliedValueError> {
-        let not_integer = || AppliedValueError::NotAnInteger {
-            value: value.clone(),
-        };
-        let not_number = || AppliedValueError::NotANumber {
-            value: value.clone(),
-        };
         match key {
             "allowed_fails" => {
-                let fails = value.as_i64().ok_or_else(not_integer)?;
+                let fails = integer_value(value)?;
                 // the decision cools once fails > allowed_fails, so a negative count acts as 0 and no counter gets past u32
                 self.allowed_fails = Some(u32::try_from(fails.max(0_i64)).unwrap_or(u32::MAX));
             }
-            "cooldown_time" => {
-                self.cooldown_time = Some(Seconds(value.as_f64().ok_or_else(not_number)?));
-            }
-            "num_retries" => self.num_retries = Some(value.as_i64().ok_or_else(not_integer)?),
-            "timeout" => {
-                let seconds = value.as_f64().ok_or_else(not_number)?;
-                self.timeout = Some(TimeoutSeconds::new(key, seconds)?);
-            }
-            "retry_after" => self.retry_after = Some(value.as_f64().ok_or_else(not_number)?),
+            "cooldown_time" => self.cooldown_time = Some(Seconds(number_value(value)?)),
+            "num_retries" => self.num_retries = Some(integer_value(value)?),
+            "timeout" => self.timeout = Some(TimeoutSeconds::new(key, number_value(value)?)?),
+            "retry_after" => self.retry_after = Some(number_value(value)?),
             "retry_policy" => self.retry_policy = Some(retry_policy(value)?),
             "model_group_retry_policy" => {
                 self.model_group_retry_policy = Some(group_retry_policies(value)?);
@@ -151,6 +140,22 @@ impl AppliedSettings {
                 .clone(),
         }
     }
+}
+
+// Live integer settings take int_setting's 64-bit value and report what arrived instead.
+fn integer_value(value: &JsonValue) -> Result<i64, AppliedValueError> {
+    value
+        .as_i64()
+        .ok_or_else(|| AppliedValueError::NotAnInteger {
+            value: value.clone(),
+        })
+}
+
+// Timeouts and retry delays accept any JSON number, including an integer written as a float.
+fn number_value(value: &JsonValue) -> Result<f64, AppliedValueError> {
+    value.as_f64().ok_or_else(|| AppliedValueError::NotANumber {
+        value: value.clone(),
+    })
 }
 
 // RetryPolicy(**value) over the stored fields; setattr(None) leaves no policy, and a policy without counts selects none
