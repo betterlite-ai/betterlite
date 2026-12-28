@@ -77,23 +77,62 @@ use crate::app::admin::config::settings::SettingsSlot;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
+use crate::server::chat_setup::entry::RowError;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding;
 use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
+use betterlite_config::sections::{bedrock_settings, mock_response};
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
+use secrecy::SecretString;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+
+pub(crate) struct Embeddings {
+    pub(crate) executor: Arc<ChatExecutor>,
+    pub(crate) workers: Workers,
+    pub(crate) rows: Vec<EmbeddingSettings>,
+    pub(crate) failures: BTreeMap<String, Vec<RowError>>,
+}
+
+pub(crate) struct EmbeddingSettings {
+    pub(crate) verify: Option<bool>,
+    pub(crate) mock: Option<mock_response::MockResponse>,
+    pub(crate) aws: bedrock_settings::AwsSettings,
+    pub(crate) token: Option<SecretString>,
+}
+
+impl EmbeddingSettings {
+    pub(crate) fn configured(config: &Config) -> Vec<Self> {
+        let sections = &config.sections;
+        let rows = config
+            .model_list
+            .iter()
+            .zip(&sections.mock_response.deployments);
+        let aws = &sections.bedrock_settings.deployments;
+        let credentials = aws.iter().zip(&sections.azure_credentials.deployments);
+        rows.zip(credentials)
+            .map(|((row, mock), (settings, azure))| Self {
+                verify: row.litellm_params.ssl_verify,
+                mock: mock.clone(),
+                aws: settings.clone(),
+                token: azure.azure_ad_token.clone(),
+            })
+            .collect()
+    }
+}
 
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
-    pub(crate) embeddings: Box<embedding::Embeddings>,
+    pub(crate) embeddings: Box<Embeddings>,
     pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
     pub routing_budgets: Arc<routing_budgets::Slot>,

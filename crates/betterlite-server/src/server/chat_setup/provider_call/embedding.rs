@@ -1,17 +1,18 @@
 use crate::server::chat_setup::entry::{RowError, RowInputs};
-use crate::server::chat_setup::selection_executor;
-use crate::state::{azure_runtime, shared::Shared};
+use crate::server::chat_setup::{mock::mock_model_id, selection_executor, vertex_embedding};
+use crate::state::{EmbeddingSettings, Embeddings, azure_runtime, shared::Shared};
 use betterlite_config::sections::{
-    Section as _, azure_credentials, bedrock_settings, mock_response,
+    Section as _, azure_credentials, bedrock_settings, mock_response, vertex_embedding_dispatch,
 };
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_provider::provider::embedding::Workers;
+use betterlite_provider::provider::embedding::{Adapter, Workers};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::Deserializer;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -151,50 +152,34 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
-pub(crate) struct Embeddings {
-    pub(crate) executor: Arc<ChatExecutor>,
-    pub(crate) workers: Workers,
-    pub(crate) rows: Vec<Settings>,
-    pub(crate) failures: BTreeMap<String, Vec<RowError>>,
-}
-
-pub(crate) struct Settings {
-    pub(crate) verify: Option<bool>,
-    pub(crate) mock: Option<mock_response::MockResponse>,
-    pub(crate) aws: bedrock_settings::AwsSettings,
-    pub(crate) token: Option<SecretString>,
-}
-
 pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Box<Embeddings> {
     let mut failures = BTreeMap::<String, Vec<RowError>>::new();
     let (deployments, rows) = if let Some(router) = shared.router.get() {
-        let snapshot = router.catalog_snapshot();
-        let mut environment = shared.environment.clone();
-        // RowInputs already takes the loader's global policy from openai_defaults(config).
-        environment.remove("LITELLM_DROP_PARAMS");
-        let inputs = RowInputs::new(
-            config,
-            environment,
-            Arc::clone(&chat.model_cost),
-            Arc::new(azure_runtime::build(config)),
-        );
-        snapshot
+        let declared = config
+            .model_list
+            .iter()
+            .filter_map(|row| row.model_info.id.as_deref())
+            .collect();
+        let inputs = installed_inputs(config, chat, shared);
+        router
+            .catalog_snapshot()
             .models
             .iter()
-            .filter_map(|spec| match installed(spec, &inputs) {
+            .filter_map(|spec| match installed(spec, &inputs, &declared) {
                 Ok(row) => Some(row),
                 Err(source) => {
                     tracing::warn!(model = spec.model_name, "invalid embedding row");
-                    failures
-                        .entry(spec.model_name.clone())
-                        .or_default()
-                        .push(source);
+                    let errors = failures.entry(spec.model_name.clone()).or_default();
+                    errors.push(source);
                     None
                 }
             })
             .unzip()
     } else {
-        (chat.deployments.clone(), configured(config))
+        (
+            chat.deployments.clone(),
+            EmbeddingSettings::configured(config),
+        )
     };
     Box::new(Embeddings {
         executor: Arc::new(selection_executor(chat, deployments)),
@@ -204,22 +189,16 @@ pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Bo
     })
 }
 
-fn configured(config: &Config) -> Vec<Settings> {
-    let sections = &config.sections;
-    let rows = config
-        .model_list
-        .iter()
-        .zip(&sections.mock_response.deployments);
-    let aws = &sections.bedrock_settings.deployments;
-    let credentials = aws.iter().zip(&sections.azure_credentials.deployments);
-    rows.zip(credentials)
-        .map(|((row, mock), (settings, azure))| Settings {
-            verify: row.litellm_params.ssl_verify,
-            mock: mock.clone(),
-            aws: settings.clone(),
-            token: azure.azure_ad_token.clone(),
-        })
-        .collect()
+fn installed_inputs(config: &Config, chat: &ChatExecutor, shared: &Shared) -> RowInputs {
+    let mut environment = shared.environment.clone();
+    // RowInputs takes the loader's global policy from openai_defaults(config).
+    environment.remove("LITELLM_DROP_PARAMS");
+    RowInputs::new(
+        config,
+        environment,
+        Arc::clone(&chat.model_cost),
+        Arc::new(azure_runtime::build(config)),
+    )
 }
 
 #[derive(Deserialize)]
@@ -248,34 +227,63 @@ struct Entry<'row> {
     litellm_params: &'row JsonObject,
 }
 
+fn model_entry(
+    spec: &DeploymentSpec,
+    declared: &BTreeSet<&str>,
+) -> Result<ModelDeployment, RowError> {
+    // Serde's flatten buffers fractional timeouts as maps under arbitrary_precision.
+    let encoded = serde_json::to_vec(&spec.litellm_params)?;
+    let params = Params::deserialize(&mut Deserializer::from_slice(&encoded))?;
+    let model_info = ModelInfo {
+        id: spec
+            .id()
+            .filter(|id| declared.contains(*id))
+            .map(str::to_owned),
+        access_groups: Vec::new(),
+    };
+    Ok(ModelDeployment {
+        model_name: spec.model_name.clone(),
+        model_info,
+        litellm_params: params,
+    })
+}
+
 // The catalog has already removed invalid entries and expanded organizations. Keep each surviving row intact.
 fn installed(
     spec: &DeploymentSpec,
     inputs: &RowInputs,
-) -> Result<(ChatDeployment, Settings), RowError> {
-    let litellm_params = &spec.litellm_params;
-    let row = Entry { litellm_params };
+    declared: &BTreeSet<&str>,
+) -> Result<(ChatDeployment, EmbeddingSettings), RowError> {
+    let entry = model_entry(spec, declared)?;
+    let mut deployment = inputs.resolve(&entry, &spec.litellm_params)?;
+    let row = Entry {
+        litellm_params: &spec.litellm_params,
+    };
     let document = serde_json::to_vec(&Document { model_list: [row] })?;
-    // Serde's flatten buffers fractional timeouts as maps under arbitrary_precision.
-    let encoded = serde_json::to_vec(litellm_params)?;
-    let params = Params::deserialize(&mut Deserializer::from_slice(&encoded))?;
-    let model_info = ModelInfo {
-        id: spec.id().map(str::to_owned),
-        access_groups: Vec::new(),
-    };
-    let entry = ModelDeployment {
-        model_name: spec.model_name.clone(),
-        model_info,
-        litellm_params: params,
-    };
-    let deployment = inputs.resolve(&entry, litellm_params)?;
     let env = &inputs.environment;
     let mut mocks = serde_json::from_slice::<mock_response::Raw>(&document)?.convert(env)?;
+    let mock = mocks.deployments.pop().flatten();
+    // Legacy dispatch still indexes its mocks, clients and Vertex settings by the chat ID.
+    if Adapter::select(&deployment, &inputs.model_cost.load().catalog).is_some() {
+        if let Some(id) = spec.id() {
+            id.clone_into(&mut deployment.model_id);
+        }
+    } else {
+        let timeout = mocks.mock_timeouts.pop().unwrap_or_default();
+        if (mock.is_some() || timeout)
+            && let Some(id) = mock_model_id(&entry, mock.as_ref(), timeout)
+        {
+            deployment.model_id = id;
+        }
+        let pins =
+            serde_json::from_slice::<vertex_embedding_dispatch::Raw>(&document)?.convert(env)?;
+        vertex_embedding::apply_pins(slice::from_mut(&mut deployment), &pins);
+    }
     let mut aws = serde_json::from_slice::<bedrock_settings::Raw>(&document)?.convert(env)?;
     let mut azure = serde_json::from_slice::<azure_credentials::Raw>(&document)?.convert(env)?;
-    let settings = Settings {
+    let settings = EmbeddingSettings {
         verify: entry.litellm_params.ssl_verify,
-        mock: mocks.deployments.pop().flatten(),
+        mock,
         aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
     };
