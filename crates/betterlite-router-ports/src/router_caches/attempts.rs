@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_core::stream_log_assembly::responses::logging_usage;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
@@ -24,10 +25,11 @@ use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::CallError;
-use betterlite_sdk::call_wrapper::ports::{CallTimes, WrapperClock};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset};
 
 use crate::proxy_router::deployment_info::deployment_model_info;
 use crate::proxy_router::router::ProxyRouter;
@@ -44,13 +46,26 @@ enum Entry {
     Retry,
 }
 
-pub struct DeploymentCallbacks {
-    pub inner: Arc<dyn CallTarget>,
+pub type DeploymentCallbacks = Callbacks<dyn CallTarget>;
+
+pub struct Callbacks<T: ?Sized> {
+    pub inner: Arc<T>,
     pub source: Arc<dyn RouterSource>,
     pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
     pub counters: Arc<RouterCounters<RoutingStateStore>>,
     pub clock: Arc<dyn WrapperClock>,
     pub leg: AttemptLeg,
+}
+
+pub(super) struct Attempt {
+    source: Arc<dyn RouterSource>,
+    cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
+    counters: Arc<RouterCounters<RoutingStateStore>>,
+    clock: Arc<dyn WrapperClock>,
+    leg: AttemptLeg,
+    call_type: String,
+    pub(super) params: RequestMap,
+    start: DateTime<FixedOffset>,
 }
 
 #[async_trait]
@@ -76,22 +91,34 @@ impl CallTarget for DeploymentCallbacks {
     }
 }
 
-// The target owns the request, but the callbacks need no copy of the prompt or provider credentials.
-fn attempt_params(request: &RequestMap) -> RequestMap {
-    [
-        "model_info",
-        "metadata",
-        "litellm_metadata",
-        "client_side_timeout",
-        "timeout",
-    ]
-    .into_iter()
-    .filter_map(|key| {
-        request
-            .get(key)
-            .map(|value| (key.to_owned(), value.clone()))
-    })
-    .collect()
+impl<T: ?Sized> Callbacks<T> {
+    pub(super) fn begin(&self, call_type: &str, request: &RequestMap) -> Attempt {
+        // The target owns the request, but the callbacks need no copy of the prompt or provider credentials.
+        let params = [
+            "model_info",
+            "metadata",
+            "litellm_metadata",
+            "client_side_timeout",
+            "timeout",
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            request
+                .get(key)
+                .map(|value| (key.to_owned(), value.clone()))
+        })
+        .collect();
+        Attempt {
+            source: Arc::clone(&self.source),
+            cooldowns: Arc::clone(&self.cooldowns),
+            counters: Arc::clone(&self.counters),
+            clock: Arc::clone(&self.clock),
+            leg: self.leg,
+            call_type: call_type.to_owned(),
+            params,
+            start: self.clock.now(),
+        }
+    }
 }
 
 impl DeploymentCallbacks {
@@ -101,50 +128,52 @@ impl DeploymentCallbacks {
         logging: Option<&LoggingHandle>,
         entry: Entry,
     ) -> Result<CallOutcome, CallError> {
-        let params = attempt_params(&request);
-        let start = self.clock.now();
+        let attempt = self.begin(self.name(), &request);
         let result = match entry {
             Entry::Call => self.inner.call(request, logging).await,
             Entry::Retry => self.inner.retry(request, logging).await,
         };
-        let end = self.clock.now();
-        if let Ok(router) = self.source.current() {
-            match &result {
-                Ok(answer) => self.success(&router, &params, answer, end.to_utc()),
-                Err(error) => {
-                    let times = CallTimes { start, end };
-                    self.failure(&router, &params, error, times).await;
-                }
+        match &result {
+            Ok(answer) => {
+                let body = match answer {
+                    CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => body,
+                    CallOutcome::ChatStream(stream) => &stream.model_response,
+                };
+                attempt.success(total_tokens(body));
+            }
+            Err(error) => {
+                attempt
+                    .failure(&error.class, error.response_headers.as_deref())
+                    .await;
             }
         }
         result
     }
+}
 
-    async fn failure(
-        &self,
-        router: &ProxyRouter,
-        params: &RequestMap,
-        error: &CallError,
-        times: CallTimes,
-    ) {
-        let Some(mut failed) =
-            FailedCall::from_attempt(params, &error.class, times.start, times.end)
+impl Attempt {
+    pub(super) async fn failure(&self, class: &ErrorClass, headers: Option<&ResponseHeaders>) {
+        let end = self.clock.now();
+        let Ok(router) = self.source.current() else {
+            return;
+        };
+        let Some(mut failed) = FailedCall::from_attempt(&self.params, class, self.start, end)
         else {
             return;
         };
-        if let Some(headers) = &error.response_headers {
+        if let Some(held) = headers {
             failed.header_retry_after = Some(retry_after_delay(
-                headers.get("retry-after"),
-                times.end.timestamp_millis(),
+                held.get("retry-after"),
+                end.timestamp_millis(),
             ));
         }
-        self.cool(router, &failed).await;
+        self.cool(&router, &failed).await;
         if self.leg == AttemptLeg::Async {
             let observations = RouterObservations {
                 counters: self.counters.as_ref(),
             };
-            let event = failure_event(self.name(), request_facts(params));
-            if let Err(source) = on_async_failure(&observations, &event, times.end.to_utc()) {
+            let event = failure_event(&self.call_type, request_facts(&self.params));
+            if let Err(source) = on_async_failure(&observations, &event, end.to_utc()) {
                 tracing::error!(%source, "failed to record the deployment request count");
             }
         }
@@ -170,30 +199,23 @@ impl DeploymentCallbacks {
         }
     }
 
-    fn success(
-        &self,
-        router: &ProxyRouter,
-        params: &RequestMap,
-        answer: &CallOutcome,
-        now: DateTime<Utc>,
-    ) {
-        let request = request_facts(params);
+    pub(super) fn success(&self, tokens: i64) {
+        let now = self.clock.now().to_utc();
+        let Ok(router) = self.source.current() else {
+            return;
+        };
+        let request = request_facts(&self.params);
         let (Some(id), Some(group)) = (request.deployment_id, request.model_group) else {
             return;
         };
         if self.leg == AttemptLeg::Sync {
-            if matches!(self.name(), "retrieve_batch" | "aretrieve_batch") {
-                return;
-            }
-            if let Err(error) = self.counters.increment_successes_for_minute(id) {
-                tracing::debug!(%error, "failed to count the successful deployment attempt");
-            }
+            self.sync_success(id);
             return;
         }
         let catalog = router.catalog_snapshot();
         let lookup = router.catalog_queries(&catalog).lookup;
         let deployment = match lookup.get_deployment(id) {
-            Ok(Some(found)) => usage_limits(router, found, group),
+            Ok(Some(found)) => usage_limits(&router, found, group),
             Ok(None) => return,
             Err(error) => {
                 tracing::debug!(%error, "could not read the successful deployment");
@@ -201,18 +223,28 @@ impl DeploymentCallbacks {
             }
         };
         let event = SuccessEvent {
-            call_type: Some(self.name()),
-            total_tokens: Some(total_tokens(answer)),
+            call_type: Some(&self.call_type),
+            total_tokens: Some(tokens),
             request,
             deployment: Some(&deployment),
         };
         let metadata = ObservationMetadata {
-            counted_tokens: counted_tokens(params),
+            counted_tokens: counted_tokens(&self.params),
         };
         let observations = RouterObservations {
             counters: self.counters.as_ref(),
         };
         let _key = on_success(&observations, &event, &metadata, now);
+    }
+
+    fn sync_success(&self, id: &str) {
+        let name = self.call_type.as_str();
+        if matches!(name, "retrieve_batch" | "aretrieve_batch") {
+            return;
+        }
+        if let Err(error) = self.counters.increment_successes_for_minute(id) {
+            tracing::debug!(%error, "failed to count the successful deployment attempt");
+        }
     }
 }
 
@@ -228,17 +260,17 @@ fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> De
     }
 }
 
-fn total_tokens(answer: &CallOutcome) -> i64 {
-    let body = match answer {
-        CallOutcome::Response(body) | CallOutcome::ResponsesStream(body) => body,
-        CallOutcome::ChatStream(stream) => &stream.model_response,
-    };
+pub(super) fn total_tokens(body: &Json) -> i64 {
     // RagCompletion collects all chunks. Each usage report is cumulative, including the last one.
     let fields = if let Json::List(chunks) = body {
         chunks.iter().rev().find_map(usage_fields)
     } else {
         usage_fields(body)
     };
+    usage_tokens(fields)
+}
+
+pub(super) fn usage_tokens(fields: Option<&RequestMap>) -> i64 {
     let usage = fields.map_or(ResponseUsage::Absent, |mapping| {
         ResponseUsage::Mapping(mapping.clone())
     });
@@ -251,7 +283,7 @@ fn total_tokens(answer: &CallOutcome) -> i64 {
     }
 }
 
-fn usage_fields(body: &Json) -> Option<&RequestMap> {
+pub(super) fn usage_fields(body: &Json) -> Option<&RequestMap> {
     let response = object_field(body, "response").unwrap_or(body);
     let Some(Json::Object(fields)) = object_field(response, "usage") else {
         return None;

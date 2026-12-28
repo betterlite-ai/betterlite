@@ -1,4 +1,5 @@
 pub mod attempts;
+pub mod generic_attempts;
 pub mod reads;
 pub mod scheduler;
 
@@ -18,6 +19,12 @@ use betterlite_router::routing_state::Settings as CounterSettings;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::{Clock, RoutingValueStore, StoreError, local_store};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::router_call_types::ports::Executor;
+
+use self::attempts::AttemptLeg;
+use self::generic_attempts::ExecutorCallbacks;
+use crate::router_source::RouterSource;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterCachesError {
@@ -73,5 +80,31 @@ impl RouterCaches {
             counters,
             cooldowns,
         })
+    }
+}
+
+impl ExecutorCallbacks {
+    #[must_use]
+    pub fn wrap(
+        entries: &[(String, Executor)],
+        source: &Arc<dyn RouterSource>,
+        caches: &RouterCaches,
+        clock: &Arc<dyn WrapperClock>,
+        leg: fn(&str) -> AttemptLeg,
+    ) -> Vec<(String, Executor)> {
+        entries
+            .iter()
+            .map(|(name, inner)| {
+                let outer: Executor = Arc::new(Self {
+                    inner: Arc::clone(inner),
+                    source: Arc::clone(source),
+                    cooldowns: Arc::clone(&caches.cooldowns),
+                    counters: Arc::clone(&caches.counters),
+                    clock: Arc::clone(clock),
+                    leg: leg(name),
+                });
+                (name.clone(), outer)
+            })
+            .collect()
     }
 }
