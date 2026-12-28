@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
+use secrecy::{ExposeSecret as _, SecretSlice};
 use tracing::subscriber::with_default;
 use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -30,38 +30,26 @@ use super::fixture::{
 use super::logs::Capture;
 use super::scenarios::token_body;
 
-struct Endpoint<'body> {
-    status: u16,
-    media: Option<&'body str>,
-    body: &'body str,
-}
-
-impl Clock for Endpoint<'_> {
-    fn now_unix_seconds(&self) -> i64 {
-        NOW
-    }
+struct Endpoint<'io> {
+    transport: &'io FixtureTransport,
+    media: Option<&'io str>,
 }
 
 impl Transport for Endpoint<'_> {
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
-        if request.method != HttpMethod::Get {
-            return Err(io::Error::other("expected a realm GET"));
+        match request.method {
+            HttpMethod::Get => self.transport.send(request),
+            HttpMethod::Post => Err(io::Error::other("expected a realm GET")),
         }
-        Ok(HttpReply {
-            status: 404,
-            body: SecretString::from(""),
-        })
     }
 
-    fn send_grant(&self, request: &HttpRequest, _clock: &dyn Clock) -> io::Result<GrantReply> {
+    fn send_grant(&self, request: &HttpRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
         if request.method != HttpMethod::Post {
             return Err(io::Error::other("expected a grant POST"));
         }
-        Ok(GrantReply {
-            status: self.status,
-            content_type: self.media.map(str::to_owned),
-            body: SecretSlice::from(self.body.as_bytes().to_vec()),
-        })
+        let mut reply = self.transport.send_grant(request, clock)?;
+        reply.content_type = self.media.map(str::to_owned);
+        Ok(reply)
     }
 }
 
@@ -78,14 +66,16 @@ fn grant(
     media: Option<&str>,
     body: &str,
 ) -> Result<PasswordToken, UsernamePasswordError> {
-    let endpoint = Endpoint {
-        status,
-        media,
-        body,
-    };
+    let fixture = Fixture::new(vec![
+        Reply::status(404, "/common/userrealm/", ""),
+        Reply::status(status, "/oauth2/v2.0/token", body),
+    ]);
     request_token(
-        &endpoint,
-        &endpoint,
+        &Endpoint {
+            transport: &fixture.transport,
+            media,
+        },
+        &*fixture.clock,
         &authority(),
         &input_for(USERNAME, PASSWORD, None),
     )
@@ -834,19 +824,25 @@ fn grant_retry_policy(
     );
 }
 
-#[test]
-fn retry_header_precedence() {
+#[rstest]
+#[case::seconds(Some("2"), Some("50"), 2000)]
+#[case::milliseconds(None, Some("50"), 50)]
+#[case::azure(None, None, 75)]
+#[case::empty_seconds(Some(""), Some("50"), 50)]
+#[case::empty_milliseconds(None, Some(""), 75)]
+fn retry_header_precedence(
+    #[case] seconds: Option<&'static str>,
+    #[case] milliseconds: Option<&'static str>,
+    #[case] expected: u64,
+) {
     let mut headers = HeaderMap::new();
-    headers.insert("retry-after", HeaderValue::from_static("2"));
-    headers.insert("retry-after-ms", HeaderValue::from_static("50"));
-    headers.insert("x-ms-retry-after-ms", HeaderValue::from_static("75"));
-    for (name, millis) in [
-        ("retry-after", 2000_u64),
-        ("retry-after-ms", 50),
-        ("x-ms-retry-after-ms", 75),
-    ] {
-        let delay = retry_delay(429, &headers, NOW, Duration::ZERO).unwrap();
-        assert_eq!(delay, Some(Duration::from_millis(millis)));
-        headers.remove(name).unwrap();
+    if let Some(value) = seconds {
+        headers.insert("retry-after", HeaderValue::from_static(value));
     }
+    if let Some(value) = milliseconds {
+        headers.insert("retry-after-ms", HeaderValue::from_static(value));
+    }
+    headers.insert("x-ms-retry-after-ms", HeaderValue::from_static("75"));
+    let delay = retry_delay(429, &headers, NOW, Duration::ZERO).unwrap();
+    assert_eq!(delay, Some(Duration::from_millis(expected)));
 }

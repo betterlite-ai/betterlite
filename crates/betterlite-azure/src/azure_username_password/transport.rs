@@ -68,14 +68,14 @@ fn json_media(header: &str) -> Result<bool, PasswordTokenError> {
     }
 }
 
-// Both passes read the same JSON bytes. Compare only the error field, including nested
-// strings Azure Identity uses for equality but never returns as part of the service code.
+// Azure Identity ignores differences outside the error field when attaching a response.
 #[derive(Deserialize)]
 struct StoredError<'body> {
     #[serde(borrow)]
     error: Option<&'body RawValue>,
 }
 
+// Both decodings share the same JSON layout, so a borrowed span can compare even private nested values.
 fn error_span(text: &str) -> Result<Option<&str>, PasswordTokenError> {
     serde_json::from_str::<StoredError<'_>>(text)
         .map(|stored| stored.error.map(RawValue::get))
