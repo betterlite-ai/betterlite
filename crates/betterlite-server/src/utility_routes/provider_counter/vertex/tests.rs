@@ -14,6 +14,7 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_vertex::google_token_counter::counter::StudioTokenCounter;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::ServerConfig;
@@ -26,7 +27,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{VertexCounter, VertexPin, first_credential, first_text};
+use super::{VertexCounter, VertexPin, first_credential, first_text, route_runtime};
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -38,6 +39,32 @@ use crate::utility_routes::routes;
 
 const VERTEX_HOST: &str = "us-central1-aiplatform.googleapis.com";
 const SERVICE_ACCOUNT_KEY: &str = include_str!("fixtures/service_account_key.pem");
+
+#[tokio::test]
+async fn db_override_user_url_validation_vertex_media() {
+    let state = state_for(&empty_config());
+    let (_, _, fetcher) = route_runtime(&state).unwrap();
+    let server = serve(
+        reply("200 OK", &[("content-type", "image/png")], "abc"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let url = format!("http://{}/counter.png", server.address);
+    assert!(matches!(
+        fetcher.convert(&url).await,
+        Err(ImageFetchError::Rejected { .. })
+    ));
+    state
+        .shared
+        .config_sync
+        .runtime_overrides
+        .set_user_url_validation(false);
+    assert_eq!(
+        fetcher.convert(&url).await.unwrap(),
+        "data:image/png;base64,YWJj"
+    );
+    server.finish().unwrap();
+}
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {
