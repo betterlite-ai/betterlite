@@ -225,7 +225,7 @@ fn stream_failure(
     };
     let input = DispatchInput::Raw(Box::new(RawException {
         model: facts.model.to_owned(),
-        custom_llm_provider: facts.provider.to_owned(),
+        custom_llm_provider: "openai".to_owned(),
         error_str,
         status_code,
         status_code_is_synthesized: false,

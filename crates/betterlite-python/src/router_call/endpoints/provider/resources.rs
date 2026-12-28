@@ -11,7 +11,8 @@ use super::{
     response_usage::ResponseTokens,
 };
 use super::{
-    RouteMetadata, RuntimeApiBase, media, text_options, text_reply, text_stream::TextStream,
+    RouteMetadata, RuntimeApiBase, media, text_options, text_reply,
+    text_stream::{TextSender, TextStream},
 };
 use crate::embeddings::{
     convert::{EmbeddingArguments, EmbeddingCallWire, EmbeddingSettingsWire},
@@ -77,7 +78,8 @@ impl Resources {
         state: &Arc<SessionState>,
     ) -> Answer {
         match name {
-            "text_completion" | "atext_completion" => self.text(args).await,
+            "text_completion" => self.text(args, false).await,
+            "atext_completion" => self.text(args, true).await,
             "responses" | "aresponses" => responses(state, args, &self.tokens).await,
             "aimage_edit" => files::edit(state, &self.images, args).await,
             "acreate_file" => files::upload(state, args).await,
@@ -110,8 +112,8 @@ impl Resources {
         ]);
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
-    async fn text(&self, mut args: RequestMap) -> Answer {
-        let complete_response = text_reply::take_complete_response(&mut args)?;
+    async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
+        let complete = text_reply::take_complete_response(&mut args)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args, &self.text).await?;
         let input = &wire.arguments;
@@ -120,28 +122,28 @@ impl Resources {
             .then(|| chat_messages(input, false, provider).ok())
             .flatten();
         let history = TextStream::default();
+        let sender = TextSender {
+            stream: &history,
+            asynchronous,
+        };
         let globals = GlobalCredentials::default();
-        let answer = text::execute(&self.text, wire.arguments, &globals, None, Some(&history))
+        let answer = text::execute(&self.text, wire.arguments, &globals, None, Some(&sender))
             .await
-            .map_err(|error| history.failure(*error.0))?;
+            .map_err(|error| history.failure(*error.0, &self.text.redactor))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
             TextAnswer::Chunks { chunks } => {
                 let counter = &self.tokens.counter;
                 let usage = history.finish();
-                let reply =
-                    text_reply::from_buffer(chunks, prompt, counter, complete_response, usage)
-                        .await?;
-                Ok(GenericOutcome::Json(reply))
+                text_reply::from_buffer(chunks, prompt, counter, complete, usage)
+                    .await
+                    .map(GenericOutcome::Json)
             }
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);
                 let fields = RequestMap::from([
                     ("router_chat_messages".to_owned(), Json::List(messages)),
-                    (
-                        "complete_response".to_owned(),
-                        Json::Bool(complete_response),
-                    ),
+                    ("complete_response".to_owned(), Json::Bool(complete)),
                 ]);
                 Ok(GenericOutcome::Json(Json::Object(fields)))
             }

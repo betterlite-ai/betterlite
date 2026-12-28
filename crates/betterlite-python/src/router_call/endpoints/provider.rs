@@ -8,7 +8,7 @@ mod resources;
 mod response_usage;
 pub(super) mod text_options;
 pub(super) mod text_reply;
-mod text_stream;
+pub(in crate::router_call) mod text_stream;
 mod vector;
 mod video;
 use self::error::{EndpointError, internal};

@@ -3,7 +3,7 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::{relay::Relay, text_reply};
+use self::provider::{relay::Relay, text_reply, text_stream::caller_error};
 use self::request::{Call, Request, Routed, check_size};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
@@ -15,8 +15,7 @@ use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
 use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
-use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericOutcome, error::GenericError};
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
 use betterlite_sdk::router_completion::{
@@ -163,13 +162,14 @@ impl Endpoints {
         mut args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
+        let failed = |error| Error::Call(caller_error(error));
         let (messages, complete_response) = if asynchronous {
             let scope = AttemptScope::default();
             let answer = self
                 .single
                 .async_call(&model, TextCompletion(prompt), args.clone(), &scope)
                 .await
-                .map_err(Error::Call)?;
+                .map_err(failed)?;
             if let AsyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {
@@ -178,11 +178,9 @@ impl Endpoints {
                 return Python::attach(|py| async_answer(py, answer));
             }
         } else {
-            let answer = self
-                .blocking
-                .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
-                .await
-                .map_err(Error::Call)?;
+            let operation = Sync::TextCompletion(prompt);
+            let result = self.blocking.blocking_call(&model, operation, args.clone());
+            let answer = result.await.map_err(failed)?;
             if let SyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {

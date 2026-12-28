@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::responses::session::SessionState;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_core::api::compression_interception::cache::system_now;
@@ -21,6 +19,7 @@ use betterlite_sdk::router_generic::messages_stream::MessagesStream;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use std::sync::Arc;
 
 use crate::completion::ports::{SystemClock, TokioSleeper};
 use crate::completion::setup::outbound_client;
@@ -31,12 +30,12 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::endpoints::{Services, provider::relay::install, request::check_size};
+use super::endpoints::provider::{relay::install, text_stream::caller_error};
+use super::endpoints::{Services, request::check_size};
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
 use super::streams::{ChatSource, NativeRouterChatStream};
-
 const UNSUPPORTED_PASSTHROUGH: &str =
     "the call type answered an HTTP passthrough reply the router bridge cannot carry";
 
@@ -129,14 +128,17 @@ impl NativeRouter {
     fn generic_call<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
         check_size(request)?;
         let call = generic_request(request)?;
+        let name = call.call_type.as_str();
+        let text = matches!(name, "text_completion" | "atext_completion");
         let direct_sdk = matches!(
-            call.call_type.as_str(),
+            name,
             "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "acreate_file" | "moderation"
         );
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
             let outcome = generic.generic_call(call).await.map_err(|error| {
-                native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk))
+                let raised = if text { caller_error(error) } else { error };
+                native(NativeErrorPayload::from_endpoint_error(&raised, direct_sdk))
             })?;
             Python::attach(|attached| generic_answer(attached, outcome))
         })

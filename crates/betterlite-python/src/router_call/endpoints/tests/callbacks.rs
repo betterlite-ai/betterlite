@@ -155,6 +155,23 @@ async fn assert_endpoint_attempt(
     failed: bool,
     leg: AttemptLeg,
 ) {
+    let cooled = assert_attempt_counts(router, model, failed, leg).await;
+    assert_eq!(
+        cooled,
+        if failed {
+            vec!["first".to_owned()]
+        } else {
+            Vec::new()
+        }
+    );
+}
+
+async fn assert_attempt_counts(
+    router: &NativeRouter,
+    model: &str,
+    failed: bool,
+    leg: AttemptLeg,
+) -> Vec<String> {
     let counters = &router.caches.counters;
     assert_eq!(counters.successes_for_minute("first"), i64::from(!failed));
     assert_eq!(counters.failures_for_minute("first"), i64::from(failed));
@@ -167,17 +184,9 @@ async fn assert_endpoint_attempt(
     let reads = CooldownReads {
         service: Arc::clone(&router.caches.cooldowns),
     };
-    let cooled = reads
+    reads
         .cooling(&["first".to_owned(), "second".to_owned()])
-        .await;
-    assert_eq!(
-        cooled,
-        if failed {
-            vec!["first".to_owned()]
-        } else {
-            Vec::new()
-        }
-    );
+        .await
 }
 
 #[rstest]
@@ -422,7 +431,13 @@ async fn endpoint_text_stream_limited() {
         Duration::ZERO,
     )
     .unwrap();
-    let router = limited_text_stream(server, "rate limit reached").await;
+    let (router, result) = routed_text_stream(server).await;
+    let payload = text_error_payload(&result.unwrap_err(), "rate limit reached");
+    assert_eq!(
+        payload.get("type"),
+        Some(&Json::Text("RateLimitError".to_owned()))
+    );
+    assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
     let reads = CooldownReads {
         service: Arc::clone(&router.caches.cooldowns),
     };
@@ -432,26 +447,67 @@ async fn endpoint_text_stream_limited() {
     );
 }
 
-#[rstest]
-#[case::event("\n\n")]
-#[case::eof("")]
-#[tokio::test]
-async fn endpoint_text_stream_error(#[case] ending: &str) {
-    let error = r#"data: {"error":{"message":"slow down","type":"rate_limit_error"}}"#;
+fn text_event(message: &str, ending: &str) -> Serving {
+    let error = format!(r#"data: {{"error":{{"message":"{message}","type":"rate_limit_error"}}}}"#);
     let body = format!("{TEXT_DELTA}\n\n{error}{ending}");
-    let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let router = limited_text_stream(server, "slow down").await;
+    let headers = [("content-type", "text/event-stream"), ("retry-after", "7")];
+    serve(reply("200 OK", &headers, &body), Duration::ZERO).unwrap()
+}
+
+#[rstest]
+#[case::slow("slow down", "InternalServerError", 500, "internal_server_error")]
+#[case::limited("Rate limit reached", "RateLimitError", 429, "throttling_error")]
+#[tokio::test]
+async fn endpoint_text_stream_error(
+    #[case] message: &str,
+    #[case] class: &str,
+    #[case] status: u16,
+    #[case] kind: &str,
+) {
+    let (router, result) = routed_text_stream(text_event(message, "\n\n")).await;
+    let payload = text_error_payload(&result.unwrap_err(), message);
+    assert_eq!(payload.get("type"), Some(&Json::Text(class.to_owned())));
+    assert_eq!(
+        payload.get("status_code"),
+        Some(&Json::Number(Number::from(status)))
+    );
+    assert_eq!(
+        object_field(payload.get("body").unwrap(), "type"),
+        Some(&Json::Text(kind.to_owned()))
+    );
+    assert!(!payload.contains_key("response_headers"));
+    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+    assert!(cooled.is_empty());
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         None
     );
 }
 
-async fn limited_text_stream(server: Serving, message: &str) -> NativeRouter {
+#[tokio::test]
+async fn endpoint_text_stream_eof() {
+    let (router, result) = routed_text_stream(text_event("slow down", "")).await;
+    let answer = result.unwrap();
+    let encoded = Python::attach(|py| answer.extract::<String>(py)).unwrap();
+    let fields = arguments(&encoded);
+    let Some(Json::List(chunks)) = fields.get("chunks") else {
+        panic!("missing completed text stream");
+    };
+    assert!(
+        matches!(chunks.first(), Some(Json::Text(first)) if first.contains(r#""content":"h""#))
+    );
+    assert!(
+        matches!(chunks.last(), Some(Json::Text(last)) if last.contains(r#""finish_reason":"stop""#))
+    );
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+}
+
+fn text_error_payload(error: &PyErr, message: &str) -> RequestMap {
+    assert!(error.to_string().contains(message));
+    Python::attach(|py| arguments(error.value(py).str().unwrap().to_str().unwrap()))
+}
+
+async fn routed_text_stream(server: Serving) -> (NativeRouter, PyResult<Py<PyAny>>) {
     Python::initialize();
     let (assembled, caches) =
         endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
@@ -459,29 +515,25 @@ async fn limited_text_stream(server: Serving, message: &str) -> NativeRouter {
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
     let request = endpoints.0.parse("atext_completion", args).unwrap();
-    let error = endpoints.0.run(request).await.unwrap_err();
-    assert!(error.to_string().contains(message));
-    let payload = Python::attach(|py| arguments(error.value(py).str().unwrap().to_str().unwrap()));
-    assert_eq!(
-        payload.get("type"),
-        Some(&Json::Text("RateLimitError".to_owned()))
-    );
+    let result = endpoints.0.run(request).await;
     let upstream = server.finish().unwrap();
     assert!(upstream.line.starts_with("POST /v1/completions "));
-    assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
-    router
+    (router, result)
 }
 
-fn text_open_error(address: SocketAddr) -> super::NativeErrorPayload {
+fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::NativeErrorPayload {
     let args = arguments(&format!(
-        r#"{{"model":"{TEXT_MODEL}","prompt":"cat","api_key":"sk-test","api_base":"http://{address}/v1","stream":true,"timeout":1}}"#
+        r#"{{"model":"{model}","prompt":"cat","api_key":"sk-test","api_base":"http://{address}/v1","stream":true,"timeout":1}}"#
     ));
-    let error = failure("atext_completion", args);
+    let error = failure(name, args);
     super::NativeErrorPayload::from_generic_error(&error)
 }
 
-#[test]
-fn endpoint_text_stream_invalid() {
+#[rstest]
+#[case::openai("atext_completion", TEXT_MODEL)]
+#[case::inception("atext_completion", "text-completion-inception/mercury-coder")]
+#[case::blocking("text_completion", TEXT_MODEL)]
+fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str) {
     let body = r#"{"error":{"message":"invalid prompt","type":"invalid_request_error","param":"prompt","code":"invalid_value"}}"#;
     let server = serve(
         reply(
@@ -492,9 +544,15 @@ fn endpoint_text_stream_invalid() {
         Duration::ZERO,
     )
     .unwrap();
-    let payload = text_open_error(server.address);
+    let payload = text_open_error(name, model, server.address);
     server.finish().unwrap();
     assert_eq!(payload.status_code, Some(400));
+    assert_eq!(payload.kind, "BadRequestError");
+    if name == "text_completion" {
+        assert_eq!(payload.body, None);
+        return;
+    }
+    assert_eq!(payload.llm_provider.as_deref(), Some("openai"));
     let Some(Json::Object(fields)) = payload.body else {
         panic!("missing provider error body")
     };
@@ -520,19 +578,23 @@ fn endpoint_text_stream_timeout() {
         Duration::from_secs(2),
     )
     .unwrap();
-    let payload = text_open_error(server.address);
+    let payload = text_open_error("atext_completion", TEXT_MODEL, server.address);
     server.finish().unwrap();
     assert_eq!(payload.kind, "Timeout");
     assert_eq!(payload.status_code, Some(408));
 }
 
-#[test]
-fn endpoint_text_stream_connect() {
+#[rstest]
+#[case::asynchronous("atext_completion", "APIConnectionError")]
+#[case::blocking("text_completion", "InternalServerError")]
+fn endpoint_text_stream_connect(#[case] name: &str, #[case] kind: &str) {
     let port = RefusedPort::bind().unwrap();
-    let payload = text_open_error(port.address);
-    assert_eq!(payload.kind, "APIConnectionError");
+    let payload = text_open_error(name, TEXT_MODEL, port.address);
+    assert_eq!(payload.kind, kind);
     assert_eq!(payload.status_code, Some(500));
-    assert_eq!(payload.body, None);
+    if name == "atext_completion" {
+        assert_eq!(payload.body, None);
+    }
 }
 
 const RELAY_STREAM: &str = concat!(

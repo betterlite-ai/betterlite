@@ -45,9 +45,9 @@ fn text_usage_history_limit(#[case] count: usize, #[case] size: usize) {
     let mut history = History::default();
     let mut frame = REPORT.as_bytes().to_vec();
     frame.resize(size, b' ');
-    history.record(vec![frame; count]).unwrap();
+    history.record(vec![frame; count], true).unwrap();
     let error = history
-        .record(vec![REPORT.as_bytes().to_vec()])
+        .record(vec![REPORT.as_bytes().to_vec()], true)
         .unwrap_err();
     assert!(error.to_string().contains("4096 chunks or 16 MiB"));
 }
