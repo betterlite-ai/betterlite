@@ -16,14 +16,14 @@ use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, Route
 use serde_json::Number;
 
 use super::identity::catalog::installed_rows;
-use super::identity::startup_ids;
+use super::identity::{StartupRow, startup_ids, startup_row};
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
     inner: ClientsAdapter,
     timeouts: RouterTimeouts,
-    startup: BTreeMap<String, usize>,
+    startup: BTreeMap<String, StartupRow>,
     deployments: Vec<DeploymentTimeouts>,
 }
 
@@ -48,22 +48,6 @@ impl TimedClients {
         }
     }
 
-    // Live deployments have no section index, even if an old startup row used the same id.
-    fn loaded(&self, deployment: &Deployment) -> DeploymentTimeouts {
-        let info = &deployment.model_info;
-        if let Some(Json::Text(id)) = info.get("id")
-            && !matches!(info.get("db_model"), Some(Json::Bool(true)))
-        {
-            self.startup
-                .get(id)
-                .and_then(|index| self.deployments.get(*index))
-                .copied()
-                .unwrap_or_default()
-        } else {
-            DeploymentTimeouts::default()
-        }
-    }
-
     fn attempt_timeout(
         &self,
         deployment: &Deployment,
@@ -71,7 +55,10 @@ impl TimedClients {
         router: &RouterTimeouts,
         stream: bool,
     ) -> Result<Seconds, CallError> {
-        let loaded = self.loaded(deployment);
+        let loaded = startup_row(&self.startup, &deployment.model_info)
+            .and_then(|(_, row)| self.deployments.get(row.index))
+            .copied()
+            .unwrap_or_default();
         let defaults = select_timeouts(&RequestTimeouts::default(), &loaded, router);
         let params = &deployment.litellm_params;
         if stream {

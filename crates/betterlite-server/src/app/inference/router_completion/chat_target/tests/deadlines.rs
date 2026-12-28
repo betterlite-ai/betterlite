@@ -225,6 +225,7 @@ async fn invalid_live_timeout_names_the_field_without_echoing_its_value(#[case] 
 #[case::first("one", false, "0.5")]
 #[case::second("two", false, "0.1")]
 #[case::live("two", true, "3.0")]
+#[case::configured_database("three", true, "0.25")]
 #[tokio::test]
 async fn startup_request_timeout_belongs_only_to_the_selected_row(
     #[case] id: &str,
@@ -238,9 +239,17 @@ model_list:
     litellm_params: {model: openai/gpt-4o, request_timeout: 0.5}
   - model_name: chat
     model_info: {id: two}
-    litellm_params: {model: openai/gpt-4o, request_timeout: 0.1}";
+    litellm_params: {model: openai/gpt-4o, request_timeout: 0.1}
+  - model_name: chat
+    model_info: {id: three, db_model: true}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 0.25}";
     let state = state_from(yaml, &BTreeMap::new());
-    assert!(install_router(&state, false));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries[2]
+        .model_info
+        .insert("db_model".to_owned(), Json::Bool(true));
+    let built = ProxyRouter::build(parts).unwrap();
+    assert!(state.shared.router.install(built));
     let router = router_completion(&state).unwrap().completion;
     let deployment = Deployment {
         model_name: "chat".to_owned(),
@@ -363,7 +372,7 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let aliases = startup_ids(&state.config);
     let selected = installed_rows(&state.config, &catalog, &aliases);
-    assert_eq!(selected.get(&id), Some(&0));
+    assert_eq!(selected[&id].index, 0);
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
     let Err(error) = router
