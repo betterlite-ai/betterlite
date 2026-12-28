@@ -197,8 +197,8 @@ pub(super) fn current_tool(args: &RequestMap, initial_depth: i64) -> Result<&str
         let Some(Json::Object(fields)) = args.get(key) else {
             return None;
         };
-        // Search stamps litellm_metadata on entry. A fallback stamps its group
-        // and counter together in the bucket selected by the fallback engine.
+
+        // A fallback can stamp either bucket, and the other may hold unrelated caller metadata.
         let active = if depth == initial_depth {
             key == "litellm_metadata"
         } else {

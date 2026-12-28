@@ -58,8 +58,7 @@ impl SearchSteps {
     }
 }
 
-// The search adapter consumes model before calling the executor. Keep the starting
-// depth so only a new hop can replace the adapter's original tool stamp.
+// The adapter consumes model, so the executor needs the starting depth to identify fallbacks.
 struct SearchHops {
     provider: ToolProvider,
     initial_depth: i64,
