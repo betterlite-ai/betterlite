@@ -21,6 +21,13 @@ deviations:
       the per-command response timeout only after setup completes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L509-L606
   - what: >-
+      On a slow Redis server, a timed-out startup PING in betterlite can delay
+      the next PING long enough for the coordination fallback to fail.
+    why: >-
+      betterlite shares one multiplexed redis-rs connection across startup
+      PINGs. LiteLLM uses a separate pooled redis-py connection per command.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L676-L698
+  - what: >-
       A Redis cluster user denied PING cannot run otherwise permitted
       synchronous commands such as INFO or GET.
     why: >-

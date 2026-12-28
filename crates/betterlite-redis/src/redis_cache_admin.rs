@@ -4,6 +4,7 @@ pub mod info_parse;
 
 mod tests;
 
+use std::error::Error;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,7 @@ use self::info_parse::{
 };
 use crate::cache_primitives::namespace::check_and_fix_namespace;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
+use crate::redis_cache::connect::StartupFailure;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_reuse::breaker::BreakerOpen;
 use crate::redis_client_reuse::breaker_gate::BreakerGate;
@@ -122,7 +124,7 @@ impl RedisCacheAdmin {
         call_type: &'static str,
         started: Instant,
         caller: Option<&str>,
-        error: &RedisAdminError,
+        error: &(dyn Error + Send + Sync),
     ) {
         let event = ServiceEvent {
             call_type,
@@ -150,31 +152,30 @@ impl RedisCacheAdmin {
 
     pub async fn setup_health_pings(&self) {
         let started = Instant::now();
-        let error = match self.startup_client().await {
+        match self.startup_client().await {
             Ok(client) => {
                 let ping = ping_commands(&client, self.hooks.as_ref(), None);
                 let (_ping, reply) = join(ping, client.ping()).await;
-                let Err(source) = reply else {
-                    return;
-                };
-                RedisAdminError::from(source)
+                if let Err(source) = reply {
+                    self.record_sync_failure(&RedisAdminError::from(source));
+                }
             }
             Err(source) => {
-                let failure = RedisAdminError::from(source);
+                let failure = StartupFailure::from(&source);
                 self.record_ping_failure(ASYNC_PING, started, None, &failure);
-                failure
+                self.record_sync_failure(&failure);
             }
-        };
-        // LiteLLM only emits the sync startup event on failure.
+        }
+    }
+
+    fn record_sync_failure(&self, error: &(dyn Error + Send + Sync)) {
         tracing::error!(error = %error, "Error connecting to Sync Redis client");
-        self.hooks.failure(
-            &ServiceEvent {
-                call_type: SYNC_STARTUP_PING,
-                duration: Duration::ZERO,
-                key: None,
-            },
-            &error,
-        );
+        let event = ServiceEvent {
+            call_type: SYNC_STARTUP_PING,
+            duration: Duration::ZERO,
+            key: None,
+        };
+        self.hooks.failure(&event, error);
     }
 
     pub async fn delete_cache_keys(&self, keys: &[String]) -> Result<(), RedisAdminError> {

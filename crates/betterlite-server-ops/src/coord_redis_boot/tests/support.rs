@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::future::{Future, pending};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -82,6 +82,20 @@ impl ServiceHooks for NoopHooks {
     fn success(&self, _event: &ServiceEvent) {}
 
     fn failure(&self, _event: &ServiceEvent, _error: &(dyn StdError + Send + Sync)) {}
+}
+
+#[derive(Default)]
+pub(super) struct PingFailures(pub(super) Mutex<Vec<(&'static str, String)>>);
+
+impl ServiceHooks for PingFailures {
+    fn success(&self, _event: &ServiceEvent) {}
+
+    fn failure(&self, event: &ServiceEvent, error: &(dyn StdError + Send + Sync)) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.call_type, error.to_string()));
+    }
 }
 
 pub(crate) fn wiring() -> RedisCacheWiring {
@@ -321,8 +335,8 @@ struct MessageVisitor(String);
 
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
+        if matches!(field.name(), "message" | "error") {
+            write!(self.0, "{value:?}").unwrap();
         }
     }
 }

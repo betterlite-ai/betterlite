@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-use redis::{RedisError, cmd};
+use redis::{ErrorKind, RedisError, cmd};
 use secrecy::ExposeSecret;
 
 use super::RedisCache;
@@ -30,6 +30,35 @@ use crate::redis_live_client::{LiveClientError, LiveClientFactory};
 // litellm's RedisCache.__init__ defaults socket_timeout to 5.0 seconds
 const SOCKET_TIMEOUT_SECONDS: f64 = 5.0;
 const UNKNOWN_VERSION: &str = "Unknown";
+
+// Startup hooks can format or inspect the error, so never give them the manager's values.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StartupFailure {
+    #[error("Redis startup connection failed ({0:?})")]
+    Redis(ErrorKind),
+    #[error("Redis startup connection failed ({0})")]
+    Client(&'static str),
+}
+
+impl From<&ClientReuseError> for StartupFailure {
+    fn from(error: &ClientReuseError) -> Self {
+        match error {
+            ClientReuseError::Live(live) => match live {
+                LiveClientError::NoSentinelMaster { .. } => Self::Client("NoSentinelMaster"),
+                LiveClientError::Redis(source) => Self::Redis(source.kind()),
+                LiveClientError::InvalidSetting { .. } => Self::Client("InvalidSetting"),
+                LiveClientError::CredentialSourceMissing => Self::Client("CredentialSourceMissing"),
+                LiveClientError::Credential(_) => Self::Client("Credential"),
+                LiveClientError::TlsFile { .. } => Self::Client("TlsFile"),
+                LiveClientError::Join(_) => Self::Client("Join"),
+            },
+            ClientReuseError::Factory(_) => Self::Client("Factory"),
+            ClientReuseError::Timeout(_) => Self::Client("Timeout"),
+            ClientReuseError::NoPubSubNode => Self::Client("NoPubSubNode"),
+            ClientReuseError::ClusterPubSub => Self::Client("ClusterPubSub"),
+        }
+    }
+}
 
 pub struct RedisCacheOptions {
     pub overrides: RedisOverrides,
