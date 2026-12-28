@@ -1,14 +1,13 @@
-pub(super) mod answer;
 pub(super) mod destination;
 pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
 use self::provider::{relay::Relay, text_reply};
-use self::request::{Call, Request, Routed};
+use self::request::{Call, Request, Routed, check_size};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
-use super::native::{NativeRouter, async_answer, sync_answer};
+use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
@@ -102,15 +101,17 @@ impl NativeRouterEndpoints {
             get_runtime().block_on(self.0.run(parsed))
         })
     }
-    fn acall(
+    fn acall<'py>(
         slf: Py<Self>,
-        py: Python<'_>,
+        py: Python<'py>,
         call_type: String,
-        request: String,
-    ) -> PyResult<Bound<'_, PyAny>> {
+        request: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        check_size(request)?;
+        let body = request.to_owned();
         future_into_py(py, async move {
             let endpoints = &slf.get().0;
-            let parsed = endpoints.parse(&call_type, &request)?;
+            let parsed = endpoints.parse(&call_type, &body)?;
             endpoints.run(parsed).await
         })
     }
@@ -227,7 +228,7 @@ impl Endpoints {
             if responses && let GenericOutcome::Stream(source) = outcome {
                 return async_answer(py, AsyncAnswer::Stream(Box::new(JsonStream(source))));
             }
-            answer::generic_answer(py, outcome)
+            generic_answer(py, outcome)
         })
     }
     async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {

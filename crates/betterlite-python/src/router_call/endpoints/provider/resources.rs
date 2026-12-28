@@ -18,6 +18,7 @@ use crate::embeddings::{
 };
 use crate::images::session::ImageSession;
 use crate::moderation::{
+    convert::chat_messages,
     session::TextSession,
     text::{self, TextAnswer},
 };
@@ -110,15 +111,22 @@ impl Resources {
         let complete_response = text_reply::take_complete_response(&mut args)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args, &self.text).await?;
+        let input = &wire.arguments;
+        let provider = input.custom_llm_provider.as_deref().unwrap_or_default();
+        let prompt = (input.stream == Some(true))
+            .then(|| chat_messages(input, false, provider).ok())
+            .flatten();
         let answer = text::call(&self.text, wire)
             .await
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
-            TextAnswer::Chunks { chunks } if complete_response => {
-                Ok(GenericOutcome::Json(text_reply::from_buffer(&chunks)?))
+            TextAnswer::Chunks { chunks } => {
+                let counter = &self.tokens.counter;
+                let reply =
+                    text_reply::from_buffer(chunks, prompt, counter, complete_response).await?;
+                Ok(GenericOutcome::Json(reply))
             }
-            buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
             TextAnswer::Chat { messages: fallback } => {
                 let messages = original_messages.unwrap_or(fallback);
                 let fields = RequestMap::from([

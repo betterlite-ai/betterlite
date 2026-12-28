@@ -2,7 +2,8 @@
 
 use rstest::rstest;
 
-use super::Generated;
+use super::{Generated, image_tokens};
+use betterlite_tokenizer::count::request::Message;
 
 #[rstest]
 #[case::function("response.function_call_arguments.delta")]
@@ -17,4 +18,15 @@ fn generated_usage_limit(#[case] kind: &str) {
     assert!(!output.append("response.output_text.delta", "x", 4));
     assert_eq!(output.text, "hi");
     assert_eq!(output.arguments, "{}");
+}
+
+#[test]
+fn response_image_tokens() {
+    let mut messages: Vec<Message> = serde_json::from_str(r#"[{"role":"user","content":[
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABA","detail":"high"}},
+        {"type":"text","text":"hello"},
+        {"type":"image_url","image_url":{"url":"https://example.invalid/auto"}}
+    ]}]"#).unwrap();
+    assert_eq!(image_tokens(&mut messages).unwrap(), 340);
+    assert_eq!(image_tokens(&mut messages).unwrap(), 0);
 }

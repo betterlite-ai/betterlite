@@ -13,7 +13,7 @@ use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use super::wiring::factory_leg;
 use super::{NativeRouter, NativeRouterEndpoints};
 use crate::router_call::assembly::{Assembled, AssemblyInput, assemble};
-use crate::router_call::native::{from_assembled, observed_generic};
+use crate::router_call::native::from_assembled;
 use crate::router_call::settings::parse_with_environment;
 use betterlite_router::router_observations::counter::CounterSink as _;
 use betterlite_router::router_observations::keys::{UsageKeys, usage_keys};
@@ -83,16 +83,16 @@ async fn endpoint_generic_callbacks() {
     services
         .entries
         .push(("probe".to_owned(), Arc::new(Served)));
-    let router = observed_generic(services, &caches).unwrap();
+    let router = from_assembled(assembled, caches).unwrap();
     let request = GenericRequest {
         call_type: "probe".to_owned(),
         args: serde_json::from_str(r#"{"model":"g"}"#).unwrap(),
         logging: None,
         caller: None,
     };
-    let answer = router.generic_call(request).await.unwrap();
+    let answer = router.generic.generic_call(request).await.unwrap();
     assert!(matches!(answer, GenericOutcome::Json(Json::Text(name)) if name == "probe"));
-    assert_eq!(caches.counters.successes_for_minute("first"), 1);
+    assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
 }
 
 #[test]
@@ -111,6 +111,18 @@ fn endpoint_metadata_limit() {
     body.push(' ');
     let error = Request::parse("aresponses", &body).unwrap_err();
     assert!(error.to_string().contains("16 MiB"));
+    Python::initialize();
+    let (assembled, caches) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
+    let router = from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    Python::attach(|py| {
+        let binding = Py::new(py, endpoints).unwrap();
+        let rejected = binding
+            .bind(py)
+            .call_method1("acall", ("aresponses", body.as_str()))
+            .unwrap_err();
+        assert!(rejected.to_string().contains("16 MiB"));
+    });
 }
 
 struct Denied;
@@ -251,17 +263,30 @@ async fn endpoint_chat_handoff(#[case] status: &str, #[case] body: &str, #[case]
     );
 }
 
+const TEXT_USAGE: &str = concat!(
+    r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
+    "\n\n"
+);
+
+#[rstest]
+#[case::reported(r#","stream_options":{"include_usage":true}"#, TEXT_USAGE, 12)]
+#[case::estimated("", "", 9)]
 #[tokio::test]
-async fn endpoint_buffered_usage() {
+async fn endpoint_buffered_usage(
+    #[case] options: &str,
+    #[case] usage: &str,
+    #[case] expected: i64,
+) {
     Python::initialize();
-    let body = concat!(
-        "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,",
-        "\"choices\":[{\"text\":\"trees\",\"index\":0,\"finish_reason\":\"stop\"}]}\n\n",
-        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
-        "\n\ndata: [DONE]\n\n",
+    let chunks = concat!(
+        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":"stop"}]}"#,
+        "\n\n",
     );
+    let body = format!("{chunks}{usage}data: [DONE]\n\n");
     let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], body),
+        reply("200 OK", &[("content-type", "text/event-stream")], &body),
         Duration::ZERO,
     )
     .unwrap();
@@ -269,11 +294,16 @@ async fn endpoint_buffered_usage() {
     let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
-    let request = endpoints.0.parse("atext_completion",r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true},"complete_response":false}"#).unwrap();
+    let args = format!(
+        r#"{{"model":"g","prompt":"cat","stream":true,"complete_response":false{options}}}"#
+    );
+    let request = endpoints.0.parse("atext_completion", &args).unwrap();
     let result = endpoints.0.run(request).await.unwrap();
     let encoded = Python::attach(|py| result.extract::<String>(py)).unwrap();
     let fields = arguments(&encoded);
     assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
+    assert!(!fields.contains_key("router_text_usage"));
+    assert!(matches!(fields.get("chunks"), Some(Json::List(items)) if !items.is_empty()));
     assert!(
         server
             .finish()
@@ -284,7 +314,7 @@ async fn endpoint_buffered_usage() {
     assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(model).tpm),
-        Some(12)
+        Some(expected)
     );
 }
 
@@ -350,7 +380,7 @@ fn estimate_growth() -> usize {
         .unwrap()
 }
 
-fn assert_billed_event(chunk: &[u8], event: &str, total: i64) {
+fn assert_billed_event(chunk: &[u8], event: &str, counts: [i64; 3]) {
     let terminal: Json = serde_json::from_slice(chunk).unwrap();
     assert_eq!(
         object_field(&terminal, "type"),
@@ -358,30 +388,47 @@ fn assert_billed_event(chunk: &[u8], event: &str, total: i64) {
     );
     let response = object_field(&terminal, "response").unwrap();
     let billed = object_field(response, "usage").unwrap();
+    let [input, output, total] = counts;
+    assert_eq!(
+        object_field(billed, "input_tokens"),
+        Some(&Json::Number(Number::from(input)))
+    );
+    assert_eq!(
+        object_field(billed, "output_tokens"),
+        Some(&Json::Number(Number::from(output)))
+    );
     assert_eq!(
         object_field(billed, "total_tokens"),
         Some(&Json::Number(Number::from(total)))
     );
 }
 
+const TEXT_INPUT: &str = r#""hello""#;
+const IMAGE_INPUT: &str = r#"[{"role":"user","content":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"https://example.invalid/photo.png","detail":"low"}]}]"#;
+const REMOTE_IMAGE: &str = r#"[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/photo.png","detail":"high"}]}]"#;
+
 #[rstest]
-#[case::complete("response.completed", "null", 9, None)]
-#[case::partial("response.incomplete", "null", 9, None)]
-#[case::exact_billed("response.completed", "null", 9, Some(estimate_growth()))]
-#[case::large_complete("response.completed", "null", 9, Some(32))]
-#[case::large_partial("response.incomplete", "null", 9, Some(32))]
+#[case::image("response.completed", "null", [93, 1, 94], None, IMAGE_INPUT)]
+#[case::remote("response.completed", "null", [1452, 1, 1453], None, REMOTE_IMAGE)]
+#[case::complete("response.completed", "null", [8, 1, 9], None, TEXT_INPUT)]
+#[case::partial("response.incomplete", "null", [8, 1, 9], None, TEXT_INPUT)]
+#[case::exact_billed("response.completed", "null", [8, 1, 9], Some(estimate_growth()), TEXT_INPUT)]
+#[case::large_complete("response.completed", "null", [8, 1, 9], Some(32), TEXT_INPUT)]
+#[case::large_partial("response.incomplete", "null", [8, 1, 9], Some(32), TEXT_INPUT)]
 #[case::reported(
     "response.completed",
     r#"{"input_tokens":2,"output_tokens":5,"total_tokens":7}"#,
-    7,
-    Some(32)
+    [2, 5, 7],
+    Some(32),
+    TEXT_INPUT
 )]
 #[tokio::test]
 async fn endpoint_response_usage(
     #[case] event: &str,
     #[case] usage: &str,
-    #[case] total: i64,
+    #[case] counts: [i64; 3],
     #[case] space_left: Option<usize>,
+    #[case] input: &str,
 ) {
     let delta = r#"{"type":"response.output_text.delta","delta":"Hi"}"#;
     let payload = live_terminal(event, usage, space_left);
@@ -389,7 +436,7 @@ async fn endpoint_response_usage(
     let (router, mut stream, server) = endpoint_response_stream(
         "text/event-stream",
         &body,
-        r#"{"model":"g","input":"hello","stream":true}"#,
+        &format!(r#"{{"model":"g","input":{input},"stream":true}}"#),
     )
     .await;
     assert_eq!(
@@ -398,7 +445,8 @@ async fn endpoint_response_usage(
     );
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
     let chunk = stream.next_chunk().await.unwrap().unwrap();
-    assert_billed_event(&chunk, event, total);
+    assert_billed_event(&chunk, event, counts);
+    let [_, _, total] = counts;
     assert_eq!(stream.chunks(), None);
     assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
     assert_eq!(stream.next_chunk().await.unwrap(), None);

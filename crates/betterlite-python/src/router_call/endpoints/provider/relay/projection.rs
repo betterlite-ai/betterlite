@@ -55,14 +55,14 @@ pub(in crate::router_call::endpoints) fn handler(
     source: &Arc<dyn RouterSource>,
     clock: &Arc<dyn WrapperClock>,
 ) -> Arc<OwnedSuccessHandler> {
-    let observer = Arc::new(Projection(Callbacks {
-        inner: Arc::new(ChatStreamAssembler),
-        source: Arc::clone(source),
-        cooldowns: Arc::clone(&caches.cooldowns),
-        counters: Arc::clone(&caches.counters),
-        clock: Arc::clone(clock),
-        leg: AttemptLeg::Async,
-    }));
+    let callbacks = Callbacks::new(
+        Arc::new(ChatStreamAssembler),
+        source,
+        caches,
+        clock,
+        AttemptLeg::Async,
+    );
+    let observer = Arc::new(Projection(callbacks));
     Arc::new(OwnedSuccessHandler {
         registry: Arc::new(RwLock::new(CallbackRegistry::new(0))),
         payload_builder: Arc::<Projection>::clone(&observer),
