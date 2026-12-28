@@ -136,7 +136,8 @@ impl Providers {
         let mut prepared = planned.boxed().await.map_err(Box::new)?;
         let signing = runtime.signed(&mut prepared, params, extra, token);
         let request = signing.boxed().await.map_err(Box::new)?;
-        self.bedrock_reply(&request, &prepared, &params.input).await
+        let reply = self.bedrock_reply(&request, &prepared, &params.input);
+        reply.boxed().await
     }
 
     async fn bedrock_reply(
