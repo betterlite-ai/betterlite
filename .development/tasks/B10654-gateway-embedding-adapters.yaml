@@ -26,6 +26,7 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10654.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
     - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
     - "crates/betterlite-server/src/routes/embeddings.rs"
     - "crates/betterlite-core/src/dispatch/embedding.rs"
