@@ -1,8 +1,9 @@
 #![cfg(test)]
 
-use betterlite_models::decisions::Json;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
 use betterlite_provider::openai_dispatch::{QuotedCost, completion};
+use betterlite_provider::stream_frames::ProviderOrigin;
 use std::fs;
 use std::path::Path;
 
@@ -27,6 +28,11 @@ fn replay(root: &Path) -> usize {
         match name {
             b"frame-search" | b"frame-final-usage" => {
                 check_frame(name, &data, &streamed.unwrap().unwrap());
+            }
+            b"frame-cost-only" => {
+                let projected = streamed.unwrap().unwrap();
+                let cost: Json = serde_json::from_str("0.0007").unwrap();
+                assert_eq!(frame_usage(&projected).get("cost"), Some(&cost));
             }
             b"invalid-truncated" | b"invalid-fields" => {
                 buffered.unwrap_err();
@@ -75,12 +81,7 @@ fn check_frame(name: &[u8], data: &[u8], projected: &Json) {
         );
         assert!(text.contains(r#""content":"A fig.""#), "{text}");
     } else {
-        let Json::Object(body) = projected else {
-            panic!("expected a usage frame");
-        };
-        let Some(Json::Object(usage)) = body.get("usage") else {
-            panic!("missing usage");
-        };
+        let usage = frame_usage(projected);
         assert!(matches!(usage.get("cost"), Some(Json::Number(cost)) if cost.as_u64() == Some(0)));
         assert!(text.contains(r#""cached_tokens":3"#), "{text}");
         assert!(text.contains(r#""reasoning_tokens":2"#), "{text}");
@@ -90,4 +91,40 @@ fn check_frame(name: &[u8], data: &[u8], projected: &Json) {
                 .is_none()
         );
     }
+}
+
+fn frame_usage(projected: &Json) -> &JsonObject {
+    let Json::Object(body) = projected else {
+        panic!("expected a usage frame");
+    };
+    let Some(Json::Object(usage)) = body.get("usage") else {
+        panic!("missing usage");
+    };
+    usage
+}
+
+#[test]
+fn replays_the_reported_cost_correction() {
+    let origin = ProviderOrigin::new("openai");
+    let initial = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"Plu"}}],"usage":{"cost":0.001}}"#;
+    let correction = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"to."}}],"usage":{"cost":0}}"#;
+    let totals = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":null}}"#;
+    let [first, second, final_frame] =
+        [initial.as_slice(), correction.as_slice(), totals.as_slice()].map(|event| {
+            origin
+                .project_frame(event, "client", true)
+                .unwrap()
+                .unwrap()
+        });
+    let first_text = serde_json::to_string(&first).unwrap();
+    let second_text = serde_json::to_string(&second).unwrap();
+    assert!(first_text.contains(r#""content":"Plu""#));
+    assert!(second_text.contains(r#""content":"to.""#));
+    assert!(!first_text.contains(r#""usage""#));
+    assert!(!second_text.contains(r#""usage""#));
+    let usage = frame_usage(&final_frame);
+    assert!(matches!(usage.get("cost"), Some(Json::Number(cost)) if cost.as_u64() == Some(0)));
+    assert!(
+        matches!(usage.get("total_tokens"), Some(Json::Number(count)) if count.as_u64() == Some(11))
+    );
 }

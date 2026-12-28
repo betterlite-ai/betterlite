@@ -24,8 +24,7 @@ use betterlite_streaming::stream_chunk_shaping::{
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use serde::Serialize;
-use serde::de::Error as _;
+use serde::{Serialize, de::Error as _};
 use serde_json::Number;
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -205,14 +204,14 @@ pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) ->
     let mut state = StreamUsageState::default();
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => project(event, model, include_usage, |raw| {
-            let mut usage: UsageRecord = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
-            usage.fill_completion_details();
-            serde_json::from_value(serde_json::to_value(usage)?).map(Some)
-        }),
+        UsageMode::Grafted => project(event, model, include_usage, grafted_usage),
     }
 }
-
+fn grafted_usage(raw: JsonObject) -> serde_json::Result<Option<Json>> {
+    let mut usage: UsageRecord = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
+    usage.fill_completion_details();
+    serde_json::from_value(serde_json::to_value(usage)?).map(Some)
+}
 pub fn typed_frame(
     event: &[u8],
     model: &str,

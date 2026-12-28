@@ -220,6 +220,7 @@ steps:
   - request:
       method: POST
       path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
       body:
         model: concise
         litellm_trace_id: playground-trace-cost-only
