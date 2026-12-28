@@ -5,27 +5,18 @@ from contextlib import contextmanager
 from functools import cached_property
 from typing import Final, TypeAlias
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import to_json
-from typing_extensions import TypedDict
 
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, messages_value
-from betterlite._native import NativeRouter, NativeRouterCatalog
+from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog
 from betterlite._router import settings
-from betterlite._router.calls import Messages, native_errors
-from betterlite.types.router import (
-    CatalogRow,
-    CustomRoutingStrategyBase,
-    Deployment,
-    ModelGroupInfo,
-    RetryPolicy,
-    RouterModelGroupAliasItem,
-    RoutingGroup,
-    RoutingStrategy,
-)
+from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
+from betterlite.types import router as models
+from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
 
 
-class _Attributes(TypedDict):
+class _Attributes(BaseModel):
     num_retries: int
     timeout: float
     retry_policy: RetryPolicy | None
@@ -35,7 +26,7 @@ class _Attributes(TypedDict):
     allowed_fails: int
     cooldown_time: float
     retry_after: int
-    model_group_alias: dict[str, str | RouterModelGroupAliasItem]
+    model_group_alias: dict[str, str | models.RouterModelGroupAliasItem]
     model_group_retry_policy: dict[str, RetryPolicy]
     routing_strategy_args: dict[str, JsonValue]
     enable_tag_filtering: bool
@@ -44,9 +35,11 @@ class _Attributes(TypedDict):
 
 
 _Setting: TypeAlias = (
-    JsonValue | RoutingStrategy | RetryPolicy | Sequence[RoutingGroup] | Mapping[str, RetryPolicy]
+    JsonValue | models.RoutingStrategy | RetryPolicy
+    | Sequence[models.RoutingGroup] | Mapping[str, RetryPolicy]
 )
-_Request: TypeAlias = Mapping[str, JsonValue | RoutingStrategy | set[str]]
+_Request: TypeAlias = Mapping[str, JsonValue | models.RoutingStrategy | set[str]]
+_Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Access: TypeAlias = dict[str, list[str]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], _Attributes]
@@ -58,7 +51,24 @@ _INFO: Final[TypeAdapter[dict[str, JsonValue] | None]] = TypeAdapter(dict[str, J
 _NAMES: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 _FOUND: Final[TypeAdapter[bool]] = TypeAdapter(bool)
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
-_GROUP: Final[TypeAdapter[ModelGroupInfo | None]] = TypeAdapter(ModelGroupInfo | None)
+_GROUP: Final[TypeAdapter[models.ModelGroupInfo | None]] = TypeAdapter(models.ModelGroupInfo | None)
+_LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
+
+
+@contextmanager
+def _selection_errors() -> Iterator[None]:
+    try:
+        yield
+    except NativeError as error:
+        failure = FAILURE.validate_json(str(error))
+        details = failure.get("message")
+        if failure["type"] != "RouterRateLimitError" or details is None:
+            raise router_error(error) from error
+        model, cooldown, checks, cooling, ids = _LIMIT.validate_json(details)
+        raise models.RouterRateLimitError(
+            model, cooldown_time=cooldown, enable_pre_call_checks=checks,
+            cooldown_list=cooling, model_ids=ids,
+        ) from error
 
 
 def _selection(
@@ -75,28 +85,12 @@ def _selection(
 
 class RouterCatalog:
     _native_router: NativeRouter
-    model_list: list[CatalogRow]
-    model_names: set[str]
-    num_retries: int
-    timeout: float
-    retry_policy: RetryPolicy | None
-    fallbacks: list[JsonValue]
-    context_window_fallbacks: list[JsonValue]
-    routing_strategy: str | None
-    allowed_fails: int
-    cooldown_time: float
-    retry_after: int
-    model_group_alias: dict[str, str | RouterModelGroupAliasItem]
-    model_group_retry_policy: dict[str, RetryPolicy]
-    routing_strategy_args: dict[str, JsonValue]
-    enable_tag_filtering: bool
-    enable_weighted_failover: bool
-    tag_routing_prefix: str
 
     @cached_property
     def _catalog(self) -> NativeRouterCatalog:
         with native_errors():
-            return NativeRouterCatalog(self._native_router, json.dumps(self.allowed_fails))
+            initial = _Attributes.model_validate(self, from_attributes=True)
+            return NativeRouterCatalog(self._native_router, initial.model_dump_json())
 
     @contextmanager
     def _change(self) -> Iterator[NativeRouterCatalog]:
@@ -105,22 +99,22 @@ class RouterCatalog:
             try:
                 yield catalog
             finally:
-                rows, self.model_names, state = _CATALOG.validate_json(catalog.attributes())
-                self.model_list = rows
-                self.num_retries = state["num_retries"]
-                self.timeout = state["timeout"]
-                self.allowed_fails = state["allowed_fails"]
-                self.cooldown_time = state["cooldown_time"]
-                self.retry_after = state["retry_after"]
-                self.model_group_alias = state["model_group_alias"]
-                self.model_group_retry_policy = state["model_group_retry_policy"]
-                self.routing_strategy_args = state["routing_strategy_args"]
-                self.enable_tag_filtering = state["enable_tag_filtering"]
-                self.enable_weighted_failover = state["enable_weighted_failover"]
-                self.tag_routing_prefix = state["tag_routing_prefix"]
-                self.retry_policy = state["retry_policy"]
-                self.routing_strategy = state["routing_strategy"]
-                regular, context = state["fallbacks"], state["context_window_fallbacks"]
+                data = catalog.attributes()
+                self.model_list, self.model_names, state = _CATALOG.validate_json(data)
+                self.num_retries = state.num_retries
+                self.timeout = state.timeout
+                self.allowed_fails = state.allowed_fails
+                self.cooldown_time = state.cooldown_time
+                self.retry_after = state.retry_after
+                self.model_group_alias = state.model_group_alias
+                self.model_group_retry_policy = state.model_group_retry_policy
+                self.routing_strategy_args = state.routing_strategy_args
+                self.enable_tag_filtering = state.enable_tag_filtering
+                self.enable_weighted_failover = state.enable_weighted_failover
+                self.tag_routing_prefix = state.tag_routing_prefix
+                self.retry_policy = state.retry_policy
+                self.routing_strategy = state.routing_strategy
+                regular, context = state.fallbacks, state.context_window_fallbacks
                 self.fallbacks = [] if regular is None else regular
                 self.context_window_fallbacks = [] if context is None else context
 
@@ -131,14 +125,12 @@ class RouterCatalog:
 
     def add_deployment(self, deployment: Deployment) -> Deployment | None:
         with self._change() as catalog:
-            body = deployment.model_dump_json(exclude_none=True)
-            answer = catalog.add_deployment(body)
+            answer = catalog.add_deployment(deployment.model_dump_json(exclude_none=True))
             return _DEPLOYMENT.validate_json(answer)
 
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         with self._change() as catalog:
-            body = deployment.model_dump_json(exclude_none=True)
-            answer = catalog.upsert_deployment(body)
+            answer = catalog.upsert_deployment(deployment.model_dump_json(exclude_none=True))
             return _DEPLOYMENT.validate_json(answer)
 
     def delete_deployment(self, id: str) -> Deployment | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183
@@ -153,7 +145,7 @@ class RouterCatalog:
         with native_errors():
             return _INFO.validate_json(self._catalog.model_info(json.dumps(id)))
 
-    def get_model_group_info(self, model_group: str) -> ModelGroupInfo | None:
+    def get_model_group_info(self, model_group: str) -> models.ModelGroupInfo | None:
         with native_errors():
             return _GROUP.validate_json(self._catalog.model_group_info(json.dumps(model_group)))
 
@@ -216,7 +208,7 @@ class RouterCatalog:
         if request_kwargs is None:
             request_kwargs = {}
         text = _selection(model, messages, input, request_kwargs, specific=specific_deployment)
-        with native_errors():
+        with _selection_errors():
             return _ROW.validate_json(self._catalog.available_deployment(text))
 
     async def async_get_available_deployment(
@@ -224,14 +216,14 @@ class RouterCatalog:
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
     ) -> CatalogRow:
-        with native_errors():
+        with _selection_errors():
             result = await self._catalog.aavailable_deployment(
                 _selection(model, messages, input, request_kwargs, specific=specific_deployment)
             )
         return _ROW.validate_json(result)
 
     def set_custom_routing_strategy(
-        self, CustomRoutingStrategy: CustomRoutingStrategyBase,  # noqa: N803  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719
+        self, CustomRoutingStrategy: models.CustomRoutingStrategyBase,  # noqa: N803  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719
     ) -> None:
         del CustomRoutingStrategy
         raise NotImplementedError(
