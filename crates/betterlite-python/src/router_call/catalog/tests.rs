@@ -691,6 +691,48 @@ fn catalog_async_fallback_limit(#[case] request: &str, #[case] model: &str, #[ca
 }
 
 #[rstest]
+#[case::group("red", r#"{"model":"red","input":"many words"}"#)]
+#[case::specific(
+    "openai/gpt-4o",
+    r#"{"model":"openai/gpt-4o","specific_deployment":true,"input":"many words"}"#
+)]
+fn catalog_id_precedence(#[case] id: &str, #[case] request: &str) {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = build(&handle.borrow(), "{}").unwrap();
+        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o","tpm":1},"model_info":{"id":"candidate"}}]"#;
+        catalog
+            .set_model_list(&rows.replace("candidate", id))
+            .unwrap();
+        let latency = r#"[["routing_strategy","latency-based-routing"]]"#;
+        catalog.update_settings(latency).unwrap();
+        let error = select_async(&catalog, request).unwrap_err();
+        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
+        assert_eq!(details.0, id);
+    });
+}
+
+#[test]
+fn catalog_group_without_selector() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = build(&handle.borrow(), "{}").unwrap();
+        let change = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"lar1"}]]]"#;
+        catalog.update_settings(change).unwrap();
+        let request = r#"{"model":"red"}"#;
+        let sync = catalog.available_deployment(py, request).unwrap_err();
+        let asynchronous = select_async(&catalog, request).unwrap_err();
+        let message = rate_limit_message(py, &sync);
+        assert_eq!(rate_limit_message(py, &asynchronous), message);
+        let details: LimitDetails = decode(&message).unwrap();
+        assert_eq!(details.0, "red");
+        assert_eq!(details.4, ["a"]);
+    });
+}
+
+#[rstest]
 #[case::simple_shuffle(Strategy::SimpleShuffle)]
 #[case::least_busy(Strategy::LeastBusy)]
 fn catalog_token_bypass(#[case] mode: Strategy) {

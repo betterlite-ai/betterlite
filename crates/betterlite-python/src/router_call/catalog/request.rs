@@ -6,8 +6,7 @@ use betterlite_prompts::arguments::json::{Json as Field, Object};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
 use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
-use betterlite_router::router_core::candidates::deployment_ids;
-use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::router_core::{candidates::deployment_ids, no_deployment::NoDeployment};
 use betterlite_router::router_core::{error::RoutingError, pipeline::StrategyRoute as Route};
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::request::RequestFacts as Facts;
@@ -132,8 +131,7 @@ pub(super) async fn select_healthy(
     context: StrategyContext<'_>,
     sync: bool,
 ) -> PyResult<String> {
-    let rows = context.deployments;
-    let model = context.model_group;
+    let (model, rows) = (context.model_group, context.deployments);
     if !context.route.request.specific_deployment
         && !catalog.model_names.contains(model)
         && let [row] = rows
@@ -141,8 +139,9 @@ pub(super) async fn select_healthy(
     {
         return encode(&row.to_json());
     }
-    // Sync cost routing can return a named deployment but has no selector for a pool.
-    if !sync && let Some(selector) = Selector::of(context.resolution.strategy) {
+    // Sync cost routing and groups configured with LAR-1 have no pool selector.
+    let can_select = !sync && context.resolution.strategy != Strategy::Lar1;
+    if can_select && let Some(selector) = Selector::of(context.resolution.strategy) {
         let mut random = (live.random)()?;
         let index = strategy::select(selector, context, &mut random)
             .await

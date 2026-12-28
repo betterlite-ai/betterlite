@@ -124,6 +124,7 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
         },
     })
 }
+type Awaitable<'py> = PyResult<Bound<'py, PyAny>>;
 #[cfg_attr(test, mutants::skip)]
 #[pymethods]
 impl NativeRouterCatalog {
@@ -266,11 +267,7 @@ impl NativeRouterCatalog {
         let selection = picker.select(true)?;
         py.detach(move || get_runtime().block_on(selection))
     }
-    fn aavailable_deployment<'py>(
-        &self,
-        py: Python<'py>,
-        request: &str,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    fn aavailable_deployment<'py>(&self, py: Python<'py>, request: &str) -> Awaitable<'py> {
         let input = decode(request)?;
         let picker = Picker::new(self, input)?;
         future_into_py(py, picker.select(false)?)

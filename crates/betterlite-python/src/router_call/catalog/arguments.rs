@@ -8,12 +8,11 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::routing_groups::group::RoutingGroup;
 use betterlite_router::strategy_dispatch::args::{LatencyArgs, SelectorArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::groups::GroupStrategy;
-use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
 pub(super) const ARGS: &str = "routing_strategy_args";
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "LatencyArgs", default = "LatencyArgs::default")]
@@ -32,11 +31,8 @@ struct Usage {
     #[serde(rename = "ttl")]
     ttl_seconds: i64,
 }
-
-pub(super) fn selector_args(
-    strategy: RoutingStrategy,
-    args: &JsonValue,
-) -> Result<Option<SelectorArgs>, RouterSettingsError> {
+type Setting<T> = Result<T, RouterSettingsError>;
+pub(super) fn selector_args(strategy: Strategy, args: &JsonValue) -> Setting<Option<SelectorArgs>> {
     if args.is_null() {
         return Ok(None);
     }
@@ -69,26 +65,23 @@ enum Alias {
 }
 #[derive(Deserialize)]
 struct Entry(#[serde(with = "Alias")] AliasTarget);
-
-pub(super) fn aliases(value: &JsonValue) -> Result<AliasMap, RouterSettingsError> {
+pub(super) fn aliases(value: &JsonValue) -> Setting<AliasMap> {
     let entries = Option::<IndexMap<String, Entry>>::deserialize(value)
         .map_err(|error| failure("model_group_alias", error))?;
     let items = entries.unwrap_or_default().into_iter();
     Ok(items.map(|(key, entry)| (key, entry.0)).collect())
 }
-
 pub(super) fn resolved(aliases: &AliasMap) -> BTreeMap<String, String> {
     let entries = aliases
         .iter()
         .filter_map(|(name, item)| Some((name.clone(), item.resolved()?.to_owned())));
     entries.collect()
 }
-
 pub(super) fn dump(
     group: &RoutingGroup,
     mut row: JsonObject,
     args: &mut BTreeMap<String, SelectorArgs>,
-) -> Result<JsonValue, RouterSettingsError> {
+) -> Setting<JsonValue> {
     row.retain(|name, value| match name.as_str() {
         "group_name" | "models" | "routing_strategy" | ARGS => true,
         "model_priorities" => *value != Json::Null,

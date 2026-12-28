@@ -1,9 +1,9 @@
 use super::{decode, invalid};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_catalog_keys::ModelCostKeys as Keys;
 use betterlite_models::model_registration::{
-    CostMapFetcher, JsonObject as Object, ModelCostEntries, ModelInfoLookup, ModelRegistry,
+    CostMapFetcher, JsonObject as Row, ModelCostEntries, ModelInfoLookup, ModelRegistry,
     RegistrationEnvironment,
 };
 use betterlite_models::resolution::{ResolutionRequest, resolve};
@@ -60,12 +60,7 @@ impl CostMapFetcher for Live {
     }
 }
 impl ModelInfoLookup for Live {
-    async fn get_model_info(
-        &self,
-        model: &str,
-        model_cost: &Object,
-        keys: &mut ModelCostKeys,
-    ) -> Option<Object> {
+    async fn get_model_info(&self, model: &str, model_cost: &Row, keys: &mut Keys) -> Option<Row> {
         live_registration_info(&self.router, model, model_cost, keys).await
     }
     fn clear_caches(&self) {
@@ -74,14 +69,14 @@ impl ModelInfoLookup for Live {
 }
 type Validation<T> = Result<T, InvalidDeployment>;
 impl ConstructionPolicy for Live {
-    fn check_access_windows(&self, model_info: &Object, model_name: &str) -> Validation<()> {
+    fn check_access_windows(&self, model_info: &Row, model_name: &str) -> Validation<()> {
         let problem = access_windows_config_error(model_info, model_name, &self.timezones);
         if let Some(message) = problem {
             return Err(InvalidDeployment::Rejected { message });
         }
         Ok(())
     }
-    fn is_active_for_environment(&self, model_info: &Object) -> Validation<bool> {
+    fn is_active_for_environment(&self, model_info: &Row) -> Validation<bool> {
         active_in_environment(model_info, self.config.environment.as_deref()).map_err(|error| {
             InvalidDeployment::Rejected {
                 message: error.to_string(),
@@ -89,7 +84,7 @@ impl ConstructionPolicy for Live {
         })
     }
     #[cfg_attr(test, mutants::skip)]
-    fn warn_credential_mismatch(&self, model_name: &str, litellm_params: &Object) {
+    fn warn_credential_mismatch(&self, model_name: &str, litellm_params: &Row) {
         let Some(model) = text(litellm_params, "model") else {
             return;
         };

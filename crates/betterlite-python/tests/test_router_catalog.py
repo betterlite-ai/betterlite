@@ -686,11 +686,16 @@ def test_select_usage() -> None:
     answer = router.get_available_deployment("pool", input="several words in this request")
     assert answer["model_info"]["id"] == "b"
     router.delete_deployment("b")
-    router.update_settings(routing_strategy="latency-based-routing")
+    router.update_settings(routing_strategy="latency-based-routing", fallbacks=[{"*": ["pool"]}])
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("pool", input="many words")
+    healthy = asyncio.run(router.async_get_available_deployment("missing", {}, input="hello"))
+    assert healthy["model_info"]["id"] == "a"
+    with pytest.raises(RouterRateLimitError) as rejected:
+        asyncio.run(router.async_get_available_deployment("missing", {}, input="many words"))
+    assert rejected.value.model == "missing"
     router.update_settings(
-        routing_strategy="simple-shuffle", fallbacks=[{"*": ["pool"]}],
+        routing_strategy="simple-shuffle",
         routing_groups=[RoutingGroup(
             group_name="slow", models=["pool"], routing_strategy="latency-based-routing",
         )],
