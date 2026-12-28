@@ -7,7 +7,7 @@ use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_logging::logging_service_events::pod_lock::PipelineSlot;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
 
-use self::reports::LiveFallback;
+use self::reports::FallbackReports;
 use super::first::First;
 use super::redis::RedisSelection;
 use super::runner::Assembled;
@@ -76,10 +76,10 @@ impl Jobs<'_> {
             periodic_reloads: Arc::clone(&shared.reloads),
             reload_sources: self.model.reload_sources.clone(),
             reload_rows: Arc::clone(reload_rows),
-            fallback_metric: Arc::new(LiveFallback {
-                environment: Arc::clone(&shared.environment),
-                client: self.assembled.chat.client.clone(),
-            }),
+            fallback_metric: Arc::new(FallbackReports::new(
+                Arc::clone(&shared.environment),
+                self.assembled.chat.client.clone(),
+            )),
             model_alert: Arc::new(ProxyAlertSender {
                 logging: Arc::clone(&shared.proxy_logging),
             }),
@@ -149,7 +149,7 @@ impl Jobs<'_> {
             ptu_rollup: self.ptu(database),
             spend_capture_rate: self.capture(database, loggers, Arc::clone(&clock)),
             clock,
-            spend_exports: self.exports(database),
+            spend_exports: self.exports(database, environment),
             handles: job_handles(body),
         })
     }

@@ -3,10 +3,21 @@
 use std::ptr::addr_eq;
 use std::sync::Arc;
 
+use axum::Router;
+use axum::routing::get;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
 use rstest::rstest;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
+use super::reports::FallbackReports;
+use crate::background_jobs::bodies::ports::FallbackMetricPort as _;
 use crate::background_jobs::ports::VantageSetup;
+use crate::lifespan::ports::Env;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, count, start_handoff};
 use crate::lifespan::tests::position;
 
@@ -130,4 +141,38 @@ async fn handoff_jobs_recheck_ptu_in_the_shared_environment() {
     assert!(inputs.ptu_rollup.registration().await.is_none());
     drop(inputs);
     handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_jobs_pin_the_first_fallback_endpoint_and_instance() {
+    let environment = Arc::new(Mutex::new(Env::new()));
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &Env::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let reports = FallbackReports::new(Arc::clone(&environment), client);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/api/v1/query",
+        get(|| async {
+            r#"{"data":{"result":[
+                {"metric":{"instance":"east","primary_model":"first"},"values":[[1724000000,"3"]]},
+                {"metric":{"instance":"west","primary_model":"second"},"values":[[1724000000,"2"]]}
+            ]}}"#
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    environment.lock().await.extend([
+        ("PROMETHEUS_URL".to_owned(), base.clone()),
+        ("PROMETHEUS_SELECTED_INSTANCE".to_owned(), "east".to_owned()),
+    ]);
+    let first = reports.fallback_metric().await.unwrap();
+    assert!(first.contains("primary model=`first`"));
+    assert!(!first.contains("primary model=`second`"));
+    environment.lock().await.extend([
+        ("PROMETHEUS_URL".to_owned(), format!("{base}/changed")),
+        ("PROMETHEUS_SELECTED_INSTANCE".to_owned(), "west".to_owned()),
+    ]);
+    assert_eq!(reports.fallback_metric().await.unwrap(), first);
+    server.shutdown().await;
 }

@@ -66,25 +66,29 @@ impl PtuAttribution for LiveAttribution {
     }
 }
 
-pub(super) struct LiveFallback {
-    pub(super) environment: Arc<AsyncMutex<Env>>,
-    pub(super) client: ProxiedClient,
+// The first query loads the Prometheus helper after deployment sync, fixing both settings.
+pub(super) struct FallbackReports(Shared<BoxFuture<'static, Arc<PrometheusFallbackMetric>>>);
+
+impl FallbackReports {
+    pub(super) fn new(environment: Arc<AsyncMutex<Env>>, client: ProxiedClient) -> Self {
+        let query = async move {
+            let settings = PrometheusSettings::from_lookup(&*environment.lock().await);
+            Arc::new(PrometheusFallbackMetric {
+                query: PrometheusQuery {
+                    settings,
+                    transport: HttpPrometheusTransport { client },
+                    clock: QueryClock,
+                },
+            })
+        };
+        Self(query.boxed().shared())
+    }
 }
 
 #[async_trait]
-impl FallbackMetricPort for LiveFallback {
+impl FallbackMetricPort for FallbackReports {
     async fn fallback_metric(&self) -> Result<String, JobBodyError> {
-        let settings = PrometheusSettings::from_lookup(&*self.environment.lock().await);
-        let metric = PrometheusFallbackMetric {
-            query: PrometheusQuery {
-                settings,
-                transport: HttpPrometheusTransport {
-                    client: self.client.clone(),
-                },
-                clock: QueryClock,
-            },
-        };
-        metric.fallback_metric().await
+        self.0.clone().await.fallback_metric().await
     }
 }
 
@@ -123,7 +127,11 @@ impl Jobs<'_> {
         }))
     }
 
-    pub(super) fn exports(&self, database: &DatabaseHandle) -> Arc<dyn SpendExports> {
+    pub(super) fn exports(
+        &self,
+        database: &DatabaseHandle,
+        startup: &Env,
+    ) -> Arc<dyn SpendExports> {
         let client = Arc::new(self.assembled.chat.client.clone());
         let manager = &self.model.spend_leases.manager;
         let lock = Arc::clone(manager);
@@ -133,7 +141,7 @@ impl Jobs<'_> {
         let names = self.callback_names();
         let tasks = self.first.tasks.clone();
         let timezone_database = self.model.job_settings.timezones.clone();
-        let engines = self.engines(database, Arc::clone(&client));
+        let engines = self.engines(database, Arc::clone(&client), startup);
         let handle = database.clone();
         let build = async move {
             let (focus_factory, environment) = engines.await;
@@ -165,12 +173,25 @@ impl Jobs<'_> {
         &self,
         database: &DatabaseHandle,
         client: Arc<ProxiedClient>,
+        startup: &Env,
     ) -> BoxFuture<'static, (FocusEngines, Env)> {
         let shared = Arc::clone(&self.assembled.shared.environment);
         let aws = Arc::clone(&self.assembled.aws);
         let store = Arc::clone(&database.store);
+        // Only these two CloudZero settings are constants loaded before add_deployment.
+        let limits = [
+            "CLOUDZERO_EXPORT_INTERVAL_MINUTES",
+            "CLOUDZERO_MAX_FETCHED_DATA_RECORDS",
+        ]
+        .map(|name| (name, startup.get(name).cloned()));
         Box::pin(async move {
-            let environment = shared.lock().await.clone();
+            let mut environment = shared.lock().await.clone();
+            for (name, value) in limits {
+                environment.remove(name);
+                if let Some(text) = value {
+                    environment.insert(name.to_owned(), text);
+                }
+            }
             let parts = EngineParts {
                 environment: Arc::new(environment.clone()),
                 client,

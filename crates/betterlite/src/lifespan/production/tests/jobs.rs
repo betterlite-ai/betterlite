@@ -7,6 +7,7 @@ use axum::routing::get;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use chrono::{TimeZone as _, Utc};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::{JoinSet, yield_now};
@@ -330,23 +331,38 @@ async fn production_jobs_query_and_schedule_fallbacks_with_database_prometheus(
     );
     let mut server = JoinSet::new();
     server.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let variables = format!(r#"{{"PROMETHEUS_URL":"http://{address}"}}"#);
+    let variables = format!(
+        r#"{{"PROMETHEUS_URL":"http://{address}","PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS":"15"}}"#
+    );
     let mut inputs = stored_inputs(&fixture, yaml, general, &variables).await;
     let started = startup::start(&mut inputs).await.unwrap().started;
     assert_eq!(queries.load(Ordering::SeqCst), 2);
     let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
-    assert!(scheduler.get_job("prometheus_fallback_stats_job").is_some());
+    let job = scheduler.get_job("prometheus_fallback_stats_job").unwrap();
+    let midnight = Utc.with_ymd_and_hms(2026, 1, 15, 0, 0, 0).unwrap();
+    let nine_pacific = Utc.with_ymd_and_hms(2026, 1, 15, 17, 0, 0).unwrap();
+    assert_eq!(
+        job.trigger.next_fire_time(None, midnight),
+        Some(nine_pacific)
+    );
     drop(scheduler);
     run_shutdown(&inputs, started).await;
     server.shutdown().await;
     fixture.close_async().await.unwrap();
 }
 
+#[rstest]
+#[case::defaults(&[], 3600)]
+#[case::configured(&[("CLOUDZERO_EXPORT_INTERVAL_MINUTES", "17"), ("CLOUDZERO_MAX_FETCHED_DATA_RECORDS", "128")], 1020)]
 #[tokio::test]
-async fn production_jobs_configure_exports_with_the_database_environment() {
+async fn production_jobs_keep_startup_export_limits_for_database_callbacks(
+    #[case] initial: &[(&str, &str)],
+    #[case] seconds: u32,
+) {
     let fixture = provision().await;
-    let variables = r#"{"CLOUDZERO_EXPORT_INTERVAL_MINUTES":"13"}"#;
+    let variables = r#"{"CLOUDZERO_EXPORT_INTERVAL_MINUTES":"13","CLOUDZERO_MAX_FETCHED_DATA_RECORDS":"invalid"}"#;
     let mut inputs = stored_inputs(&fixture, MASTER, "{}", variables).await;
+    inputs.environment.extend(environment_map(initial));
     let opened = open_seeded_database(&inputs.environment).await;
     let exports = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
         ('litellm_settings', '{"callbacks":["cloudzero"]}'),
@@ -356,7 +372,7 @@ async fn production_jobs_configure_exports_with_the_database_environment() {
     let started = startup::start(&mut inputs).await.unwrap().started;
     let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
     let job = scheduler.get_job("cloudzero_export_usage_data").unwrap();
-    assert_eq!(job.period_seconds, Some(780));
+    assert_eq!(job.period_seconds, Some(seconds));
     assert!(scheduler.get_job("vantage_export_usage_data").is_some());
     assert_eq!(started.vantage_loggers.snapshot().len(), 1);
     drop(scheduler);

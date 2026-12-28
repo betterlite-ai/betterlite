@@ -27,11 +27,13 @@ where
 {
     startup::register(scheduler, inputs, &mut *rng).await?;
     reloads::register(scheduler, inputs).await?;
-    // The first add_deployment can replace all three before the remaining jobs are planned.
+    // The fallback URL is live after add_deployment but the send hour is a startup constant.
+    let url = "PROMETHEUS_URL";
+    inputs.environment.remove(url);
+    if let Some(value) = inputs.current_environment.lock().await.get(url) {
+        inputs.environment.insert(url.to_owned(), value.clone());
+    }
     inputs.general_settings = (inputs.current_general_settings)().await;
-    inputs
-        .environment
-        .clone_from(&*inputs.current_environment.lock().await);
     inputs.slack_alerting = (inputs.current_alerting)();
     alerting::register(scheduler, inputs, &mut *rng).await?;
     spend::register(scheduler, inputs).await?;
