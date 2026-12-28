@@ -3,10 +3,7 @@ use std::sync::{Arc, Weak};
 use std::time::TryFromFloatSecsError;
 use tokio::sync::OnceCell;
 
-use super::routed::RoutedEmbeddings;
 use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_config::loader::ConfigError;
@@ -14,7 +11,6 @@ use betterlite_models::call_helpers::token_limit::coerce_token_limit;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
-use betterlite_openai::embedding::EmbeddingVector;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::qdrant_semantic_cache::ports::{
     QdrantEmbedError, QdrantEmbedder as QdrantPort,
@@ -30,21 +26,21 @@ use betterlite_router::semantic_embedding_inputs::{
 use betterlite_router::semantic_embeddings::error::EmbeddingReplyError;
 use betterlite_router::semantic_embeddings::redis::redis_embedding;
 use betterlite_router::semantic_embeddings::{
-    EmbeddedReply, EmbeddingCalls, EmbeddingFailure, EmbeddingMode, EmbeddingRequest,
-    EmbeddingRoute, SemanticEmbeddingService, SemanticEmbeddingSettings,
+    EmbeddingCalls, EmbeddingFailure, EmbeddingMode, EmbeddingRequest, EmbeddingRoute,
+    SemanticEmbeddingService, SemanticEmbeddingSettings,
 };
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_tokenizer::engine::selection::Selector;
 use rust_decimal::prelude::ToPrimitive as _;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Number, json};
+use serde_json::json;
 use thiserror::Error;
 
 use super::EmbeddingRouter;
 use super::dispatch::Providers;
+use super::reply::Reply;
+use super::routed::RoutedEmbeddings;
 
 pub(super) struct RouterEmbedder {
     pub(super) router: Arc<dyn EmbeddingRouter>,
@@ -148,43 +144,6 @@ impl EmbeddingFailure for CallError {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-pub(super) struct Reply {
-    pub(super) data: Vec<Vector>,
-}
-
-#[derive(Deserialize, Serialize)]
-pub(super) struct Vector {
-    #[serde(deserialize_with = "vector")]
-    pub(super) embedding: Vec<f64>,
-}
-
-fn vector<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<f64>, D::Error> {
-    match EmbeddingVector::deserialize(input)? {
-        EmbeddingVector::Floats(numbers) => numbers
-            .iter()
-            .map(Number::as_f64)
-            .collect::<Option<_>>()
-            .ok_or_else(|| D::Error::custom("invalid embedding number")),
-        EmbeddingVector::Base64(encoded) => {
-            let bytes = STANDARD.decode(encoded).map_err(D::Error::custom)?;
-            let (words, []) = bytes.as_chunks::<4>() else {
-                return Err(D::Error::custom("incomplete FLOAT32 embedding"));
-            };
-            Ok(words
-                .iter()
-                .map(|word| f64::from(f32::from_le_bytes(*word)))
-                .collect())
-        }
-    }
-}
-
-impl EmbeddedReply for Reply {
-    fn first_embedding(&self) -> Option<Vec<f64>> {
-        self.data.first().map(|row| row.embedding.clone())
-    }
-}
-
 impl EmbeddingCalls for &RouterEmbedder {
     type Response = Reply;
     type Error = CallError;
@@ -242,6 +201,14 @@ fn qdrant_failure<E: Display>(error: E) -> QdrantEmbedError {
     }
 }
 
+// Redis and Valkey store FLOAT32 vectors, so a finite provider value can overflow here.
+fn redis_value(number: f64) -> Result<f32, SemanticEmbedError> {
+    number
+        .to_f32()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| redis_failure("embedding exceeds FLOAT32 range"))
+}
+
 #[async_trait]
 impl SemanticEmbedder for RouterEmbedder {
     async fn embed(
@@ -250,19 +217,15 @@ impl SemanticEmbedder for RouterEmbedder {
         metadata: Option<&Object>,
     ) -> Result<Vec<f32>, SemanticEmbedError> {
         let fields = metadata_map(metadata).map_err(redis_failure)?;
-        let service = self.service();
-        let reply = redis_embedding(&service, prompt, fields.as_ref(), EmbeddingMode::Async).await;
-        // Redis and Valkey store FLOAT32 vectors, so a finite provider value can overflow here.
-        reply
-            .map_err(redis_failure)?
-            .iter()
-            .map(|number| {
-                number
-                    .to_f32()
-                    .filter(|value| value.is_finite())
-                    .ok_or_else(|| redis_failure("embedding exceeds FLOAT32 range"))
-            })
-            .collect()
+        let vector = redis_embedding(
+            &self.service(),
+            prompt,
+            fields.as_ref(),
+            EmbeddingMode::Async,
+        )
+        .await
+        .map_err(redis_failure)?;
+        vector.into_iter().map(redis_value).collect()
     }
 }
 
@@ -283,11 +246,9 @@ impl QdrantPort for QdrantEmbedder {
             .call(&request, EmbeddingMode::Async)
             .await
             .map_err(qdrant_failure)?;
-        reply
-            .data
-            .into_iter()
-            .next()
-            .map(|row| row.embedding)
-            .ok_or_else(|| qdrant_failure(EmbeddingReplyError::NoVector))
+        let Some(first) = reply.data.into_iter().next() else {
+            return Err(qdrant_failure(EmbeddingReplyError::NoVector));
+        };
+        Ok(first.embedding)
     }
 }

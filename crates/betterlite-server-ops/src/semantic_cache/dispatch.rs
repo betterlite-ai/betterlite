@@ -26,8 +26,8 @@ use serde_json::json;
 use tokio::sync::OnceCell;
 
 use self::bedrock::Bedrock;
-use super::SemanticDeps;
-use super::embedder::{CallError, Reply, Vector};
+use super::reply::{Reply, Vector};
+use super::{SemanticDeps, embedder::CallError};
 
 pub struct Providers {
     signing_clock: Arc<dyn Clock>,

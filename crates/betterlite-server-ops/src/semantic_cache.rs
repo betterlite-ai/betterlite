@@ -2,6 +2,7 @@ pub mod backend;
 mod build;
 pub mod dispatch;
 mod embedder;
+mod reply;
 pub mod routed;
 mod tests;
 pub mod tokenizer;

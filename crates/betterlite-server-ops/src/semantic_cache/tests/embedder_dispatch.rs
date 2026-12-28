@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use super::super::dispatch::Providers;
-use super::super::embedder::Reply;
+use super::super::reply::Reply;
 use super::{
     DEFAULT_MODEL, Models, REDIS, SemanticBackend, SemanticDeps, build, deps, install, provider,
     redis_and_qdrant,
@@ -431,11 +431,30 @@ async fn embedder_unprefixed_models_never_use_unrelated_openai_credentials(#[cas
 }
 
 #[rstest]
-#[case::invalid("!")]
-#[case::partial_float("AAAA")]
-fn embedder_rejects_malformed_vectors(#[case] encoded: &str) {
+#[case::invalid("!", "invalid base64 embedding")]
+#[case::partial_float("AAAA", "incomplete FLOAT32 embedding")]
+fn embedder_rejects_malformed_vectors(#[case] encoded: &str, #[case] message: &str) {
     let response = json!({"data":[{"embedding":encoded}]});
-    assert!(serde_json::from_value::<Reply>(response).is_err());
+    let Err(error) = serde_json::from_value::<Reply>(response) else {
+        panic!("malformed vector was accepted")
+    };
+    assert_eq!(error.to_string(), message);
+}
+
+#[test]
+fn embedder_normalizes_mixed_vectors() {
+    let response = json!({"data":[
+        {"index":0,"embedding":"AADgQAAAoL8="},
+        {"index":1,"embedding":[0.125_f64,1.0e40_f64]}
+    ]});
+    let reply: Reply = serde_json::from_value(response).unwrap();
+    assert_eq!(
+        serde_json::to_value(reply).unwrap(),
+        json!({"data":[
+            {"embedding":[7.0_f64,-1.25_f64]},
+            {"embedding":[0.125_f64,1.0e40_f64]}
+        ]})
+    );
 }
 
 #[tokio::test]
