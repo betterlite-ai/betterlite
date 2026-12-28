@@ -15,19 +15,104 @@ use betterlite_mcp::{
         subject_token::{ExchangeSubjectToken as _, RefusalCode},
     },
     idp_token_exchange::AuthorizeSubjectToken as _,
+    server_record::MCPServer,
 };
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 use betterlite_server_mcp::mcp::{
     auth_flows::Random as _,
     oauth_root::JwtSigner as _,
-    oauth_routes::ports::{OauthFlows as _, RequestParts, RouteAuth as _},
+    oauth_routes::ports::{
+        AuthorizeArgs, FlowError, OauthFlows as _, RegisterArgs, RequestParts, RouteAuth as _,
+        TokenArgs,
+    },
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use http::{HeaderMap, HeaderValue};
+use http::{HeaderMap, HeaderValue, StatusCode};
 use std::sync::Arc;
 use std::time::Duration;
 
 const CURSOR: &str = "cursor://anysphere.cursor-mcp/oauth/callback";
+
+fn api_key_server(method: &str, path: &str) -> (RequestParts, MCPServer) {
+    let request = RequestParts {
+        method: method.to_owned(),
+        uri: format!("https://gateway.test/{path}").parse().unwrap(),
+        headers: HeaderMap::new(),
+        client_ip: None,
+    };
+    let server = r#"{"server_id":"docs","name":"Docs","transport":"http","auth_type":"api_key"}"#;
+    (request, serde_json::from_str(server).unwrap())
+}
+
+fn assert_server_rejection(error: &FlowError) {
+    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+    let detail = serde_json::to_string(&error.detail).unwrap();
+    assert!(detail.contains("server_not_oauth2"));
+    assert!(detail.contains("Docs"));
+}
+
+#[tokio::test]
+async fn shared_authorize_rejects_an_api_key_server() {
+    let state = state_for(&empty_config());
+    let area = McpState::shared(&state);
+    let (request, server) = api_key_server("GET", "authorize");
+    let args = AuthorizeArgs {
+        request: &request,
+        server: &server,
+        client_id: "client",
+        redirect_uri: CURSOR,
+        state: "opaque",
+        code_challenge: None,
+        code_challenge_method: None,
+        response_type: Some("code"),
+        scope: None,
+        ephemeral_dcr_client: None,
+    };
+    let result = Box::pin(area.oauth.flows.authorize_with_server(args)).await;
+    assert_server_rejection(&result.unwrap_err());
+}
+
+#[tokio::test]
+async fn shared_exchange_rejects_an_api_key_server() {
+    let state = state_for(&empty_config());
+    let area = McpState::shared(&state);
+    let (request, server) = api_key_server("POST", "token");
+    let args = TokenArgs {
+        request: &request,
+        server: &server,
+        grant_type: "authorization_code",
+        code: Some("code"),
+        redirect_uri: Some(CURSOR),
+        client_id: "client",
+        client_secret: None,
+        code_verifier: None,
+        refresh_token: None,
+        scope: None,
+        client_token_endpoint_auth_method: None,
+    };
+    let result = Box::pin(area.oauth.flows.exchange_token_with_server(args)).await;
+    assert_server_rejection(&result.unwrap_err());
+}
+
+#[tokio::test]
+async fn shared_registration_rejects_an_api_key_server() {
+    let state = state_for(&empty_config());
+    let area = McpState::shared(&state);
+    let (request, server) = api_key_server("POST", "register");
+    let args = RegisterArgs {
+        request: &request,
+        server: &server,
+        client_name: Some("client"),
+        grant_types: None,
+        response_types: None,
+        token_endpoint_auth_method: None,
+        fallback_client_id: "fallback",
+        persist_credentials: false,
+        client_redirect_uris: None,
+    };
+    let result = Box::pin(area.oauth.flows.register_client_with_server(args)).await;
+    assert_server_rejection(&result.unwrap_err());
+}
 
 #[tokio::test]
 async fn config_only_root_uses_live_slots_and_one_guard() {
