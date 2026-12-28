@@ -81,9 +81,11 @@ uuid.workspace = true
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 mutants = "0.0.4"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
 temp-env = "0.3.6"
 tempfile = "3.27.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 [lints]
 workspace = true
