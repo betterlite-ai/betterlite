@@ -101,16 +101,8 @@ async fn live_credentials(#[case] path: &str) {
     assert_eq!(seen_lines(&seen), ["DELETE /v1/files/f Bearer sk-current"]);
 }
 
-#[tokio::test]
-async fn assume_role_session_tags() {
-    let xml = "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>assumed</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>temporary</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>";
-    let provider = serve_each(vec![
-        reply("200 OK", &[("content-type", "text/xml")], xml),
-        reply("204 No Content", &[], ""),
-    ])
-    .unwrap();
-    let base = format!("http://{}", provider.address);
-    let models = deployment("m", "d", &base).replace(
+fn tagged_deployment(base: &str, tags: &str) -> String {
+    let mut models = deployment("m", "d", base).replace(
         "openai/gpt-4o",
         &format!(
             "bedrock/files
@@ -122,9 +114,37 @@ async fn assume_role_session_tags() {
       aws_sts_endpoint: {base}
       aws_session_name: file-deletion
       aws_role_name: arn:aws:iam::123456789012:role/deleter
-      aws_session_tags: [{{Key: team, Value: os.environ/TEAM}}]"
+      {tags}"
         ),
     );
+    models.push_str(
+        "credential_list:
+  - credential_name: tagged
+    credential_info: {}
+    credential_values:
+      aws_session_tags: [{Key: team, Value: named-files}]
+",
+    );
+    models
+}
+
+#[rstest]
+#[case::inline("aws_session_tags: [{Key: team, Value: os.environ/TEAM}]", "files")]
+#[case::named(
+    "litellm_credential_name: tagged
+      aws_session_tags: [{Key: team, Value: old}]",
+    "named-files"
+)]
+#[tokio::test]
+async fn assume_role_session_tags(#[case] tags: &str, #[case] expected: &str) {
+    let xml = "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>assumed</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>temporary</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>";
+    let provider = serve_each(vec![
+        reply("200 OK", &[("content-type", "text/xml")], xml),
+        reply("204 No Content", &[], ""),
+    ])
+    .unwrap();
+    let base = format!("http://{}", provider.address);
+    let models = tagged_deployment(&base, tags);
     let state = gateway_in(
         &models,
         BTreeMap::from([("TEAM".to_owned(), "files".to_owned())]),
@@ -141,7 +161,10 @@ async fn assume_role_session_tags() {
     };
     assert!(sts.body.contains("Action=AssumeRole"));
     assert!(sts.body.contains("Tags.member.1.Key=team"));
-    assert!(sts.body.contains("Tags.member.1.Value=files"));
+    assert!(
+        sts.body
+            .contains(&format!("Tags.member.1.Value={expected}"))
+    );
     assert!(s3.head.contains("Credential=assumed/"));
 }
 

@@ -72,10 +72,7 @@ async fn catalog_grants_and_secrets() {
     assert!(!trusted.values.contains_key("allow_legacy_cloud_file_ids"));
 }
 
-#[tokio::test]
-async fn selected_secrets_only() {
-    let (server, _) = gateway(
-        "model_list:
+const NAMED_CREDENTIALS: &str = "model_list:
   - model_name: deploy
     model_info: {id: active}
     litellm_params: {model: bedrock/files, litellm_credential_name: current}
@@ -85,12 +82,17 @@ credential_list:
     credential_values:
       api_key: selected-key
       allow_legacy_cloud_file_ids: true
+      aws_session_duration: 900
       aws_session_tags: [{Key: team, Value: files}]
+      vertex_credentials: {type: service_account}
   - credential_name: other
     credential_info: {}
     credential_values: {azure_ad_token: other-token}
-",
-    );
+";
+
+#[tokio::test]
+async fn selected_secrets_only() {
+    let (server, _) = gateway(NAMED_CREDENTIALS);
     let router = server.shared.router.get().unwrap();
     let catalog = DeleteCatalog {
         view: ConfigCatalog { router },
@@ -106,19 +108,14 @@ credential_list:
     let trusted = catalog.trusted.into_inner().unwrap();
     let values = &trusted.values;
     assert!(!values.contains_key("azure_ad_token"));
+    let value = |name: &str| values.get(name).unwrap().expose_secret();
+    assert_eq!(value("api_key"), "selected-key");
+    assert_eq!(value("allow_legacy_cloud_file_ids"), "true");
+    assert_eq!(value("aws_session_duration"), "900");
     assert_eq!(
-        values.get("api_key").unwrap().expose_secret(),
-        "selected-key"
+        value("aws_session_tags"),
+        r#"[{"Key":"team","Value":"files"}]"#
     );
-    assert_eq!(
-        values
-            .get("allow_legacy_cloud_file_ids")
-            .unwrap()
-            .expose_secret(),
-        "true"
-    );
-    let tags = values.get("aws_session_tags").unwrap().expose_secret();
-    assert!(tags.starts_with('['));
-    assert!(tags.contains("files"));
+    assert_eq!(value("vertex_credentials"), r#"{"type":"service_account"}"#);
     assert!(!format!("{trusted:?}").contains("selected-key"));
 }

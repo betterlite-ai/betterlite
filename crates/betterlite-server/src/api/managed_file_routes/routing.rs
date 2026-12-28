@@ -13,6 +13,7 @@ use betterlite_core::api::file_credentials::{hints::ModelHints, team::apply_team
 use betterlite_core::api::managed_file_routes::{Target, target};
 use betterlite_core::api::model_credentials::CredentialLookupError::Source;
 use betterlite_core::api::model_credentials::{CredentialSource, trusted_snapshot};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::{controls::call_params::TrustedCredentials, decisions::Json};
 use betterlite_router::deployment_credentials::params::CredentialParams;
@@ -100,9 +101,17 @@ impl CredentialSource for DeleteCatalog<'_> {
         let (prefix, _) = name.split_once('/').unwrap_or(("openai", ""));
         let provider = text_of(params, "custom_llm_provider").unwrap_or_else(|| prefix.to_owned());
         let mut trusted = project(params)?;
-        self.overlay(text_of(params, "litellm_credential_name"), &mut trusted);
-        if self.provider.is_some_and(|expected| expected != provider) {
-            return Ok(None);
+        if let Some(key) = text_of(params, "litellm_credential_name") {
+            self.overlay(&key, &mut trusted)
+                .map_err(|error| failed(&error))?;
+        }
+        if let Some(expected) = self.provider {
+            if expected != provider {
+                return Ok(None);
+            }
+            for field in STORAGE_FIELDS {
+                trusted.values.remove(field);
+            }
         }
         let mut fields = Fields::from([
             ("model".to_owned(), Json::Text(name)),
@@ -133,27 +142,31 @@ fn project(params: &Fields) -> Result<TrustedCredentials, ProxyException> {
 }
 
 impl DeleteCatalog<'_> {
-    fn overlay(&self, name: Option<String>, trusted: &mut TrustedCredentials) {
-        if let Some(key) = name {
-            let entries = self.server.shared.credentials.get_credential_values(&key);
-            if entries.0.is_empty() {
-                tracing::warn!("Credential '{key}' not found in credential_list");
-            }
-            for (field, value) in entries.0 {
-                let raw = value.expose_json();
-                if raw.is_null() {
+    fn overlay(
+        &self,
+        key: &str,
+        trusted: &mut TrustedCredentials,
+    ) -> Result<(), serde_json::Error> {
+        let entries = self.server.shared.credentials.get_credential_values(key);
+        if entries.0.is_empty() {
+            tracing::warn!("Credential '{key}' not found in credential_list");
+        }
+        for (field, value) in entries.0 {
+            let raw = value.expose_json();
+            let text = match raw {
+                JsonData::Null => {
                     trusted.values.remove(&field);
                     continue;
                 }
-                let text = raw.as_str().map_or_else(|| raw.to_string(), str::to_owned);
-                trusted.values.insert(field, SecretString::from(text));
-            }
+                JsonData::String(text) => text,
+                JsonData::Bool(_)
+                | JsonData::Number(_)
+                | JsonData::Array(_)
+                | JsonData::Object(_) => serde_json::to_string(&raw)?,
+            };
+            trusted.values.insert(field, SecretString::from(text));
         }
-        if self.provider.is_some() {
-            for field in STORAGE_FIELDS {
-                trusted.values.remove(field);
-            }
-        }
+        Ok(())
     }
 }
 
