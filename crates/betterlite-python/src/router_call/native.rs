@@ -1,4 +1,4 @@
-mod video_usage;
+pub(super) mod video_usage;
 use std::sync::Arc;
 
 use crate::responses::session::SessionState;

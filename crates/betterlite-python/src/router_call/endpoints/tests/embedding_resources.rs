@@ -566,7 +566,12 @@ fn endpoint_moderation_schedule() {
     *state.executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let mut random = StdRng::seed_from_u64(seed);
     let exchange = Arc::new(state.client.clone());
-    let calls = test_calls(state, exchange);
+    let calls = Calls(
+        Arc::new(state),
+        Arc::new(EndpointClock),
+        exchange,
+        Mutex::default(),
+    );
     let pending = model_free(&calls, &deployment, &request, &waits, None);
     get_runtime().block_on(pending).unwrap();
     assert_eq!(server.finish().unwrap().len(), 9);
@@ -684,7 +689,11 @@ fn endpoint_moderation_redirect() {
 fn endpoint_redirect_credentials() {
     let target = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
     let location = format!("http://{}/next", target.address);
-    let redirect = reply("307 Temporary Redirect", &[("Location", &location)], "");
+    let headers = [
+        ("Location", location.as_str()),
+        ("Set-Cookie", "route=x; Path=/"),
+    ];
+    let redirect = reply("307 Temporary Redirect", &headers, "");
     let source = serve(redirect, Duration::ZERO).unwrap();
     let settings = [("OPENAI_CUSTOM_HEADERS", "X-Secret: only-first")];
     send_moderation(source.address, &settings).unwrap();
@@ -695,6 +704,7 @@ fn endpoint_redirect_credentials() {
     assert!(forwarded.head.contains("accept: application/json"));
     assert!(forwarded.head.contains("content-type: application/json"));
     assert!(!forwarded.head.contains("authorization:"));
+    assert!(!forwarded.head.contains("cookie:"));
     assert!(!forwarded.head.contains("only-first"));
 }
 

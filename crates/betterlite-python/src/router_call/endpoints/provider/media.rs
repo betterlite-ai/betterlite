@@ -1,21 +1,19 @@
 pub(in crate::router_call::endpoints) mod client;
 use self::client::{PLACEHOLDER, Reply, moderation_delay};
-use super::error::{EndpointError, transport};
+use super::error::{EndpointError::Invalid, transport};
 use super::fields::argument;
 use super::{
     Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
     error::{provider_status, status},
     fields::{opt_text, reject_remaining},
 };
-use super::{
-    WorkloadIdentityAuth, WorkloadIdentityError as IdentityError, WorkloadIdentityTransport,
-};
+use super::{Auth, Exchange, Identity, IdentityError, resolve_httpx};
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
 use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
-use betterlite_config::proxy::{ProxyRoute, bypass::resolve_httpx};
+use betterlite_config::proxy::ProxyRoute;
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
@@ -43,11 +41,10 @@ use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use http::{HeaderValue, Method, header::AUTHORIZATION};
 use jiff::Timestamp;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-use std::time::SystemTime;
 use url::Url;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
@@ -82,10 +79,8 @@ pub(super) async fn moderate(calls: &Calls, target: Target, mut args: RequestMap
     reject_remaining(&args)?;
     let request = convert(&fields)?;
     let response = if model == Json::Null {
-        let auth = calls
-            .identity(&deployment)
-            .map_err(EndpointError::Invalid)?;
-        model_free(calls, &deployment, &request, &TokioSleeper, auth.as_deref()).await?
+        let auth = calls.identity(&deployment).map_err(Invalid)?;
+        model_free(calls, &deployment, &request, &TokioSleeper, auth.as_ref()).await?
     } else {
         moderation_execution::send(&state.executor, &deployment, &request)
             .await
@@ -222,20 +217,22 @@ pub(in crate::router_call::endpoints) async fn model_free<T>(
     deployment: &ChatDeployment,
     request: &ModerationRequest,
     sleeper: &dyn Sleeper,
-    identity: Option<&WorkloadIdentityAuth<T>>,
+    identity: Option<&Identity>,
 ) -> client::Parsed
 where
-    T: WorkloadIdentityTransport,
+    T: Exchange,
 {
     let state = &calls.0;
     let retries = state.default_max_retries;
     let url = deployment
         .endpoint_for("moderations")
-        .map_err(EndpointError::Invalid)?;
+        .map_err(|source| Invalid(ModerationError::Endpoint { source }))?;
     let fields = client::headers(state, deployment, identity.is_some())?;
-    let auth = identity.filter(|_| fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]));
+    let workload = identity.filter(|_| fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]));
     let mut backoff = Duration::from_millis(500);
-    for attempt in 0..=retries {
+    let (mut attempt, mut rejected) = (0_i64, None);
+    while attempt <= retries {
+        let auth = workload.map(|config| calls.auth(config, rejected.as_ref()));
         let mut headers = fields.clone();
         headers.insert("x-stainless-retry-count", HeaderValue::from(attempt));
         let outbound = OutboundRequest {
@@ -246,12 +243,18 @@ where
             headers,
             deadline: deployment.timeout,
         };
-        let result = authorized(outbound, deployment, auth, state).await?;
-        let now =
-            Timestamp::try_from(SystemTime::from(calls.1.now())).map_err(EndpointError::Invalid)?;
+        let result = authorized(outbound, deployment, auth.as_deref(), state).await?;
+        let challenge = matches!(&result, Ok(reply) if reply.status == 401);
+        if challenge && auth.is_some() && rejected.is_none() {
+            rejected = auth;
+            continue;
+        }
+        let now = Timestamp::from_millisecond(calls.1.now().timestamp_millis()).map_err(Invalid)?;
         if attempt < retries
             && let Some(delay) = moderation_delay(&result, backoff, now, &state.executor.random)
         {
+            rejected = None;
+            attempt = attempt.saturating_add(1);
             sleeper.sleep(delay).await;
             backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
             continue;
@@ -263,14 +266,14 @@ where
 async fn authorized<T>(
     mut request: OutboundRequest,
     deployment: &ChatDeployment,
-    auth: Option<&WorkloadIdentityAuth<T>>,
+    auth: Option<&Auth<T>>,
     state: &SessionState,
 ) -> Result<Reply, GenericError>
 where
-    T: WorkloadIdentityTransport,
+    T: Exchange,
 {
-    let bearer = if let Some(identity) = auth {
-        let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
+    if let Some(identity) = auth {
+        let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(Invalid)?;
         let policy = resolve_httpx(&state.environment);
         if !matches!(policy.route(&exchange), None | Some(ProxyRoute::Forward(_))) {
             return Err(argument("proxy", "a supported HTTP proxy URL"));
@@ -279,15 +282,12 @@ where
             Ok(token) => token,
             Err(error) => return Ok(Err(error)),
         };
-        let value = token.expose_secret();
-        Some(SecretString::from(format!("Bearer {value}")))
-    } else {
-        None
-    };
-    if let Some(value) = deployment.authorization.as_ref().or(bearer.as_ref()) {
-        let mut field =
-            HeaderValue::from_str(value.expose_secret()).map_err(EndpointError::Invalid)?;
-        field.set_sensitive(true);
+        let bearer = HeaderValue::try_from(format!("Bearer {}", token.expose_secret()));
+        let field = bearer.map_err(Invalid)?;
+        request.headers.insert(AUTHORIZATION, field);
+    }
+    if let Some(value) = &deployment.authorization {
+        let field = HeaderValue::from_str(value.expose_secret()).map_err(Invalid)?;
         request.headers.insert(AUTHORIZATION, field);
     }
     let http = &state.executor.client;

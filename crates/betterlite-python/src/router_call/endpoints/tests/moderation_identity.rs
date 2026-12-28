@@ -1,8 +1,5 @@
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::moderation_response::ModerationResponse;
-use betterlite_openai::workload_identity::{
-    cache::WorkloadIdentityCredentials, config::SdkCapability,
-};
 use futures_util::future::join;
 use std::future::ready;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,6 +9,7 @@ use tokio::time::timeout;
 enum Challenge {
     Accept,
     Timeout,
+    RefreshTimeout,
     Connect,
     Expired,
 }
@@ -50,13 +48,16 @@ impl WorkloadIdentityTransport for IdentityExchange {
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         Self::check_exchange(request);
         let count = self.exchanges.fetch_add(1, Ordering::SeqCst);
-        if count == 0 && matches!(self.challenge, Challenge::Timeout | Challenge::Connect) {
+        if matches!(
+            (count, self.challenge),
+            (0, Challenge::Timeout | Challenge::Connect) | (1, Challenge::RefreshTimeout)
+        ) {
             let client = outbound_client(&BTreeMap::new()).unwrap();
             let cause = client.client.get("://").build().unwrap_err();
-            return ready(Err(if self.challenge == Challenge::Timeout {
-                TransportError::Deadline(cause)
-            } else {
+            return ready(Err(if self.challenge == Challenge::Connect {
                 TransportError::Connect(cause)
+            } else {
+                TransportError::Deadline(cause)
             }));
         }
         ready(Ok(UpstreamResponse {
@@ -71,18 +72,6 @@ impl WorkloadIdentityTransport for IdentityExchange {
             },
         }))
     }
-}
-
-fn test_calls<T>(state: SessionState, exchange: Arc<T>) -> Calls<T>
-where
-    T: WorkloadIdentityTransport,
-{
-    let credentials = WorkloadIdentityCredentials::new(
-        exchange,
-        Arc::new(|| Duration::ZERO),
-        SdkCapability::AVAILABLE,
-    );
-    Calls(Arc::new(state), Arc::new(EndpointClock), credentials)
 }
 
 struct IdentityCase {
@@ -106,7 +95,12 @@ impl IdentityCase {
             .moderation_deployment("omni-moderation-latest", None, base.map(str::to_owned))
             .unwrap();
         Self {
-            calls: test_calls(state, Arc::clone(&exchange)),
+            calls: Calls(
+                Arc::new(state),
+                Arc::new(EndpointClock),
+                Arc::clone(&exchange),
+                Mutex::default(),
+            ),
             exchange,
             deployment,
             request: ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap(),
@@ -128,7 +122,7 @@ impl IdentityCase {
             &local,
             &self.request,
             &self.waits,
-            auth.as_deref(),
+            auth.as_ref(),
         )
         .await
     }
@@ -199,13 +193,18 @@ fn endpoint_shared_refresh() {
     let config = identity_settings(path.to_str().unwrap(), None, 0, &[]);
     let answers = vec![reply("200 OK", &[], MODERATION); 2];
     let case = IdentityCase::new(&config, Challenge::Expired, None, answers);
-    let first = case.calls.identity(&case.deployment).unwrap().unwrap();
-    let second = case.calls.identity(&case.deployment).unwrap().unwrap();
+    let identity = case.calls.identity(&case.deployment).unwrap().unwrap();
+    let first = case.calls.auth(&identity, None);
+    let second = case.calls.auth(&identity, None);
     assert!(Arc::ptr_eq(&first, &second));
     assert!(matches!(
         get_runtime().block_on(first.get_token()),
         Err(IdentityError::TokenUnusable)
     ));
+    let replacement = case.calls.auth(&identity, Some(&first));
+    let concurrent = case.calls.auth(&identity, Some(&second));
+    assert!(!Arc::ptr_eq(&first, &replacement));
+    assert!(Arc::ptr_eq(&replacement, &concurrent));
     let (left, right) = get_runtime().block_on(async {
         timeout(Duration::from_secs(5), join(case.send(), case.send()))
             .await
@@ -242,10 +241,13 @@ fn endpoint_identity_retry(
     }
     let settings = [("OPENAI_CUSTOM_HEADERS", custom.unwrap_or_default())];
     let config = identity_settings(path.to_str().unwrap(), None, 1, &settings);
-    let answers = vec![
+    let mut answers = vec![
         reply("429 Rate Limited", &[("retry-after-ms", "1")], "{}"),
         reply("401 Unauthorized", &[], "{}"),
     ];
+    if custom.is_none() {
+        answers.push(reply("401 Unauthorized", &[], "{}"));
+    }
     let case = IdentityCase::new(&config, Challenge::Accept, base, answers);
     let Err(error) = get_runtime().block_on(case.send()) else {
         panic!("expected authentication failure")
@@ -255,17 +257,70 @@ fn endpoint_identity_retry(
         Some(401)
     );
     let requests = case.server.finish().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests.iter().all(|sent| {
+    let (initial, replay) = requests.split_at(2);
+    assert!(initial.iter().all(|sent| {
         sent.head
             .lines()
             .filter_map(|line| line.strip_prefix("authorization: "))
             .eq(expected.iter().copied())
     }));
-    assert_eq!(
-        case.exchange.exchanges.load(Ordering::SeqCst),
-        usize::from(custom.is_none())
+    let exchanges = case.exchange.exchanges.load(Ordering::SeqCst);
+    assert_replay(replay, custom, base, exchanges);
+}
+
+fn assert_replay(
+    replay: &[SentRequest],
+    custom: Option<&str>,
+    base: Option<&str>,
+    exchanges: usize,
+) {
+    if custom.is_none() {
+        let [last] = replay else {
+            panic!("expected exactly one authentication replay")
+        };
+        let value = if base.is_some() {
+            "Basic dTpw"
+        } else {
+            "Bearer refreshed"
+        };
+        assert!(last.head.contains(&format!("authorization: {value}")));
+        assert!(last.head.contains("x-stainless-retry-count: 1"));
+        assert_eq!(exchanges, 2);
+    } else {
+        assert!(replay.is_empty());
+        assert_eq!(exchanges, 0);
+    }
+}
+
+#[test]
+fn endpoint_identity_replay() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("token");
+    fs::write(&path, "mounted").unwrap();
+    let config = identity_settings(path.to_str().unwrap(), None, 0, &[]);
+    let answers = vec![
+        reply("401 Unauthorized", &[("x-should-retry", "false")], "{}"),
+        reply("200 OK", &[], MODERATION),
+        reply("200 OK", &[], MODERATION),
+    ];
+    let case = IdentityCase::new(&config, Challenge::Accept, None, answers);
+    get_runtime().block_on(case.send()).unwrap();
+    get_runtime().block_on(case.send()).unwrap();
+    let requests = case.server.finish().unwrap();
+    let [first, replay, later] = requests.as_slice() else {
+        panic!("expected one replay and one subsequent call")
+    };
+    assert!(first.head.contains("authorization: Bearer exchanged"));
+    assert!(replay.head.contains("authorization: Bearer refreshed"));
+    assert!(later.head.contains("authorization: Bearer refreshed"));
+    assert_eq!(replay.body, first.body);
+    assert!(
+        requests
+            .iter()
+            .all(|sent| sent.head.contains("x-stainless-retry-count: 0"))
     );
+    assert_eq!(case.exchange.exchanges.load(Ordering::SeqCst), 2);
+    assert!(case.waits.0.lock().unwrap().is_empty());
 }
 
 #[rstest]
@@ -339,6 +394,8 @@ fn endpoint_exchange_tunnel() {
 #[case::retry(Challenge::Timeout, 1, "")]
 #[case::expired(Challenge::Expired, 0, "APIConnectionError")]
 #[case::expired_retry(Challenge::Expired, 1, "")]
+#[case::refresh_timeout(Challenge::RefreshTimeout, 0, "Timeout")]
+#[case::refresh_retry(Challenge::RefreshTimeout, 1, "")]
 fn endpoint_refresh_failure(
     #[case] challenge: Challenge,
     #[case] retries: usize,
@@ -348,17 +405,19 @@ fn endpoint_refresh_failure(
     let path = dir.path().join("token");
     fs::write(&path, "mounted").unwrap();
     let config = identity_settings(path.to_str().unwrap(), None, retries, &[]);
-    let answers = vec![reply("200 OK", &[], MODERATION); retries];
+    let refresh = usize::from(challenge == Challenge::RefreshTimeout);
+    let mut answers = vec![reply("401 Unauthorized", &[], "{}"); refresh];
+    answers.extend(vec![reply("200 OK", &[], MODERATION); retries]);
     let case = IdentityCase::new(&config, challenge, None, answers);
     *case.calls.0.executor.random.lock().unwrap() = StdRng::seed_from_u64(41_u64);
     let url = format!("http://{}/v1/moderations", case.server.address);
     let result = get_runtime().block_on(case.send());
     assert_eq!(
         case.exchange.exchanges.load(Ordering::SeqCst),
-        retries.saturating_add(1)
+        retries.saturating_add(1).saturating_add(refresh)
     );
     let requests = case.server.finish().unwrap();
-    assert_eq!(requests.len(), retries);
+    assert_eq!(requests.len(), retries.saturating_add(refresh));
     let delays = case.waits.0.lock().unwrap();
     assert_eq!(delays.len(), retries);
     if retries == 0 {
@@ -371,7 +430,7 @@ fn endpoint_refresh_failure(
         assert!(payload.response_headers.is_none());
     } else {
         result.unwrap();
-        let sent = requests.first().unwrap();
+        let sent = requests.last().unwrap();
         assert!(sent.head.contains("authorization: Bearer refreshed"));
         assert!(sent.head.contains("x-stainless-retry-count: 1"));
         let range = Duration::from_millis(375)..Duration::from_millis(500);

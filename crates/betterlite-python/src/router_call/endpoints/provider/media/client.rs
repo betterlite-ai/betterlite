@@ -1,7 +1,8 @@
 use super::{
-    ChatDeployment as Route, Duration, EndpointError, GenericError, HeaderMap, IdentityError,
-    ModerationError, ModerationRequest, ModerationResponse, ResponseHeaders, SessionState,
-    Timestamp, TransportError, UpstreamResponse, argument, convert, moderation_failure, transport,
+    ChatDeployment as Route, Duration, GenericError, HeaderMap, IdentityError, Invalid,
+    ModerationError, ModerationRequest as Input, ModerationResponse, ResponseHeaders,
+    SessionState as Session, Timestamp, TransportError, UpstreamResponse, argument, convert,
+    moderation_failure, transport,
 };
 use crate::images::error::context as error_context;
 use IdentityError::{TokenUnusable, Transport as Network};
@@ -9,12 +10,10 @@ use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request, TooManyRe
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_error::error::ErrorClass::{ApiConnection, Timeout, Unclassified};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
-use betterlite_http::proxy::{
-    limits::{TransportLimits, check_headers},
-    multipart::{MultipartPart, encode},
-    outbound::RequestBody,
-};
-use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
+use betterlite_http::proxy::limits::{TransportLimits, check_headers};
+use betterlite_http::proxy::multipart::{MultipartPart, encode};
+use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH as DEPTH};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{HeaderName, HeaderValue, header::AUTHORIZATION};
 use indexmap::IndexMap;
@@ -24,50 +23,39 @@ use secrecy::ExposeSecret;
 use std::ops::Div as _;
 use std::sync::{Mutex, PoisonError};
 use url::Url;
+pub(super) type Parsed = Checked<ModerationResponse>;
 type Checked<T> = Result<T, GenericError>;
 pub(super) type Reply = Result<UpstreamResponse, IdentityError>;
-pub(super) type Parsed = Checked<ModerationResponse>;
 pub(super) const PLACEHOLDER: &str = "Bearer workload-identity-auth";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 const JSON: &str = "application/json";
 const DEFAULTS: [(&str, &str); 2] = [("Accept", JSON), ("Content-Type", JSON)];
-pub(super) fn body(
-    request: &ModerationRequest,
-    headers: &HeaderMap,
-    state: &SessionState,
-) -> Checked<RequestBody> {
+pub(super) fn body(input: &Input, headers: &HeaderMap, state: &Session) -> Checked<RequestBody> {
     let kind = headers.get("content-type");
-    let Some(header) = kind.filter(|field| field.as_bytes().starts_with(b"multipart/form-data"))
-    else {
-        let json = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
+    let Some(header) = kind.filter(|val| val.as_bytes().starts_with(b"multipart/form-data")) else {
+        let json = serde_json::to_vec(input).map_err(Invalid)?;
         return Ok(RequestBody::Json(json));
     };
-    let text = header.to_str().map_err(EndpointError::Invalid)?;
-    let mime = text.parse::<Mime>().map_err(EndpointError::Invalid)?;
-    let fields =
-        multipart::serialize_multipart_fields(&convert(request)?, DEFAULT_MAX_RECURSE_DEPTH)
-            .map_err(EndpointError::Invalid)?;
-    let parts = fields
-        .into_iter()
-        .map(|field| MultipartPart {
+    let mime: Mime = header.to_str().map_err(Invalid)?.parse().map_err(Invalid)?;
+    let form_data = convert(input)?;
+    let fields = multipart::serialize_multipart_fields(&form_data, DEPTH).map_err(Invalid)?;
+    let mut parts = Vec::with_capacity(fields.len());
+    for field in fields {
+        parts.push(MultipartPart {
             name: field.name,
             data: field.value.into_bytes(),
             file_name: None,
             content_type: None,
-        })
-        .collect::<Vec<_>>();
-    if let Some(boundary) = mime.get_param("boundary") {
-        let data = encode(boundary.as_str(), &parts).map_err(transport)?;
-        return Ok(RequestBody::Bytes {
-            content_type: header.clone(),
-            data,
         });
     }
-    Ok(RequestBody::Multipart {
-        boundary: (state.executor.next_id)().simple().to_string(),
-        parts,
-    })
+    if let Some(boundary) = mime.get_param("boundary") {
+        let data = encode(boundary.as_str(), &parts).map_err(transport)?;
+        let content_type = header.clone();
+        return Ok(RequestBody::Bytes { content_type, data });
+    }
+    let boundary = (state.executor.next_id)().simple().to_string();
+    Ok(RequestBody::Multipart { boundary, parts })
 }
 fn connection_failure(error: &IdentityError) -> bool {
     matches!(
@@ -75,7 +63,7 @@ fn connection_failure(error: &IdentityError) -> bool {
         TokenUnusable | Network(Connect(_) | Request(_) | Body(_) | TooManyRedirects { .. })
     )
 }
-pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: Url) -> Parsed {
+pub(super) fn finish(result: Reply, model: &str, state: &Session, mut url: Url) -> Parsed {
     url.set_query(None);
     url.set_fragment(None);
     let response = result.map_err(|error| {
@@ -102,7 +90,7 @@ pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: 
     };
     result_body.map_err(|error| moderation_failure(error, model, state))
 }
-pub(super) fn headers(state: &SessionState, target: &Route, workload: bool) -> Checked<HeaderMap> {
+pub(super) fn headers(state: &Session, target: &Route, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
     let mut headers = IndexMap::from(DEFAULTS);
     let credential = target.api_key.as_ref().and_then(|_| target.credential());
@@ -162,16 +150,16 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
     if let Ok(response) = result {
         let headers = ResponseHeaders::from(&response.headers);
         let hint = headers.get("x-should-retry");
-        let directive = hint.and_then(|value| value.parse::<bool>().ok());
+        let directive = hint.and_then(|text| text.parse::<bool>().ok());
         let code = response.status;
         if (200..300).contains(&code) || !directive.unwrap_or_else(|| should_retry(code)) {
             return None;
         }
         let standard = headers.get("retry-after");
-        let seconds = headers
-            .get("retry-after-ms")
+        let millis = headers.get("retry-after-ms");
+        let seconds = millis
             .and_then(|text| text.parse::<f64>().ok())
-            .map(|milliseconds| milliseconds.div(1_000.0_f64))
+            .map(|value| value.div(1_000.0_f64))
             .or_else(|| standard?.parse().ok())
             .or_else(|| {
                 let date = email_date::parsedate_tz(standard?)?;

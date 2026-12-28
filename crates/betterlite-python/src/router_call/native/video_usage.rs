@@ -1,9 +1,8 @@
 use super::{GenericOutcome, ProxyRouter, RouterCaches, WrapperClock};
 use async_trait::async_trait;
 use betterlite_logging::datadog_llm_obs::values::as_text;
-use betterlite_models::{
-    decisions::Json, model_catalog_keys::ModelCostKeys, resolution::ResolutionError,
-};
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::{decisions::Json, resolution::ResolutionError};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::fallback_attempts::metadata::ROUTER_METADATA_BUCKETS;
@@ -31,12 +30,8 @@ use serde_json::Number;
 use std::{convert::Infallible, sync::Arc, time::SystemTime};
 const LIST: &str = "avideo_list";
 struct Observed<T>(T, Arc<Usage>);
-struct Fresh(Executor);
-struct Usage {
-    router: Arc<ProxyRouter>,
-    caches: RouterCaches,
-    clock: Arc<dyn WrapperClock>,
-}
+pub(in crate::router_call) struct List(pub(in crate::router_call) Executor);
+struct Usage(Arc<ProxyRouter>, RouterCaches, Arc<dyn WrapperClock>);
 pub(super) fn install(
     parts: &mut RouterGenericParts,
     entries: &mut [(String, Executor)],
@@ -44,18 +39,18 @@ pub(super) fn install(
     caches: &RouterCaches,
 ) {
     for (_, executor) in entries.iter_mut().filter(|(name, _)| name == LIST) {
-        *executor = Arc::new(Fresh(Arc::clone(executor)));
+        *executor = Arc::new(List(Arc::clone(executor)));
     }
-    let usage = Usage {
-        router: Arc::clone(router),
-        caches: caches.clone(),
-        clock: Arc::clone(&parts.completion.parts.clock),
-    };
+    let clock = Arc::clone(&parts.completion.parts.clock);
+    let usage = Usage(Arc::clone(router), caches.clone(), clock);
     parts.fallbacks = Arc::new(Observed(Arc::clone(&parts.fallbacks), Arc::new(usage)));
 }
 #[async_trait]
-impl GenericCallExecutor for Fresh {
+impl GenericCallExecutor for List {
     async fn call(&self, mut request: GenericRequest) -> Answer {
+        if request.call_type == "video_list" {
+            request.args.shift_remove("model_info");
+        }
         // Deployment defaults can restore stale credits right up to the usage callback.
         for key in ROUTER_METADATA_BUCKETS {
             if let Some(Json::Object(fields)) = request.args.get_mut(key) {
@@ -89,13 +84,13 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
             return Ok(result);
         };
         let usage = self.1.as_ref();
-        let router = &usage.router;
+        let Usage(router, _, clock) = usage;
         let snapshot = router.catalog_snapshot();
-        let rows = router
+        let found = router
             .catalog_queries(&snapshot)
             .lookup
-            .get_model_list(model_group, None)
-            .map_err(|error| plain_error(&error.to_string()))?;
+            .get_model_list(model_group, None);
+        let rows = found.map_err(|error| plain_error(&error.to_string()))?;
         let headers = usage_headers::ResponseHeadersRequest {
             response: Response::Object(page),
             model_group,
@@ -103,11 +98,10 @@ impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
             model_list: Some(&rows),
             metadata: usage,
             cache: usage,
-            now: SystemTime::from(usage.clock.now()),
+            now: SystemTime::from(clock.now()),
         };
         let stamped = usage_headers::set_response_headers(headers).await;
-        let page_response = stamped.map_err(|error| plain_error(&error.to_string()))?;
-        let Response::Object(body) = page_response else {
+        let Response::Object(body) = stamped.map_err(|err| plain_error(&err.to_string()))? else {
             return Err(GenericError::from(plain_error("expected a video page")));
         };
         Ok(GenericOutcome::Json(Json::Object(body)))
@@ -124,11 +118,11 @@ enum MetadataError {
 impl GroupMetadata for Usage {
     type Error = MetadataError;
     async fn cached_group_info(&self, model_group: &str) -> Result<Option<GroupInfo>, Self::Error> {
-        let installed = InstalledRouter::new(&self.router);
+        let installed = InstalledRouter::new(&self.0);
         let snapshot = &installed.snapshot;
         let catalog = CatalogSnapshot { catalog: snapshot };
         let resolution = &installed.resolution;
-        let cost_map = &self.router.cost_map_snapshot();
+        let cost_map = &self.0.cost_map_snapshot();
         let sources = GroupSources {
             deployment_info: &installed.metadata(&catalog),
             providers: &ContextProviderResolver { resolution },
@@ -137,9 +131,9 @@ impl GroupMetadata for Usage {
                 cost_map,
             },
             cost_map,
-            fast_mode_catalog: &self.router.fast_mode,
+            fast_mode_catalog: &self.0.fast_mode,
         };
-        let queries = self.router.catalog_queries(snapshot);
+        let queries = self.0.catalog_queries(snapshot);
         let mut keys = ModelCostKeys::default();
         // The Python router uses only the local cost map. Its registry lock cannot cross an await.
         let read = queries.cached_model_group_info(&sources, model_group, &mut keys);
@@ -150,7 +144,7 @@ impl GroupMetadata for Usage {
 impl UsageCounterCache for Usage {
     type Error = Infallible;
     async fn batch_get(&self, keys: &[String]) -> Result<Option<Vec<Option<Json>>>, Self::Error> {
-        let counts = keys.iter().map(|key| self.caches.counters.read(key));
+        let counts = keys.iter().map(|key| self.1.counters.read(key));
         let values = counts.map(|value| value.map(Number::from).map(Json::Number));
         Ok(Some(values.collect()))
     }
