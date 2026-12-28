@@ -26,9 +26,10 @@ use crate::azure_username_password::transport::{
 };
 use crate::azure_username_password::{Throttle, UsernamePasswordError};
 
+use super::ThrottledEndpoint;
 use super::fixture::{
-    Fixture, FixtureClock, FixtureTransport, HOST, NOW, PASSWORD, Reply, TENANT, USERNAME, input,
-    input_for, openid, token, token_url,
+    Fixture, FixtureTransport, HOST, NOW, PASSWORD, Reply, TENANT, USERNAME, input, input_for,
+    openid, token, token_url,
 };
 use super::logs::Capture;
 use super::scenarios::token_body;
@@ -639,48 +640,7 @@ fn direct_clock_warns_for_expired_identity(#[case] now: i64, #[case] expired: bo
     );
 }
 
-struct RetriedPost {
-    transport: Arc<FixtureTransport>,
-    clock: Arc<FixtureClock>,
-}
-
-impl Transport for RetriedPost {
-    fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
-        self.transport.send(request)
-    }
-
-    fn send_grant(
-        &self,
-        post: &HttpRequest,
-        clock: &dyn Clock,
-    ) -> Result<GrantReply, UsernamePasswordError> {
-        let first = self.send(post)?;
-        let mut headers = HeaderMap::new();
-        headers.insert("retry-after", HeaderValue::from_static("2"));
-        let delay = retry_delay(
-            first.status,
-            &headers,
-            clock.now_unix(),
-            Duration::ZERO,
-            |_| None,
-        )?;
-        if delay != Some(Duration::from_secs(2)) || clock.now_unix_seconds() != NOW {
-            return Err(UsernamePasswordError::from(io::Error::other(
-                "expected retry using provider clock",
-            )));
-        }
-        self.clock.set(NOW + 2);
-        let reply = self.send(post)?;
-        Ok(GrantReply {
-            retry_after: None,
-            status: reply.status,
-            content_type: None,
-            body: SecretSlice::from(reply.body.expose_secret().as_bytes().to_vec()),
-        })
-    }
-}
-
-fn delayed_grant() -> (Fixture, RetriedPost) {
+fn delayed_grant() -> (Fixture, ThrottledEndpoint) {
     let body = with_identity(
         r#"{"aud":"client","exp":1699999881,"nbf":1700000121,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
     ).replace(r#""expires_in":900"#, r#""expires_in":900,"refresh_in":120,"refresh_on":1"#);
@@ -689,9 +649,15 @@ fn delayed_grant() -> (Fixture, RetriedPost) {
         Reply::status(429, "/oauth2/v2.0/token", "{}"),
         token(&body),
     ]);
-    let transport = RetriedPost {
+    let timer = Arc::clone(&fixture.clock);
+    let transport = ThrottledEndpoint {
         transport: Arc::clone(&fixture.transport),
-        clock: Arc::clone(&fixture.clock),
+        delay: "2",
+        sleep: Box::new(move |clock, delay| {
+            assert_eq!(clock.now_unix_seconds(), NOW);
+            assert_eq!(delay, Duration::from_secs(2));
+            timer.set(NOW + 2);
+        }),
     };
     (fixture, transport)
 }
@@ -720,6 +686,7 @@ fn environment_retry_uses_credential_clock() {
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     let access = with_default(subscriber, || credential.token()).unwrap();
+    assert_eq!(credential.clock.now_unix_seconds(), NOW + 2);
     assert_eq!(access.expires_on, Some(NOW + 900));
     assert_eq!(access.refresh_on, Some(NOW + 122));
     assert_eq!(access.token.expose_secret(), "access");
@@ -746,6 +713,7 @@ fn retry_crosses_skew_boundary(#[case] direct: bool) {
             )
         });
         let response = result.unwrap();
+        assert_eq!(fixture.clock.now_unix_seconds(), NOW + 2);
         assert_eq!(response.expires_in, 900);
         assert_eq!(response.refresh_on, Some(NOW + 122));
     } else {

@@ -463,6 +463,7 @@ fn transport_retry_limit(#[case] step: Attempt, #[case] expected: usize) {
 struct ThrottledEndpoint {
     transport: Arc<FixtureTransport>,
     delay: &'static str,
+    sleep: Box<dyn Fn(&dyn Clock, Duration) + Send + Sync>,
 }
 
 impl Transport for ThrottledEndpoint {
@@ -492,7 +493,7 @@ impl Transport for ThrottledEndpoint {
                     body: response.body.expose_secret().as_bytes().to_vec(),
                 })
             },
-            &|_| {},
+            &|delay| (self.sleep)(clock, delay),
         )
     }
 }
@@ -519,6 +520,7 @@ fn terminal_throttle(#[case] delay: &'static str, #[case] seconds: i64) {
     let endpoint = ThrottledEndpoint {
         transport: Arc::clone(&fixture.transport),
         delay,
+        sleep: Box::new(|_, _| {}),
     };
     let clock = Arc::clone(&fixture.clock);
     let credential = UsernamePasswordProvider::new(
@@ -582,6 +584,7 @@ fn malformed_grant_is_not_cached() {
     let endpoint = ThrottledEndpoint {
         transport: Arc::clone(&fixture.transport),
         delay: "0",
+        sleep: Box::new(|_, _| {}),
     };
     let clock = Arc::clone(&fixture.clock);
     let credential = UsernamePasswordProvider::new(
@@ -618,6 +621,7 @@ fn throttle_grant_key(
     let endpoint = ThrottledEndpoint {
         transport: Arc::clone(&fixture.transport),
         delay: "30",
+        sleep: Box::new(|_, _| {}),
     };
     let mut throttle = Throttle::default();
     let mut fetch = |instance, credentials| {
