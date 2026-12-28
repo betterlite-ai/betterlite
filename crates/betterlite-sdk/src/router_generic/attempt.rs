@@ -78,12 +78,13 @@ pub(super) async fn generic_attempt(
     attempt_selected(&call, request).await
 }
 
-// passthrough_on_no_deployment: the call goes out once with the request as it came, so nothing counts unless the executor fails.
+// Passthrough bypasses deployment accounting, so only a failed executor increments the group's failure count.
 async fn passthrough_call(
     plain: &PlainAttempt,
     group: &str,
-    request: RequestMap,
+    mut request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
+    request.shift_remove("_excluded_deployment_ids");
     let answer = plain
         .executor
         .call(GenericRequest {
