@@ -10,8 +10,9 @@ use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use crate::app::inference::chat_stream::assembly::StreamBilling as Billing;
+use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
@@ -76,10 +77,7 @@ pub(crate) fn relay(source: UpstreamItems, row: &ChatDeployment, bill: Arc<Billi
             let read = reader.read().await;
             // only a failed read ends on an error, and the wrapper logs it before the generator sees it
             if let Some(Err(failure)) = read.items.last() {
-                if reader.billing.pricing.is_some() && let Some(body) = Box::pin(reader.billing.finish(&reader.source.model)).await {
-                    let _logged = reader.logged_chunk(body);
-                }
-                Box::pin(fail_stream(&reader.source.end, failure)).await;
+                Box::pin(reader.fail(failure)).await;
             }
             for item in read.items {
                 if !matches!(&item, Ok(StreamItem::Chunk(chunk)) if is_usage_artifact(chunk)) {
@@ -89,7 +87,7 @@ pub(crate) fn relay(source: UpstreamItems, row: &ChatDeployment, bill: Arc<Billi
             match read.ending {
                 Ending::Open => {}
                 Ending::Finished => {
-                    if let Some(body) = Box::pin(reader.billing.finish(&reader.source.model)).await {
+                    if let Some((body, _)) = Box::pin(reader.billing.finish(&reader.source.model)).await {
                         let item = reader.logged_chunk(body);
                         if reader.source.include_usage {
                             yield Ok(item);
@@ -114,6 +112,22 @@ struct Reader {
 }
 
 impl Reader {
+    async fn fail(&mut self, failure: &StreamFailure) {
+        if self.billing.pricing.is_some()
+            && let Some((body, cost)) = self.billing.finish(&self.source.model).await
+        {
+            let _logged = self.logged_chunk(body);
+            if let Some(exit) = &mut self.source.end.failure {
+                *exit = Arc::new(FailureExit {
+                    runtime: Arc::clone(&exit.runtime),
+                    proxy_logging: Arc::clone(&exit.proxy_logging),
+                    costs: Some(Arc::new(PartialCharge(cost))),
+                });
+            }
+        }
+        Box::pin(fail_stream(&self.source.end, failure)).await;
+    }
+
     async fn read(&mut self) -> Read {
         let events = match self.source.upstream.next().await {
             Some(Ok(bytes)) => match self.parser.push(&bytes) {

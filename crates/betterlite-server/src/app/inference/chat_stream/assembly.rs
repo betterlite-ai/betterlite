@@ -5,6 +5,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::recording::PortFailure;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
@@ -31,9 +32,11 @@ use rust_decimal::Decimal;
 use super::snapshot::ChunkLog;
 use crate::api::responses_routes::processing::{CostInputs, cost_request};
 use crate::cost_service::deployment::calculate;
+use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::routes::chat::streaming::items::{UpstreamItems, relay, upstream_items};
-use crate::sse_data_generator::types::StreamSnapshot as _;
-use crate::sse_data_generator::types::{CleanupOutcome, ItemStream, StreamCleanup};
+use crate::sse_data_generator::types::{
+    CleanupOutcome, ItemStream, StreamCleanup, StreamSnapshot as _,
+};
 use crate::state::ServerState;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::CleanupError;
@@ -161,8 +164,16 @@ pub(crate) struct StreamBilling {
     pub(crate) records: Mutex<Vec<Chunk>>,
 }
 
+pub(crate) struct PartialCharge(pub(crate) Decimal);
+
+impl ResponseCostService for PartialCharge {
+    fn completion_cost(&self, _request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
+        Ok(self.0)
+    }
+}
+
 impl StreamBilling {
-    pub(crate) async fn finish(&self, model: &str) -> Option<JsonObject> {
+    pub(crate) async fn finish(&self, model: &str) -> Option<(JsonObject, Decimal)> {
         let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
@@ -183,7 +194,8 @@ impl StreamBilling {
         };
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
-        if let Some(amount) = self.cost(&reply, &usage).await {
+        let price = self.cost(&reply, &usage).await;
+        if let Some(amount) = price {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
         let mut last = chunks.pop()?;
@@ -197,7 +209,7 @@ impl StreamBilling {
         let mut body: JsonObject = transcode(&frame).ok()?;
         body.insert("usage".to_owned(), Json::Object(usage));
         records().clear();
-        Some(body)
+        Some((body, price.unwrap_or_default()))
     }
 
     async fn cost(&self, reply: &ChatResponse, usage: &JsonObject) -> Option<Decimal> {
@@ -220,13 +232,12 @@ impl StreamBilling {
         let mut bill = cost_request(deployment, &self.hidden, &inputs, &empty, kind);
         bill.custom_llm_provider = Some(provider);
         let amount = Box::pin(calculate(server, *slot, bill)).await?;
-        let charge = Charge(provider, amount);
         let input = CostInput {
             model: &reply.model,
             usage: &reply.usage,
             hidden_params: &reply.hidden_params,
         };
-        stamp_usage_cost(&input, Some(&charge)).ok()?
+        stamp_usage_cost(&input, Some(&Charge(provider, amount))).ok()?
     }
 }
 
@@ -255,7 +266,7 @@ impl StreamCleanup<UserAPIKeyAuth> for BilledCleanup {
         let _cleanup = self.0.tracker.spawn(async move {
             if outcome.client_disconnected
                 && let Some(active) = billing
-                && let Some(body) = active.finish("").await
+                && let Some((body, _)) = active.finish("").await
             {
                 let stream = &active.log.stream;
                 let mut log = stream.lock().unwrap_or_else(PoisonError::into_inner);
