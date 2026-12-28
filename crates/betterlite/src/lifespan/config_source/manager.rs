@@ -255,6 +255,15 @@ pub(super) fn litellm_ssl_verify(config: &ConfigMap) -> Option<VerifySetting> {
 
 // The router reads model_list from the loaded document, so the references become their answers there as LiteLLM writes them into its config dict.
 fn apply_document_answers(config: &mut ConfigMap, answers: &BTreeMap<String, JsonValue>) {
+    if let Some(flag) = config
+        .get_mut(GENERAL_SETTINGS)
+        .and_then(|fields| fields.get_mut("use_x_forwarded_for"))
+        && let Some(reference) = flag
+            .as_str()
+            .filter(|raw| raw.starts_with(ENVIRONMENT_PREFIX))
+    {
+        *flag = answers.get(reference).cloned().unwrap_or(JsonValue::Null);
+    }
     if answers.is_empty() {
         return;
     }
