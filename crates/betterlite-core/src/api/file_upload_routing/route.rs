@@ -113,7 +113,7 @@ where
         return Err(RouteError::Policy(UploadPolicyError::from(refusal)));
     }
     let upload = &request.upload;
-    let purpose = upload_purpose(upload).map_err(UploadPolicyError::Proxy)?;
+    let purpose = upload_purpose(upload).map_err(Proxy)?;
     let selection = ExecutedSelection {
         purpose: purpose.name,
         model: request.model,
@@ -167,7 +167,7 @@ where
     }
     if !request.target_model_names.is_empty() {
         let missing = Box::new(batch_error(500, "Managed files hook not found"));
-        return Err(RouteError::Policy(UploadPolicyError::Proxy(missing)));
+        return Err(RouteError::Policy(Proxy(missing)));
     }
     let mut upload = request.upload;
     let legacy = deps.files.batch_loadbalancing && request.is_router_model;
@@ -227,7 +227,7 @@ where
     };
     Provider::Model(provider)
         .validate()
-        .map_err(|error| UploadPolicyError::Proxy(error.exception()))?;
+        .map_err(|error| Proxy(error.exception()))?;
     let mut upload = call.upload;
     upload.custom_llm_provider = Some(Some(provider.clone()));
     apply_kwargs(&mut upload.params, &credentials);
