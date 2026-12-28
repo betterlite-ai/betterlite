@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use betterlite_prompts::redis_semantic_cache::live::CloudTarget;
 use betterlite_redis::redis_cache::RedisCache;
 
-use betterlite_redis::redis_connection_settings::model::settings::RedisConnectionSettings;
 use betterlite_server_ops::semantic_cache::{SemanticDeps, redis_settings_origin};
 
 use super::{
@@ -19,14 +18,11 @@ struct CoordinationSlot {
     usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
 }
 
-fn select_origin(target: &RwLock<CloudTarget>, settings: &RedisConnectionSettings) {
-    let origin = redis_settings_origin(settings);
-    *target.write().unwrap_or_else(PoisonError::into_inner) = CloudTarget::Coordination(origin);
-}
-
 impl ConfigCacheTarget for CoordinationSlot {
     fn replace_redis(&self, redis: Arc<RedisCache>) {
-        select_origin(&self.origin, &redis.transport.settings);
+        let origin = redis_settings_origin(&redis.transport.settings);
+        *self.origin.write().unwrap_or_else(PoisonError::into_inner) =
+            CloudTarget::Coordination(origin);
         *self.usage.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&redis));
         self.inner.replace_redis(redis);
     }
@@ -51,7 +47,11 @@ impl CacheRuntime {
         deps: SemanticDeps,
     ) -> Self {
         if let Some(cache) = &usage_redis {
-            select_origin(&deps.cloud_target, &cache.transport.settings);
+            let origin = redis_settings_origin(&cache.transport.settings);
+            *deps
+                .cloud_target
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = CloudTarget::Coordination(origin);
         }
         let usage = Arc::new(Mutex::new(usage_redis));
         attach.config = Arc::new(CoordinationSlot {
