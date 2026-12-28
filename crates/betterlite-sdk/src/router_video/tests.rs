@@ -570,7 +570,7 @@ const OBJECT: &str = r#"{"object":"video","id":"video_1","status":"completed","c
 const CHARACTER: &str = r#"{"object":"character","id":"char_1","name":"hero","created_at":1}"#;
 
 #[rstest]
-#[case::generation("avideo_generation", "POST /v1/videos", OBJECT, &[("prompt", text("cat")), ("size", text("1280x720")), ("seconds", serde_json::from_str("4").unwrap()), ("input_reference", file("cat.png", Some("image/png"), "YWJj"))], &["cat.png", "abc", "1280x720", "seconds"])]
+#[case::generation("avideo_generation", "POST /v1/videos", OBJECT, &[("prompt", text("cat")), ("size", text("1280x720")), ("seconds", serde_json::from_str("4").unwrap()), ("input_reference", file("cat.png", Some("image/png"), "YWJj"))], &["cat.png", "abc", "1280x720", "seconds", "\r\n4\r\n"])]
 #[case::list("avideo_list", "GET /v1/videos?limit=3", r#"{"data":[]}"#, &[("limit", serde_json::from_str("3").unwrap())], &[])]
 #[case::status("avideo_status", "GET /v1/videos/video_1", OBJECT, &[("video_id", text("video_1"))], &[])]
 #[case::content("avideo_content", "GET /v1/videos/video_1/content?variant=thumbnail", "raw bytes", &[("video_id", text("video_1")), ("variant", text("thumbnail"))], &[])]
@@ -640,6 +640,7 @@ fn check_reply(answer: VideoReply, body: &str) {
 #[case::get_character("avideo_get_character", "character_id")]
 #[case::edit("avideo_edit", "prompt")]
 #[case::extension("avideo_extension", "seconds")]
+#[case::generation_seconds("avideo_generation", "seconds")]
 #[tokio::test]
 async fn executor_calls_reject_invalid_fields(#[case] name: &str, #[case] field: &str) {
     let registered = GenericExecutors::new(video_executors(provider_client().entries())).unwrap();
@@ -648,6 +649,7 @@ async fn executor_calls_reject_invalid_fields(#[case] name: &str, #[case] field:
         ("video_id", text("video_1")),
         ("prompt", text("snow")),
         ("name", text("hero")),
+        ("api_base", text("http://127.0.0.1:1")),
     ]);
     args.insert(field.to_owned(), Json::Bool(false));
     let Err(GenericError::Failed(error)) = executor
