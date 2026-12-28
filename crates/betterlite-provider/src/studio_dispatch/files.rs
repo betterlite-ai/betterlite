@@ -31,6 +31,8 @@ use http::{HeaderMap, HeaderValue, Method};
 use thiserror::Error;
 use url::Url;
 
+mod tests;
+
 pub struct StudioFiles<'client> {
     pub client: &'client ProxiedClient,
     pub settings: &'client Settings,

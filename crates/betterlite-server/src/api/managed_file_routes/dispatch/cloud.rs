@@ -62,17 +62,23 @@ pub(super) async fn vertex(resource: &Resource<'_>) -> Result<FileDeleted, Failu
     Ok(deleted_file(Some(&url)))
 }
 
-async fn vertex_headers(resource: &Resource<'_>) -> Result<BTreeMap<String, String>, Failure> {
-    let server = resource.server;
-    let settings = ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings);
-    let options = ResourceSdkRequestOptions {
+pub(super) fn vertex_options(resource: &Resource<'_>) -> ResourceSdkRequestOptions {
+    ResourceSdkRequestOptions {
         vertex_project: resource.credential("vertex_project"),
         vertex_location: resource.credential("vertex_location"),
         vertex_credentials: resource
             .credential("vertex_credentials")
             .map(SecretString::from),
         ..ResourceSdkRequestOptions::default()
-    };
+    }
+}
+
+pub(super) async fn vertex_headers(
+    resource: &Resource<'_>,
+) -> Result<BTreeMap<String, String>, Failure> {
+    let server = resource.server;
+    let settings = ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings);
+    let options = vertex_options(resource);
     let secrets = &server.shared.live_secrets;
     let target = settings
         .vertex_target(&options, secrets)

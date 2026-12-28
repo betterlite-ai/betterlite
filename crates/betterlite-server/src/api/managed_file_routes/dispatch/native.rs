@@ -63,7 +63,9 @@ pub(super) async fn delete(
 }
 
 // B036 dispatches by deployment. Only the already authorized file credentials may supply this target.
-fn deployment(call: &ConfigDelete<'_, Providers<'_>>) -> Result<ChatDeployment, Failure> {
+pub(super) fn deployment(
+    call: &ConfigDelete<'_, Providers<'_>>,
+) -> Result<ChatDeployment, Failure> {
     let provider = if call.config == FileProviderConfig::Xai {
         "xai"
     } else {

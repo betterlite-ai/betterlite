@@ -63,11 +63,11 @@ impl Resource<'_> {
         })
     }
 
-    pub(super) async fn manus(&self) -> Result<FileDeleted, Failure> {
+    pub(super) fn manus_config(&self) -> ManusFilesConfig {
         let shared = &self.server.shared;
         let settings =
             ResourceSdkSettings::from(&self.server.config.sections.resource_sdk_settings);
-        let config = ManusFilesConfig {
+        ManusFilesConfig {
             globals: GlobalCredentials {
                 api_key: settings.api_key,
                 api_base: settings.api_base,
@@ -76,7 +76,11 @@ impl Resource<'_> {
             secrets: shared.secrets.as_ref().clone(),
             environment: shared.environment.clone(),
             clock: Box::new(|| Utc::now().timestamp()),
-        };
+        }
+    }
+
+    pub(super) async fn manus(&self) -> Result<FileDeleted, Failure> {
+        let config = self.manus_config();
         let mut params = FileParams::new();
         if let Some(base) = self.params.api_base {
             params.insert("api_base".to_owned(), JsonValue::from(base));

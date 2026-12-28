@@ -34,6 +34,8 @@ mod azure;
 mod cloud;
 mod native;
 mod resources;
+mod tests;
+
 use self::resources::Resource;
 
 struct Providers<'state>(&'state ServerState);

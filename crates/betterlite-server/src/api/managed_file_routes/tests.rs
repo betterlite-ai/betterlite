@@ -50,7 +50,7 @@ const OK: &str = r#"{"id":"f","object":"file","deleted":true}"#;
 const MASTER: &str = "Bearer sk-test";
 const LEGACY: &str = "bGl0ZWxsbV9wcm94eTpm";
 
-fn gateway(settings: &str) -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
+pub(super) fn gateway(settings: &str) -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
     let source = format!("general_settings: {{master_key: sk-test}}\n{settings}");
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
@@ -152,6 +152,24 @@ async fn provider_precedence(#[case] path: &str, #[case] header: &str, #[case] p
         seen_lines(&seen),
         ["DELETE /v1/files/f Bearer sk-batch-read"]
     );
+}
+
+#[tokio::test]
+async fn body_selects_nondefault_provider() {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let (state, _) = gateway(&openai_fallback(&base));
+    let request = Request::delete("/files/f?custom_llm_provider=")
+        .header("authorization", MASTER)
+        .header("custom-llm-provider", "")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"custom_llm_provider":"manus"}"#))
+        .unwrap();
+    let app = router(state, Router::new(), Router::new());
+    let (status, record) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    assert_eq!(record.get("id").unwrap(), "f");
+    // Manus uses API_KEY and leaves Authorization unset.
+    assert_eq!(seen_lines(&seen), ["DELETE /v1/files/f "]);
 }
 
 #[rstest]
