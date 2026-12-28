@@ -39,6 +39,7 @@ use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use jiff::Timestamp;
 use serde_json::Number;
+use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::time::SystemTime;
@@ -228,10 +229,10 @@ where
     let (mut attempt, mut backoff, mut refreshed) = (0_u64, Duration::from_millis(500), false);
     loop {
         let send = client.send(deployment, url.clone(), body.clone(), attempt);
-        let (result, workload) = send.await?;
-        if workload && !refreshed && matches!(&result, Ok(reply) if reply.status == 401) {
-            let cache = client.cached.lock();
-            cache.unwrap_or_else(PoisonError::into_inner).take();
+        let (result, rejected) = send.await?;
+        if let Some(stale) = rejected.filter(|_| !refreshed) {
+            let mut cache = client.cached.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.take_if(|auth| Arc::ptr_eq(auth, &stale));
             refreshed = true;
             continue;
         }

@@ -1,6 +1,10 @@
 use super::provider::media::client::Transport;
 use betterlite_config::proxy::bypass::resolve_httpx;
+use futures_util::future::join;
 use std::future::ready;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Notify;
+use tokio::time::timeout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Challenge {
@@ -178,17 +182,21 @@ fn identity_client(
     custom: Option<&str>,
     challenge: Challenge,
 ) -> Client<IdentityExchange> {
+    let exchange = IdentityExchange {
+        exchanges: Mutex::default(),
+        sends: Mutex::default(),
+        challenge,
+    };
+    workload_client(config, custom, Arc::new(exchange))
+}
+
+fn workload_client<T>(config: &str, custom: Option<&str>, exchange: Arc<T>) -> Client<T> {
     let mut state = SessionState::build(config, NativeToolCalls::new().unwrap().cache).unwrap();
     if let Some(value) = custom {
         state
             .environment
             .insert("OPENAI_CUSTOM_HEADERS".to_owned(), value.to_owned());
     }
-    let exchange = Arc::new(IdentityExchange {
-        exchanges: Mutex::default(),
-        sends: Mutex::default(),
-        challenge,
-    });
     Client {
         exchange_policy: Arc::new(resolve_httpx(&state.environment)),
         exchange: Arc::clone(&exchange),
@@ -197,6 +205,91 @@ fn identity_client(
         transport: exchange,
         cached: Mutex::default(),
     }
+}
+
+#[derive(Default)]
+struct ConcurrentExchange {
+    exchanges: AtomicUsize,
+    sends: AtomicUsize,
+    both_sent: Notify,
+    refreshing: Notify,
+    release: Notify,
+}
+
+impl WorkloadIdentityTransport for ConcurrentExchange {
+    async fn send_buffered(
+        &self,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        IdentityExchange::check_exchange(request);
+        let count = self.exchanges.fetch_add(1, Ordering::SeqCst);
+        if count == 1 {
+            self.refreshing.notify_one();
+            self.release.notified().await;
+        }
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: format!(r#"{{"access_token":"token-{count}","expires_in":3600}}"#).into_bytes(),
+        })
+    }
+}
+
+impl Transport for ConcurrentExchange {
+    async fn post(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let sent = self.sends.fetch_add(1, Ordering::SeqCst);
+        let expected = if sent < 2 {
+            "Bearer token-0"
+        } else {
+            "Bearer token-1"
+        };
+        assert!(
+            request
+                .headers
+                .get("authorization")
+                .is_some_and(|value| value == expected)
+        );
+        if sent == 0 {
+            self.both_sent.notified().await;
+        }
+        if sent == 1 {
+            self.both_sent.notify_one();
+            // Return the second 401 while the first caller is awaiting a replacement token.
+            self.refreshing.notified().await;
+            self.release.notify_one();
+        }
+        Ok(UpstreamResponse {
+            status: if sent < 2 { 401 } else { 200 },
+            headers: HeaderMap::new(),
+            body: MODERATION.as_bytes().to_vec(),
+        })
+    }
+}
+
+#[test]
+fn endpoint_shared_refresh() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("token");
+    fs::write(&path, "mounted").unwrap();
+    let config = identity_settings(path.to_str().unwrap(), None, 0, &[]);
+    let client = workload_client(&config, None, Arc::new(ConcurrentExchange::default()));
+    let deployment = TextSession::build(&config)
+        .unwrap()
+        .moderation_deployment("omni-moderation-latest", None, None)
+        .unwrap();
+    let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
+    let waits = RetryWaits(Mutex::default());
+    let call = || model_free(&client, &deployment, &request, &waits);
+    let (first, second) = get_runtime().block_on(async {
+        timeout(Duration::from_secs(5), join(call(), call()))
+            .await
+            .unwrap()
+    });
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(client.transport.exchanges.load(Ordering::SeqCst), 2);
+    assert_eq!(client.transport.sends.load(Ordering::SeqCst), 4);
+    assert!(waits.0.lock().unwrap().is_empty());
 }
 
 #[rstest]

@@ -1,8 +1,7 @@
 use super::{
-    ChatDeployment as Deployment, Duration, EndpointError, GenericError, HeaderMap,
-    ModerationError, ModerationResponse, ProxiedClient, ResponseHeaders, SessionState, Timestamp,
-    TransportError, UpstreamResponse, WorkloadIdentityTransport, argument, moderation_failure,
-    transport,
+    ChatDeployment as Route, Duration, EndpointError, GenericError, HeaderMap, ModerationError,
+    ModerationResponse, ProxiedClient, ResponseHeaders, SessionState, Timestamp, TransportError,
+    UpstreamResponse, WorkloadIdentityTransport, argument, moderation_failure, transport,
 };
 use crate::images::error::context as error_context;
 use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
@@ -29,7 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use url::Url;
 type Checked<T> = Result<T, GenericError>;
 type Reply = Result<UpstreamResponse, TransportError>;
-type Sent = Checked<(Reply, bool)>;
+type Sent<T> = Checked<(Reply, Option<Arc<Auth<T>>>)>;
 pub(super) type Parsed = Checked<ModerationResponse>;
 const PLACEHOLDER: &str = "Bearer workload-identity-auth";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
@@ -52,7 +51,7 @@ impl Transport for ProxiedClient {
     }
 }
 impl<T: Transport + WorkloadIdentityTransport> Client<T> {
-    fn identity(&self, deployment: &Deployment) -> Result<Option<Arc<Auth<T>>>, IdentityError> {
+    fn identity(&self, deployment: &Route) -> Result<Option<Arc<Auth<T>>>, IdentityError> {
         let environment = WorkloadIdentityEnvironment {
             env_api_key: self.state.defaults.api_keys.first(),
             litellm_api_base: None,
@@ -72,21 +71,20 @@ impl<T: Transport + WorkloadIdentityTransport> Client<T> {
         });
         Ok(Some(Arc::clone(auth)))
     }
-    pub(super) async fn send(&self, to: &Deployment, url: Url, body: Vec<u8>, retry: u64) -> Sent {
-        let state = &self.state;
-        let failure = |error: IdentityError| {
-            plain_error(&state.redactor.redact_internal_details(&error.to_string()))
-        };
+    pub(super) async fn send(&self, to: &Route, url: Url, body: Vec<u8>, retry: u64) -> Sent<T> {
+        let redact = &self.state.redactor;
+        let failure =
+            |err: IdentityError| plain_error(&redact.redact_internal_details(&err.to_string()));
         let identity = self.identity(to).map_err(failure)?;
-        let mut fields = headers(state, to, identity.is_some())?;
+        let mut fields = headers(&self.state, to, identity.is_some())?;
         fields.insert("x-stainless-retry-count", HeaderValue::from(retry));
-        let placeholder = fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]);
-        let bearer = if let Some(auth) = identity.filter(|_| placeholder) {
+        let workload = identity.filter(|_| fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]));
+        let bearer = if let Some(auth) = &workload {
             let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
             check_proxy(self.exchange_policy.route(&exchange))?;
             let token = match auth.get_token().await {
                 Ok(token) => token,
-                Err(IdentityError::Transport(error)) => return Ok((Err(error), false)),
+                Err(IdentityError::Transport(error)) => return Ok((Err(error), None)),
                 Err(error) => return Err(GenericError::from(failure(error))),
             };
             let value = token.expose_secret();
@@ -109,7 +107,9 @@ impl<T: Transport + WorkloadIdentityTransport> Client<T> {
             body: RequestBody::Json(body),
             deadline: to.timeout,
         };
-        Ok((self.transport.post(post).await, bearer.is_some()))
+        let result = self.transport.post(post).await;
+        let rejected = workload.filter(|_| matches!(&result, Ok(reply) if reply.status == 401));
+        Ok((result, rejected))
     }
 }
 pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: Url) -> Parsed {
@@ -142,7 +142,7 @@ fn check_proxy(route: Option<&ProxyRoute>) -> Checked<()> {
         .then_some(())
         .ok_or_else(|| argument("proxy", "a supported HTTP proxy URL"))
 }
-fn headers(state: &SessionState, target: &Deployment, workload: bool) -> Checked<HeaderMap> {
+fn headers(state: &SessionState, target: &Route, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
     check_proxy(state.client.policy.route(&target.endpoint))?;
     let json = "application/json";

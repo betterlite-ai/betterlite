@@ -1,5 +1,6 @@
-use super::{GenericError, RequestMap, VideoReply, convert, internal};
+use super::{GenericError, VideoReply, convert, internal};
 use betterlite_openai::videos::list;
+use betterlite_sdk::call_setup::RequestMap;
 
 // The async SDK attaches routing metadata separately. Blocking pages keep the provider's fields.
 pub(super) fn answer(body: &[u8], provider: &str) -> Result<VideoReply, GenericError> {
