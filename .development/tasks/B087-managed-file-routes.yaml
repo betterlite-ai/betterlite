@@ -145,5 +145,5 @@ pitfalls:
 - Native provider deletion succeeds without any managed metadata transaction.
 review_level: security
 budget:
-  max_changed_lines: 1950
+  max_changed_lines: 2300
   max_new_expects: 0
