@@ -1,6 +1,6 @@
 import json
 from base64 import b64encode
-from collections.abc import Coroutine
+from collections.abc import Coroutine, MutableMapping
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
@@ -36,9 +36,8 @@ Answer: TypeAlias = (
     BaseModel | JsonValue | bytes | calls.RouterStream | calls.MessagesStream
     | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper)
 BIAS: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(dict[int | str, JsonValue])
-METADATA: Final[TypeAdapter[dict[int | str, CallValue]]] = TypeAdapter(
-    InstanceOf[dict[int | str, CallValue]]
-)
+Metadata: TypeAlias = MutableMapping[str, object]
+METADATA: Final[TypeAdapter[Metadata]] = TypeAdapter(InstanceOf[Metadata])
 TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
@@ -116,8 +115,16 @@ def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
 
 
 def metadata_value(value: CallValue) -> dict[str, JsonValue]:
-    fields = METADATA.validate_python(value)
+    fields = dict(METADATA.validate_python(value))
     return JSON_OBJECT.validate_json(METADATA.dump_json(fields, serialize_as_any=True))
+
+
+def normalize_params(kwargs: dict[str, CallValue]) -> None:
+    if (bias := kwargs.get("logit_bias")) is not None:
+        kwargs["logit_bias"] = logit_bias_value(bias)
+    for key in ("metadata", "litellm_metadata"):
+        if (value := kwargs.get(key)) is not None:
+            kwargs[key] = metadata_value(value)
 
 
 def chat_arguments(
@@ -132,11 +139,7 @@ def chat_arguments(
         raise ValueError("stream must be a boolean")
     if "mock_response" in defaults:
         kwargs.setdefault("mock_response", defaults["mock_response"])
-    if (bias := kwargs.get("logit_bias")) is not None:
-        kwargs["logit_bias"] = logit_bias_value(bias)
-    for key in ("metadata", "litellm_metadata"):
-        if (value := kwargs.get(key)) is not None:
-            kwargs[key] = metadata_value(value)
+    normalize_params(kwargs)
     return model
 
 

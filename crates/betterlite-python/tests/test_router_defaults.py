@@ -1,5 +1,6 @@
 import asyncio
 import datetime as dt
+from collections import UserDict
 from contextlib import closing
 from typing import Final, Literal, NoReturn, Protocol, runtime_checkable
 
@@ -11,11 +12,13 @@ from test_native_router_call import deployment, generic_error_payload
 from test_router_calls import PROMPT
 from test_text_completion import TextServer
 
+import betterlite._native as native
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.completion import settle_outcome
 from betterlite._router import calls
 from betterlite._router.calls import request_text
+from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions import BadRequestError, Timeout
 from betterlite.types.utils import ModelResponseStream
 
@@ -36,11 +39,51 @@ def check_chat_timeout(entry: dict[str, JsonValue], *, asynchronous: bool) -> No
     assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
 
 
+class NativeRecorder(list[dict[str, JsonValue]]):
+    def __call__(self, text: str, tools: native.NativeToolCalls) -> native.NativeRouter:
+        assert tools is TOOL_CALLS
+        self.append(JSON_OBJECT.validate_json(text))
+        return native.NativeRouter(text, tools)
+
+
 class ChatRecorder(list[dict[str, JsonValue]]):
     def __call__(self, model: str, messages: JsonValue, kwargs: dict[str, CallValue]) -> str:
         text = request_text(model, messages, kwargs)
         self.append(JSON_OBJECT.validate_json(text))
         return text
+
+    def dispatch(self, router: Router) -> dict[str, JsonValue]:
+        calls.request_text = self
+        try:
+            outcome = router.chat.completions.create(messages=PROMPT, model="chat")
+            asyncio.run(settle_outcome(outcome))
+        finally:
+            calls.request_text = request_text
+        (request,) = self
+        return request
+
+
+def check_chat_mapping(*, asynchronous: bool) -> dict[str, str]:
+    started = dt.datetime(2025, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=2)))
+    metadata = UserDict({"started": started})
+    fields = {"metadata": metadata, "litellm_metadata": metadata}
+    with closing(TextServer()) as server:
+        entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
+        params = JSON_OBJECT.validate_python(entry["litellm_params"])
+        model: dict[str, CallValue] = {**entry, "litellm_params": {**params, **fields}}
+        router = Router([model], default_litellm_params={**fields, "acompletion": asynchronous})
+        request = ChatRecorder().dispatch(router)
+    deployed = router.model_list[0]["litellm_params"]
+    encoded = {"started": started.isoformat()}
+    assert deployed["metadata"] == deployed["litellm_metadata"] == encoded
+    assert request["metadata"] == {**encoded, "caching_groups": None}
+    assert request["litellm_metadata"] == encoded
+    assert metadata == {"started": started}
+    assert router.default_litellm_params["metadata"].__class__ is UserDict
+    assert router.default_litellm_params["litellm_metadata"].__class__ is UserDict
+    assert router.chat.params["metadata"] == {"started": started, "caching_groups": None}
+    assert router.chat.params["litellm_metadata"] == {"started": started}
+    return encoded
 
 
 def check_chat_params(
@@ -48,7 +91,6 @@ def check_chat_params(
 ) -> tuple[JsonValue, JsonValue]:
     started = dt.datetime(2025, 6, 1, tzinfo=dt.UTC)
     local = started.astimezone(dt.timezone(dt.timedelta(hours=2)))
-    requests = ChatRecorder()
     with closing(TextServer()) as server:
         entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
         defaults: dict[str, CallValue] = {
@@ -57,15 +99,9 @@ def check_chat_params(
             "litellm_metadata": {"events": [local]},
         }
         router = Router([entry], num_retries=0, default_litellm_params=defaults)
-        calls.request_text = requests
-        try:
-            outcome = router.chat.completions.create(messages=PROMPT, model="chat")
-            asyncio.run(settle_outcome(outcome))
-        finally:
-            calls.request_text = request_text
+        request = ChatRecorder().dispatch(router)
         (sent,) = server.calls
     (settings,) = recorded
-    (request,) = requests
     params = JSON_OBJECT.validate_python(settings["default_litellm_params"])
     metadata = {"labels": {"1": "first"}, "started": "2025-06-01T00:00:00Z"}
     assert params["metadata"] == metadata

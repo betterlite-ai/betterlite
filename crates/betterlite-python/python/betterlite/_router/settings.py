@@ -15,7 +15,7 @@ from betterlite._completion import arguments
 from betterlite._completion.arguments import JSON, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
-from betterlite._router.endpoint_table import METADATA, logit_bias_value, metadata_value
+from betterlite._router import endpoint_table as table
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
@@ -53,15 +53,16 @@ _ResponseValue: TypeAlias = JsonValue | InstanceOf[ModelResponse]
 _Params: TypeAlias = dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
 
 
-def _normalize_bias(params: Mapping[str, CallValue]) -> Mapping[str, CallValue]:
-    bias = params.get("logit_bias")
-    return params if bias is None else {**params, "logit_bias": logit_bias_value(bias)}
+def _deployment_params(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
+    fields = dict(params)
+    table.normalize_params(fields)
+    return fields
 
 
 @pydantic.with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
-    litellm_params: Annotated[_Params, BeforeValidator(_normalize_bias)]
+    litellm_params: Annotated[_Params, BeforeValidator(_deployment_params)]
     model_info: NotRequired[Annotated[dict[str, JsonValue], BeforeValidator(_metadata)] | None]
 
 
@@ -126,11 +127,14 @@ def call_defaults(
             memo[id(mock)] = mock
         case object():
             pass
-    copied: dict[str, CallValue] = {} if supplied is None else deepcopy(dict(supplied), memo)
+    params: dict[str, CallValue] = {} if supplied is None else dict(supplied)
+    raw = params.pop("metadata", None)
+    copied = deepcopy(params, memo)
     copied.setdefault("timeout", timeout)
     copied.setdefault("max_retries", 0)
-    fields = {} if copied.get("metadata") is None else METADATA.validate_python(copied["metadata"])
-    copied["metadata"] = {**fields, "caching_groups": deepcopy(caching_groups)}
+    fields: table.Metadata = {} if raw is None else deepcopy(table.METADATA.validate_python(raw))
+    fields["caching_groups"] = deepcopy(caching_groups)
+    copied["metadata"] = fields
     return copied
 
 
@@ -212,8 +216,8 @@ def _deployments(
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": logit_bias_value,
-        "metadata": metadata_value, "litellm_metadata": metadata_value,
+        "logit_bias": table.logit_bias_value,
+        "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
         "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }

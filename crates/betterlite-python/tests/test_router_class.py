@@ -25,7 +25,6 @@ from test_router_defaults import DEADLINE, stream_deadlines
 from typing_extensions import override
 
 import betterlite
-import betterlite._native as native
 import betterlite._router.settings as router_settings
 import betterlite._router_types as router_models
 from betterlite import Router, exceptions
@@ -36,7 +35,6 @@ from betterlite._completion.completion import settle_outcome
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
 from betterlite._router.settings import normalize_strategy, settings_text
-from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
 from betterlite.exceptions import BadRequestError, ContextWindowExceededError, InternalServerError
 from betterlite.types import router as router_types
@@ -78,16 +76,9 @@ class ReferenceModule(Protocol):
     def __getattr__(self, name: str) -> type[ReferenceRouter]: ...
 
 
-class NativeRecorder(list[dict[str, JsonValue]]):
-    def __call__(self, text: str, tools: native.NativeToolCalls) -> native.NativeRouter:
-        assert tools is TOOL_CALLS
-        self.append(JSON_OBJECT.validate_json(text))
-        return native.NativeRouter(text, tools)
-
-
 @pytest.fixture(autouse=False)
 def recorded() -> Iterator[list[dict[str, JsonValue]]]:
-    recorder = NativeRecorder()
+    recorder = checks.NativeRecorder()
     original = router_settings.native_router
     router_settings.native_router = recorder
     try:
@@ -362,6 +353,14 @@ def test_build_chat(*, asynchronous: bool) -> None:
 def test_build_chat_params(recorded: list[dict[str, JsonValue]], *, asynchronous: bool) -> None:
     model, bias = checks.check_chat_params(recorded, asynchronous=asynchronous)
     assert (model, bias) == (GOOD_MODEL, {"12": -3})
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_build_chat_user_dict(recorded: list[dict[str, JsonValue]], *, asynchronous: bool) -> None:
+    encoded = checks.check_chat_mapping(asynchronous=asynchronous)
+    (settings,) = recorded
+    params = JSON_OBJECT.validate_python(settings["default_litellm_params"])
+    assert params["metadata"] == params["litellm_metadata"] == encoded
 
 
 @pytest.mark.parametrize(("timeout", "params"), [
