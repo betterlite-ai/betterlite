@@ -79,24 +79,6 @@ impl ChatMcpRunner {
             loop_timeout: LOOP_TIMEOUT,
         })
     }
-    fn worker(&self) -> PortRunner<McpService> {
-        let cancellation = self.service.cancelled.child_token();
-        PortRunner {
-            discovery: DiscoverySettings {
-                header_name: MCP_AUTH_HEADER.to_owned(),
-                tags: SelectionSettings::default(),
-            },
-            prefixes: PrefixPolicy::default(),
-            settings: ExecuteSettings::default(),
-            error: plan_error,
-            service: self.service.for_call(cancellation),
-            counter: Some(self.counter.clone()),
-            limits: self.limits,
-            clock: self.clock,
-            plan_timeout: self.plan_timeout,
-            loop_timeout: self.loop_timeout,
-        }
-    }
 }
 
 impl<P> PortRunner<P>
@@ -183,18 +165,7 @@ where
             .await
             .map_err(|error| CompletionCallError::McpLoop(Box::new(error)))
     }
-}
-#[async_trait]
-impl<P> McpLoopRunner for PortRunner<P>
-where
-    P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log,
-{
-    async fn run(
-        &self,
-        call: &PreparedCall,
-        target: &dyn CallTarget,
-        _acompletion: bool,
-    ) -> Result<CallOutcome, CompletionCallError> {
+    async fn execute(&self, call: &PreparedCall, target: &dyn CallTarget) -> Outcome {
         let plan = self.plan(&plan_input(call)?).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
         let mut outcome = target
@@ -216,7 +187,7 @@ where
                 let initial = convert_outcome::<CompletionCallError>(outcome)?;
                 let context = execute_context(&plan);
                 let result = match self.run_loop(&plan, initial, &transport, &context).await {
-                    Ok(reply) => outcome_of_loop(reply).await,
+                    Ok(follow_up) => outcome_of_loop(follow_up).await,
                     Err(error) => Err(error),
                 };
                 // A follow-up model call failed inside the loop, and the loop can only report its own error type.
@@ -228,6 +199,18 @@ where
                 failure.map_or(result, Err)
             }
         }
+    }
+}
+
+type Outcome = Result<CallOutcome, CompletionCallError>;
+
+#[async_trait]
+impl<P> McpLoopRunner for PortRunner<P>
+where
+    P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log,
+{
+    async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
+        self.execute(call, target).await
     }
 }
 
@@ -271,21 +254,32 @@ impl Drop for ChatMcpRunner {
 
 #[async_trait]
 impl McpLoopRunner for ChatMcpRunner {
-    async fn run(
-        &self,
-        call: &PreparedCall,
-        target: &dyn CallTarget,
-        _acompletion: bool,
-    ) -> Result<CallOutcome, CompletionCallError> {
-        let worker = self.worker();
-        let _cancel_on_drop = worker.service.cancelled.clone().drop_guard();
-        let cleanup = worker.service.tracker.clone();
+    async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
+        let cancellation = self.service.cancelled.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let service = self.service.for_call(cancellation);
+        let cleanup = service.tracker.clone();
         let (sender, receiver) = mpsc::channel(1);
         let proxy = TargetProxy { requests: sender };
+        let worker = PortRunner {
+            discovery: DiscoverySettings {
+                header_name: MCP_AUTH_HEADER.to_owned(),
+                tags: SelectionSettings::default(),
+            },
+            prefixes: PrefixPolicy::default(),
+            settings: ExecuteSettings::default(),
+            error: plan_error,
+            service,
+            counter: Some(self.counter.clone()),
+            limits: self.limits,
+            clock: self.clock,
+            plan_timeout: self.plan_timeout,
+            loop_timeout: self.loop_timeout,
+        };
         let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {
-                let result = worker.run(&prepared, &proxy, true).await;
+                let result = worker.execute(&prepared, &proxy).await;
                 drop(proxy);
                 cleanup.close();
                 cleanup.wait().await;
