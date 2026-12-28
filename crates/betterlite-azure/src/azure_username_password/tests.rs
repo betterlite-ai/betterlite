@@ -188,8 +188,7 @@ fn replays_the_azure_username_password_corpus() {
                 "bad" => {
                     decoded.unwrap_err();
                 }
-                "retry" => replay_retry(name, reply.body.expose_secret()),
-                category => replay_media(category, reply.body.expose_secret()),
+                _ => replay_header(name, reply.body.expose_secret()),
             }
             replayed += 1_usize;
             Ok::<(), io::Error>(())
@@ -216,27 +215,24 @@ fn rejection_cause(
     source
 }
 
-fn replay_retry(name: &str, bytes: &[u8]) {
-    let mut headers = HeaderMap::new();
-    headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
-    let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO)
-        .map_err(|error| rejection_cause(error, 429, None));
-    match name {
-        "header_retry_date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
-        "header_retry_decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
-        "header_retry_maximum" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
-        "header_retry_overflow" => assert!(matches!(delay, Err(ReplyError::RetryNumber(_)))),
-        "header_retry_joined"
-        | "header_retry_invalid"
-        | "header_retry_trailing_separator"
-        | "header_retry_double_separator"
-        | "header_retry_exponent_signs"
-        | "header_retry_leap_second" => assert!(matches!(delay, Err(ReplyError::RetryAfter(_)))),
-        other => panic!("unexpected retry header {other}"),
+fn replay_header(name: &str, bytes: &[u8]) {
+    if let Some(case) = name.strip_prefix("header_retry_") {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
+        let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO)
+            .map_err(|error| rejection_cause(error, 429, None));
+        match case {
+            "date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
+            "decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
+            "maximum" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
+            "overflow" => assert!(matches!(delay, Err(ReplyError::RetryNumber(_)))),
+            "joined" | "invalid" | "trailing_separator" | "double_separator" | "exponent_signs"
+            | "leap_second" => assert!(matches!(delay, Err(ReplyError::RetryAfter(_)))),
+            other => panic!("unexpected retry header {other}"),
+        }
+        return;
     }
-}
-
-fn replay_media(category: &str, bytes: &[u8]) {
+    let media = name.strip_prefix("media_").unwrap();
     let header = str::from_utf8(bytes).unwrap();
     let reply = GrantReply {
         status: 403,
@@ -244,7 +240,7 @@ fn replay_media(category: &str, bytes: &[u8]) {
         body: SecretSlice::from(br#"{"error":"invalid_grant"}"#.to_vec()),
     };
     let rejection = reply.decode(CLIENT, fixture::NOW).unwrap_err();
-    if category == "json" {
+    if media.starts_with("json_") {
         assert!(matches!(
             rejection,
             UsernamePasswordError::Authentication {
