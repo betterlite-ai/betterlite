@@ -3,7 +3,7 @@
 use super::{
     Access, denial, required_team, route::rejection, source_identity, teams::database_fault,
 };
-use crate::app::mcp::oauth_flows::tests::Refuse;
+use crate::app::mcp::oauth_flows::{request::Facts, tests::Refuse};
 use crate::app::mcp::state::McpState;
 use crate::auth::{
     auth_model_patterns::ModelAccessRejection,
@@ -14,6 +14,7 @@ use crate::auth::{
 use crate::routes::tests::{empty_config, state_for};
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest, PostCustomAuth};
 use async_trait::async_trait;
+use axum::body::Bytes;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::{
@@ -22,6 +23,7 @@ use betterlite_auth::{
     auth_team_lookup::{error::TeamLookupError, ports::TeamStoreError},
     jwt_team_selection::error::TeamSelectionError,
 };
+use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::DbLookupError;
@@ -29,7 +31,8 @@ use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_mcp::idp_token_exchange::DenialSource;
 use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth as _};
-use http::{HeaderMap, HeaderValue, header};
+use http::{HeaderMap, HeaderValue, Request, header};
+use opentelemetry::{Context, context::FutureExt as _};
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
@@ -348,10 +351,14 @@ impl CustomAuth for BrowserCredential {
 
 #[rstest]
 #[case::form(
-    "token",
+    "token?client_id=browser",
     r#"{"server_id":"docs","client_id":"browser","grant_type":"refresh_token"}"#
 )]
-#[case::query("authorize", r#"{"server_id":"docs","client_id":"browser"}"#)]
+#[case::body_wins("token?client_id=query", r#"{"server_id":"docs","client_id":"body"}"#)]
+#[case::query(
+    "authorize?client_id=browser",
+    r#"{"server_id":"docs","client_id":"browser"}"#
+)]
 #[tokio::test]
 async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit(
     #[case] endpoint: &str,
@@ -360,12 +367,12 @@ async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit(
     let mut config = empty_config();
     config.sections.request_size_limit.max_request_size_mb = Some(0.000_03_f64);
     config.sections.virtual_key_auth.post_checks = true;
-    let mut request = browser(&format!("{endpoint}?client_id=browser"));
-    if endpoint == "authorize" {
+    config.sections.auth_request_policy.max_request_size_mb = Some(0.000_03_f64);
+    let mut request = browser(endpoint);
+    if endpoint.starts_with("authorize") {
         request.method = "GET".to_owned();
         request.headers.remove(header::CONTENT_TYPE);
     } else {
-        config.sections.auth_request_policy.max_request_size_mb = Some(0.000_03_f64);
         request
             .headers
             .insert(header::CONTENT_LENGTH, HeaderValue::from_static("24"));
@@ -374,8 +381,33 @@ async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit(
         header::AUTHORIZATION,
         HeaderValue::from_static("Bearer sk-session"),
     );
-    let mut state = state_for(&config);
-    let data: RequestData = serde_json::from_str(fields).unwrap();
+    let data = serde_json::from_str(fields).unwrap();
+    check_custom_auth(&config, &request, &data).await;
+}
+
+#[tokio::test]
+async fn multipart_registration_supplies_client_name_and_server_id() {
+    let mut config = empty_config();
+    config.sections.virtual_key_auth.post_checks = true;
+    let mut request = browser("register");
+    request.headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("multipart/form-data; boundary=oauth"),
+    );
+    let form = "--oauth\r\nContent-Disposition: form-data; name=\"client_name\"\r\n\r\nbrowser\r\n--oauth--\r\n";
+    let facts = Arc::new(Facts {
+        request: Request::new(Bytes::from_static(form.as_bytes())),
+        base_url: String::new(),
+    });
+    let data = serde_json::from_str(r#"{"client_name":"browser","server_id":"docs"}"#).unwrap();
+    let context = Context::current_with_value(Arc::downgrade(&facts));
+    check_custom_auth(&config, &request, &data)
+        .with_context(context)
+        .await;
+}
+
+async fn check_custom_auth(config: &Config, request: &RequestParts, data: &RequestData) {
+    let mut state = state_for(config);
     let hook = Arc::new(BrowserCredential {
         headers: request.headers.clone(),
         fields: data.clone(),
@@ -387,7 +419,7 @@ async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit(
     let area = McpState::shared(&state);
     let auth = &area.oauth.route_auth;
     let token = auth
-        .authenticate(&request, "Bearer sk-session", &data)
+        .authenticate(request, "Bearer sk-session", data)
         .await
         .unwrap();
     assert_eq!(source_identity(&token).user_id, Some("browser-user"));
@@ -424,34 +456,38 @@ async fn browser_credential_failure_hook_receives_route_and_query_fields() {
 }
 
 #[rstest]
-#[case::registration("register", "POST")]
-#[case::encoded("authorize", "GET")]
+#[case::registration("register", "POST", "%64ocs", "docs")]
+#[case::encoded("authorize", "GET", "%64ocs", "docs")]
+#[case::space("authorize", "GET", "my%20docs", "my docs")]
+#[case::question("authorize", "GET", "my%3Fdocs", "my?docs")]
 #[tokio::test]
 async fn denial_hook_sees_the_registration_id_and_decoded_browser_route(
     #[case] endpoint: &str,
     #[case] method: &str,
+    #[case] encoded: &str,
+    #[case] decoded: &str,
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-master"));
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
         when: |call| {
-            matches!(call.request_data.get("server_id"), Some(Json::Text(id)) if id == "docs")
-                && matches!(
-                    call.route,
-                    "/v1/mcp/server/oauth/docs/register" | "/v1/mcp/server/oauth/docs/authorize"
-                )
+            let Some(Json::Text(id)) = call.request_data.get("server_id") else {
+                return false;
+            };
+            call.route == format!("/v1/mcp/server/oauth/{id}/register")
+                || call.route == format!("/v1/mcp/server/oauth/{id}/authorize")
         },
         param: "server_id",
     }));
     let area = McpState::shared(&state);
     let mut request = browser(endpoint);
     request.method = method.to_owned();
-    if method == "GET" {
-        request.uri = "/v1/mcp/server/oauth/%64ocs/authorize".parse().unwrap();
-    }
+    request.uri = format!("/v1/mcp/server/oauth/{encoded}/{endpoint}")
+        .parse()
+        .unwrap();
     request.headers.remove(header::CONTENT_TYPE);
-    let data = serde_json::from_str(r#"{"server_id":"docs"}"#).unwrap();
+    let data = RequestData::from([("server_id".to_owned(), Json::Text(decoded.to_owned()))]);
     let failure = area
         .oauth
         .route_auth

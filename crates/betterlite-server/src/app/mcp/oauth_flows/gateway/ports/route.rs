@@ -28,9 +28,7 @@ struct Envelope {
 // Denied.failure precedes the failure hook and deferred parse errors. Only the response is final.
 pub(super) async fn rejection(response: Response) -> AuthFailure {
     let status_code = response.status().as_u16();
-    let limit = ApiLimits::default().max_json_bytes;
-    let body = to_bytes(response.into_body(), limit).await;
-    if let Ok(bytes) = body
+    if let Ok(bytes) = to_bytes(response.into_body(), ApiLimits::default().max_json_bytes).await
         && let Ok(Envelope { error }) = serde_json::from_slice(&bytes)
         && let (Some(message), Some(kind), Some(code)) = (error.message, error.kind, error.code)
     {
@@ -134,9 +132,11 @@ async fn policy(state: &Arc<ServerState>, raw: Request<Bytes>, data: &RequestDat
         parts.extensions.remove::<AuthContext>();
         return Ok((Request::from_parts(parts, Body::from(bytes)), None));
     };
-    let body = populate(&fields, data, &query_parameters(parts.uri.query()), &route);
+    let body = (route == "/introspect")
+        .then(|| populate(&fields, data, &query_parameters(parts.uri.query()), &route));
+    let populated = body.as_ref().unwrap_or(data);
     let invalid = |error: serde_json::Error| *missing(&error.to_string());
-    let json = Bytes::from(serde_json::to_vec(&body).map_err(invalid)?);
+    let json = Bytes::from(serde_json::to_vec(populated).map_err(invalid)?);
     let mut view = Request::from_parts(parts.clone(), Body::empty());
     *view.uri_mut() = route.parse().unwrap_or_else(|_| parts.uri.clone());
     let context = FailureContext::of(&view, Some(&json));
@@ -144,13 +144,13 @@ async fn policy(state: &Arc<ServerState>, raw: Request<Bytes>, data: &RequestDat
         state,
         route: &route,
         headers: &parts.headers,
-        body: &body,
+        body: populated,
         bytes: &bytes,
     };
     if let Err(failure) = preflight(check) {
         return Err(rejection(context.respond(&failure, stage_failure_response).await).await);
     }
-    let original = (fields == body).then(|| bytes.clone());
+    let original = (&fields == populated).then(|| bytes.clone());
     let payload = credentials(check, json, original).map_err(invalid)?;
     let hook = prepare(&mut parts, bytes.len(), state).then_some(context);
     Ok((Request::from_parts(parts, payload), hook))

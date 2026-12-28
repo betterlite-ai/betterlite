@@ -7,6 +7,7 @@ use crate::auth::failures::stage_failure_response;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
 use crate::state::ServerState;
+use crate::state::auth_errors::AuthFailureHook;
 use crate::state::jwt_provisioning::build::build;
 use crate::virtual_key_auth::{
     RouteScope, authenticate,
@@ -20,7 +21,11 @@ use axum::{
     middleware::{Next, from_fn_with_state},
     response::Response,
 };
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AuthBackend, AuthError, AuthenticatedKey, RequestContext,
+};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::auth_team_lookup::ports::{StoreAnswer, TeamStore, TeamStoreError};
 use betterlite_config::types::Config;
@@ -532,26 +537,82 @@ async fn skipped_claim_team_outage_does_not_replace_an_unknown_organization_alia
     db.close().await;
 }
 
+struct RejectJwt;
+
+#[async_trait]
+impl AuthBackend for RejectJwt {
+    async fn jwt(
+        &self,
+        _token: SecretString,
+        request: RequestContext<'_>,
+    ) -> Result<AuthenticatedKey, AuthError> {
+        assert_eq!(request.route, "/introspect");
+        assert!(matches!(request.body.get("client_id"), Some(Json::Text(id)) if id == "browser"));
+        Err(AuthError::Failure(Box::new(AuthFailure::Http {
+            detail: "JWT rejected".to_owned(),
+            status_code: 401,
+            param: Some("jwt".to_owned()),
+            invalid_virtual_key: false,
+        })))
+    }
+}
+
+struct CountFailures {
+    calls: AtomicUsize,
+    hook: Refuse,
+    jwt: bool,
+}
+
+#[async_trait]
+impl AuthFailureHook for CountFailures {
+    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.jwt {
+            let AuthFailure::Proxy { exception, .. } = call.original else {
+                panic!("expected a JWT dispatch denial");
+            };
+            assert_eq!(exception.param.as_deref(), Some("jwt"));
+        }
+        self.hook.transform(call).await
+    }
+}
+
 #[rstest]
-#[case::body("/introspect", "token=opaque&client_id=browser")]
-#[case::query("/introspect?client_id=browser", "token=opaque")]
+#[case::body("/introspect", "token=opaque&client_id=browser", false)]
+#[case::query("/introspect?client_id=browser", "token=opaque", false)]
+#[case::rejected_jwt("/introspect", "token=opaque&client_id=browser", true)]
 #[tokio::test]
 async fn introspection_uses_the_failure_hook_replacement(
     #[case] path: &str,
     #[case] form: &'static str,
+    #[case] jwt: bool,
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.sections.auth_backend_dispatch.enable_jwt_auth.0 = jwt;
     let state = state_for(&config);
-    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
-        when: |call| matches!(call.request_data.get("client_id"), Some(Json::Text(id)) if id == "browser"),
-        param: "credential",
-    }));
-    let request = Request::post(path)
+    let counter = Arc::new(CountFailures {
+        jwt,
+        calls: AtomicUsize::new(0),
+        hook: Refuse {
+            when: |call| matches!(call.request_data.get("client_id"), Some(Json::Text(id)) if id == "browser"),
+            param: "credential",
+        },
+    });
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::<CountFailures>::clone(&counter));
+    let mut builder = Request::post(path);
+    if jwt {
+        let mut ports = state.auth_backend_dispatch.ports();
+        ports.backend = Some(Arc::new(RejectJwt));
+        state.auth_backend_dispatch.install(ports).unwrap();
+        builder = builder.header(header::AUTHORIZATION, "Bearer invalid.jwt.signature");
+    }
+    let request = builder
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(form))
         .unwrap();
     let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(counter.calls.load(Ordering::SeqCst), 1);
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     let body: Denial = serde_json::from_slice(&bytes).unwrap();
@@ -591,18 +652,21 @@ async fn introspection_checks_the_submitted_form_before_parsing_the_token(
 }
 
 #[rstest]
-#[case::at_limit("token=opaque", StatusCode::OK)]
-#[case::over_limit("token=opaque!", StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::at_limit("/introspect", "token=opaque", StatusCode::OK)]
+#[case::with_query("/introspect?client_id=browser", "token=opaque", StatusCode::OK)]
+#[case::over_limit("/introspect", "token=opaque!", StatusCode::PAYLOAD_TOO_LARGE)]
 #[tokio::test]
 async fn introspection_buffers_only_the_allowed_bytes(
+    #[case] path: &str,
     #[case] form: &'static str,
     #[case] expected: StatusCode,
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.sections.auth_request_policy.max_request_size_mb = Some(0.000_012_f64);
     config.sections.request_size_limit.max_request_size_mb = Some(0.000_012_f64);
     let state = state_for(&config);
-    let request = Request::post("/introspect")
+    let request = Request::post(path)
         .extension(Arc::clone(&state))
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
