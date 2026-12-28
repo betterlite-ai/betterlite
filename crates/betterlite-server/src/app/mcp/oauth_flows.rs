@@ -45,9 +45,7 @@ use self::{
     upstream::{Faults, UpstreamOauthClient as Client},
     users::{Bridge, Proof, Users},
 };
-use super::core::McpCore;
-use super::identity::McpIdentity;
-use super::tokens::McpTokens;
+use super::{core::McpCore, identity::McpIdentity, tokens::McpTokens};
 use crate::state::{shared::Shared, trusted_network::Slot};
 
 pub type ServerFlows = OauthFlowsImpl<
@@ -65,16 +63,9 @@ pub type ServerFlows = OauthFlowsImpl<
     Tokens,
     OsEntropy,
 >;
-type ServerRoot = OauthRoot<
-    Flows,
-    SlotSigner,
-    RedisClaims,
-    Users,
-    Users,
-    IdpTokenExchange<Exchange, Access>,
-    Current,
-    Access,
->;
+type ExchangeFlow = IdpTokenExchange<Exchange, Access>;
+type ServerRoot =
+    OauthRoot<Flows, SlotSigner, RedisClaims, Users, Users, ExchangeFlow, Current, Access>;
 
 pub struct McpOauth {
     // OauthRoot::router consumes the state when B8624 mounts it.

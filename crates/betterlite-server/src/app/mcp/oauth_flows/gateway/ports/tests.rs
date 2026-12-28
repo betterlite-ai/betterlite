@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Access, denial, route::rejection, teams::database_fault};
+use super::{Access, denial, required_team, route::rejection, teams::database_fault};
 use crate::app::mcp::state::McpState;
 use crate::auth::{
     auth_model_patterns::ModelAccessRejection,
@@ -20,6 +20,21 @@ use http::{HeaderMap, HeaderValue, header};
 use rstest::rstest;
 use secrecy::SecretString;
 use std::sync::Arc;
+
+#[test]
+fn only_required_team_failures_retain_a_database_cause() {
+    let lookup = DenialSource::Proxy {
+        code: "404".to_owned(),
+    };
+    let membership = DenialSource::Proxy {
+        code: "403".to_owned(),
+    };
+    assert!(required_team(&lookup, None));
+    assert!(required_team(&membership, Some("red")));
+    assert!(!required_team(&membership, Some("")));
+    assert!(!required_team(&membership, None));
+    assert!(!required_team(&DenialSource::Plain, Some("red")));
+}
 
 #[test]
 fn subject_denial_preserves_database_cause_without_logging_it() {

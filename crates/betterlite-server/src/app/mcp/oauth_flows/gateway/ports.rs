@@ -114,10 +114,16 @@ impl AuthorizeSubjectToken for Access {
             database_cause: None,
         };
         let facts = current().ok_or_else(unavailable)?;
-        let owner = self.state.get().ok_or_else(unavailable)?;
-        let state = owner.upgrade().ok_or_else(unavailable)?;
-        let install = state.jwt_auth.install(&state);
-        install.await.map_err(|error| denial(*error))?;
+        let state = self
+            .state
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(unavailable)?;
+        state
+            .jwt_auth
+            .install(&state)
+            .await
+            .map_err(|error| denial(*error))?;
         let cause = Arc::default();
         let backend = teams::backend(&state, &cause).ok_or_else(unavailable)?;
         let empty = JsonObject::new();
@@ -133,7 +139,10 @@ impl AuthorizeSubjectToken for Access {
             .await
             .map_err(|error| {
                 let mut rejected = denial(*errors::denied(error));
-                rejected.database_cause = rejected.database_cause.or_else(|| cause.get().cloned());
+                let team = request.headers.get("x-litellm-team-id").map(String::as_str);
+                if required_team(&rejected.source, team) {
+                    rejected.database_cause = cause.get().cloned();
+                }
                 rejected
             })?;
         let identity = source_identity(&authorized.token);
@@ -143,6 +152,15 @@ impl AuthorizeSubjectToken for Access {
             agent_id: identity.agent_id.map(str::to_owned),
         })
     }
+}
+
+// TeamUnavailable is a 404. Only mandatory header selection masks it as a 403.
+// The DB fallback scan skips unavailable candidates before making its own decision.
+fn required_team(source: &DenialSource, header: Option<&str>) -> bool {
+    let DenialSource::Proxy { code } = source else {
+        return false;
+    };
+    code == "404" || (code == "403" && header.is_some_and(|id| !id.is_empty()))
 }
 
 // B4663 logs the reason. Keep request and database details out of it.

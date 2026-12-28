@@ -17,6 +17,7 @@ use betterlite_auth::auth_errors::{
     ports::{FailureHookCall, HookError},
 };
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_mcp::gateway_authorize::contract::native_client_auth_contract;
@@ -109,7 +110,11 @@ fn ingress(builder: Builder) -> Builder {
         .header("x-forwarded-for", "203.0.113.1")
 }
 
-fn exchange_app(db: &AgentDatabase, jwks_url: String) -> (Arc<ServerState>, Router, String) {
+fn exchange_app(
+    db: &AgentDatabase,
+    jwks_url: String,
+    enforce: bool,
+) -> (Arc<ServerState>, Router, String) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     config.general_settings.cipher.signing_key = Some(SecretString::from("signing"));
@@ -120,7 +125,7 @@ fn exchange_app(db: &AgentDatabase, jwks_url: String) -> (Arc<ServerState>, Rout
     sections.jwt_verification.audience = Some("litellm-proxy".to_owned());
     sections.jwt_keys.public_key_url = Some(jwks_url);
     sections.jwt_team_authorization.enforce_rbac = false;
-    sections.jwt_settings.scopes.team_model_access = false;
+    sections.jwt_settings.scopes.team_model_access = enforce;
     sections.jwt_settings.teams.team_id_jwt_field = None;
     sections.jwt_settings.claims.user_id_jwt_field = Some("sub".to_owned());
     sections.jwt_settings.routing.fallback_to_db_teams = true;
@@ -187,7 +192,7 @@ async fn signed_jwt_exchanges_select_the_requested_teams_behind_a_trusted_ingres
         Duration::ZERO,
     )
     .unwrap();
-    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address));
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address), false);
     let request = ingress(Request::get(DOCUMENT)).body(Body::empty()).unwrap();
     let metadata = discovery(&router, request).await;
     let available = McpState::shared(&state).oauth.token_exchange_available;
@@ -231,7 +236,7 @@ async fn assert_refusal(response: Response, expected: &str) {
 async fn jwks_outage_is_a_sanitized_temporary_failure() {
     let db = AgentDatabase::start().await;
     let refused = refused_port();
-    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", refused.address));
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", refused.address), false);
     let response = exchange(&router, &id, "red", "https://public.test:4443").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
@@ -320,7 +325,7 @@ async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
         Duration::ZERO,
     )
     .unwrap();
-    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address));
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address), false);
     let resource = "https://public.test:4443";
     // The UTF-8 bytes C3 A9 name two Latin-1 characters in a request header.
     let allowed = exchange(&router, &id, "é", resource).await;
@@ -414,4 +419,35 @@ async fn introspection_buffers_only_the_allowed_bytes(
         .unwrap();
     let response = app(&state).oneshot(request).await.unwrap();
     assert_eq!(response.status(), expected);
+}
+
+#[tokio::test]
+async fn skipped_team_outage_does_not_replace_the_final_membership_denial() {
+    let db = AgentDatabase::start().await;
+    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
+    let keys = format!(r#"{{"keys":[{key}]}}"#);
+    let jwks = serve(
+        reply("200 OK", &[("content-type", "application/json")], &keys),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address), true);
+    state.jwt_auth.install(&state).await.unwrap();
+    let services = state.jwt_provisioning.services().unwrap();
+    let user: LiteLLMUserTable = serde_json::from_str(
+        r#"{"user_id":"user-1","user_role":"internal_user","teams":["uncached"]}"#,
+    )
+    .unwrap();
+    services.cache.write("user-1", &user, 60.0).await.unwrap();
+    drop(services);
+    db.store().pool.unwrap().close();
+    let resource = "https://public.test:4443";
+    let skipped = exchange(&router, &id, "", resource).await;
+    assert_refusal(skipped, "invalid_request").await;
+    let required = exchange(&router, &id, "required", resource).await;
+    assert_eq!(required.status(), StatusCode::SERVICE_UNAVAILABLE);
+    jwks.finish().unwrap();
+    drop(router);
+    drop(state);
+    db.close().await;
 }
