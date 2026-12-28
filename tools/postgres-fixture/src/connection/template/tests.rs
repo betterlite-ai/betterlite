@@ -2,7 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use tokio_postgres::error::SqlState;
+
 use super::template_name;
+use crate::connection::PostgresFixture;
+use crate::error::FixtureError;
 use crate::seed::FixtureSeed;
 use crate::seed_sql::schema_statements;
 use crate::tests::{configured_fixture, connect_client, fixture_scalar, postgres_url};
@@ -33,4 +37,19 @@ async fn concurrent_fixtures_clone_one_published_template() {
         .unwrap();
     assert!(row.get::<_, bool>(0));
     assert!(!row.get::<_, bool>(1));
+}
+
+#[tokio::test]
+async fn failed_template_setup_returns_the_original_database_error() {
+    let admin_url = postgres_url();
+    // A failing schema can never be cached, even when other tests already published the baseline.
+    let statements = vec!["SELECT 1 / 0".to_owned()];
+    let error = PostgresFixture::provision_with_statements(Some(&admin_url), statements)
+        .resolve()
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        FixtureError::Database(source) if source.code() == Some(&SqlState::DIVISION_BY_ZERO)
+    ));
 }
