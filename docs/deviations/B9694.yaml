@@ -1,6 +1,0 @@
-task: B9694
-deviations:
-  - what: Wrapped provider streams stop when the cumulative response budget is exceeded.
-    why: Charging retained shaped chunks as well as incoming events bounds history, including copies of inherited response IDs.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2075-L2079
-kept_bugs: []
