@@ -1,11 +1,13 @@
 use super::super::lifecycle::ProbeGeneration as _;
+use crate::background_jobs::heartbeat::PostgresHeartbeat;
+use crate::background_jobs::ports::WorkerHeartbeat as _;
 use betterlite_db::database_refresh::access::{RefreshFuture, RefreshTrigger};
 use betterlite_db::database_refresh::endpoint::DatabaseUrlSlot;
 use betterlite_db::database_refresh::generation::{GenerationOptions, PoolGeneration};
 use betterlite_db::database_refresh::replacement::recreate;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
-use betterlite_db::worker_heartbeat::HeartbeatDatabase as _;
+use betterlite_db::worker_heartbeat::{HeartbeatDatabase as _, SystemWorkerIdentity};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
@@ -105,7 +107,6 @@ fn closed_pool_running(
             outcome: StartupOutcome::NoDatabase,
             tasks: JoinSet::new(),
         }),
-        heartbeat: None,
         refresh: Some(refresh),
         pool: Some(NativePools {
             writer: pool,
@@ -579,7 +580,6 @@ async fn startup_retains_the_reader_when_the_writer_is_refused() {
     .unwrap();
     assert!(availability.writer_unavailable.load(Ordering::SeqCst));
     assert!(!availability.reader_unavailable.load(Ordering::SeqCst));
-    assert!(opened.running.heartbeat.is_some());
     assert!(opened.handle.store.pool.is_some());
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
@@ -825,20 +825,17 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
         pool.count_live_workers(180.0).await.unwrap(),
         vec![Some(0_i32)]
     );
-    timeout(Duration::from_secs(75), async {
-        while pool.count_live_workers(180.0).await.unwrap() == [Some(0_i32)]
-            || heartbeat_rows(&control).await != 1
-        {
-            sleep(Duration::from_secs(1)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let heartbeat =
+        PostgresHeartbeat::new(opened.handle.clone(), None, &SystemWorkerIdentity).unwrap();
+    heartbeat.beat().await;
+    heartbeat.beat().await;
+    assert_eq!(heartbeat_rows(&control).await, 1);
     assert_eq!(
         pool.count_live_workers(180.0).await.unwrap(),
         vec![Some(1_i32)]
     );
     opened.lifecycle.stop().await;
+    heartbeat.deregister().await;
     opened.running.shutdown().await;
     assert_eq!(heartbeat_rows(&control).await, 0);
     drop(control);
