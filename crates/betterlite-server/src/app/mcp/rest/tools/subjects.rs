@@ -27,8 +27,8 @@ use betterlite_server_mcp::mcp::search_handlers::ports::{
     SearchPortError as Error, SearchPorts, SearchSettings as _,
 };
 use betterlite_server_mcp::mcp::search_handlers::types::{
-    AccessibleAgent, AccessibleSkill, AgentSearchOutcome, AgentSearchRequest, CallerScope,
-    SearchOutcome as Outcome, SkillSearchOutcome, SkillSearchRequest,
+    AccessibleAgent as Agent, AccessibleSkill as Skill, AgentSearchOutcome, AgentSearchRequest,
+    CallerScope, SearchOutcome as Outcome, SkillSearchOutcome, SkillSearchRequest,
 };
 use std::{convert::Infallible, fmt::Display, sync::Arc};
 use tokio::sync::OnceCell;
@@ -78,23 +78,19 @@ impl SearchPorts for Subjects<'_> {
         )
         .await
     }
-    async fn accessible_agents(
-        &self,
-        _caller: &CallerScope,
-    ) -> Result<Vec<AccessibleAgent>, Error> {
+    async fn accessible_agents(&self, _caller: &CallerScope) -> Result<Vec<Agent>, Error> {
         let access = &self.ports.state.jwt_team_authorization.agents.access;
         let agents = self
             .agents
             .get_or_try_init(|| async {
-                let allowed = accessible_agents(access, self.key, None)
-                    .await
-                    .map_err(failure)?;
+                let rows = accessible_agents(access, self.key, None).await;
+                let allowed = rows.map_err(failure)?;
                 convert(&allowed).map_err(failure)
             })
             .await?;
         Ok(agents
             .iter()
-            .map(|row| AccessibleAgent {
+            .map(|row| Agent {
                 agent_id: row.agent_id.clone(),
                 agent_name: row.agent_name.clone(),
             })
@@ -103,7 +99,7 @@ impl SearchPorts for Subjects<'_> {
     async fn search_agents(
         &self,
         AgentSearchRequest { query, top_k }: AgentSearchRequest<'_>,
-        _agents: &[AccessibleAgent],
+        _agents: &[Agent],
         model: Option<&str>,
         _caller: &CallerScope,
     ) -> Result<AgentSearchOutcome, Error> {
@@ -122,10 +118,7 @@ impl SearchPorts for Subjects<'_> {
             Err(error) => Err(failure(error)),
         }
     }
-    async fn accessible_skills(
-        &self,
-        _caller: &CallerScope,
-    ) -> Result<Vec<AccessibleSkill>, Error> {
+    async fn accessible_skills(&self, _caller: &CallerScope) -> Result<Vec<Skill>, Error> {
         let state = &self.ports.state;
         let next = state.executor.next_id;
         let rows = OwnedSkillRepository::new(routed_stores(state));
@@ -139,7 +132,7 @@ impl SearchPorts for Subjects<'_> {
             .map_err(failure)?;
         Ok(skills
             .iter()
-            .map(|row| AccessibleSkill {
+            .map(|row| Skill {
                 skill_id: row.skill_id.clone(),
                 description: row.description.clone(),
                 display_title: row.display_title.clone(),
@@ -149,7 +142,7 @@ impl SearchPorts for Subjects<'_> {
     async fn search_skills(
         &self,
         request: SkillSearchRequest<'_>,
-        _skills: &[AccessibleSkill],
+        _skills: &[Skill],
         embedding_model: Option<&str>,
         _caller: &CallerScope,
     ) -> Result<SkillSearchOutcome, Error> {

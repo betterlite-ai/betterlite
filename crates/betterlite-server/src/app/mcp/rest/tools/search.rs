@@ -12,13 +12,10 @@ use betterlite_server_mcp::mcp::tool_search::settings::{
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-struct CallerEmbedders {
-    router: RouterEmbedder,
-    caller: UserAPIKeyAuth,
-}
+struct CallerEmbedders(RouterEmbedder, UserAPIKeyAuth);
 impl RouterEmbedders for CallerEmbedders {
     fn embedder(&self, embedding_model: &str) -> Box<dyn Embedder> {
-        Box::new(self.router.embedder(embedding_model, self.caller.clone()))
+        Box::new(self.0.embedder(embedding_model, self.1.clone()))
     }
 }
 
@@ -34,13 +31,9 @@ impl<'call> RequestSearch<'call> {
         caller: &UserAPIKeyAuth,
         index: &'call Mutex<SemanticTextIndex>,
     ) -> Result<Self, RouterCallsError> {
-        let embeddings = if state.shared.router.get().is_some() {
-            Some(CallerEmbedders {
-                router: router_embedder(state)?,
-                caller: caller.clone(),
-            })
-        } else {
-            None
+        let embeddings = match state.shared.router.get() {
+            Some(_) => Some(CallerEmbedders(router_embedder(state)?, caller.clone())),
+            None => None,
         };
         Ok(Self {
             config: &state.config,

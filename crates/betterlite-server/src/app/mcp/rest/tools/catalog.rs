@@ -11,21 +11,17 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
 use betterlite_server_mcp::mcp::ops_execution::warm_up::ToolWarmUp;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{ListingCall, ScopedCall};
-use betterlite_server_mcp::mcp::ops_listing::Operations;
-use betterlite_server_mcp::mcp::ops_listing::Request;
 use betterlite_server_mcp::mcp::ops_listing::backend::{Backend, Native};
 use betterlite_server_mcp::mcp::ops_listing::credentials::{Credentials, StoredCredentials};
 use betterlite_server_mcp::mcp::ops_listing::logging::Disabled;
 use betterlite_server_mcp::mcp::ops_listing::scope::Scope;
+use betterlite_server_mcp::mcp::ops_listing::{Operations, Request};
 use betterlite_server_mcp::mcp::ops_scoping::denial::{Denial, denied_access};
 use betterlite_server_mcp::mcp::ops_scoping::resolution::{
-    ScopeError, ScopeRequest, allowed_servers,
+    ScopeError as Error, ScopeRequest, allowed_servers,
 };
 use betterlite_server_mcp::mcp::tool_listing::catalog::CatalogLogging;
-pub(super) async fn scope(
-    ports: &Ports,
-    call: ScopedCall<'_>,
-) -> Result<Vec<MCPServer>, ScopeError> {
+pub(super) async fn scope(ports: &Ports, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
     let snapshot = ports.sources.snapshot().await?;
     let models = snapshot.models();
     let view = snapshot.view(&models);

@@ -30,7 +30,7 @@ use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError as Error;
 use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
 use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
-use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientRequest};
+use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientRequest as Request};
 use secrecy::ExposeSecret as _;
 use std::{fmt::Display, sync::Arc};
 use url::Url;
@@ -47,12 +47,8 @@ fn take_auth(call: &mut DetailCall<'_>) -> Option<AuthValue> {
         ServerAuth::Token(token) => AuthValue::Text(token),
     })
 }
-fn detail<'a>(
-    call: DetailCall<'a>,
-    token: Option<&'a AuthValue>,
-    root_path: &'a str,
-) -> ClientRequest<'a> {
-    ClientRequest {
+fn detail<'a>(call: DetailCall<'a>, token: Option<&'a AuthValue>, root: &'a str) -> Request<'a> {
+    Request {
         server: call.server,
         mcp_auth_header: token,
         extra_headers: call.headers.extra.unwrap_or_default(),
@@ -62,7 +58,7 @@ fn detail<'a>(
             auth: call.auth,
             raw_headers: call.raw_headers,
             client_ip: call.client_ip,
-            root_path,
+            root_path: root,
         },
         protocol_override: None,
     }
@@ -114,11 +110,9 @@ impl GatewayBackend for Ports {
         let db = database(self, store.as_ref());
         let guard = Guard(Arc::clone(&self.hooks), call.headers.auth);
         let scan = self.scan().await;
-        let headers = call
-            .headers
-            .raw
-            .iter()
-            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+        let raw = call.headers.raw.iter();
+        let headers = raw
+            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
             .collect();
         let logging = self.catalog_log(&guard, &headers, &scan);
         let ops = catalog(self, db.as_ref(), Some(&logging));

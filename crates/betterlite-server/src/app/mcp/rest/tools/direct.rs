@@ -74,12 +74,9 @@ impl ToolCallLog for Details {
 }
 impl Ports {
     pub(super) async fn routing(&self) -> (ServerRegistry, ToolOwners) {
-        let registry = &self.mcp.core.registry;
-        let servers = snapshot(registry).await;
-        let owners = registry
-            .owners
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let live = &self.mcp.core.registry;
+        let servers = snapshot(live).await;
+        let owners = live.owners.read().unwrap_or_else(PoisonError::into_inner);
         (servers, owners.clone())
     }
 }

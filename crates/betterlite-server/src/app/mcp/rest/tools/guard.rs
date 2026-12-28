@@ -126,11 +126,8 @@ impl GuardrailHook for Guard<'_> {
         };
         let data = synthetic_data(&kwargs(&context, self.1)?, &policies, None).map_err(failure)?;
         let logging = &self.0.logging;
-        let runner = logging
-            .pre_call
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let installed = logging.pre_call.read();
+        let runner = installed.unwrap_or_else(PoisonError::into_inner).clone();
         let Some(hook) = runner else {
             return convert(&data).map(Some).map_err(failure);
         };
