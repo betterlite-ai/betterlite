@@ -9,6 +9,8 @@ use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
+use betterlite_test_ports::refused_port::RefusedPort;
+use std::net::SocketAddr;
 
 use super::wiring::factory_leg;
 use super::{NativeRouter, NativeRouterEndpoints};
@@ -264,6 +266,8 @@ async fn endpoint_chat_handoff(#[case] status: &str, #[case] body: &str, #[case]
     );
 }
 
+const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
+const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
 const TEXT_USAGE: &str = concat!(
     r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
     "\n\n"
@@ -276,7 +280,6 @@ const SHOW_USAGE: &str = r#","stream_options":{"include_usage":true}"#;
 const HIDE_USAGE: &str = r#","stream_options":{"include_usage":false}"#;
 
 fn text_stream_body(usage: &str, separate_stop: bool) -> String {
-    let first = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
     let end = if separate_stop {
         concat!(
             r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":null}]}"#,
@@ -286,7 +289,7 @@ fn text_stream_body(usage: &str, separate_stop: bool) -> String {
     } else {
         r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":"stop"}]}"#
     };
-    format!("{first}\n\n{end}\n\n{usage}data: [DONE]\n\n")
+    format!("{TEXT_DELTA}\n\n{end}\n\n{usage}data: [DONE]\n\n")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -410,27 +413,126 @@ async fn endpoint_direct_text_stream() {
 
 #[tokio::test]
 async fn endpoint_text_stream_limited() {
-    Python::initialize();
     let server = serve(
         reply(
             "429 Too Many Requests",
-            &[("content-type", "application/json")],
+            &[("content-type", "application/json"), ("Retry-After", "7")],
             r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
         ),
         Duration::ZERO,
     )
     .unwrap();
-    let model = "openai/gpt-3.5-turbo-instruct";
-    let (assembled, caches) = endpoint_assembly(model, &format!("http://{}/v1", server.address));
+    let router = limited_text_stream(server, "rate limit reached").await;
+    let reads = CooldownReads {
+        service: Arc::clone(&router.caches.cooldowns),
+    };
+    assert_eq!(
+        reads.min_cooldown(&["first".to_owned()]).to_bits(),
+        7.0_f64.to_bits()
+    );
+}
+
+#[rstest]
+#[case::event("\n\n")]
+#[case::eof("")]
+#[tokio::test]
+async fn endpoint_text_stream_error(#[case] ending: &str) {
+    let error = r#"data: {"error":{"message":"slow down","type":"rate_limit_error"}}"#;
+    let body = format!("{TEXT_DELTA}\n\n{error}{ending}");
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let router = limited_text_stream(server, "slow down").await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        None
+    );
+}
+
+async fn limited_text_stream(server: Serving, message: &str) -> NativeRouter {
+    Python::initialize();
+    let (assembled, caches) =
+        endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
     let request = endpoints.0.parse("atext_completion", args).unwrap();
     let error = endpoints.0.run(request).await.unwrap_err();
-    assert!(error.to_string().contains("rate limit reached"));
+    assert!(error.to_string().contains(message));
+    let payload = Python::attach(|py| arguments(error.value(py).str().unwrap().to_str().unwrap()));
+    assert_eq!(
+        payload.get("type"),
+        Some(&Json::Text("RateLimitError".to_owned()))
+    );
     let upstream = server.finish().unwrap();
     assert!(upstream.line.starts_with("POST /v1/completions "));
-    assert_endpoint_attempt(&router, model, true, AttemptLeg::Async).await;
+    assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+    router
+}
+
+fn text_open_error(address: SocketAddr) -> super::NativeErrorPayload {
+    let args = arguments(&format!(
+        r#"{{"model":"{TEXT_MODEL}","prompt":"cat","api_key":"sk-test","api_base":"http://{address}/v1","stream":true,"timeout":1}}"#
+    ));
+    let error = failure("atext_completion", args);
+    super::NativeErrorPayload::from_generic_error(&error)
+}
+
+#[test]
+fn endpoint_text_stream_invalid() {
+    let body = r#"{"error":{"message":"invalid prompt","type":"invalid_request_error","param":"prompt","code":"invalid_value"}}"#;
+    let server = serve(
+        reply(
+            "400 Bad Request",
+            &[("content-type", "application/json")],
+            body,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let payload = text_open_error(server.address);
+    server.finish().unwrap();
+    assert_eq!(payload.status_code, Some(400));
+    let Some(Json::Object(fields)) = payload.body else {
+        panic!("missing provider error body")
+    };
+    assert_eq!(
+        fields.get("type"),
+        Some(&Json::Text("invalid_request_error".to_owned()))
+    );
+    assert_eq!(fields.get("param"), Some(&Json::Text("prompt".to_owned())));
+    assert_eq!(
+        fields.get("code"),
+        Some(&Json::Text("invalid_value".to_owned()))
+    );
+}
+
+#[test]
+fn endpoint_text_stream_timeout() {
+    let server = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "text/event-stream")],
+            TEXT_DELTA,
+        ),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let payload = text_open_error(server.address);
+    server.finish().unwrap();
+    assert_eq!(payload.kind, "Timeout");
+    assert_eq!(payload.status_code, Some(408));
+}
+
+#[test]
+fn endpoint_text_stream_connect() {
+    let port = RefusedPort::bind().unwrap();
+    let payload = text_open_error(port.address);
+    assert_eq!(payload.kind, "APIConnectionError");
+    assert_eq!(payload.status_code, Some(500));
+    assert_eq!(payload.body, None);
 }
 
 const RELAY_STREAM: &str = concat!(

@@ -123,12 +123,12 @@ impl Resources {
         let globals = GlobalCredentials::default();
         let answer = text::execute(&self.text, wire.arguments, &globals, None, Some(&history))
             .await
-            .map_err(|error| GenericError::from(*error.0))?;
+            .map_err(|error| history.failure(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
             TextAnswer::Chunks { chunks } => {
                 let counter = &self.tokens.counter;
-                let usage = history.finish().map_err(internal)?;
+                let usage = history.finish();
                 let reply =
                     text_reply::from_buffer(chunks, prompt, counter, complete_response, usage)
                         .await?;

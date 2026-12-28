@@ -1,27 +1,36 @@
 mod tests;
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_core::api::responses_stream_primitives::error_fields::{
+    StreamErrorObject, error_status_and_message,
+};
+use betterlite_error::error::ErrorClass;
 use betterlite_openai::fireworks_ai_text_completion::request::project_completion_request;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
     CompletionSend,
     catalog::{CompletionCatalog, route_for},
-    http::HttpCompletionConstructor,
+    http::{HttpCompletionConstructor, UpstreamFacts},
 };
 use betterlite_openai::text_completion_policy::transform_completion_request;
 use betterlite_openai::text_completion_transport::{
     TextCompletionConfigs, TextCompletionTransport,
     call::{SentCompletion, TextCompletionOutcome},
     error::TextCompletionFailure,
-    sdk::SdkError,
+    sdk::{SdkError, status_error},
     stream::CompletionStream,
 };
 use betterlite_openai::together_ai_completion;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::response::TextUsage;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, stream};
+use http::HeaderMap;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -31,7 +40,10 @@ use crate::moderation::{
 };
 
 #[derive(Default)]
-pub(super) struct TextStream(Arc<Mutex<History>>);
+pub(super) struct TextStream {
+    history: Arc<Mutex<History>>,
+    facts: Arc<Mutex<Option<UpstreamFacts>>>,
+}
 
 #[derive(Default)]
 struct History {
@@ -42,6 +54,7 @@ struct History {
 
 #[derive(Deserialize)]
 struct Report {
+    error: Option<RequestMap>,
     usage: Option<TextUsage>,
 }
 
@@ -53,6 +66,10 @@ impl History {
                 break;
             }
             let report: Report = serde_json::from_slice(&frame).map_err(SdkError::Decode)?;
+            if let Some(error) = report.error {
+                let (status, _) = error_status_and_message(StreamErrorObject::Mapping(&error));
+                return Err(status_error(status, HeaderMap::new(), &frame));
+            }
             let Some(usage) = report.usage else {
                 continue;
             };
@@ -80,7 +97,7 @@ impl TextStream {
         let SentCompletion::Stream(stream) = sent else {
             return sent;
         };
-        let shared = Arc::clone(&self.0);
+        let shared = Arc::clone(&self.history);
         let source = stream.map(move |item| {
             let bytes = item?;
             let mut history = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -88,22 +105,43 @@ impl TextStream {
             history.record(frames)?;
             Ok(bytes)
         });
-        SentCompletion::Stream(Box::pin(source))
+        // An unterminated final event must fail the stream before the wrapper synthesizes a finish.
+        let tail = Arc::clone(&self.history);
+        let end = stream::once(async move {
+            let mut history = tail.lock().unwrap_or_else(PoisonError::into_inner);
+            let frames = history.parser.finish();
+            history.record(frames).err().map(Err)
+        });
+        SentCompletion::Stream(Box::pin(source.chain(end.filter_map(ready))))
     }
 
-    pub(super) fn finish(self) -> Result<Option<TextUsage>, SdkError> {
-        let mut history = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let final_frames = history.parser.finish();
-        history.record(final_frames)?;
-        let counts = history.counts;
-        Ok(counts
+    pub(super) fn failure(&self, class: ErrorClass) -> GenericError {
+        let error = GenericError::from(class);
+        let facts = self
+            .facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match facts {
+            Some(upstream) => error.with_response_headers(ResponseHeaders::from(&upstream.headers)),
+            None => error,
+        }
+    }
+
+    pub(super) fn finish(self) -> Option<TextUsage> {
+        let counts = self
+            .history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .counts;
+        counts
             .prompt
             .zip(counts.completion)
             .map(|(prompt_tokens, completion_tokens)| TextUsage {
                 prompt_tokens,
                 completion_tokens,
                 total_tokens: prompt_tokens.saturating_add(completion_tokens),
-            }))
+            })
     }
 }
 
@@ -125,7 +163,7 @@ impl StreamSender for TextStream {
             constructor: HttpCompletionConstructor {
                 client: executor.client.clone(),
                 authorization: deployment.credential(),
-                facts: Arc::default(),
+                facts: Arc::clone(&self.facts),
             },
             configs: TextCompletionConfigs {
                 open_ai: transform_completion_request,

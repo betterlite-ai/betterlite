@@ -27,7 +27,7 @@ async fn text_usage_after_full_buffer() {
         final_frame.as_bytes()
     );
     assert!(observed.next().await.is_none());
-    let usage = history.finish().unwrap().unwrap();
+    let usage = history.finish().unwrap();
     assert_eq!(
         (
             usage.prompt_tokens,

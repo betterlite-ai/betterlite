@@ -7,12 +7,12 @@ use super::error::{
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
 use async_trait::async_trait;
+use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
-use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{
@@ -157,16 +157,14 @@ async fn sent_text(
 ) -> Result<TextAnswer, CallFailure> {
     let executor = &session.executor;
     let redactor = &session.redactor;
+    let failed = |error| provider_failure(&RawSource::Completion(&error), facts, redactor);
     let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
     let mut transport = executor
         .text_transport(deployment, &request, streamed, &session.agent_hosts)
         .await
-        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    transport
-        .optional_params
-        .extend(arguments.provider_options.clone());
-    forward_parameters(&request, &mut transport);
+        .map_err(failed)?;
+    forward_parameters(arguments, &request, &mut transport);
     let mut logger = TracingCompletionLog;
     let call = CompletionSend {
         deployment,
@@ -176,17 +174,11 @@ async fn sent_text(
         logger: &mut logger,
     };
     if let (true, Some(sender)) = (streamed, streams) {
-        let stream = sender
-            .send(session, call)
-            .await
-            .map_err(|error| stream_failure(error, facts, redactor))?;
+        let sent = sender.send(session, call).await;
+        let stream = sent.map_err(|error| stream_failure(error, facts, redactor))?;
         return collect_stream(stream, facts, redactor).await;
     }
-    let answer = executor
-        .send(call)
-        .await
-        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    match answer {
+    match executor.send(call).await.map_err(failed)? {
         CompletionCallAnswer::Buffered(buffered) => Ok(TextAnswer::Text {
             response: buffered.response,
         }),
@@ -196,37 +188,64 @@ async fn sent_text(
     }
 }
 
+// HttpCompletionSdk retains only TransportError's display text before headers arrive.
+fn opening_status(message: &str) -> Option<u16> {
+    match message {
+        "the request ran past its read timeout or total deadline"
+        | "the connection was not made within the connect timeout" => Some(408),
+        "the connection could not be made" | "the request failed" => None,
+        _ => Some(500),
+    }
+}
+
 fn stream_failure(
     error: TextCompletionFailure,
     facts: &CallFacts<'_>,
     redactor: &Redactor,
 ) -> CallFailure {
-    let failure = match error {
+    let (status_code, error_str, body) = match error {
         TextCompletionFailure::Wrapped(wrapped) => {
             return provider_failure(&RawSource::Stream(&wrapped), facts, redactor);
         }
-        TextCompletionFailure::Raw(SdkError::Status(details)) => CompletionFailure {
-            status: details.status.unwrap_or(500),
-            message: details.message,
-            error_type: details.error_type,
-            param: details.param,
-        },
-        TextCompletionFailure::Raw(source) => CompletionFailure {
-            status: 500,
-            message: source.to_string(),
-            error_type: None,
-            param: None,
-        },
+        TextCompletionFailure::Raw(SdkError::Status(details)) => (
+            details.status,
+            details.message,
+            Some(RawExceptionBody {
+                kind: details.error_type,
+                param: details.param,
+                code: details.code,
+                message: None,
+                error: None,
+            }),
+        ),
+        TextCompletionFailure::Raw(source) => {
+            let message = source.to_string();
+            (opening_status(&message), message, None)
+        }
     };
-    provider_failure(&RawSource::Completion(&failure), facts, redactor)
+    let input = DispatchInput::Raw(Box::new(RawException {
+        model: facts.model.to_owned(),
+        custom_llm_provider: facts.provider.to_owned(),
+        error_str,
+        status_code,
+        status_code_is_synthesized: false,
+        message: None,
+        body,
+        exception_type: String::new(),
+    }));
+    CallFailure(Box::new(dispatch(&input, redactor)))
 }
 
-fn forward_parameters(request: &CompletionRequest, transport: &mut TransportRequest) {
+fn forward_parameters(
+    arguments: &TextArguments,
+    request: &CompletionRequest,
+    transport: &mut TransportRequest,
+) {
+    let params = &mut transport.optional_params;
+    params.extend(arguments.provider_options.clone());
     for name in ["best_of", "echo", "suffix"] {
         if let Some(value) = request.passthrough.get(name) {
-            transport
-                .optional_params
-                .insert(name.to_owned(), value.clone());
+            params.insert(name.to_owned(), value.clone());
         }
     }
 }
