@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::client::{Provider, VideoClient};
+use super::client::{EditLog, Provider, VideoClient};
+use crate::call_wrapper::ports::WrapperClock as _;
 use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::resource_sdk_settings::Settings;
@@ -12,6 +13,7 @@ use betterlite_core::api::video_edit_transport::config::{
     BaseVideoConfig, Headers, Params, VideoRequestContext,
 };
 use betterlite_core::api::video_edit_transport::seams::VideoClientSource as EditSource;
+use betterlite_core::api::video_edit_transport::seams::{VideoLoggingHandle as _, VideoPreCall};
 use betterlite_core::api::video_remix_list_transport::client::{
     VideoClientSource, VideoSyncClient,
 };
@@ -31,6 +33,10 @@ use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
@@ -813,4 +819,60 @@ fn executor_calls_share_the_status_decoder() {
         .unwrap();
     assert_eq!(object.id, "video_1");
     assert_eq!(object.status, "completed");
+}
+
+#[rstest]
+fn executor_calls_record_edit_details() {
+    let sdk = provider_client();
+    let clock = SessionClock::start();
+    let state = logging_state("video_edit", None, &sdk.redactor, &SessionIds, &clock).unwrap();
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &sdk.redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: clock.now(),
+    };
+    let log = EditLog {
+        state: &state,
+        env: &env,
+    };
+    log.pre_call(&VideoPreCall {
+        input: "rain",
+        api_key: "fixture",
+        complete_input_dict: &Params::new(),
+        api_base: "https://example.test",
+        headers: &Headers::new(),
+        video_id: "vid_1",
+    })
+    .unwrap();
+    let details = log.logging_object().model_call_details;
+    assert_eq!(details.get("input"), Some(&text("rain")));
+    let Some(Json::Object(additional)) = details.get("additional_args") else {
+        panic!("missing video arguments")
+    };
+    assert_eq!(additional.get("video_id"), Some(&text("vid_1")));
+}
+
+#[rstest]
+#[tokio::test]
+async fn executor_calls_refuse_an_unbound_provider() {
+    let mut args = plain_args(&[("video_id", "video_1"), ("custom_llm_provider", "azure")]);
+    args.fields.insert(
+        "api_base".to_owned(),
+        JsonValue::String("http://127.0.0.1:1".to_owned()),
+    );
+    let status = provider_client().entries().status;
+    let Err(ErrorClass::BadRequest(details)) = status.call(args).await else {
+        panic!("an unbound provider must be refused")
+    };
+    assert_eq!(details.message, "video status is not supported for azure");
+    assert_eq!(details.provider.as_deref(), Some("azure"));
 }

@@ -1,8 +1,6 @@
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use crate::call_wrapper::error::plain_error;
 use async_trait::async_trait;
@@ -31,7 +29,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use std::mem;
 
-use super::{Answer, Session, invalid, json};
+use super::{Answer, EditLog, Session, invalid, json};
 
 macro_rules! character {
     ($session:ident, $ty:ident, $call:ident, $unsupported:ident, $($key:ident: $value:expr),+ $(,)?) => {{
@@ -141,11 +139,6 @@ impl Calls for Session<'_> {
                 class,
             })
     }
-}
-
-struct EditLog<'call, 'sdk> {
-    state: &'call Mutex<LoggingState>,
-    env: &'call PrePostEnv<'sdk>,
 }
 
 impl VideoLoggingHandle for EditLog<'_, '_> {

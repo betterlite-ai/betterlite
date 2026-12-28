@@ -85,6 +85,11 @@ struct Session<'sdk> {
     timeout: Duration,
 }
 
+pub(super) struct EditLog<'call, 'sdk> {
+    pub(super) state: &'call Mutex<LoggingState>,
+    pub(super) env: &'call PrePostEnv<'sdk>,
+}
+
 pub(super) struct Provider<'sdk> {
     pub(super) sdk: &'sdk VideoClient,
     pub(super) upload: Option<VideoUpload>,
