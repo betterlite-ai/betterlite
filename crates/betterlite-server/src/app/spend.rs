@@ -15,6 +15,7 @@ use std::sync::{Arc, PoisonError};
 
 use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_db::database_tls::options::native_connection_options;
@@ -54,6 +55,9 @@ use crate::spend::estimates::ports::SystemClock;
 use crate::spend::runtime::SpendRuntime;
 use crate::spend::spend_routes;
 use crate::spend::startup::{self, SpendSettings, SpendStartup, SpendTrackerParts};
+use crate::spend::totals::prometheus::{daily_spend_source, logs_route};
+use crate::spend::totals::state::TotalsState;
+use crate::spend::totals::store::{PostgresTotalsStore, TotalsStore};
 use crate::state::ServerState;
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -82,17 +86,36 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         tracing::error!("the daily activity reports cannot be built without a user lookup");
         cache_activity
     };
-    let spend = if let Some(prices) = estimates(state) {
-        spend_routes::routes(handles(state, lookup, prices))
-    } else {
-        let (sessions, list, results, payload) = logs(state, lookup);
-        spend_routes::log_routes(payload, results, sessions, list, capture_handle(state))
-    };
+    let spend = report_routes(state, lookup);
     router
         .merge(daily)
         .merge(with_request_timeout(spend))
         .merge(gateway)
         .merge(agent_daily_activity::routes(state).layer(Extension(agents)))
+}
+
+fn report_routes(state: &ServerState, users: Option<Arc<UserLookup>>) -> Router {
+    if let Some(prices) = estimates(state) {
+        return spend_routes::routes(handles(state, users, prices));
+    }
+    // Recorded spend needs neither the cost service nor the tokenizer that estimates require.
+    let (sessions, list, results, payload) = logs(state, users);
+    let store = state
+        .shared
+        .db
+        .as_deref()
+        .map(|database| -> Arc<dyn TotalsStore> {
+            Arc::new(PostgresTotalsStore {
+                store: database.clone(),
+            })
+        });
+    let totals = TotalsState {
+        store,
+        prometheus: daily_spend_source(&state.shared.environment, &state.shared.http),
+        max_budget: state.config.sections.spend_storage.max_budget,
+    };
+    spend_routes::log_routes(payload, results, sessions, list, capture_handle(state))
+        .route("/global/spend/logs", logs_route(totals))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

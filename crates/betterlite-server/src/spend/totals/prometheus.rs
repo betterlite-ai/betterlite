@@ -3,6 +3,8 @@ use std::error::Error;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::Extension;
+use axum::routing::{MethodRouter, get};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::prometheus_query::clock::{Clock, SystemClock};
 use betterlite_logging::prometheus_query::daily_spend::{
@@ -12,6 +14,9 @@ use betterlite_logging::prometheus_query::error::QueryError;
 use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
 use betterlite_logging::prometheus_query::transport::Transport;
 use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
+
+use super::handlers::{Report, respond};
+use super::state::TotalsState;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DailySpendFailure<Failure> {
@@ -37,6 +42,12 @@ pub struct PrometheusDailySpendSource<Fetch, Time> {
 }
 
 pub type ProductionDailySpend = PrometheusDailySpendSource<HttpPrometheusTransport, SystemClock>;
+
+pub(crate) fn logs_route(state: TotalsState<ProductionDailySpend>) -> MethodRouter {
+    get(respond::<ProductionDailySpend>)
+        .layer(Extension(Report::Logs))
+        .with_state(state)
+}
 
 #[async_trait]
 impl<Fetch, Time> DailySpendSource for PrometheusDailySpendSource<Fetch, Time>
