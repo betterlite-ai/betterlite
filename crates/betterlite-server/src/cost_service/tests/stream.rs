@@ -12,6 +12,10 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::genai_chat_input::{TranslationContext, translate_generate_content};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::cost::call_price::error::CallPriceError;
+use betterlite_core::cost::call_price::policy::error::PolicyError;
+use betterlite_core::cost::call_price::policy::{ProviderPricePolicy as _, TokenPriceRequest};
+use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::routes::CallType;
 use betterlite_core::schema::SchemaLimits;
@@ -27,9 +31,15 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::price_fields::decimal_lexeme::DecimalLexemeError;
+use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::tiered_pricing::{Scalar, coerce_cost_per_token};
+use betterlite_models::token_cost::error::TokenCostError;
+use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::chat_request;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -49,8 +59,10 @@ use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use chrono::DateTime;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -59,8 +71,11 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{CATALOG, hf_service, hidden_fields};
-use crate::api::responses_routes::processing::{CostInputs, cost_request, registration_key};
+use super::{
+    CATALOG, Stored, bill_call, billing_args, chat_usage, clock, hf_response, hf_service,
+    hidden_fields, response_cost,
+};
+use crate::api::responses_routes::processing::{CostInputs, cost_request};
 use crate::app::inference::chat_stream::assembly::{StreamBilling, priced_items};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
@@ -68,6 +83,8 @@ use crate::app::inference::chat_stream::tests::{
     final_usage, item_source, sse,
 };
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
+use crate::cost_service::deployment::{deployment_lookup, registration_key};
+use crate::cost_service::xai::XaiPricing;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
 use crate::routes::tests::executor_and_shared;
 use crate::server::application;
@@ -96,6 +113,109 @@ fn prefixed_registration_key() {
     let map = ModelCostMap::parse(CATALOG.as_bytes()).unwrap();
     let key = registration_key(&service.lookup, &map, "openai/gpt-4o");
     assert_eq!(key, "gpt-4o");
+}
+
+#[tokio::test]
+async fn deployment_overlay_is_local() {
+    let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
+    let shared = state.cost_service.service.as_ref().unwrap();
+    let rates = hidden_fields(r#"{"input_cost_per_token":7}"#);
+    let overlay = deployment_lookup(&state, shared, "openai/gpt-4o", &rates).unwrap();
+    let entry = overlay.raw_cost_map_entry("gpt-4o").unwrap();
+    let original = shared.lookup.raw_cost_map_entry("gpt-4o").unwrap();
+    let rate = |row: &PriceRecord, field: &str| coerce_cost_per_token(row.get(field)).unwrap();
+    let input = "input_cost_per_token";
+    let output = "output_cost_per_token";
+    assert_eq!(rate(&entry, input), Decimal::from(7_i32));
+    assert_ne!(rate(&entry, input), rate(&original, input));
+    assert!(rate(&original, output) > Decimal::ZERO);
+    assert_eq!(rate(&entry, output), rate(&original, output));
+}
+
+struct XaiRates(PriceRecord);
+
+impl PriceLookup for XaiRates {
+    fn effective_model_info(&self, _: &str, _: Option<&str>) -> Option<PriceRecord> {
+        Some(self.0.clone())
+    }
+
+    fn raw_cost_map_entry(&self, _: &str) -> Option<PriceRecord> {
+        None
+    }
+
+    fn effective_priced_model(&self, _: &str, _: Option<&str>) -> Option<PricedModel> {
+        Some(PricedModel {
+            record: self.0.clone(),
+            tiered_pricing: Vec::new(),
+            off_peak_pricing: None,
+            off_peak_cache_read_present: false,
+        })
+    }
+}
+
+fn xai_failure(field: &str, rate: &str, prompt_tokens: i64) -> PolicyError {
+    let rates = XaiRates(PriceRecord::from([(
+        field.to_owned(),
+        Scalar::Text(rate.to_owned()),
+    )]));
+    let policy = XaiPricing {
+        lookup: &rates,
+        database: &TimeZoneDatabase::none(),
+        moment: DateTime::from(clock()),
+        unmapped: Mutex::default(),
+    };
+    let usage = CostUsage {
+        prompt_tokens,
+        completion_tokens: 2,
+        total_tokens: 0,
+        prompt_details: None,
+        completion_details: None,
+        cache_read_tokens: None,
+        numeric_extras: BTreeMap::new(),
+    };
+    let request = TokenPriceRequest {
+        provider: "xai",
+        model: "grok-3",
+        usage: &usage,
+        prompt_extras: &PromptExtras::default(),
+        service_tier: None,
+        vertex_location: None,
+    };
+    policy.token_cost(&request).unwrap_err()
+}
+
+#[rstest]
+#[case::counts("input_cost_per_token", Decimal::ONE, i64::MAX)]
+#[case::prompt("input_cost_per_token", Decimal::MAX, 2)]
+#[case::completion("output_cost_per_token", Decimal::MAX, 1)]
+fn xai_overflow(#[case] field: &str, #[case] rate: Decimal, #[case] tokens: i64) {
+    let error = xai_failure(field, &rate.to_string(), tokens);
+    assert!(matches!(error, PolicyError::Overflow));
+}
+
+#[test]
+fn xai_invalid_rate() {
+    assert!(matches!(
+        xai_failure("input_cost_per_token", "1e1000", 1),
+        PolicyError::InvalidPrice(DecimalLexemeError::Decimal(_))
+    ));
+}
+
+#[tokio::test]
+async fn xai_unknown_model() {
+    let (service, _log) = hf_service(1);
+    let usage = chat_usage();
+    let model = "xai/missing";
+    let view = hf_response(&usage, None, model);
+    let args = billing_args(Some(&view), model, Some("xai"), Some(CallType::Acompletion));
+    let call = bill_call(&args);
+    let result = response_cost::<_, Stored, _, _>(&service, &call, None, &mut clock, None).await;
+    assert!(matches!(
+        result,
+        Err(CompletionCostError::Price(CallPriceError::Generic(
+            TokenCostError::UnknownModel
+        )))
+    ));
 }
 
 #[derive(Deserialize)]

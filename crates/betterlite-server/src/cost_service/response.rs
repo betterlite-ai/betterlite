@@ -34,7 +34,7 @@ use futures_util::future::BoxFuture;
 use indexmap::IndexSet;
 use rust_decimal::Decimal;
 
-use super::deployment::XaiPricing;
+use super::xai::XaiPricing;
 use super::{Call, CostService, effective_call_type, provider_stated_cost};
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
 type ToolFetch<'service> = Option<BoxFuture<'service, ()>>;
@@ -86,11 +86,17 @@ where
         None
     };
     let mut calculator = service.calculator(&bound, call);
-    let xai = XaiPricing(&service.lookup, &service.database, bound.image.moment);
+    let xai = XaiPricing {
+        lookup: &service.lookup,
+        database: &service.database,
+        moment: bound.image.moment,
+        unmapped: Mutex::default(),
+    };
     if call.args.billing.custom_llm_provider == Some(XAI_PROVIDER) {
         calculator.price_policy = &xai;
     }
-    let charge = response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await?;
+    let result = response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await;
+    let charge = xai.finish(result)?;
     if let Some(fetch) = tools {
         fetch.await;
     }

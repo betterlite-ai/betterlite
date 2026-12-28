@@ -48,6 +48,7 @@ pub mod calculation;
 pub(crate) mod deployment;
 pub mod response;
 mod tests;
+mod xai;
 
 // DEFAULT_REPLICATE_GPU_PRICE_PER_SECOND: every Replicate call is priced as an A100 80GB second.
 const REPLICATE_PRICE_PER_SECOND: Decimal = Decimal::from_parts(14, 0, 0, false, 4);

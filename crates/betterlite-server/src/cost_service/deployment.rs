@@ -1,87 +1,31 @@
 use std::sync::Arc;
 
 use betterlite_bedrock::mantle_inputs::region::resolve_region;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::cost::call_price::policy::error::PolicyError;
-use betterlite_core::cost::call_price::policy::{ProviderPricePolicy, TokenPriceRequest};
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::cost::recording::identity::resolve_vertex_location;
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest as Bill, PortFailure};
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::ptu_pricing::{PtuModelInfo, spillover::is_spilled_over_ptu_request};
-use betterlite_models::token_cost::{self, GenericCostRequest, GenericCostResult};
-use betterlite_models::{cost_usage::CostUsage, token_cost::error::TokenCostError};
+use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
+use betterlite_models::{price_lookup::PriceLookup as _, tiered_pricing::Scalar};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::{DataResidency, infer_openai_data_residency};
-use betterlite_openai::xai_usage::{GenericTokenPricing, XaiUsage, cost_per_token};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
-use chrono::{DateTime, Utc};
-use jiff::tz::TimeZoneDatabase;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use serde_json::value::to_raw_value;
 
 use super::{CostService, NeverCounts, Policies, calculation::ServiceCost};
-use crate::api::responses_routes::processing::{deployment_lookup, registration_key, text};
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::state::ServerState;
-
-pub(super) struct XaiPricing<'call>(
-    pub &'call CatalogLookup,
-    pub &'call TimeZoneDatabase,
-    pub DateTime<Utc>,
-);
-
-impl ProviderPricePolicy for XaiPricing<'_> {
-    fn token_cost(&self, input: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
-        // The prepared usage has already dropped the provider quote for custom pricing.
-        let usage = XaiUsage {
-            tokens: input.usage.clone(),
-            cost: input.usage.numeric_extras.get("cost").copied(),
-            cost_in_usd_ticks: None,
-            server_side_tool_usage_details: None,
-        };
-        let delegate = XaiTokens(self, input);
-        let (prompt_cost, completion_cost) = cost_per_token(&delegate, input.model, &usage)
-            .map_err(|error| {
-                tracing::warn!(%error, "xAI pricing failed");
-                PolicyError::UnavailableAdapter(input.provider.to_owned())
-            })?;
-        Ok(GenericCostResult {
-            prompt_cost,
-            completion_cost,
-        })
-    }
-}
-
-struct XaiTokens<'call>(&'call XaiPricing<'call>, &'call TokenPriceRequest<'call>);
-
-impl GenericTokenPricing for XaiTokens<'_> {
-    fn generic_cost_per_token(
-        &self,
-        model: &str,
-        provider: &str,
-        usage: &CostUsage,
-    ) -> Result<GenericCostResult, TokenCostError> {
-        let Self(XaiPricing(lookup, database, moment), request) = self;
-        let input = GenericCostRequest {
-            model,
-            custom_llm_provider: Some(provider),
-            usage,
-            prompt_extras: request.prompt_extras,
-            supplied_pricing: None,
-            service_tier: request.service_tier,
-            data_residency: None,
-            vertex_location: None,
-            moment: *moment,
-        };
-        token_cost::generic_cost_per_token(&input, *lookup, database)
-    }
-}
 
 pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) -> Option<Decimal> {
     let shared = state.cost_service.service.as_ref().ok()?;
@@ -120,6 +64,13 @@ pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) 
         ..bill
     };
     Some(ports.calculate(&request).await.ok()?.amount)
+}
+
+pub(crate) const fn text(value: Option<&Json>) -> Option<&str> {
+    match value {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        _ => None,
+    }
 }
 
 fn mantle_region(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<String> {
@@ -190,6 +141,49 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
         return Some(backend);
     }
     (!rates.is_empty()).then_some(rates)
+}
+
+// A provider-prefixed alias can resolve to a different registration key.
+pub(super) fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &str) -> String {
+    if !map.entries.contains_key(id)
+        && let Some(mut info) = lookup.effective_model_info(id, None)
+        && let Some(Scalar::Text(key)) = info.remove("key")
+        && map.entries.contains_key(&key)
+    {
+        return key;
+    }
+    id.to_owned()
+}
+
+pub(super) fn deployment_lookup(
+    server: &ServerState,
+    shared: &CostService<ProviderFormulas>,
+    id: &str,
+    rates: &JsonObject,
+) -> Result<CatalogLookup, PortFailure> {
+    let snapshot = server.shared.model_cost.load();
+    let catalog = &snapshot.cost_map.entries;
+    let key = registration_key(&shared.lookup, &snapshot.cost_map, id);
+    let source = catalog.get(&key).map_or("{}", |row| row.get());
+    let mut entry = serde_json::from_str(source)?;
+    update_dictionary(&mut entry, rates);
+    let raw = to_raw_value(&entry)?;
+    let mut entries = IndexMap::from([(key.as_str(), raw.as_ref())]);
+    for (name, price) in catalog {
+        entries.entry(name.as_str()).or_insert(price.as_ref());
+    }
+    let bytes = serde_json::to_vec(&entries)?;
+    let defaults = shared.lookup.resolution();
+    let settings = LookupSettings {
+        known_model_names: defaults.known_model_names.clone(),
+        custom_providers: defaults.custom_providers.clone(),
+        environment: defaults.environment.clone(),
+        policies: defaults.policies,
+        globals: defaults.globals,
+        normalizers: name_normalizers(),
+    };
+    let models = Arc::clone(&snapshot.catalog);
+    Ok(CatalogLookup::new(&bytes, models, settings)?)
 }
 
 fn deployment_service(
