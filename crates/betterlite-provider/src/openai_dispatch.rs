@@ -11,6 +11,7 @@ use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
@@ -133,15 +134,18 @@ impl Adapter for OpenAi {
 
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
-enum ReportedCost {
+pub(crate) enum ReportedCost {
     Text(String),
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
 
-#[derive(Deserialize)]
-struct ReportedUsage {
-    cost: Option<ReportedCost>,
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct ReportedUsage<Tokens = IgnoredAny> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost: Option<ReportedCost>,
+    #[serde(flatten)]
+    pub(crate) tokens: Tokens,
 }
 
 #[derive(Deserialize)]
