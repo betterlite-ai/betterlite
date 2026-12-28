@@ -176,7 +176,7 @@ struct UsageFrame {
     usage: Option<Usage>,
 }
 
-fn final_usage(text: &str) -> Usage {
+pub(crate) fn final_usage(text: &str) -> Usage {
     let mut records = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))

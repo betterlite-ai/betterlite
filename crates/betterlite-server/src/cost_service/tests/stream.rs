@@ -1,26 +1,42 @@
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::fs;
+use std::str;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::routes::CallType;
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::Provider;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use futures_util::StreamExt as _;
+use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use tempfile::TempDir;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::{CATALOG, hf_service, hidden_fields};
 use crate::api::responses_routes::processing::{CostInputs, cost_request, registration_key};
@@ -28,12 +44,15 @@ use crate::app::inference::chat_stream::assembly::priced_items;
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
     DONE, FIRST, LAST, USAGE, WITH_USAGE, assert_invalid_content, billed_stream, booted, config,
-    item_source, sse,
+    final_usage, item_source, sse,
 };
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::routes::chat::call_hooks::tests::{drain_tasks, exchanged, posted};
-use crate::routes::chat::dispatch_request;
+use crate::routes::tests::executor_and_shared;
+use crate::server::application;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::sse_data_generator::types::StreamSnapshot as _;
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 #[tokio::test]
@@ -64,29 +83,26 @@ struct Report {
 }
 
 const RATES: &str = "      input_cost_per_token: 1\n      output_cost_per_token: 2\n";
+const OPT_OUT: &str = "general_settings:\n  always_include_stream_usage: false\n";
+const HIDDEN: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#;
 
-#[rstest]
-#[case::messages("anthropic", true, Some(true))]
-#[case::hosted("groq", true, Some(true))]
-#[case::cohere("cohere_chat", true, Some(true))]
-#[case::regional("gigachat", true, Some(true))]
-#[case::native("ollama", true, Some(true))]
-#[case::relay("oobabooga", true, Some(true))]
-#[case::raw("hosted_vllm", true, Some(false))]
-#[case::buffered("anthropic", false, Some(false))]
 #[tokio::test]
-async fn adapter_options(#[case] slug: &str, #[case] stream: bool, #[case] expected: Option<bool>) {
-    let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
-    let mut deployment = state.executor.deployments.first().unwrap().clone();
-    deployment.provider = Provider::Unsupported {
-        model: format!("{slug}/model"),
-    };
-    let body = WITH_USAGE.replace("true}", "false}");
-    let mut request = ChatRequest::parse(body.as_bytes()).unwrap();
-    request.stream = stream;
-    let dispatched = dispatch_request(&request, &deployment);
-    assert_eq!(dispatched.stream_options.unwrap().include_usage, expected);
-    assert_eq!(request.stream_options.unwrap().include_usage, Some(false));
+async fn fireworks_usage_opt_out() {
+    let frames = format!("{FIRST}{LAST}{DONE}");
+    let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let yaml = config(&upstream.address.to_string(), RATES).replace(
+        "openai/gpt-4o-mini",
+        "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct",
+    );
+    let (app, state) = booted(&format!("{yaml}{OPT_OUT}")).await;
+    let request = posted("/v1/chat/completions", HIDDEN);
+    let exchange = exchanged(app, request, upstream).await;
+    assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
+    let sent = ChatRequest::parse(exchange.sent.as_bytes()).unwrap();
+    assert_eq!(sent.stream_options.unwrap().include_usage, Some(false));
+    assert!(!exchange.body.contains("prompt_tokens"));
+    drain_tasks(&state).await;
 }
 
 #[tokio::test]
@@ -105,13 +121,10 @@ async fn hidden_anthropic_usage() {
     let yaml = config(&upstream.address.to_string(), RATES)
         .replace("openai/gpt-4o-mini", "anthropic/claude-3-haiku-20240307")
         .replace("/v1\n", "\n");
-    let (app, state) = booted(&yaml).await;
+    let (app, state) = booted(&format!("{yaml}{OPT_OUT}")).await;
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
-    let request = posted(
-        "/v1/chat/completions",
-        &WITH_USAGE.replace("include_usage\":true", "include_usage\":false"),
-    );
+    let request = posted("/v1/chat/completions", HIDDEN);
     let exchange = exchanged(app, request, upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert!(exchange.body.contains("hello"));
@@ -123,6 +136,96 @@ async fn hidden_anthropic_usage() {
     assert_eq!(report.usage.prompt_tokens, 120);
     assert_eq!(report.usage.completion_tokens, 17);
     assert_eq!(report.usage.cost, Some(Decimal::from(154_i32)));
+}
+
+#[tokio::test]
+async fn triton_estimates_missing_usage() {
+    let frames = concat!(
+        "{\"text_output\":\"hello\",\"is_finished\":false,\"stop_reason\":\"\",\"index\":0}\n",
+        "{\"text_output\":\"\",\"is_finished\":true,\"stop_reason\":\"stop\",\"index\":0}\n",
+    );
+    let fixture = reply(
+        "200 OK",
+        &[("content-type", "application/x-ndjson")],
+        frames,
+    );
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let yaml = config(&upstream.address.to_string(), RATES)
+        .replace("openai/gpt-4o-mini", "triton/gpt-4o-mini")
+        .replace("/v1\n", "/generate\n");
+    let (app, state) = booted(&yaml).await;
+    let request = posted("/v1/chat/completions", WITH_USAGE);
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(exchange.body.contains("hello"), "{}", exchange.body);
+    let usage = final_usage(&exchange.body);
+    assert!(usage.prompt_tokens > 0);
+    assert_eq!(usage.completion_tokens, 1);
+    let expected = Decimal::from(usage.prompt_tokens).checked_add(Decimal::from(2_i32));
+    assert_eq!(usage.cost, expected);
+    drain_tasks(&state).await;
+}
+
+const CUSTOM: &str = r#"class Handler:
+    async def astreaming(self, **kwargs):
+        usage = {"prompt_tokens": 49, "completion_tokens": 18, "total_tokens": 67, "cost": 0.13}
+        yield {"text": "hello", "is_finished": False, "finish_reason": "", "index": 0, "tool_use": None, "usage": usage}
+        yield {"text": "", "is_finished": True, "finish_reason": "stop", "index": 0, "tool_use": None, "usage": None}
+
+handler = Handler()
+"#;
+
+fn custom_provider() -> (TempDir, PythonHooks, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let yaml = config("127.0.0.1:1", RATES).replace("openai/gpt-4o-mini", "custom-bill/my-model");
+    let handler = "litellm_settings:\n  custom_provider_map:\n    - {provider: custom-bill, custom_handler: billing_fixture.handler}\n";
+    let source = format!("{yaml}{OPT_OUT}{handler}");
+    let path = root.join("config.yaml");
+    fs::create_dir_all(root.join("betterlite/types")).unwrap();
+    fs::write(root.join("betterlite/__init__.py"), "").unwrap();
+    fs::write(root.join("betterlite/types/__init__.py"), "").unwrap();
+    fs::write(
+        root.join("betterlite/types/utils.py"),
+        "class ModelResponse: pass\n",
+    )
+    .unwrap();
+    fs::write(root.join("billing_fixture.py"), CUSTOM).unwrap();
+    fs::write(&path, &source).unwrap();
+    (directory, PythonHooks::new(Some(path)), source)
+}
+
+#[tokio::test]
+async fn hidden_custom_usage() {
+    let (_directory, hooks, source) = custom_provider();
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let loaded = loader.load(&source).unwrap();
+    let (chat, mut shared) = executor_and_shared(&loaded, BTreeMap::new(), None);
+    let providers = LegacyProviders::load(&loaded, &chat.deployments, &shared.environment, &hooks)
+        .await
+        .unwrap();
+    shared.python_hooks = Arc::new(hooks);
+    shared.legacy_providers = Arc::new(providers);
+    let (app, state) = application(&loaded, chat, Arc::new(shared), &TaskTracker::new())
+        .await
+        .unwrap();
+    let seen = Arc::new(SeenSuccesses::default());
+    record_successes(&state, &seen);
+    let request = posted("/v1/chat/completions", HIDDEN);
+    let response = app.oneshot(request).await.unwrap();
+    let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = str::from_utf8(&body).unwrap();
+    assert!(text.contains("hello"), "{text}");
+    assert!(!text.contains("prompt_tokens"));
+    drain_tasks(&state).await;
+    let logged = seen.logged();
+    let report: Report = transcode(&logged.first().unwrap().response).unwrap();
+    assert_eq!(
+        (report.usage.prompt_tokens, report.usage.completion_tokens),
+        (49, 18)
+    );
+    assert_eq!(report.usage.cost, Some(Decimal::new(13, 2)));
 }
 
 #[rstest]
@@ -212,6 +315,102 @@ struct Frame {
     usage: Option<Usage>,
 }
 
+#[derive(Default)]
+struct FailureCharges(Mutex<Vec<(i64, i64, Decimal)>>);
+
+#[async_trait]
+impl CallbackLogger for FailureCharges {
+    fn callback_name(&self) -> &'static str {
+        "failure_charges"
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        let payload = &event.payload;
+        self.0.lock().unwrap().push((
+            payload.prompt_tokens,
+            payload.completion_tokens,
+            payload.response_cost,
+        ));
+        Ok(())
+    }
+}
+
+fn failure_charges(state: &ServerState) -> Arc<FailureCharges> {
+    let charges = Arc::new(FailureCharges::default());
+    let sink = CallbackSink::Logger(Arc::<FailureCharges>::clone(&charges));
+    let identity = CallbackIdentity {
+        class_name: charges.callback_name().to_owned(),
+        attributes: IndexMap::new(),
+    };
+    let registered =
+        state
+            .shared
+            .callbacks
+            .write()
+            .unwrap()
+            .register(identity, sink, CallbackList::Failure);
+    assert_eq!(registered, Registration::Registered);
+    charges
+}
+
+#[rstest]
+#[case::deployment("", Decimal::from(8_i32))]
+#[case::provider(r#","cost":0.07"#, Decimal::new(7, 2))]
+#[case::free(r#","cost":0"#, Decimal::ZERO)]
+#[tokio::test]
+async fn failure_callback_cost(#[case] price: &str, #[case] expected: Decimal) {
+    let reported = USAGE.replace(
+        r#""total_tokens":5"#,
+        &format!(r#""total_tokens":5{price}"#),
+    );
+    let error = r#"data: {"error":{"message":"cut","type":"server_error","code":500}}"#;
+    let frames = format!("{FIRST}{reported}{error}\n\n");
+    let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let (app, state) = booted(&config(&upstream.address.to_string(), RATES)).await;
+    let charges = failure_charges(&state);
+    let request = posted("/v1/chat/completions", WITH_USAGE);
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(exchange.body.contains("good"), "{}", exchange.body);
+    drain_tasks(&state).await;
+    assert_eq!(*charges.0.lock().unwrap(), [(2, 3, expected)]);
+}
+
+#[tokio::test]
+async fn interrupted_anthropic_cache() {
+    let events = [
+        r#"{"type":"message_start","message":{"id":"msg_a","role":"assistant","model":"claude-3-haiku-20240307","usage":{"input_tokens":120,"output_tokens":1,"cache_read_input_tokens":40}}}"#,
+        r#"{"type":"error","error":{"type":"overloaded_error","message":"cut"}}"#,
+    ];
+    let frames = events.map(|event| format!("data: {event}\n\n")).concat();
+    let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(fixture, Duration::ZERO).unwrap();
+    let rates = format!("{RATES}      cache_read_input_token_cost: 0.25\n");
+    let yaml = config(&upstream.address.to_string(), &rates)
+        .replace("openai/gpt-4o-mini", "anthropic/claude-3-haiku-20240307")
+        .replace("/v1\n", "\n");
+    let (app, state) = booted(&format!("{yaml}{OPT_OUT}")).await;
+    let charges = failure_charges(&state);
+    let request = posted("/v1/chat/completions", HIDDEN);
+    let exchange = exchanged(app, request, upstream).await;
+    assert!(!exchange.body.contains("prompt_tokens"));
+    drain_tasks(&state).await;
+    assert_eq!(
+        *charges.0.lock().unwrap(),
+        [(160, 1, Decimal::from(132_i32))]
+    );
+}
+
+#[tokio::test]
+async fn explicit_zero_usage() {
+    let reported = USAGE
+        .replace("tokens\":2", "tokens\":0")
+        .replace("tokens\":3", "tokens\":0")
+        .replace("tokens\":5", "tokens\":0");
+    let (_, usage) = relay(sse(&[FIRST, &reported, DONE]), true).await;
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (0, 0));
+    assert_eq!(usage.cost, None);
+}
 #[tokio::test]
 async fn partial_usage_on_error() {
     let mut upstream = sse(&[FIRST, USAGE]);
@@ -233,11 +432,25 @@ async fn model_aware_tokens() {
     assert_eq!(usage.cost, expected);
 }
 
+#[rstest]
+#[case::empty("{}", false)]
+#[case::text(r#"{"content":""}"#, false)]
+#[case::tools(r#"{"tool_calls":[]}"#, false)]
+#[case::space(r#"{"content":" "}"#, true)]
+#[case::content(r#"{"content":"more","tool_calls":[]}"#, true)]
 #[tokio::test]
-async fn empty_usage_delta() {
-    let empty = USAGE.replace("[]", r#"[{"index":0,"delta":{},"finish_reason":null}]"#);
-    let (ids, usage) = relay(sse(&[FIRST, LAST, &empty, DONE]), true).await;
-    assert_eq!(ids, ["c1", "c2", "c3"].map(|id| Some(id.to_owned())));
+async fn empty_usage_delta(#[case] delta: &str, #[case] visible: bool) {
+    let choices = format!(r#"[{{"index":0,"delta":{delta},"finish_reason":null}}]"#);
+    let reported = USAGE.replace("[]", &choices);
+    let (ids, usage) = relay(sse(&[FIRST, &reported, LAST, DONE]), true).await;
+    let expected = if visible {
+        ["c1", "c3", "c2", "c2"]
+            .map(|id| Some(id.to_owned()))
+            .to_vec()
+    } else {
+        ["c1", "c2", "c2"].map(|id| Some(id.to_owned())).to_vec()
+    };
+    assert_eq!(ids, expected);
     assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
 }
 
