@@ -13,9 +13,11 @@ use betterlite_auth::auth_identity::roles::Role;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
@@ -92,6 +94,7 @@ pub(crate) enum ValidationPlan {
 }
 
 pub(crate) struct FakeSettings {
+    pub(crate) secrets: LiveSecrets,
     pub(crate) current: Result<Option<JsonValue>, SettingsFailure>,
     pub(crate) validation: ValidationPlan,
 }
@@ -99,6 +102,10 @@ pub(crate) struct FakeSettings {
 impl Default for FakeSettings {
     fn default() -> Self {
         Self {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::default(),
+            },
             current: Ok(None),
             validation: ValidationPlan::Accept,
         }
@@ -108,6 +115,10 @@ impl Default for FakeSettings {
 // The route's half of B1652 for the tests: the same merge, redaction, masking and scrub rules.
 #[async_trait]
 impl CoordinationSettings for FakeSettings {
+    fn secrets(&self) -> Option<&LiveSecrets> {
+        Some(&self.secrets)
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
         match serde_json::from_slice::<JsonValue>(bytes) {
             Ok(JsonValue::Object(mut fields)) => match fields.remove("settings") {
@@ -419,7 +430,6 @@ pub(crate) struct Harness {
     pub(crate) audit: Arc<RecordingAudit>,
     pub(crate) config: Arc<ProxyConfigState>,
     pub(crate) cache_is_redis: bool,
-    pub(crate) environment: Arc<BTreeMap<String, String>>,
     pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -458,7 +468,7 @@ impl Default for HarnessParts {
 }
 
 impl Harness {
-    pub(crate) fn start(parts: HarnessParts) -> Self {
+    pub(crate) fn start(mut parts: HarnessParts) -> Self {
         let timeline = timeline();
         let database = parts.database.map(|mut database| {
             database.timeline = Arc::clone(&timeline);
@@ -486,6 +496,7 @@ impl Harness {
         proxy_config
             .general_settings
             .load_yaml(parts.general_settings_yaml);
+        parts.settings.secrets.environment = Arc::new(AsyncMutex::new(parts.environment));
         let config = Arc::new(proxy_config);
         Self {
             settings: Arc::new(parts.settings),
@@ -495,7 +506,6 @@ impl Harness {
             audit,
             config,
             cache_is_redis: parts.cache_is_redis.0,
-            environment: Arc::new(parts.environment),
             timeline,
         }
     }
@@ -544,7 +554,7 @@ impl Harness {
             audit,
             config: Arc::clone(&self.config),
             cache_is_redis: self.cache_is_redis,
-            environment: Arc::clone(&self.environment),
+            environment: Arc::default(),
         }
     }
 }

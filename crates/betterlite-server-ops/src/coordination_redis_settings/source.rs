@@ -1,3 +1,4 @@
+#[cfg(any(test, feature = "testing"))]
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -38,6 +39,7 @@ fn configured_source(
     None
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn coordination_redis_source(
     settings: Option<&JsonValue>,

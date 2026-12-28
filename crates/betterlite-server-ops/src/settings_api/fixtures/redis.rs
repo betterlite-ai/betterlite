@@ -10,7 +10,16 @@ use crate::coordination_redis_routes::{
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[test]
+fn offline_redis_source_uses_the_supplied_environment() {
+    let ports = Ports::default();
+    let env = BTreeMap::from([("REDIS_HOST".to_owned(), "redis.test".to_owned())]);
+    assert!(ports.secrets().is_none());
+    assert_eq!(ports.source(None, false, &env), Some("environment"));
+    assert_eq!(ports.source(None, true, &env), Some("cache_backend"));
+}
 
 #[async_trait]
 impl CoordinationSettings for Ports {

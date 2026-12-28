@@ -1,22 +1,17 @@
 use crate::coordination_redis_routes::reply::SettingsResponse;
 use crate::coordination_redis_routes::settings::SettingsFailure;
 use crate::coordination_redis_routes::state::CoordinationRedisRoutesState;
-use crate::coordination_redis_settings::source::{CoordinationRedisSource, live_source};
 
 // LiteLLM's get handler: the current block, its source, then values and a fresh field catalog.
 pub async fn settings_response(
     state: &CoordinationRedisRoutesState,
 ) -> Result<SettingsResponse, SettingsFailure> {
     let current = state.settings.current().await?;
-    let source = match state.settings.live() {
-        Some(inputs) => live_source(current.as_ref(), inputs.backend, inputs.secrets)
-            .await
-            .map_err(|error| SettingsFailure::Secret(error.to_string()))?
-            .map(CoordinationRedisSource::as_str),
-        None => state
-            .settings
-            .source(current.as_ref(), state.cache_is_redis, &state.environment),
-    };
+    let secrets = state.secrets();
+    let source = state
+        .settings
+        .live_source(current.as_ref(), state.cache_is_redis, &secrets)
+        .await?;
     Ok(SettingsResponse {
         values: state.settings.values(current.as_ref()),
         fields: state.settings.fields(current.as_ref()),

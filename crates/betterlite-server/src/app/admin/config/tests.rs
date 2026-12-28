@@ -788,8 +788,12 @@ async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
     assert!(!ports.theme.storage.store_model_in_db());
     assert!(!ports.coordination.audit.enabled());
     let redis = &ports.coordination.settings;
-    let inputs = redis.live().unwrap();
-    assert!(ptr::eq(inputs.secrets, &state.shared.live_secrets));
+    let shared_config = state.shared.config_sync.live_config.as_ref();
+    assert!(ptr::eq(redis.live().unwrap().config, shared_config));
+    assert!(ptr::eq(
+        redis.secrets().unwrap(),
+        &state.shared.live_secrets
+    ));
     let saved = redis
         .decode(br#"{"settings":{"host":"cache","password":"sensitive"}}"#)
         .unwrap();

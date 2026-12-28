@@ -1,7 +1,10 @@
+#[cfg(any(test, feature = "testing"))]
 use std::collections::BTreeMap;
 
+#[cfg(any(test, feature = "testing"))]
+use crate::coordination_redis_settings::source::coordination_redis_source;
 use crate::coordination_redis_settings::source::{
-    CacheBackendKind, CoordinationRedisSource, coordination_redis_source,
+    CacheBackendKind, CoordinationRedisSource, live_source,
 };
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -55,14 +58,16 @@ pub enum SettingsFailure {
 
 pub struct LiveSettings<'view> {
     pub config: &'view Mutex<ProxyConfigState>,
-    pub secrets: &'view LiveSecrets,
-    pub backend: CacheBackendKind,
 }
 
 // Every settings helper the route reads from B1652, so this crate never reimplements its semantics.
 #[async_trait]
 pub trait CoordinationSettings: Send + Sync {
     fn live(&self) -> Option<LiveSettings<'_>> {
+        None
+    }
+
+    fn secrets(&self) -> Option<&LiveSecrets> {
         None
     }
 
@@ -85,6 +90,25 @@ pub trait CoordinationSettings: Send + Sync {
 
     fn scrub(&self, message: &str, settings: &JsonValue) -> String;
 
+    async fn live_source(
+        &self,
+        settings: Option<&JsonValue>,
+        cache_is_redis: bool,
+        secrets: &LiveSecrets,
+    ) -> Result<Option<&'static str>, SettingsFailure> {
+        let backend = if cache_is_redis {
+            CacheBackendKind::Redis
+        } else {
+            CacheBackendKind::Other
+        };
+        let source = live_source(settings, backend, secrets)
+            .await
+            .map_err(|error| SettingsFailure::Secret(error.to_string()))?;
+        Ok(source.map(CoordinationRedisSource::as_str))
+    }
+
+    // The B1653 oracle fixture still implements the map-based port.
+    #[cfg(any(test, feature = "testing"))]
     fn source(
         &self,
         settings: Option<&JsonValue>,

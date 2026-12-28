@@ -11,6 +11,7 @@ use axum::{
 };
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_server_mcp::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server_ops::config_fields::ports::ConfigFieldRows;
@@ -267,6 +268,31 @@ async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
     assert!(removed.is_some());
     assert!(!ptu.enabled().await);
     assert!(!ptu.configured());
+}
+
+#[tokio::test]
+async fn oneshot_coordination_source_observes_a_manager_installed_after_mount() {
+    let state = routes::tests::state_for(&config(MASTER));
+    let ports = settings::build(&state);
+    let route = &ports.coordination;
+    let before = settings_response(route).await.unwrap();
+    assert_eq!(before.source, None);
+    let reader = Arc::new(RecordingReader::default());
+    *reader.answers.lock().unwrap() =
+        BTreeMap::from([("REDIS_HOST".to_owned(), "cache.internal".to_owned())]);
+    let installed = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["REDIS_HOST".to_owned()]),
+        Arc::default(),
+    );
+    let cell = &state.shared.live_secrets.lookup.manager;
+    *cell.write().unwrap() = installed.lookup.manager.read().unwrap().clone();
+    let after = settings_response(route).await.unwrap();
+    assert_eq!(after.source, Some("environment"));
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_HOST"]);
+    *cell.write().unwrap() = None;
+    let removed = settings_response(route).await.unwrap();
+    assert_eq!(removed.source, None);
 }
 
 #[tokio::test]

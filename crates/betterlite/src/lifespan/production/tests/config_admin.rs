@@ -597,6 +597,10 @@ async fn vault_server() -> (String, JoinSet<()>) {
             enabled,
         )
         .route(
+            "/v1/secret/data/REDIS_HOST",
+            routing::get(|| async { r#"{"data":{"data":{"key":"redis.internal"}}}"# }),
+        )
+        .route(
             "/v1/secret/data/CACHE_HOST",
             routing::get(|| async { r#"{"data":{"data":{"key":"cache.internal"}}}"# }),
         );
@@ -624,6 +628,21 @@ async fn oneshot_ui_reads_uncached_ptu_flag_after_vault_override() {
     let after = app.ui_settings().await;
     assert_eq!(after["values"][key], JsonValue::Bool(true));
     assert_eq!(after["source"][key], "config");
+    app.stop().await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneshot_coordination_source_reads_an_uncached_vault_host_after_mount() {
+    let app = Gateway::start(CONFIG, &[]).await;
+    assert!(!app.launch.environment.contains_key("REDIS_HOST"));
+    let before = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let original: JsonValue = serde_json::from_slice(&before).unwrap();
+    assert_eq!(original["source"], JsonValue::Null);
+    let mut tasks = vault_override(&app).await;
+    let after = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let updated: JsonValue = serde_json::from_slice(&after).unwrap();
+    assert_eq!(updated["source"], "environment");
     app.stop().await;
     tasks.shutdown().await;
 }
