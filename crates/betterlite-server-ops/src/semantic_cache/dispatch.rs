@@ -1,3 +1,4 @@
+use std::slice;
 use std::time::Duration;
 
 use betterlite_http::proxy::ProxiedClient;
@@ -9,6 +10,7 @@ use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::azure_dispatch::{call, compose};
+use betterlite_provider::ollama_generate::config::DEFAULT_API_BASE;
 use betterlite_provider::ollama_generate::embed::{embed_url, transform_embedding_request};
 use betterlite_router::semantic_embeddings::EmbeddingRequest;
 use secrecy::SecretString;
@@ -24,7 +26,8 @@ pub(super) struct Providers {
     key: Option<SecretString>,
     org: Option<String>,
     azure: call::Composition,
-    ollama: Option<String>,
+    global_base: Option<String>,
+    ollama_base: String,
     encoding: Option<String>,
 }
 
@@ -74,7 +77,10 @@ impl Providers {
             key,
             org,
             azure,
-            ollama: options.env("OLLAMA_API_BASE"),
+            global_base: sdk.api_base.clone(),
+            ollama_base: options
+                .env("OLLAMA_API_BASE")
+                .unwrap_or_else(|| DEFAULT_API_BASE.to_owned()),
             encoding: options.env("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
         }
     }
@@ -92,7 +98,14 @@ impl Providers {
         let timeout = Duration::try_from_secs_f64(request.timeout)?;
         let (url, headers, data) = match provider {
             "azure" => self.azure(&options, model, request)?,
-            "ollama" => self.ollama(&options, model, &request.input)?,
+            "ollama" => {
+                let endpoint = self.ollama_url(options.api_base.as_deref());
+                let prompts = slice::from_ref(&request.input);
+                let body = transform_embedding_request(model, prompts, &Object::new())
+                    .map_err(Box::new)?;
+                let fields = serde_json::from_value(serde_json::to_value(body)?)?;
+                (endpoint, Headers::new(), fields)
+            }
             "openai" => self.openai(&options, model, &input)?,
             other => return Err(CallError::Unsupported(other.to_owned())),
         };
@@ -105,16 +118,15 @@ impl Providers {
             mode: Mode::Async,
         };
         let sent = send_embedding(&self.client, &plan).await;
-        let raw = sent.map_err(Box::new)?;
-        let value = serde_json::to_value(raw)?;
+        let value = serde_json::to_value(sent.map_err(Box::new)?)?;
         if provider == "ollama" {
             let reply: OllamaReply = serde_json::from_value(value)?;
-            let data = reply
+            let vectors = reply
                 .embeddings
                 .into_iter()
                 .map(|embedding| Vector { embedding })
                 .collect();
-            return Ok(Reply { data });
+            return Ok(Reply { data: vectors });
         }
         Ok(serde_json::from_value(value)?)
     }
@@ -148,26 +160,13 @@ impl Providers {
         Ok((url, headers, request_body(model.to_owned(), input, extra)))
     }
 
-    fn ollama(
-        &self,
-        params: &Params,
-        model: &str,
-        prompt: &str,
-    ) -> Result<(String, Headers, Extra), CallError> {
-        let global = &self.azure.globals;
-        let base = global
-            .api_base
-            .as_ref()
-            .or(params.api_base.as_ref())
-            .or(self.ollama.as_ref())
-            .map_or("http://localhost:11434", String::as_str);
-        let body = transform_embedding_request(model, &[prompt.to_owned()], &Object::new())
-            .map_err(Box::new)?;
-        Ok((
-            embed_url(base),
-            Headers::new(),
-            serde_json::from_value(serde_json::to_value(body)?)?,
-        ))
+    fn ollama_url(&self, deployment: Option<&str>) -> String {
+        let base = self
+            .global_base
+            .as_deref()
+            .or(deployment)
+            .unwrap_or(&self.ollama_base);
+        embed_url(base)
     }
 
     fn azure(

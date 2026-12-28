@@ -264,6 +264,33 @@ async fn ollama_without_openai_key() {
     );
 }
 
+#[rstest]
+#[case::deployment(false)]
+#[case::global(true)]
+#[tokio::test]
+async fn ollama_endpoint_precedence(#[case] global: bool) {
+    let (base, _server) = endpoint("/api/embed").await;
+    let unused = "http://127.0.0.1:1";
+    let mut inputs = deps(&[("OLLAMA_API_BASE", unused), ("OPENAI_API_KEY", "unused")]);
+    let target = if global {
+        inputs.sdk.api_base = Some(base.clone());
+        unused
+    } else {
+        base.as_str()
+    };
+    let models = Arc::new(Models::default());
+    install(&models, target);
+    let _routing = attach(&mut inputs, &models);
+    let fields = json!({"model":"ollama/nomic","api_base":target});
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        serde_json::from_value(fields).unwrap();
+    let (_, qdrant) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        qdrant.embedder.embed("hello", None).await.unwrap(),
+        [7.0_f64]
+    );
+}
+
 #[tokio::test]
 async fn azure_deployment_credentials() {
     let (base, _server) = endpoint("/openai/deployments/encoder/embeddings").await;
