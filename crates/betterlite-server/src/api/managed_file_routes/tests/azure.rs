@@ -26,6 +26,7 @@ const VALID: &str = include_str!("../../../../fuzz/corpus/azure_password_grant/v
 const WRONG_AUDIENCE: &str =
     include_str!("../../../../fuzz/corpus/azure_password_grant/wrong-audience");
 const MISSING_EXP: &str = include_str!("../../../../fuzz/corpus/azure_password_grant/missing-exp");
+const DENIED: &str = r#"{"error":"invalid_grant","error_description":"denied"}"#;
 
 struct Authority {
     grant: &'static str,
@@ -71,9 +72,7 @@ impl Authority {
             if self.status != 200 {
                 return HttpReply {
                     status: self.status,
-                    body: SecretString::from(
-                        r#"{"error":"invalid_grant","error_description":"denied"}"#,
-                    ),
+                    body: SecretString::from(self.grant),
                 };
             }
             self.grant.replace("issued", &format!("issued-{sequence}"))
@@ -156,9 +155,12 @@ async fn send(app: &Router, model: &str) -> Response {
 }
 
 #[rstest]
-#[case::bad_request(400, VALID, 400, "invalid_request_error")]
-#[case::forbidden(403, VALID, 403, "permission_error")]
-#[case::unavailable(503, VALID, 500, "internal_server_error")]
+#[case::bad_request(400, DENIED, 400, "invalid_request_error")]
+#[case::forbidden(403, DENIED, 403, "permission_error")]
+#[case::error_only(403, r#"{"error":"invalid_grant"}"#, 403, "permission_error")]
+#[case::empty_forbidden(403, "{}", 500, "internal_server_error")]
+#[case::positional(403, r#"[null,"invalid_grant",null]"#, 500, "internal_server_error")]
+#[case::unavailable(503, DENIED, 500, "internal_server_error")]
 #[case::wrong_audience(200, WRONG_AUDIENCE, 500, "internal_server_error")]
 #[case::missing_expiry(200, MISSING_EXP, 500, "internal_server_error")]
 #[tokio::test]
@@ -246,6 +248,18 @@ fn replays_the_azure_password_grant_corpus(
         }
         Some(_) | None => {}
     }
+}
+
+#[rstest]
+#[case::response(r#""private-value""#, "invalid Azure password grant response")]
+#[case::claims(MISSING_EXP, "invalid Azure identity claims")]
+fn grant_decode_errors(#[case] body: &str, #[case] message: &str) {
+    let error = password_grant(body.as_bytes(), "client").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), message);
+    assert!(!format!("{error:?}").contains("private-value"));
+    let cause = error.get_ref().unwrap().source().unwrap();
+    assert!(cause.is::<serde_json::Error>());
 }
 
 #[test]
