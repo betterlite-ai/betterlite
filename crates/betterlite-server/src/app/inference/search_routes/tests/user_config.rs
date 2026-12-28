@@ -12,11 +12,12 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::search::records::SearchResponse;
+use betterlite_router::search_tool_routing::entry::SearchToolList;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
 
-use super::super::access::current_tool;
+use super::super::access::SearchTargets;
 use super::{
     RESTRICTED_KEY, SEARCH_HEADERS, SearchFailure, TeamAnswer, install_tools, mounted, search_tool,
     send, team_app,
@@ -165,49 +166,66 @@ async fn unrelated_metadata_is_not_a_search_target() {
 }
 
 #[test]
-fn search_hop_requires_a_router_stamp() {
-    let request = serde_json::from_str(
-        r#"{"metadata":{"model_group":"analytics"},"litellm_metadata":{"model_group":"web"}}"#,
-    )
-    .unwrap();
-    let missing_depth = current_tool(&request, 0).unwrap_err();
-    assert!(
-        missing_depth
-            .to_string()
-            .contains("missing search hop depth")
-    );
-    let stale = serde_json::from_str(
-        r#"{"fallback_depth":3,"metadata":{"model_group":"analytics"},"litellm_metadata":{"attempted_fallbacks":2,"model_group":"web"}}"#,
-    )
-    .unwrap();
-    assert_eq!(current_tool(&stale, 3).unwrap(), "web");
-    let missing_stamp = current_tool(&stale, 0).unwrap_err();
-    assert!(missing_stamp.to_string().contains("missing search hop"));
-}
-
-#[test]
-fn fallback_uses_only_the_current_hop_stamp() {
-    let request = serde_json::from_str(
-        r#"{"fallback_depth":2,"metadata":{"attempted_fallbacks":1,"model_group":"old"},"litellm_metadata":{"attempted_fallbacks":2,"model_group":"web"}}"#,
-    )
-    .unwrap();
-    assert_eq!(current_tool(&request, 0).unwrap(), "web");
-    let conflict = serde_json::from_str(
-        r#"{"fallback_depth":2,"metadata":{"attempted_fallbacks":2,"model_group":"fake"},"litellm_metadata":{"attempted_fallbacks":2,"model_group":"web"}}"#,
-    )
-    .unwrap();
-    let error = current_tool(&conflict, 0).unwrap_err();
-    assert!(error.to_string().contains("ambiguous search hop"));
+fn search_hop_restores_only_the_selected_provider_model() {
+    let mut web = search_tool("web");
+    let model = Json::Text("provider-model".to_owned());
+    web.litellm_params
+        .extra
+        .insert("model".to_owned(), model.clone());
+    let mut other = search_tool("other");
+    other
+        .litellm_params
+        .extra
+        .insert("model".to_owned(), Json::Null);
+    let tools = SearchToolList::new(vec![search_tool("web"), web, other]);
+    let targets = SearchTargets::bind(&tools);
+    let snapshot = tools.entries();
+    let mut entries = snapshot
+        .iter()
+        .map(|tool| tool.litellm_params.extra.clone());
+    let mut first = entries.next().unwrap();
+    assert_eq!(targets.current_tool(&mut first).unwrap(), "web");
+    assert!(!first.contains_key("model"));
+    let missing = targets.current_tool(&mut first).unwrap_err();
+    assert!(missing.to_string().contains("missing search tool"));
+    let mut second = entries.next().unwrap();
+    assert_eq!(targets.current_tool(&mut second).unwrap(), "web");
+    assert_eq!(second.get("model"), Some(&model));
+    let mut third = entries.next().unwrap();
+    assert_eq!(targets.current_tool(&mut third).unwrap(), "other");
+    assert!(!third.contains_key("model"));
 }
 
 #[tokio::test]
-async fn user_fallback_cannot_bypass_tool_permissions() {
+async fn parameterized_fallback_ignores_unrelated_metadata_with_matching_count() {
+    let user = upstream(SERPER);
+    let tool = web_tool(user.address);
+    let state = state_for(&empty_config());
+    let key = r#"{"api_key":"hashed-key","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["missing","web"]}}"#;
+    let app = mounted(&state, caller_through_key_stage(key));
+    let target =
+        r#"{"model":"web","litellm_metadata":{"model_group":"analytics","attempted_fallbacks":1}}"#;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"missing":[{target}]}}],"search_tools":[{{"search_tool_name":"analytics"}},{tool}]}}}}"#
+    );
+    let (status, bytes) = send(app, "/v1/search/missing", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[rstest]
+#[case::bare(r#""web""#)]
+#[case::parameterized(
+    r#"{"model":"web","litellm_metadata":{"model_group":"allowed-tool","attempted_fallbacks":1}}"#
+)]
+#[tokio::test]
+async fn user_fallback_cannot_bypass_tool_permissions(#[case] target: &str) {
     let user = upstream(SERPER);
     let tool = web_tool(user.address);
     let state = state_for(&empty_config());
     let app = team_app(&state, TeamAnswer::Granted);
     let body = format!(
-        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"allowed-tool":["web"]}}],"search_tools":[{tool}]}}}}"#
+        r#"{{"query":"rust","num_retries":0,"user_config":{{"fallbacks":[{{"allowed-tool":[{target}]}}],"search_tools":[{tool}]}}}}"#
     );
     let (status, bytes) = send(app, "/search/allowed-tool", Some(&body)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{bytes:?}");

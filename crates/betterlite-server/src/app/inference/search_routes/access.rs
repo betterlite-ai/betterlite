@@ -17,10 +17,7 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
-use betterlite_router::fallback_attempts::hops::request_integer;
-use betterlite_router::fallback_attempts::metadata::{
-    ATTEMPTED_FALLBACKS_KEY, MODEL_GROUP_KEY, ROUTER_METADATA_BUCKETS,
-};
+use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolList};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -31,6 +28,7 @@ use betterlite_websearch::search_tool_access::search_metadata::{
     SearchMetadataSource, SearchMetadataValue, SearchRequestMetadata,
 };
 use indexmap::IndexMap;
+use serde_json::Number;
 use serde_json::value::RawValue;
 use tracing::Instrument as _;
 
@@ -187,33 +185,39 @@ impl SearchTeamLookup for ServerTeams {
     }
 }
 
-pub(super) const FALLBACK_DEPTH: &str = "fallback_depth";
+pub(super) struct SearchTargets(Arc<[SearchToolEntry]>);
 
-pub(super) fn current_tool(args: &RequestMap, initial_depth: i64) -> Result<&str, GenericError> {
-    let depth = request_integer(args, FALLBACK_DEPTH)
-        .map_err(|error| error.class())?
-        .ok_or_else(|| plain_error("missing search hop depth"))?;
-    let mut names = ROUTER_METADATA_BUCKETS.into_iter().filter_map(|key| {
-        let Some(Json::Object(fields)) = args.get(key) else {
-            return None;
-        };
-
-        // A fallback can stamp either bucket, and the other may hold unrelated caller metadata.
-        let active = if depth == initial_depth {
-            key == "litellm_metadata"
-        } else {
-            fields.get(ATTEMPTED_FALLBACKS_KEY) == args.get(FALLBACK_DEPTH)
-        };
-        match fields.get(MODEL_GROUP_KEY) {
-            Some(Json::Text(name)) if active => Some(name.as_str()),
-            None | Some(_) => None,
+impl SearchTargets {
+    // SearchDispatch removes model before merging params, so only the picked tool can supply this index.
+    pub(super) fn bind(tools: &SearchToolList) -> Self {
+        let originals = tools.entries();
+        let mut scoped = originals.to_vec();
+        for (index, tool) in scoped.iter_mut().enumerate() {
+            tool.litellm_params
+                .extra
+                .insert("model".to_owned(), Json::Number(Number::from(index)));
         }
-    });
-    let Some(name) = names.next() else {
-        return Err(GenericError::from(plain_error("missing search hop")));
-    };
-    if names.any(|other| other != name) {
-        return Err(GenericError::from(plain_error("ambiguous search hop")));
+        tools.replace(scoped);
+        Self(originals)
     }
-    Ok(name)
+
+    pub(super) fn current_tool(&self, args: &mut RequestMap) -> Result<&str, GenericError> {
+        let missing = || plain_error("missing search tool");
+        let Some(Json::Number(index)) = args.shift_remove("model") else {
+            return Err(GenericError::from(missing()));
+        };
+        let tool = index
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .and_then(|position| self.0.get(position))
+            .ok_or_else(missing)?;
+        // The adapter would pass through a non-null provider model, even for names with multiple tools.
+        if let Some(model) = tool.litellm_params.extra.get("model")
+            && !matches!(model, Json::Null)
+        {
+            args.insert("model".to_owned(), model.clone());
+        }
+        let name = tool.search_tool_name.as_deref().ok_or_else(missing)?;
+        Ok(name)
+    }
 }

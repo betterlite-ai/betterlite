@@ -3,17 +3,16 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
-use betterlite_router::fallback_attempts::hops::request_integer;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use serde_json::Number;
 
-use super::super::access::{FALLBACK_DEPTH, current_tool};
+use super::super::access::SearchTargets;
 use super::super::pipeline::SearchSteps;
 use super::super::refusal;
 use super::{ToolProvider, grant_failure};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_router::handle::RouterHandle;
 
 impl SearchSteps {
     pub(super) async fn user_search(
@@ -36,7 +35,7 @@ impl SearchSteps {
         // factory_function binds these separately and the search adapter receives only kwargs.
         args.shift_remove("custom_llm_provider");
         args.shift_remove("client");
-        let executor = SearchHops::new(provider, &mut args)?;
+        let executor = SearchHops::new(provider, &user.router)?;
         let request = GenericRequest {
             call_type: "asearch".to_owned(),
             args,
@@ -58,25 +57,19 @@ impl SearchSteps {
     }
 }
 
-// The adapter consumes model, so the executor needs the starting depth to identify fallbacks.
 struct SearchHops {
     provider: ToolProvider,
-    initial_depth: i64,
+    targets: SearchTargets,
 }
 
 impl SearchHops {
-    fn new(provider: ToolProvider, args: &mut RequestMap) -> Result<Self, ProxyHookError> {
-        let initial_depth = request_integer(args, FALLBACK_DEPTH)
-            .map_err(|error| ProxyHookError::Other(error.to_string()))?
-            .unwrap_or_default();
-        // Bind the depth even when omitted so a tool default cannot supply it.
-        args.insert(
-            FALLBACK_DEPTH.to_owned(),
-            Json::Number(Number::from(initial_depth)),
-        );
+    fn new(provider: ToolProvider, user: &RouterHandle) -> Result<Self, ProxyHookError> {
+        let router = user
+            .get()
+            .ok_or_else(|| ProxyHookError::Other("missing user router".to_owned()))?;
         Ok(Self {
             provider,
-            initial_depth,
+            targets: SearchTargets::bind(&router.search_tools),
         })
     }
 }
@@ -84,12 +77,12 @@ impl SearchHops {
 #[async_trait]
 impl GenericCallExecutor for SearchHops {
     async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let name = current_tool(&request.args, self.initial_depth)?;
+        let name = self.targets.current_tool(&mut request.args)?;
         self.provider
             .check_target(name)
             .await
             .map_err(|error| grant_failure(error).class)?;
-        request.args.shift_remove(FALLBACK_DEPTH);
+        request.args.shift_remove("fallback_depth");
         let body = self
             .provider
             .client
