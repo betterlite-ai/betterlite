@@ -146,3 +146,93 @@ async fn virtual_catalog() {
     assert_eq!(outcome.tool_count, Some(4));
     assert_eq!(outcome.status, "ok");
 }
+
+use super::execution::Executor;
+use betterlite_mcp::{
+    openapi_tools::{output::OpenApiToolOutput, request_headers::OpenApiCallContext},
+    tool_registry::handler::{ToolHandler, ToolHandlerError},
+    wire_compat::tool_outcome::ToolOutcome,
+};
+use betterlite_prompts::arguments::json::Object;
+use betterlite_server_mcp::mcp::ops_execution::{
+    calls::CallContext,
+    local::{LocalCall, LocalToolError, LocalTools},
+    managed::{ManagedCall, ManagedError, ManagedTools},
+};
+use futures_util::future::BoxFuture;
+use std::sync::Arc;
+
+struct Echo;
+impl ToolHandler for Echo {
+    fn call<'call>(
+        &'call self,
+        args: &'call Object,
+        _context: &'call OpenApiCallContext,
+    ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
+        Box::pin(async move {
+            let value = args
+                .get("obj")
+                .ok_or_else(|| ToolHandlerError::Failed("missing obj".to_owned()))?;
+            Ok(OpenApiToolOutput::Text(
+                serde_json::to_string(value).unwrap(),
+            ))
+        })
+    }
+}
+fn context() -> CallContext<'static> {
+    CallContext {
+        auth: None,
+        mcp_auth_header: None,
+        server_auth_headers: None,
+        oauth2_headers: None,
+        raw_headers: &[],
+        client_ip: None,
+        root_path: "",
+    }
+}
+#[tokio::test]
+async fn registered_local_tool() {
+    let ports = Arc::new(ports());
+    ports.mcp.core.registry.tools.register_tool(
+        "serialize",
+        "serialize",
+        Object::new(),
+        Arc::new(Echo),
+    );
+    let executor = Executor(ports);
+    assert!(executor.exposes("serialize"));
+    assert!(!executor.exposes("absent"));
+    let request = LocalCall {
+        context: context(),
+        name: "serialize",
+        arguments: serde_json::from_str(r#"{"obj":{"answer":42}}"#).unwrap(),
+        server: None,
+    };
+    let outcome = LocalTools::call(&executor, request).await.unwrap();
+    assert!(matches!(outcome,ToolOutcome::Text(value) if value.text == r#"{"answer":42}"#));
+    let bad = LocalCall {
+        context: context(),
+        name: "serialize",
+        arguments: Default::default(),
+        server: None,
+    };
+    assert!(
+        matches!(LocalTools::call(&executor,bad).await,Err(LocalToolError::Failed(message)) if message=="missing obj")
+    );
+}
+
+#[tokio::test]
+async fn missing_managed_tool() {
+    let executor = Executor(Arc::new(ports()));
+    let call = ManagedCall {
+        context: context(),
+        server_name: "unknown",
+        name: "serialize",
+        arguments: &Default::default(),
+        guardrail_context: None,
+    };
+    assert!(matches!(
+        ManagedTools::call(&executor, call).await,
+        Err(ManagedError::Failed(_))
+    ));
+}

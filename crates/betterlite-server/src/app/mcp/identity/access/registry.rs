@@ -25,7 +25,7 @@ use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use std::future::ready;
 use std::sync::PoisonError;
 // Release the registry lock before grant reads can reacquire it behind a queued writer.
-pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
+pub(in crate::app::mcp) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
     let live = registry.servers.read().await;
     let mut config = Vec::new();
     let mut database = Vec::new();

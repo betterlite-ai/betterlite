@@ -41,9 +41,13 @@ impl BoxedToolLister for Lister {
 pub(super) async fn install(registry: &McpRegistry, listing: &Arc<Listing>) {
     registry.lister.lister.get_or_init(|| async {
         let lister: Arc<dyn BoxedToolLister> = Arc::new(Lister(Arc::downgrade(listing)));
-        let servers: Vec<_> = registry.servers.read().await.get_registry().into_iter().cloned().collect();
+        let servers: Vec<_> = {
+            let live=registry.servers.read().await;
+            live.get_registry().into_iter().cloned().collect()
+        };
         for server in servers {
-            if registry.slots.slot_exists(&server.fields.server_id) || server.needs_user_oauth_token() {
+            let deferred = registry.slots.slot_exists(&server.fields.server_id);
+            if deferred || server.needs_user_oauth_token() {
                 continue;
             }
             if let Err(error) = record(registry, lister.as_ref(), &server).await {

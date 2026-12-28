@@ -1,4 +1,5 @@
 mod access;
+mod execution;
 mod guard;
 mod list;
 pub mod listing;
@@ -10,6 +11,15 @@ use super::McpState;
 use crate::app::mcp::{identity::access::LiveAccessibleSources, upstream::McpUpstream};
 use crate::state::ServerState;
 use std::sync::Arc;
+use tokio::runtime::Handle;
+
+use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
+use crate::mcp_proxy_hooks::ProxyLoggingHooks;
+use axum::Router;
+use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
+use betterlite_server_mcp::mcp::{
+    catalog_guard::prefix::PrefixPolicy, tool_listing::alerts::CatalogAlerts,
+};
 
 struct Ports {
     state: Arc<ServerState>,
@@ -18,15 +28,9 @@ struct Ports {
     sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
     alerts: CatalogAlerts,
-    hooks: ProxyLoggingHooks,
+    hooks: Arc<ProxyLoggingHooks>,
+    limits: CallLimits,
 }
-
-use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
-use crate::mcp_proxy_hooks::ProxyLoggingHooks;
-use axum::Router;
-use betterlite_server_mcp::mcp::{
-    catalog_guard::prefix::PrefixPolicy, tool_listing::alerts::CatalogAlerts,
-};
 
 impl Ports {
     fn build(
@@ -48,11 +52,12 @@ impl Ports {
                 ..ScanSettings::default()
             },
             alerts: CatalogAlerts::default(),
-            hooks: ProxyLoggingHooks {
+            limits: CallLimits::default(),
+            hooks: Arc::new(ProxyLoggingHooks {
                 logging: Arc::clone(&shared.proxy_logging),
                 policies: Arc::clone(&shared.policies.policies),
                 premium_user: shared.proxy_logging.premium_user(),
-            },
+            }),
         })
     }
 }
@@ -67,10 +72,12 @@ pub(super) fn router(
     let registry = &state.shared.mcp_registry;
     let servers = Arc::clone(registry);
     let listing = Arc::clone(&upstream.listing);
-    registry
-        .parts
-        .tasks
-        .spawn(async move { startup::install(&servers, &listing).await });
+    if let Ok(handle) = Handle::try_current() {
+        let _task = registry.parts.tasks.spawn_on(
+            async move { startup::install(&servers, &listing).await },
+            &handle,
+        );
+    }
     mcp_rest_tools::mount(ToolListState {
         ports: Arc::clone(&ports),
         hook: Arc::clone(&ports),
