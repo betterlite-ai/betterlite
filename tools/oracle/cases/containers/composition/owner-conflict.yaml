@@ -1,0 +1,81 @@
+name: containers-owner-conflict
+config: |
+  general_settings:
+    master_key: sk-owner-conflict
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: workspace
+      model_info: {id: workspace-deployment}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/workspace/v1"
+        api_key: sk-workspace
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+database:
+  seed:
+    dashboard: {}
+    users:
+      - {user_id: owner-a}
+      - {user_id: owner-b}
+    keys:
+      - {token: sk-owner-a, user_id: owner-a, role: internal_user}
+      - {token: sk-owner-b, user_id: owner-b, role: internal_user}
+upstream:
+  - &collision
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      id: cntr_c0111de
+      object: container
+      name: original
+      created_at: 1700000700
+      status: running
+      last_active_at: 1700000710
+      expires_after: {anchor: last_active_at, minutes: 30}
+  # B's create reaches the provider before the ownership conflict is detected.
+  - *collision
+  - *collision
+steps:
+  - request:
+      method: POST
+      path: /v1/containers
+      headers: {authorization: Bearer sk-owner-a, content-type: application/json}
+      body: {model: workspace, name: original}
+    captures:
+      - {name: managed, source: {body: {pointer: /id}}}
+    compare: &object
+      headers: &stable [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+      upstream_headers: &provider [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /containers
+      headers: {authorization: Bearer sk-owner-b, content-type: application/json}
+      body: {model: workspace, name: conflicting}
+    captures:
+      - {name: conflict, source: {body: {pointer: /detail}}}
+    compare: &forbidden
+      headers: *stable
+      headers_present: []
+      upstream_headers: *provider
+      ignore: []
+  - request:
+      method: GET
+      path: &resource "/containers/{{capture:managed:query}}"
+      headers: {authorization: Bearer sk-owner-a}
+      body: null
+    compare: *object
+  - request:
+      method: GET
+      path: *resource
+      headers: {authorization: Bearer sk-owner-b}
+      body: null
+    captures:
+      - {name: denied, source: {body: {pointer: /detail}}}
+    compare: *forbidden

@@ -12,6 +12,9 @@ use url::Url;
 
 use crate::types::ProxyTrust;
 
+pub mod bypass;
+use bypass::bypasses_http;
+
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
     pub no_proxy: String,
@@ -94,10 +97,11 @@ impl ProxyPolicy {
 
     #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
-        // httpx hands LiteLLM an IPv6 host without its brackets
-        let host = url.host_str().unwrap_or_default();
+        if bypasses_http(self, url) {
+            return None;
+        }
         self.lookup(
-            Some(host.trim_matches(['[', ']'])),
+            None,
             &[
                 (&self.primary, url.scheme()),
                 (&self.primary, "all"),
@@ -148,8 +152,7 @@ fn environment_proxies(environment: &BTreeMap<String, String>) -> BTreeMap<Strin
     let mut proxies = BTreeMap::new();
     let mut lowercase = Vec::new();
     for (name, value) in environment {
-        let split = name.len().checked_sub(6);
-        let Some((prefix, suffix)) = split.and_then(|index| name.split_at_checked(index)) else {
+        let Some((prefix, suffix)) = name.split_at_checked(name.len().saturating_sub(6)) else {
             continue;
         };
         if !suffix.eq_ignore_ascii_case("_proxy") {
