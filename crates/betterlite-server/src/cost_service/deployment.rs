@@ -158,12 +158,12 @@ pub(super) fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &
     id.to_owned()
 }
 
-pub(super) fn deployment_lookup(
+pub(super) fn deployment_service(
     server: &ServerState,
     shared: &CostService<ProviderFormulas>,
     id: &str,
     rates: &JsonObject,
-) -> Result<CatalogLookup, PortFailure> {
+) -> Result<CostService<ProviderFormulas>, PortFailure> {
     let snapshot = server.shared.model_cost.load();
     let catalog = &snapshot.cost_map.entries;
     let key = registration_key(&shared.lookup, &snapshot.cost_map, id);
@@ -185,18 +185,8 @@ pub(super) fn deployment_lookup(
         globals: defaults.globals,
         normalizers: name_normalizers(),
     };
-    let models = Arc::clone(&snapshot.catalog);
-    Ok(CatalogLookup::new(&bytes, models, settings)?)
-}
-
-fn deployment_service(
-    server: &ServerState,
-    shared: &CostService<ProviderFormulas>,
-    id: &str,
-    rates: &JsonObject,
-) -> Result<CostService<ProviderFormulas>, PortFailure> {
     Ok(CostService::new(
-        deployment_lookup(server, shared, id, rates)?,
+        CatalogLookup::new(&bytes, Arc::clone(&snapshot.catalog), settings)?,
         &server.config.sections.cost_adjustments,
         Policies::native(),
         shared.database.clone(),

@@ -26,6 +26,7 @@ pub(super) fn answer(operation: &ChatOperation, response: StreamResponse) -> Ope
         pending: VecDeque::new(),
         model: operation.model.clone(),
         include_usage: operation.request.retain_stream_usage || uses_usage(&operation.request),
+        retain_usage: operation.request.retain_stream_usage,
         failure: None,
         done: false,
     };
@@ -68,6 +69,7 @@ struct Source {
     pending: VecDeque<Vec<u8>>,
     model: String,
     include_usage: bool,
+    retain_usage: bool,
     failure: Option<StreamFailure>,
     done: bool,
 }
@@ -109,10 +111,15 @@ impl Source {
                 if let Some(usage) = &mut chunk.usage
                     && let Ok(billing) = serde_json::from_slice::<BillingChunk>(event)
                     && let UsageSlot::Key(Some(record)) = billing.usage
-                    && let Some(amount) = record.cost
-                    && let Ok(cost) = serde_json::to_value(decimal_json(amount))
                 {
-                    usage.passthrough.insert(String::from("cost"), cost);
+                    if self.retain_usage && record.completion_tokens_details.is_none() {
+                        usage.completion_tokens_details = None;
+                    }
+                    if let Some(amount) = record.cost
+                        && let Ok(cost) = serde_json::to_value(decimal_json(amount))
+                    {
+                        usage.passthrough.insert(String::from("cost"), cost);
+                    }
                 }
                 Some(Poll::Ready(Some(chunk)))
             }

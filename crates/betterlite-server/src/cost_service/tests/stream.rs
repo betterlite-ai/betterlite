@@ -86,7 +86,7 @@ use crate::app::inference::chat_stream::tests::{
 };
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cost_service::deployment::{
-    CostInputs, cost_request, deployment_lookup, registration_key,
+    CostInputs, cost_request, deployment_service, registration_key,
 };
 use crate::cost_service::response::ChargeResult;
 use crate::cost_service::xai::XaiPricing;
@@ -125,8 +125,8 @@ async fn deployment_overlay_is_local() {
     let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
     let shared = state.cost_service.service.as_ref().unwrap();
     let rates = hidden_fields(r#"{"input_cost_per_token":7}"#);
-    let overlay = deployment_lookup(&state, shared, "openai/gpt-4o", &rates).unwrap();
-    let entry = overlay.raw_cost_map_entry("gpt-4o").unwrap();
+    let overlay = deployment_service(&state, shared, "openai/gpt-4o", &rates).unwrap();
+    let entry = overlay.lookup.raw_cost_map_entry("gpt-4o").unwrap();
     let original = shared.lookup.raw_cost_map_entry("gpt-4o").unwrap();
     let rate = |row: &PriceRecord, field: &str| coerce_cost_per_token(row.get(field)).unwrap();
     let input = "input_cost_per_token";
@@ -364,10 +364,17 @@ fn subscription_request(member: Subscription) -> PreparedRequest {
     })
 }
 
+#[rstest]
+#[case::reported(r#","cost":0.07"#, Decimal::new(7, 2))]
+#[case::reasoning("", Decimal::from(11_i32))]
 #[tokio::test]
-async fn hidden_subscription_usage() {
-    let reported = USAGE.replace(r#""total_tokens":5"#, r#""total_tokens":5,"cost":0.07"#);
-    let frames = format!("{FIRST}{reported}{DONE}");
+async fn hidden_subscription_usage(#[case] quote: &str, #[case] expected: Decimal) {
+    let reported = USAGE.replace(
+        r#""total_tokens":5"#,
+        &format!(r#""total_tokens":5{quote}"#),
+    );
+    let reasoning = LAST.replace(r#""content":"bye""#, r#""reasoning_content":"think""#);
+    let frames = format!("{FIRST}{reasoning}{reported}{DONE}");
     let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(fixture, Duration::ZERO).unwrap();
     let (_app, state) = booted(&config(&upstream.address.to_string(), RATES)).await;
@@ -390,9 +397,14 @@ async fn hidden_subscription_usage() {
     let OperationResult::Regional(RegionalResult::Stream(events)) = result else {
         panic!("expected a ChatGPT stream");
     };
-    let (_, usage) = relay(events.collect().await, false).await;
+    let rates = format!("{RATES}      output_cost_per_reasoning_token: 5\n");
+    let (_, usage) = relay(events.collect().await, false, &rates).await;
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (2, 3));
-    assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
+    assert_eq!(
+        usage.completion_tokens_details.unwrap().reasoning_tokens,
+        Some(1)
+    );
+    assert_eq!(usage.cost, Some(expected));
     upstream.finish().unwrap();
 }
 
@@ -564,8 +576,9 @@ async fn vertex_endpoint_cost(#[case] location: &str, #[case] micros: i64) {
 async fn relay(
     upstream: Vec<Result<Vec<u8>, HttpError>>,
     include: bool,
+    rates: &str,
 ) -> (Vec<Option<String>>, Usage) {
-    let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
+    let (_app, state) = booted(&config("127.0.0.1:1", rates)).await;
     let log = ChunkLog::default();
     let mut source = item_source(&state, upstream, &log, &TaskTracker::new());
     source.include_usage = include;
@@ -774,7 +787,7 @@ async fn explicit_zero_usage() {
         .replace("tokens\":2", "tokens\":0")
         .replace("tokens\":3", "tokens\":0")
         .replace("tokens\":5", "tokens\":0");
-    let (_, usage) = relay(sse(&[FIRST, &reported, DONE]), true).await;
+    let (_, usage) = relay(sse(&[FIRST, &reported, DONE]), true, RATES).await;
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (0, 0));
     assert_eq!(usage.cost, None);
 }
@@ -782,7 +795,7 @@ async fn explicit_zero_usage() {
 async fn partial_usage_on_error() {
     let mut upstream = sse(&[FIRST, USAGE]);
     upstream.push(Err(HttpError::Timeout));
-    let (ids, usage) = relay(upstream, false).await;
+    let (ids, usage) = relay(upstream, false, RATES).await;
     assert_eq!(ids, [Some("c1".to_owned()), None]);
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (2, 3));
     assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
@@ -793,7 +806,7 @@ async fn model_aware_tokens() {
     let first = FIRST
         .replace("good", "\u{4f60}\u{597d}")
         .replace("gpt-4o-mini", "gpt-4o");
-    let (_, usage) = relay(sse(&[&first, DONE]), true).await;
+    let (_, usage) = relay(sse(&[&first, DONE]), true, RATES).await;
     assert_eq!(usage.completion_tokens, 1);
     let expected = Decimal::from(usage.prompt_tokens).checked_add(Decimal::from(2_i32));
     assert_eq!(usage.cost, expected);
@@ -809,7 +822,7 @@ async fn model_aware_tokens() {
 async fn empty_usage_delta(#[case] delta: &str, #[case] visible: bool) {
     let choices = format!(r#"[{{"index":0,"delta":{delta},"finish_reason":null}}]"#);
     let reported = USAGE.replace("[]", &choices);
-    let (ids, usage) = relay(sse(&[FIRST, &reported, LAST, DONE]), true).await;
+    let (ids, usage) = relay(sse(&[FIRST, &reported, LAST, DONE]), true, RATES).await;
     let expected = if visible {
         ["c1", "c3", "c2", "c2"]
             .map(|id| Some(id.to_owned()))
@@ -829,7 +842,7 @@ async fn broken_content_keeps_usage() {
     );
     assert_invalid_content(&broken).await;
     let reported = USAGE.replace(r#""total_tokens":5"#, r#""total_tokens":5,"cost":0.07"#);
-    let (_, usage) = relay(sse(&[FIRST, &reported, &broken, DONE]), true).await;
+    let (_, usage) = relay(sse(&[FIRST, &reported, &broken, DONE]), true, RATES).await;
     assert_eq!(usage.total_tokens, 5);
     assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
 }
@@ -858,7 +871,7 @@ async fn bounded_usage_events(#[case] extra: usize, #[case] finished: bool) {
         remaining = remaining.checked_sub(size).unwrap();
     }
     frames.extend(sse(&[DONE]));
-    let (ids, usage) = relay(frames, finished).await;
+    let (ids, usage) = relay(frames, finished, RATES).await;
     assert_eq!(ids.len(), 1);
     assert_eq!(ids.first().unwrap().is_some(), finished);
     assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
