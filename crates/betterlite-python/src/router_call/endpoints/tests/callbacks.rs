@@ -267,26 +267,45 @@ const TEXT_USAGE: &str = concat!(
     r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
     "\n\n"
 );
+const TEXT_ZERO_USAGE: &str = concat!(
+    r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#,
+    "\n\n"
+);
+const SHOW_USAGE: &str = r#","stream_options":{"include_usage":true}"#;
+const HIDE_USAGE: &str = r#","stream_options":{"include_usage":false}"#;
+
+fn text_stream_body(usage: &str, separate_stop: bool) -> String {
+    let first = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
+    let end = if separate_stop {
+        concat!(
+            r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"","index":0,"finish_reason":"stop"}]}"#
+        )
+    } else {
+        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":"stop"}]}"#
+    };
+    format!("{first}\n\n{end}\n\n{usage}data: [DONE]\n\n")
+}
 
 #[rstest]
-#[case::reported(r#","stream_options":{"include_usage":true}"#, TEXT_USAGE, 12)]
-#[case::hidden("", TEXT_USAGE, 12)]
-#[case::missing(r#","stream_options":{"include_usage":true}"#, "", 9)]
-#[case::estimated("", "", 9)]
+#[case::reported(SHOW_USAGE, TEXT_USAGE, false, Some(12), 12)]
+#[case::hidden("", TEXT_USAGE, false, None, 12)]
+#[case::excluded(HIDE_USAGE, TEXT_USAGE, false, None, 12)]
+#[case::after_stop("", TEXT_USAGE, true, None, 12)]
+#[case::missing(SHOW_USAGE, "", false, Some(0), 9)]
+#[case::zero(SHOW_USAGE, TEXT_ZERO_USAGE, false, Some(0), 0)]
+#[case::estimated("", "", false, None, 9)]
 #[tokio::test]
 async fn endpoint_buffered_usage(
     #[case] options: &str,
     #[case] usage: &str,
+    #[case] separate_stop: bool,
+    #[case] visible: Option<i64>,
     #[case] expected: i64,
 ) {
     Python::initialize();
-    let chunks = concat!(
-        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#,
-        "\n\n",
-        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":"stop"}]}"#,
-        "\n\n",
-    );
-    let body = format!("{chunks}{usage}data: [DONE]\n\n");
+    let body = text_stream_body(usage, separate_stop);
     let server = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], &body),
         Duration::ZERO,
@@ -305,22 +324,25 @@ async fn endpoint_buffered_usage(
     let fields = arguments(&encoded);
     assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
     assert!(!fields.contains_key("router_text_usage"));
-    assert_text_chunks(&fields, options, usage);
-    assert!(
-        server
-            .finish()
-            .unwrap()
-            .line
-            .starts_with("POST /v1/completions ")
+    assert_text_chunks(&fields, visible);
+    let upstream = server.finish().unwrap();
+    assert!(upstream.line.starts_with("POST /v1/completions "));
+    assert_eq!(
+        arguments(&upstream.body).get("stream_options"),
+        arguments(&args).get("stream_options")
     );
     assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
     assert_eq!(
-        router.caches.counters.read(&endpoint_keys(model).tpm),
-        Some(expected)
+        router
+            .caches
+            .counters
+            .read(&endpoint_keys(model).tpm)
+            .unwrap_or_default(),
+        expected
     );
 }
 
-fn assert_text_chunks(fields: &RequestMap, options: &str, usage: &str) {
+fn assert_text_chunks(fields: &RequestMap, visible: Option<i64>) {
     let Some(Json::List(items)) = fields.get("chunks") else {
         panic!("missing text chunks")
     };
@@ -331,8 +353,7 @@ fn assert_text_chunks(fields: &RequestMap, options: &str, usage: &str) {
     let reported = chunk
         .get("usage")
         .and_then(|value| object_field(value, "total_tokens"));
-    let total = if usage.is_empty() { 0_u8 } else { 12 };
-    let expected = (!options.is_empty()).then(|| Json::Number(Number::from(total)));
+    let expected = visible.map(|total| Json::Number(Number::from(total)));
     assert_eq!(reported, expected.as_ref());
 }
 
