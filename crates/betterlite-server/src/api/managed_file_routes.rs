@@ -6,11 +6,11 @@ use super::vector_file_resolution::{Caller, last_query_value};
 use super::vector_file_routes::handlers::Authenticated;
 use super::{batch_create_route::failure::pre_call_error, batch_list_route::request::request_body};
 use super::{request_intake::IntakeCaller, request_setup};
+use crate::auth::route_match::file_paths;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
 use crate::{pre_call::route_type::RouteType, state::ServerState};
 use axum::extract::{Path, Request, State};
 use axum::{Router, body::Body, http::request::Parts, response::Response, routing::delete};
-use betterlite_auth::auth_model_lists::providers::is_declared_provider;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -48,15 +48,6 @@ struct Call<'request> {
     data: Object,
 }
 type Failure = Box<ProxyException>;
-
-pub(crate) fn validate_provider_path(provider: Option<&str>) -> Result<(), Failure> {
-    if let Some(name) = provider
-        && !is_declared_provider(name)
-    {
-        return Err(refused(400, &format!("Unknown file provider '{name}'")));
-    }
-    Ok(())
-}
 
 pub(crate) fn routes(shared: DeleteState) -> Router {
     Router::new()
@@ -98,9 +89,11 @@ impl Call<'_> {
         let provider = self.provider(body).await?;
         let mut fields = self.prepare(intake).await?;
         let (target, outcome) = routing::resolve(self, &mut fields, &provider).await?;
-        if outcome.credentials.is_none() {
-            validate_provider_path(self.path.provider.as_deref())?;
-        }
+        let model_provider = outcome
+            .credentials
+            .as_ref()
+            .map(|_| target.provider.as_str());
+        file_paths::validate(self.path.provider.as_deref(), model_provider)?;
         self.data = transcode(&fields).map_err(|error| refused(500, &error))?;
         let result = dispatch::execute(self.state, native::SYSTEM, target, &fields).await?;
         if let Some(model) = outcome.model {
@@ -113,31 +106,29 @@ impl Call<'_> {
         reply::success(server, self.caller.auth, &self.data, result, &Object::new())
     }
 
-    async fn provider(&self, body: Body) -> Result<String, Failure> {
+    async fn provider(&mut self, body: Body) -> Result<String, Failure> {
         let query = self.parts.uri.query();
         let fallback = last_query_value(query, "provider");
         let header = provider_from_headers(&self.parts.headers);
         let hint = provider_from_query(query);
         let path = self.path.provider.as_deref().or(fallback.as_deref());
-        let mut hints = ProviderHints {
+        let cached = self.parts.extensions.get::<RequestBodyInput>();
+        let decoded = if let Some(parsed) = cached.and_then(|input| input.cached_body.as_ref()) {
+            parsed.visible()
+        } else {
+            let result = request_body(&ApiLimits::default(), body).await;
+            let message = "Invalid file request body";
+            result.map_err(|reply| refused(reply.status().as_u16(), &message))?
+        };
+        if let Some(model) = decoded.get("model").and_then(JsonValue::as_str) {
+            self.data.insert("model".to_owned(), JsonValue::from(model));
+        }
+        let hints = ProviderHints {
             path,
             header: header.as_deref(),
             query: hint.as_deref(),
-            body: None,
+            body: provider_from_body(&decoded),
         };
-        let decoded;
-        let sources = [path, hints.header, hints.query];
-        if sources.into_iter().flatten().all(str::is_empty) {
-            let cached = self.parts.extensions.get::<RequestBodyInput>();
-            decoded = if let Some(parsed) = cached.and_then(|input| input.cached_body.as_ref()) {
-                parsed.visible()
-            } else {
-                let result = request_body(&ApiLimits::default(), body).await;
-                let message = "Invalid file request body";
-                result.map_err(|reply| refused(reply.status().as_u16(), &message))?
-            };
-            hints.body = provider_from_body(&decoded);
-        }
         let provider = hints.provider().map_err(|error| refused(400, &error))?;
         Ok(provider.to_owned())
     }

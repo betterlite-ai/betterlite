@@ -16,11 +16,13 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 
 use super::super::catalog::ContentGrants;
+use super::super::reply::exception_envelope;
 use super::super::state::FileContentState;
 use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
 use crate::api::vector_file_resolution::Caller;
 use crate::auth::entity_model_access::EntityModelRule;
+use crate::auth::route_match::file_paths;
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
 
@@ -114,6 +116,14 @@ where
     let mut resolved = resolve_streaming_params(&call).map_err(|error| Refusal {
         data: Box::new(data.clone()),
         envelope: ErrorEnvelope::new(500, error.to_string()),
+    })?;
+    let model_provider = chosen
+        .outcome
+        .use_model_routing
+        .then_some(resolved.provider.as_str());
+    file_paths::validate(request.path_provider, model_provider).map_err(|error| Refusal {
+        data: Box::new(data.clone()),
+        envelope: exception_envelope(&error),
     })?;
     let secret = chosen
         .outcome

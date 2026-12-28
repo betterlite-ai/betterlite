@@ -124,7 +124,7 @@ where
         provider_path: Option<&str>,
         query: &Query,
     ) -> Result<(Option<String>, Option<FileReply>), Failure> {
-        let hints = request::model_hints(query, &self.parts.headers);
+        let hints = request::model_hints(query, &self.parts.headers, &self.body_data);
         let routing = handle_model_based_routing(
             self.state.catalog.as_deref(),
             self.state.grants.as_ref(),

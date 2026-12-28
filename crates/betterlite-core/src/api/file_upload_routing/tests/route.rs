@@ -21,6 +21,7 @@ use crate::api::file_upload_routing::executed::ExecutedProbe;
 use crate::api::file_upload_routing::route::{
     RouteDeps, RouteRequest, RoutedFile, route_create_file,
 };
+use crate::api::managed_file_routes::provider::Provider;
 
 use super::support::{
     Balancer, Fail, Grants, Probe, Providers, Resolution, Router, Sent, file_write, locked, object,
@@ -124,7 +125,7 @@ impl<'case> Route<'case> {
             target_model_names: &names,
             is_router_model: self.router_model.is_some(),
             router_model: self.router_model,
-            custom_llm_provider: "openai",
+            custom_llm_provider: Provider::Hint("openai"),
             model: self.model,
             target_storage: self.storage,
         };

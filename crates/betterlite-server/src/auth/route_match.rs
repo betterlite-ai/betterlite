@@ -120,9 +120,6 @@ async fn dispatch_admitted(
 ) -> Response {
     let mut admitted = mark_admitted(request);
     retain_headers(&mut admitted, route);
-    if let Some(path) = file_paths::unknown(&admitted, route) {
-        return path.run(admitted, next).await;
-    }
     match (route, method) {
         _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,

@@ -1,5 +1,5 @@
 use super::provider::Providers;
-use super::{AzureSettings, Call, Failure, internal};
+use super::{AzureSettings, Call, Failure, Provider, internal};
 use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
@@ -85,7 +85,7 @@ impl Call<'_> {
     pub(super) fn dispatch<'request>(
         &'request self,
         checked: Checked<'request>,
-        provider: &'request str,
+        provider: Provider<'request>,
         model: Option<&'request str>,
         expires: Option<ExpiresAfter>,
     ) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
@@ -198,6 +198,9 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
             })?;
         let mut upload = request.clone();
         if let Some(Json::Text(name)) = credentials.get("custom_llm_provider") {
+            Provider::Model(name)
+                .validate()
+                .map_err(|error| Failure::Proxy(error.exception()))?;
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
         apply_kwargs(&mut upload.params, &credentials);

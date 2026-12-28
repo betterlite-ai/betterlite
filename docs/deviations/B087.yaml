@@ -9,7 +9,7 @@ deviations:
   - what: Gemini file listing returns 400 instead of an unhandled NotImplementedError and 500.
     why: The provider does not support listing. A client can correct the request by choosing a supported operation.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L386-L392
-  - what: Upload, list, retrieve, content and delete return 400 invalid_request_error when the file provider selected from the path is unknown.
+  - what: Upload, list, retrieve, content and delete return 400 invalid_request_error only for an unknown provider selected from the path. A model-supplied provider overrides the path and retains 500 internal_server_error if unknown.
     why: LiteLLM lets the LlmProviders conversion fail with a 500. The caller can correct the provider name.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L589
 kept_bugs: []

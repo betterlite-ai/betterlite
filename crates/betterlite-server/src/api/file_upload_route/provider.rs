@@ -1,6 +1,5 @@
 use super::{Failure, ServerState, internal};
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
-use crate::auth::route_match::file_paths::{self, ProviderCheck};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
@@ -24,14 +23,6 @@ use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
 
 pub(super) struct Providers<'server>(pub &'server ServerState);
-
-// Only an upload that entered dispatch can fail its provider lookup before files_config runs.
-impl Drop for Providers<'_> {
-    fn drop(&mut self) {
-        let settings = &self.0.config.sections.file_upload_routing;
-        file_paths::record(ProviderCheck::Upload(settings.files_settings.is_some()));
-    }
-}
 
 #[async_trait]
 impl HttpGetter for &Providers<'_> {
@@ -70,7 +61,6 @@ impl FileWriteProviders for Providers<'_> {
     type Error = Failure;
 
     fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
-        file_paths::record(ProviderCheck::Selected);
         let selected = file_provider_selection::file_config_selection("", provider);
         selected.filter(|config| native_name(*config, false).is_some())
     }

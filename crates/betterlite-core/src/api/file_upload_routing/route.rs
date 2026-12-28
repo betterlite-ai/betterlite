@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
 use std::error::Error;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::file_upload_routing::{Settings, get_files_provider_config};
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -14,6 +13,7 @@ use secrecy::SecretString;
 
 use super::error::{Refusal, RouteError, UploadPolicyError};
 use super::executed::{ExecutedProbe, ExecutedSelection, executed_batch_input_model};
+use crate::api::executed_batch_input::row::batch_error;
 use crate::api::file_credentials::catalog::CredentialCatalog;
 use crate::api::file_credentials::routing::{ModelGrant, authorized_credentials};
 use crate::api::file_credentials::team::get_team_provider_credentials;
@@ -27,6 +27,7 @@ use crate::api::file_storage_service::service::{
     StorageUpload, StorageUploadDeps, upload_file_to_storage_backend,
 };
 use crate::api::file_upload_route::Purpose;
+use crate::api::managed_file_routes::provider::Provider;
 use crate::api::model_credentials::CredentialSource;
 
 pub const FILE_UPLOAD_CONTEXT: &str = "file upload";
@@ -65,7 +66,7 @@ pub struct RouteRequest<'request, Logger, Client> {
     pub target_model_names: &'request [String],
     pub is_router_model: bool,
     pub router_model: Option<&'request str>,
-    pub custom_llm_provider: &'request str,
+    pub custom_llm_provider: Provider<'request>,
     pub model: Option<&'request str>,
     pub target_storage: Option<&'request str>,
 }
@@ -161,7 +162,7 @@ where
         return uploaded.map(RoutedFile::Provider);
     }
     if !request.target_model_names.is_empty() {
-        let missing = Box::new(managed_hook_missing());
+        let missing = Box::new(batch_error(500, "Managed files hook not found"));
         return Err(RouteError::Policy(UploadPolicyError::Proxy(missing)));
     }
     let mut upload = request.upload;
@@ -171,22 +172,26 @@ where
         let file = balancer.acreate_file(model, &upload).await;
         return file.map(RoutedFile::Provider).map_err(RouteError::Router);
     }
-    let provider = request.custom_llm_provider;
+    let selected = request.custom_llm_provider;
+    let provider = selected.name();
     let team =
         get_team_provider_credentials(deps.router, request.principal, provider, deps.expansion)?;
     if let Some(credentials) = team {
         apply_kwargs(&mut upload.params, &credentials);
     }
     let settings = deps.files.files_settings.as_deref();
-    if let Some(Json::Object(config)) = get_files_provider_config(settings, provider)? {
+    let config = get_files_provider_config(settings, provider);
+    // Malformed settings fail first, but a bad path needs no settings to be rejected.
+    if config.is_ok() || (settings.is_none() && matches!(selected, Provider::Path(_))) {
+        let validation = selected.validate();
+        validation.map_err(|error| UploadPolicyError::Proxy(error.exception()))?;
+    }
+    if let Some(Json::Object(config)) = config? {
         apply_kwargs(&mut upload.params, &config);
     }
     upload.custom_llm_provider = Some(Some(provider.to_owned()));
-    let file = deps
-        .write
-        .create_file(ClientKind::Asynchronous, &upload)
-        .await?;
-    Ok(RoutedFile::Provider(file))
+    let write = deps.write.create_file(ClientKind::Asynchronous, &upload);
+    Ok(RoutedFile::Provider(write.await?))
 }
 
 // the upload a named model routes: its file, the caller it is authorized for, and the model
@@ -217,6 +222,9 @@ where
             model: model.to_owned(),
         });
     };
+    Provider::Model(provider)
+        .validate()
+        .map_err(|error| UploadPolicyError::Proxy(error.exception()))?;
     let mut upload = call.upload;
     upload.custom_llm_provider = Some(Some(provider.clone()));
     apply_kwargs(&mut upload.params, &credentials);
@@ -230,19 +238,6 @@ where
         file.id = encoded;
     }
     Ok(file)
-}
-
-// open-source LiteLLM has no managed_files hook, so a target upload past storage stops here
-fn managed_hook_missing() -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message: "Managed files hook not found".to_owned(),
-        error_type: "internal_server_error".to_owned(),
-        param: None,
-        code: ExceptionCode::Status(500),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }
 
 fn upload_purpose<Logger, Client>(

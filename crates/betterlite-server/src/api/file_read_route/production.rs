@@ -36,7 +36,6 @@ use super::ports::{
     ReadKey,
 };
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
-use crate::auth::route_match::file_paths::{self, ProviderCheck};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::shared::Shared;
 
@@ -228,7 +227,6 @@ fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
         FileReadError::Timeout(timeout) => FileReadFailure::Raised(timeout.to_string()),
         FileReadError::Secret(secret) => FileReadFailure::Raised(secret.to_string()),
         FileReadError::UnknownProvider { name, .. } => {
-            file_paths::record(ProviderCheck::Rejected);
             FileReadFailure::Raised(format!("'{name}' is not a valid LlmProviders"))
         }
         FileReadError::Unsupported { provider, function } => errors::http(

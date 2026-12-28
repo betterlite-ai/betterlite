@@ -12,6 +12,7 @@ use super::file_upload_options::managed::{MANAGED_FILE_ID_PREFIX, validate_manag
 use super::managed_resource_ids::is_base64_encoded_unified_id;
 use super::model_credentials::prepare_data_with_credentials;
 
+pub mod provider;
 mod tests;
 
 pub async fn admit(

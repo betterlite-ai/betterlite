@@ -100,6 +100,22 @@ async fn composed_file_lifecycle(
     .unwrap();
     let base = format!("http://{}{suffix}", provider.address);
     let app = file_app(name, model, &base);
+    check_file_actions(app, name, purpose, projected).await;
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || provider.finish());
+    let requests = tasks.join_next().await.unwrap().unwrap().unwrap();
+    let [create, read, content, list, remove] = requests.as_slice() else {
+        panic!("expected one call per action")
+    };
+    assert!(create.line.starts_with("POST /v1/files "));
+    assert!(create.body.contains("hello"));
+    assert!(read.line.starts_with("GET /v1/files/f "));
+    assert!(content.line.starts_with("GET /v1/files/f/content "));
+    assert!(list.line.starts_with("GET /v1/files "));
+    assert!(remove.line.starts_with("DELETE /v1/files/f "));
+}
+
+async fn check_file_actions(app: Router, name: &str, purpose: &str, projected: &str) {
     let (created, record) =
         answer_of(app.clone().oneshot(upload(name, purpose)).await.unwrap()).await;
     assert_eq!(created, StatusCode::OK, "{record}");
@@ -125,18 +141,6 @@ async fn composed_file_lifecycle(
     let (removed, result) = answer_of(app.oneshot(deletion).await.unwrap()).await;
     assert_eq!(removed, StatusCode::OK, "{result}");
     assert_eq!(result.get("deleted").unwrap(), true);
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || provider.finish());
-    let requests = tasks.join_next().await.unwrap().unwrap().unwrap();
-    let [create, read, content, list, remove] = requests.as_slice() else {
-        panic!("expected one call per action")
-    };
-    assert!(create.line.starts_with("POST /v1/files "));
-    assert!(create.body.contains("hello"));
-    assert!(read.line.starts_with("GET /v1/files/f "));
-    assert!(content.line.starts_with("GET /v1/files/f/content "));
-    assert!(list.line.starts_with("GET /v1/files "));
-    assert!(remove.line.starts_with("DELETE /v1/files/f "));
 }
 
 #[rstest]
@@ -303,6 +307,41 @@ async fn model_routed_provider_failure_is_preserved(
     assert_eq!(
         seen_lines(&seen),
         [format!("{method} {path} Bearer sk-batch-read")]
+    );
+}
+
+fn json_model(mut request: Request<Body>) -> Request<Body> {
+    request
+        .headers_mut()
+        .insert("content-type", "application/json".parse().unwrap());
+    *request.body_mut() = Body::from(r#"{"model":"m"}"#);
+    request
+}
+
+#[rstest]
+#[case::same_upload_provider(multipart(
+    "/veniceai/v1/files",
+    &[("purpose", "assistants"), ("model", "m")],
+))]
+#[case::different_content_provider(get("/unknown-provider/v1/files/f/content?model=m"))]
+#[case::json_content(json_model(get("/unknown-provider/v1/files/f/content")))]
+#[case::json_retrieve(json_model(get("/unknown-provider/v1/files/f")))]
+#[case::json_list(json_model(get("/unknown-provider/v1/files")))]
+#[case::json_delete(json_model(delete("/unknown-provider/v1/files/f")))]
+#[tokio::test]
+async fn unknown_model_provider(#[case] request: Request<Body>) {
+    let app = file_app("veniceai", "veniceai/gpt-4o", "http://127.0.0.1:1");
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "internal_server_error"
+    );
+    assert_eq!(body.pointer("/error/code").unwrap(), "500");
+    assert!(body.pointer("/error/param").unwrap().is_null());
+    assert_eq!(
+        body.pointer("/error/message").unwrap(),
+        "'veniceai' is not a valid LlmProviders"
     );
 }
 

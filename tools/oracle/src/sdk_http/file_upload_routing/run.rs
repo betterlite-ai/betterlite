@@ -17,6 +17,7 @@ use betterlite_core::api::file_upload_routing::executed::ExecutedProbe;
 use betterlite_core::api::file_upload_routing::route::{
     RouteDeps, RouteRequest, route_create_file,
 };
+use betterlite_core::api::managed_file_routes::provider::Provider;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_db::auxiliary_repository::file_content::ManagedFileContentRepository;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -224,7 +225,7 @@ async fn route(step: &UploadStep, shared: &Shared<'_>, backend: Backend) -> Step
         target_model_names: &step.target_model_names,
         is_router_model: step.is_router_model,
         router_model: step.router_model.as_deref(),
-        custom_llm_provider: &step.custom_llm_provider,
+        custom_llm_provider: Provider::Hint(&step.custom_llm_provider),
         model: step.model.as_deref(),
         target_storage: step.target_storage.as_deref(),
     };
