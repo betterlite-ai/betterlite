@@ -309,5 +309,33 @@ call:
           - url_contains: /oauth2/v2.0/token
             status: 401
             body: '{"access_token":"tok-1","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","tid":"tenant","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}'
+      - environment: {}
+        client_id: client
+        username: user@example.com
+        password: password
+        replies:
+          - url_contains: well-known
+            status: 200
+            body: '{"authorization_endpoint":"https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize","token_endpoint":"https://login.microsoftonline.com/organizations/oauth2/v2.0/token"}'
+          - url_contains: userrealm
+            status: 200
+            body: '{}'
+          - url_contains: /oauth2/v2.0/token
+            status: 200
+            body: '{"access_token":"tok-1","expires_in":900,"id_token":"header.eyJhdWQiOiJjbGllbnQiLCJleHAiOjE3MDAwMDA5MDAsImlzcyI6Imh0dHBzOi8vaXNzdWVyL3QiLCJ1cG4iOiJ1c2VyIn0.sig"}'
+      - environment: {}
+        client_id: client
+        username: user@example.com
+        password: password
+        replies:
+          - url_contains: well-known
+            status: 200
+            body: '{"authorization_endpoint":"https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize","token_endpoint":"https://login.microsoftonline.com/organizations/oauth2/v2.0/token"}'
+          - url_contains: userrealm
+            status: 200
+            body: '{}'
+          - url_contains: /oauth2/v2.0/token
+            status: 403
+            body: '{"access_token":"tok-1","expires_in":900,"id_token":"header.eyJhdWQiOiJjbGllbnQiLCJleHAiOjE3MDAwMDA5MDAsImlzcyI6Imh0dHBzOi8vaXNzdWVyL3QiLCJ1cG4iOiJ1c2VyIn0.sig"}'
 env: {}
 compare: {ignore: []}

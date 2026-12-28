@@ -6,15 +6,20 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{UpstreamResponse, base_builder};
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
+use tracing::subscriber::with_default;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::azure_client_secret::transport::{Clock, HttpReply};
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
+use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
     GrantReply, HttpRequest, ReplyError, Transport, retry_delay, retry_post,
@@ -24,6 +29,7 @@ use fixture::{
     CLIENT, Fixture, FixtureTransport, HOST, Reply, USERNAME, form_map, input, input_for, openid,
     scope_set, token,
 };
+use logs::Capture;
 use scenarios::token_body;
 
 mod fixture;
@@ -699,4 +705,65 @@ fn whole_second_clock() {
     assert_eq!(fixture.clock.now_unix(), Duration::from_secs(12));
     fixture.clock.set(-1);
     assert_eq!(fixture.clock.now_unix(), Duration::ZERO);
+}
+
+#[rstest]
+#[case::success_status(200, "")]
+#[case::forbidden(403, "")]
+#[case::no_uid(200, r#","client_info":"eyJ1dGlkIjoidCJ9""#)]
+#[case::no_utid(200, r#","client_info":"eyJ1aWQiOiJ1In0""#)]
+fn account_requires_subject(#[case] status: u16, #[case] extra: &str) {
+    let payload = URL_SAFE_NO_PAD
+        .encode(r#"{"aud":"client","exp":1700000900,"iss":"https://issuer/t","upn":"user"}"#);
+    let body = format!(
+        r#"{{"id_token":"header.{payload}.sig","access_token":"access","expires_in":900{extra}}}"#
+    );
+    let error = grant::grant(status, None, &body).unwrap_err();
+    assert_eq!(error.to_string(), "Authentication failed: 'sub'");
+    assert_eq!(error.wire_status(), Some(status));
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            sdk_status: None,
+            source: PasswordTokenError::Account {
+                source: RecordError::ClaimMissing { claim: "sub" }
+            },
+            ..
+        }
+    ));
+}
+
+#[rstest]
+#[case::invalid_json("YmFk", true)]
+#[case::bad_encoding("!!!!", false)]
+fn account_failure_stops_oidc(#[case] client_info: &str, #[case] json: bool) {
+    let payload = URL_SAFE_NO_PAD.encode(
+        r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+    );
+    let body = format!(
+        r#"{{"id_token":"header.{payload}.sig","access_token":"access","expires_in":900,"client_info":"{client_info}"}}"#
+    );
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let error = with_default(subscriber, || grant::grant(200, None, &body)).unwrap_err();
+    let events = capture.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message, "Azure ID token has expired");
+    assert_eq!(
+        error.to_string(),
+        "Authentication failed: invalid client_info"
+    );
+    let UsernamePasswordError::Authentication {
+        status: 200,
+        sdk_status: None,
+        source: PasswordTokenError::Account { source },
+    } = error
+    else {
+        panic!("expected an account cache rejection");
+    };
+    if json {
+        assert!(matches!(source, RecordError::ClientInfoJson(_)));
+    } else {
+        assert!(matches!(source, RecordError::ClientInfoBase64(_)));
+    }
 }

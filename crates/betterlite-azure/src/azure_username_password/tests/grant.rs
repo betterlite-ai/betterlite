@@ -70,7 +70,7 @@ pub(super) fn authority() -> Authority {
     }
 }
 
-fn grant(
+pub(super) fn grant(
     status: u16,
     media: Option<&str>,
     body: &str,
@@ -474,9 +474,13 @@ fn supplied_account_needs_subject_before_raw_identity() {
     assert_eq!(error.wire_status(), Some(200));
     assert!(matches!(
         error,
-        UsernamePasswordError::Token(PasswordTokenError::Record(RecordError::ClaimMissing {
-            claim: "sub"
-        }))
+        UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::Account {
+                source: RecordError::ClaimMissing { claim: "sub" }
+            }
+        }
     ));
     let empty = body.replace(r#"{"aud":"ignored"}"#, "{}");
     assert_eq!(grant(200, None, &empty).unwrap().record.username, "user");

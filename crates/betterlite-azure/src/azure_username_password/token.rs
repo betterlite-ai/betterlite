@@ -14,10 +14,10 @@ use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::token::decode_client_secret_token;
 use crate::azure_client_secret::transport::{Clock, HttpMethod};
 
-use super::decode_identity;
 use super::record::{self, AuthenticationRecord, RecordError};
 use super::transport::{GrantReply, HttpRequest, ReplyError, Transport};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
+use super::{check_account, decode_identity};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct IdentityClaims {
@@ -66,6 +66,11 @@ pub enum PasswordTokenError {
     Audience,
     #[error("the token response field {field} has the wrong type")]
     FieldType { field: &'static str },
+    #[error("{}", if matches!(source, RecordError::ClaimMissing { .. }) { "'sub'" } else { "invalid client_info" })]
+    Account {
+        #[from]
+        source: RecordError,
+    },
     #[error("Failed to build AuthenticationRecord from unexpected identity token")]
     Record(#[source] RecordError),
     #[error(transparent)]
@@ -131,24 +136,22 @@ fn identity_claims(
     client_id: &str,
     now: i64,
 ) -> Result<ClaimsEnvelope, PasswordTokenError> {
-    let Some(raw) = &envelope.id_token else {
+    let raw = envelope.id_token.as_ref();
+    let decode = |token: &SecretString| decode_identity(token.expose_secret(), client_id, now);
+    let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> = serde_json::from_slice(bytes)?;
+    if envelope.error.is_none() {
+        let subject = match (supplied.id_token_claims, raw) {
+            (Some(claims), _) if !claims.is_empty() => claims.contains_key("sub"),
+            (_, Some(token)) => decode(token)?.sub.is_some(),
+            (_, None) => true,
+        };
+        check_account(supplied.client_info.as_deref(), subject)?;
+    }
+    let Some(token) = raw else {
         return Ok(serde_json::from_slice(bytes)?);
     };
-    let decode = || decode_identity(raw.expose_secret(), client_id, now);
-    let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> = serde_json::from_slice(bytes)?;
-    // The account cache only validates the raw identity when broker claims are unavailable.
-    if envelope.error.is_none() {
-        let subject = match supplied.id_token_claims {
-            Some(claims) if !claims.is_empty() => claims.contains_key("sub"),
-            Some(_) | None => decode()?.sub.is_some(),
-        };
-        if !subject && supplied.client_info.is_none() {
-            let missing = RecordError::ClaimMissing { claim: "sub" };
-            return Err(PasswordTokenError::Record(missing));
-        }
-    }
     Ok(ClaimsEnvelope {
-        id_token_claims: Some(decode()?),
+        id_token_claims: Some(decode(token)?),
         client_info: supplied.client_info,
     })
 }

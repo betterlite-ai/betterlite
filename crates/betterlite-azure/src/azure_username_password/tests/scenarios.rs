@@ -227,7 +227,7 @@ fn identity_token_failures() {
     let malformed_client_info = r#"{"access_token":"tok","expires_in":3600,"id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"},"client_info":"not-base64!!"}"#;
     assert_eq!(
         token_error(200, malformed_client_info),
-        "Failed to build AuthenticationRecord from unexpected identity token"
+        "Authentication failed: invalid client_info"
     );
 }
 

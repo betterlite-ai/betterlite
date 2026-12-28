@@ -2,14 +2,16 @@ use std::io;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
-use serde::de::Error as _;
+use serde::de::{Error as _, IgnoredAny};
 use serde_json::{Error as JsonError, Number};
 use serde_with::{OneOrMany, serde_as};
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
+use record::RecordError;
 use token::{IdentityClaims, PasswordTokenError as TokenError};
 
 pub mod authority;
@@ -115,4 +117,17 @@ fn decode_identity(raw: &str, client_id: &str, now: i64) -> Result<IdentityClaim
         tracing::warn!("Azure ID token has expired");
     }
     Ok(id.claims)
+}
+
+fn check_account(client_info: Option<&str>, subject: bool) -> Result<(), RecordError> {
+    if let Some(raw) = client_info {
+        let bytes = URL_SAFE_NO_PAD_INDIFFERENT.decode(raw)?;
+        let info: IndexMap<String, IgnoredAny> = serde_json::from_slice(&bytes)?;
+        if info.contains_key("uid") && info.contains_key("utid") {
+            return Ok(());
+        }
+    }
+    subject
+        .then_some(())
+        .ok_or(RecordError::ClaimMissing { claim: "sub" })
 }
