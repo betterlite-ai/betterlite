@@ -1,6 +1,6 @@
 pub(crate) mod deployment;
 mod entries;
-mod studio;
+pub(crate) mod studio;
 mod tests;
 
 use std::sync::Arc;
@@ -28,7 +28,6 @@ use opentelemetry::context::FutureExt as _;
 use thiserror::Error;
 
 use self::entries::Entry;
-use self::studio::Providers;
 use super::router_calls::error::RouterCallsError;
 use super::router_calls::{CallExecutors, router_calls};
 use crate::api::video_edit_extension_routes::EditSession;
@@ -91,21 +90,11 @@ impl VideoRuntime {
             generic: Arc::new(bound),
         })
     }
-}
 
-pub(crate) fn jobs(
-    state: &Arc<ServerState>,
-    runtime: Option<&VideoRuntime>,
-    request: &mut VideoContentRequest,
-) {
-    request.direct = Arc::new(Providers {
-        state: Arc::clone(state),
-        other: Arc::clone(&request.direct),
-    });
-    if let Some(active) = runtime {
-        request.view = Some(Arc::<RouteViews>::clone(&active.view));
+    pub(crate) fn bind_jobs(&self, request: &mut VideoContentRequest) {
+        request.view = Some(Arc::<RouteViews>::clone(&self.view));
         let sdk = VideoSession::Jobs(Arc::clone(&request.direct));
-        request.router = Some(active.bind(sdk, &request.fields, request.team_id.as_deref()));
+        request.router = Some(self.bind(sdk, &request.fields, request.team_id.as_deref()));
     }
 }
 
