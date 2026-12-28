@@ -27,7 +27,7 @@ from betterlite._completion.arguments import (
 )
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
-from betterlite._router.endpoint_table import logit_bias_value
+from betterlite._router.endpoint_table import BIAS
 from betterlite._router_types import (
     AlertingConfig,
     AllowedFailsPolicy,
@@ -42,9 +42,8 @@ from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT",
-    "FALLBACKS", "RouterOptions",
-    "Strategies", "fallback_list", "native_router", "normalize_strategy",
-    "ptu_pricing", "settings_text", "timeouts", "zero_pricing",
+    "FALLBACKS", "RouterOptions", "Strategies", "fallback_list", "native_router",
+    "normalize_strategy", "ptu_pricing", "settings_text", "timeouts", "zero_pricing",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -73,10 +72,15 @@ _CallConverter: TypeAlias = Callable[[CallValue], JsonValue]
 _Params: TypeAlias = dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
 
 
+def _logit_bias(value: CallValue) -> dict[str, JsonValue]:
+    fields = BIAS.validate_python(value, strict=True)
+    return {str(key): bias for key, bias in fields.items()}
+
+
 def _normalize_bias(params: Mapping[str, CallValue]) -> Mapping[str, CallValue]:
     match params:
         case {"logit_bias": bias} if bias is not None:
-            return {**params, "logit_bias": logit_bias_value(bias)}
+            return {**params, "logit_bias": _logit_bias(bias)}
         case object():
             return params
 
@@ -139,9 +143,7 @@ def fallback_list(
     return deepcopy(supplied)
 
 
-def timeouts(
-    timeout: float | None,
-) -> tuple[float, float | None, float | None, float | None]:
+def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
     raw = env_str("REQUEST_TIMEOUT", "")
     if not betterlite.request_timeout_explicitly_set and configured == DEFAULT_TIMEOUT:
@@ -151,8 +153,8 @@ def timeouts(
     # Native routing treats the environment as a stream deadline only with a constructor timeout.
     native = timeout if raw or configured is None else configured
     if timeout is None:
-        return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
-    return timeout, configured, native, None if raw else configured
+        return DEFAULT_TIMEOUT if configured is None else configured, None, native
+    return timeout, configured, native
 
 
 def ptu_pricing(info: dict[str, JsonValue]) -> bool:
@@ -218,7 +220,7 @@ def _deployments(
 
 
 _CALL_CONVERTERS: Final[dict[str, _CallConverter]] = {
-    "logit_bias": logit_bias_value,
+    "logit_bias": _logit_bias,
     "response_format": response_format_value,
     "request_timeout": timeout_value,
     "timeout": timeout_value,

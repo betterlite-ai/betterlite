@@ -6,7 +6,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::answer_metadata::{ASYNC_CALL, Answered, stamped, timed_call};
-use super::completion::routed_target;
 use super::mirror::silent_mirrors;
 use super::ports::CallCompaction;
 use super::support::{
@@ -121,7 +120,7 @@ pub(crate) async fn complete_attempt(
         release_slot(slot);
         return Err(error);
     }
-    let target = routed_target(parts.async_target.as_ref(), &arguments);
+    let target = parts.async_target.as_ref();
     let logging = context.scope.logging.as_ref();
     let answered = match timed_call(parts, target, ASYNC_CALL, arguments, logging).await {
         Ok(answered) => answered,
@@ -204,7 +203,13 @@ async fn attempt_arguments(
     start_async_mirrors(router, &mut params, context)?;
     let model_name = text_field(&params, "model")?.to_owned();
     context.model_name = Some(model_name.clone());
-    let mut arguments = finish_arguments(router, &mut params, context, ClientKind::Async)?;
+    let mut arguments = finish_arguments(
+        &mut params,
+        parts.clients.as_ref(),
+        context,
+        ClientKind::Async,
+        router.settings.cache_responses,
+    )?;
     router.record_count(&model_name, CountKind::Total);
     arguments.shift_remove(SILENT_MODEL);
     arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);
@@ -246,27 +251,6 @@ pub(crate) fn attempt_error(
         router.parts.stamps.stamp(&mut error, picked, request);
     }
     error
-}
-
-pub(super) fn apply_stream_deadline(
-    router: &RouterCompletion,
-    context: &AttemptContext,
-    kwargs: &mut RequestMap,
-) {
-    let key = "stream_timeout";
-    let choices = [
-        context.request.get(key),
-        context.deployment.litellm_params.get(key),
-        router.settings.default_litellm_params.get(key),
-    ];
-    if matches!(context.request.get("stream"), Some(Json::Bool(true)))
-        && let Some(timeout) = choices
-            .into_iter()
-            .flatten()
-            .find(|value| !matches!(value, Json::Null))
-    {
-        kwargs.insert(String::from("timeout"), timeout.clone());
-    }
 }
 
 // _acompletion's and _completion's preamble: the group, the messages and the streaming fallback's request copy.

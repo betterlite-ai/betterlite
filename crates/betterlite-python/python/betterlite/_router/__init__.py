@@ -11,8 +11,7 @@ from betterlite import _router_types as models
 from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
-from betterlite._router.calls import native_errors
-from betterlite._router.chat import RouterCalls, native_defaults
+from betterlite._router.calls import RouterCalls, native_errors
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -114,9 +113,7 @@ class Router(RouterCalls, RouterEndpoints):
             settings.CONTENT_FALLBACKS, content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
         )
-        self.timeout, self.request_timeout, native_timeout, stream_default = settings.timeouts(
-            timeout
-        )
+        self.timeout, self.request_timeout, native_timeout = settings.timeouts(timeout)
         options = settings.RouterOptions(
             set_verbose=set_verbose, debug_level=debug_level,
             ignore_invalid_deployments=ignore_invalid_deployments,
@@ -149,11 +146,8 @@ class Router(RouterCalls, RouterEndpoints):
             caching_groups=caching_groups, client_ttl=client_ttl, polling_interval=polling_interval,
             default_priority=default_priority, num_retries=retries,
             max_fallbacks=betterlite.max_fallbacks if max_fallbacks is None else max_fallbacks,
-            timeout=native_timeout,
-            stream_timeout=stream_timeout, default_litellm_params=native_defaults(
-                default_litellm_params,
-                stream_default if stream_timeout is None else stream_timeout,
-            ),
+            timeout=native_timeout, stream_timeout=stream_timeout,
+            default_litellm_params=default_litellm_params,
             default_fallbacks=default_fallbacks, fallbacks=self.fallbacks,
             context_window_fallbacks=self.context_window_fallbacks,
             content_policy_fallbacks=self.content_policy_fallbacks,
@@ -172,11 +166,14 @@ class Router(RouterCalls, RouterEndpoints):
         )
         with native_errors():
             native = settings.native_router(text, TOOL_CALLS)
-            RouterCalls.__init__(self, native, default_litellm_params)
+            RouterCalls.__init__(self, native)
             RouterEndpoints.__init__(self, NativeRouterEndpoints(native))
 
         self._init_state(DeploymentCatalog(text))
         self._apply_options(options)
+        self.default_litellm_params: dict[str, CallValue] = (
+            {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
+        )
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)

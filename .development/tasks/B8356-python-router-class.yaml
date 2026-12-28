@@ -64,7 +64,7 @@ checks:
     run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_class.py -k signature
   - id: router-class-build
     why: The router cannot be built or called, or two routers share a default list.
-    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_class.py crates/betterlite-python/tests/test_router_defaults.py -k build
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_class.py -k build
   - id: router-class-settings
     why: A default value is refused, or a changed unsupported value is ignored.
     run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_class.py -k settings
@@ -89,6 +89,7 @@ out_of_scope:
   - "B5078 owns the chat methods, B8355 the other call methods, B6022 the native router and its settings keys, B165 CustomRoutingStrategyBase."
   - "B8584 ports the pydantic models of litellm/types/router.py into `betterlite._router_types`; this task only re-exports them."
   - "Router._remove_optional_callbacks_of_type and the callback registration in __init__ manage LiteLLM's global callback lists, which the wheel does not have."
+  - "B10661 applies the selected deployment's default_litellm_params on each router completion (the merger at router_completion.rs:157-175 is never called from support.rs:41-67); mock_response, mock_timeout and exception mocks stay on main's path (B255, B5078, B158)."
 pitfalls:
   - "`model_group_alias` defaults to `{}` but `default_fallbacks` to None; compare each argument with its own default, not with a falsy check."
   - "`router_general_settings` defaults to an instance, `RouterGeneralSettings()`, so compare by value, not identity."

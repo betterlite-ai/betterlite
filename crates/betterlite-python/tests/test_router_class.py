@@ -14,13 +14,12 @@ import httpx
 import pytest
 import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
-from completion_server import BROKEN_MODEL, GOOD_KEY, GOOD_MODEL, RATE_LIMITED_KEY, CompletionServer
+from completion_server import BROKEN_MODEL, GOOD_KEY, GOOD_MODEL, CompletionServer
 from endpoint_server import EndpointServer
 from pydantic import JsonValue
-from responses_server import ResponsesServer
 from test_model_info import REFERENCE_COST
-from test_native_router_call import ErrorPayload, deployment, generic_error_payload
-from test_router_calls import PROMPT, Answer, reply
+from test_native_router_call import deployment
+from test_router_calls import Answer, reply
 from typing_extensions import override
 
 import betterlite
@@ -30,12 +29,8 @@ import betterlite._router_types as router_models
 from betterlite import Router
 from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
-from betterlite._completion.completion import settle_outcome
-from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
-from betterlite._router.chat import RouterChat
-from betterlite._router.endpoint_table import endpoint_request, text_arguments
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
@@ -107,6 +102,7 @@ EMPTY_PLUGINS: Final[list[router_types.RoutingPlugin]] = []
 def _restore_router_globals() -> Iterator[None]:
     costs = betterlite.model_cost.copy()
     reference_costs = deepcopy(REFERENCE_COST.model_cost)
+    models = betterlite.open_ai_chat_completion_models.copy()
     original = (
         betterlite.suppress_debug_info, betterlite.redact_user_api_key_info,
         betterlite.allowed_fails, betterlite.num_retries,
@@ -122,6 +118,7 @@ def _restore_router_globals() -> Iterator[None]:
         betterlite.model_cost.update(costs)
         REFERENCE_COST.model_cost.clear()
         REFERENCE_COST.model_cost.update(reference_costs)
+        betterlite.open_ai_chat_completion_models.intersection_update(models)
         if betterlite.cache is not original[-1]:
             disable_cache()
         (
@@ -158,23 +155,13 @@ def test_build_completion(provider: CompletionServer, *, inherited: bool) -> Non
     ]
     if inherited:
         betterlite.fallbacks = fallbacks
-        router = Router(models, num_retries=0, default_litellm_params={"disable_fallbacks": True})
+        router = Router(models, num_retries=0)
     else:
         router = Router(models, fallbacks=fallbacks, num_retries=0)
     answer = asyncio.run(router.acompletion("primary", [{"role": "user", "content": "echo"}]))
     assert [call["body"].get("model") for call in provider.calls] == [BROKEN_MODEL, GOOD_MODEL]
     assert reply(answer).model == GOOD_MODEL
     assert (router.fallbacks, router.num_retries) == (fallbacks, 0)
-
-
-def test_build_retry_defaults(provider: CompletionServer) -> None:
-    first = cooldown.deployment(provider.url, cooldown.FIRST, RATE_LIMITED_KEY, 1)
-    params = JSON_OBJECT.validate_python(first["litellm_params"])
-    first["litellm_params"] = {**params, "num_retries": 1}
-    second = cooldown.deployment(provider.url, GOOD_MODEL, GOOD_KEY, 2)
-    router = Router([first, second], num_retries=0, default_litellm_params={"num_retries": 0})
-    assert reply(asyncio.run(router.acompletion("group", PROMPT))).model == GOOD_MODEL
-    assert [call["body"].get("model") for call in provider.calls] == [cooldown.FIRST, GOOD_MODEL]
 
 
 def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -321,48 +308,6 @@ def test_build_endpoint() -> None:
     assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
-def test_build_chat(provider: CompletionServer, *, asynchronous: bool) -> None:
-    models = [
-        deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY),
-        deployment("other", "openai/gpt-4o-mini", provider.url, GOOD_KEY),
-    ]
-    timeout = httpx.Timeout(8, connect=1)
-    defaults: dict[str, CallValue] = {"timeout": timeout, "model": "structured"}
-    if asynchronous:
-        defaults["acompletion"] = True
-    router = Router(models, default_litellm_params=defaults)
-    assert router.chat.__class__ is RouterChat
-    assert router.chat.params["timeout"] == timeout
-    assert router.chat.completions.params["timeout"] == timeout
-    assert "acompletion" not in router.chat.params
-    create = router.chat.completions.create
-    asyncio.run(settle_outcome(create(messages=PROMPT, model="other")))
-    result = create(messages=PROMPT)
-    assert inspect.isawaitable(result) is asynchronous
-    match asyncio.run(settle_outcome(result)):
-        case ModelResponse() as answer:
-            assert answer.choices[0].message.content == "hello"
-        case CustomStreamWrapper():
-            pytest.fail("expected a non-streaming completion")
-    assert [call["body"].get("model") for call in provider.calls] == ["gpt-4o-mini", "gpt-4o"]
-    assert provider.calls[1]["body"].get("messages") == [{"role": "user", "content": "Hi"}]
-    assert router.chat.params["timeout"] == timeout
-    assert router.chat.params["model"] == "structured"
-
-
-def test_build_chat_errors() -> None:
-    sync = Router()
-    with pytest.raises(ValueError, match="model"):
-        _ = sync.chat.completions.create(messages=[])
-    asynchronous = Router(default_litellm_params={"acompletion": True})
-    create = asynchronous.chat.completions.create
-    with pytest.raises(ValueError, match="model"):
-        asyncio.run(settle_outcome(create(messages=[])))
-    with pytest.raises(ValueError, match="stream"):
-        asyncio.run(settle_outcome(create(messages=[], model="chat", stream="invalid")))
-
-
 def test_build_defaults() -> None:
     first = Router()
     first.fallbacks.append({"primary": ["backup"]})
@@ -471,7 +416,7 @@ def test_build_package_timeout(
     assert inherited["timeout"] == configured
     assert separate["timeout"] == explicit.request_timeout
     assert "default_litellm_params" not in inherited
-    assert separate["default_litellm_params"] == {"stream_timeout": configured}
+    assert "default_litellm_params" not in separate
     monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
     assert Router(timeout=5).request_timeout == configured
     assert recorded[-1] == {"timeout": 5}
@@ -495,20 +440,6 @@ def test_build_timeout_import(
         [sys.executable, "-c", probe], capture_output=True, text=True, timeout=30, check=True,
     )
     assert done.stdout.strip() == expected
-
-
-class DeadlineRouter(Router):
-    @override
-    def _prepare_call(self, kwargs: dict[str, CallValue]) -> None:
-        super()._prepare_call(kwargs)
-        self.attempt_timeout = kwargs.get("timeout")
-
-    async def stream_error(self) -> ErrorPayload:
-        request = (
-            '{"call_type":"text_completion","args":{"model":"group","prompt":"hi",'
-            '"stream":true,"timeout":7}}'
-        )
-        return await generic_error_payload(self._native_router, request)
 
 
 def test_build_timeouts(
@@ -552,7 +483,6 @@ def test_build_explicit_settings() -> None:
     assert router.cache_responses is True
     assert router.default_priority == 1
     assert router.default_litellm_params == {"temperature": 0, "timeout": 8.0}
-    assert router.chat.params["timeout"] == router.default_litellm_params["timeout"]
     assert router.context_window_fallbacks == [{"small": ["large"]}]
     assert router.content_policy_fallbacks == [{"first": ["second"]}]
     assert router.allowed_fails_policy == AllowedFailsPolicy(TimeoutErrorAllowedFails=1)
@@ -664,51 +594,23 @@ def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
     }
 
 
-@pytest.mark.parametrize("deployed", [False, True])
-def test_build_response_format(
-    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]], *, deployed: bool,
-) -> None:
+def test_build_response_format(recorded: list[dict[str, JsonValue]]) -> None:
     options: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
-    override_format: dict[str, JsonValue] = {"type": "json_object"}
-    timeout = httpx.Timeout(9, read=4)
-    with ResponsesServer() as server:
-        monkeypatch.setenv("OPENAI_API_BASE", server.url)
-        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
-        params: dict[str, CallValue] = {
-            "model": "openai/gpt-4o", "api_key": GOOD_KEY, "api_base": server.url, "timeout": 8,
-        }
-        defaults: dict[str, CallValue] = {"timeout": 2}
-        (params if deployed else defaults).update(options)
-        model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
-        router = DeadlineRouter([model], default_litellm_params=defaults)
-        router.completion("structured", PROMPT)
-        first = router.attempt_timeout
-        asyncio.run(router.acompletion("structured", PROMPT, request_timeout=6))
-        assert (first, router.attempt_timeout) == (None, 6)
-        router.completion("structured", PROMPT, response_format=override_format)
-        asyncio.run(router.acompletion("structured", PROMPT, logit_bias={15: 1}))
-        router.chat.params["model"] = "structured"
-        result = router.chat.completions.create(messages=PROMPT, timeout=timeout)
-        asyncio.run(settle_outcome(result))
+    params: dict[str, CallValue] = {"model": "openai/gpt-4o", **options}
+    model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
+    router = Router([model], default_litellm_params=options)
     (settings,) = recorded
-    direct, asynchronous, override_sync, override_async, chat = server.calls
-    schema = response_format_value(Answer)
-    bias: dict[str, JsonValue] = {"12": -3}
-    for call in (direct, asynchronous, chat):
-        assert call["body"].get("response_format") == schema
-        assert call["body"].get("logit_bias") == bias
-    assert override_sync["body"].get("response_format") == override_format
-    assert override_async["body"].get("logit_bias") == {"15": 1}
-    assert router.chat.params["timeout"] == timeout
-    if deployed:
-        assert params["response_format"] is Answer
-        assert params["logit_bias"] == {12: -3}
-    else:
-        assert settings["default_litellm_params"] == {
-            "response_format": schema, "logit_bias": bias, "timeout": 2,
-        }
-        assert router.chat.params["response_format"] is Answer
-        assert router.default_litellm_params["response_format"] is Answer
+    expected: dict[str, JsonValue] = {
+        "response_format": response_format_value(Answer), "logit_bias": {"12": -3},
+    }
+    assert settings["default_litellm_params"] == expected
+    assert settings["model_list"] == [
+        {"model_name": "structured", "litellm_params": {"model": "openai/gpt-4o", **expected}},
+    ]
+    assert params["response_format"] is Answer
+    assert params["logit_bias"] == {12: -3}
+    assert router.default_litellm_params["response_format"] is Answer
+    assert router.default_litellm_params["logit_bias"] is not options["logit_bias"]
 
 
 def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
@@ -837,15 +739,41 @@ def test_build_rate_inheritance() -> None:
     assert shared.get("off_peak_pricing") is None
 
 
-def test_settings_text_format() -> None:
-    arguments = text_arguments({
-        "prompt": "hello", "response_format": Answer, "logit_bias": {12: -3},
-    })
-    assert arguments["response_format"] is Answer
-    request = JSON_OBJECT.validate_json(endpoint_request(arguments))
-    assert request["response_format"] == response_format_value(Answer)
-    assert request["logit_bias"] == {"12": -3}
-    assert request["prompt"] == "hello"
+def test_build_priced_orgs() -> None:
+    entry: dict[str, JsonValue] = {
+        "model_name": "priced",
+        "litellm_params": {
+            "model": GOOD_MODEL, "organization": ["x", "y"], "input_cost_per_token": 0.007,
+        },
+        "model_info": {"id": "priced-organizations"},
+    }
+    reference = REFERENCE.Router([entry])
+    try:
+        router = Router([entry])
+        first, second = router.model_list
+        assert "cache_read_input_token_cost" not in first["model_info"]
+        assert second["model_info"]["cache_read_input_token_cost"] is not None
+        assert second["model_info"]["input_cost_per_token_priority"] is not None
+        assert router.model_list == reference.model_list
+    finally:
+        reference.discard()
+
+
+def test_build_openrouter() -> None:
+    sets: ReferenceSets = importlib.import_module("litellm")
+    backend, stripped = "openrouter/tenant/llm-test", "tenant/llm-test"
+    entry: dict[str, JsonValue] = {
+        "model_name": "tenant", "litellm_params": {"model": backend},
+        "model_info": {"id": "openrouter/tenant/replica-test", "litellm_provider": "openrouter"},
+    }
+    reference = REFERENCE.Router([entry])
+    try:
+        Router([entry])
+        assert stripped in betterlite.openrouter_models & sets.openrouter_models
+    finally:
+        reference.discard()
+        for models in (betterlite.openrouter_models, sets.openrouter_models):
+            models.difference_update((backend, stripped, "tenant/replica-test"))
 
 
 def test_settings_models() -> None:

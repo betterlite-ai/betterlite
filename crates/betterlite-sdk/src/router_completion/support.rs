@@ -2,21 +2,13 @@ use std::mem::take;
 
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::acompletion::apply_stream_deadline;
-use super::ports::ApiBaseLookup;
+use super::ports::{ApiBaseLookup, DeploymentClients};
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
-use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
+use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
 use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::{CallOutcome, ChatStream};
-
-const ROUTER_CONTROLS: &str = "timeout request_timeout stream_timeout num_retries retry_after \
-    retry_policy model_group_retry_policy default_fallbacks context_window_fallbacks \
-    content_policy_fallbacks max_fallbacks disable_fallbacks include_fallback_errors priority \
-    specific_deployment client shared_session logger_fn litellm_logging_obj acompletion silent_model";
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
 pub(crate) struct AttemptContext {
@@ -47,72 +39,32 @@ pub(crate) fn prepare_call(request: &mut RequestMap, attempt: &str) -> Result<St
 
 // _update_kwargs_with_deployment and input_kwargs in LiteLLM's order, with the client its path picks.
 pub(crate) fn finish_arguments(
-    router: &RouterCompletion,
     params: &mut JsonObject,
+    clients: &dyn DeploymentClients,
     context: &mut AttemptContext,
     kind: ClientKind,
+    cache_responses: bool,
 ) -> Result<RequestMap, RouterError> {
-    let clients = router.parts.clients.as_ref();
     context
         .request
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
-    let requested_choice = context.request.contains_key("tool_choice");
     clients.update(&context.deployment, &mut context.request)?;
-    if !requested_choice && context.request.get("tool_choice") == Some(&Json::Null) {
-        context.request.shift_remove("tool_choice");
-    }
     context.request.shift_remove(SILENT_MODEL);
-    let mut kwargs = context.request.clone();
-    if !router.settings.default_litellm_params.is_empty() {
-        router.update_kwargs_with_default_litellm_params(&mut kwargs, "metadata")?;
-        // The provider can retry independently, so router controls must not become its defaults.
-        kwargs.retain(|name, _| {
-            context.request.contains_key(name)
-                || !ROUTER_CONTROLS
-                    .split_ascii_whitespace()
-                    .any(|key| key == name.as_str())
-        });
-    }
-    apply_stream_deadline(router, context, &mut kwargs);
     let potential = match kind {
-        ClientKind::Sync => clients.sync_client(&context.deployment, &kwargs),
-        ClientKind::Async => clients.async_client(&context.deployment, &kwargs),
+        ClientKind::Sync => clients.sync_client(&context.deployment, &context.request),
+        ClientKind::Async => clients.async_client(&context.deployment, &context.request),
     };
-    let client = model_client(potential, &kwargs);
+    let client = model_client(potential, &context.request);
     params.insert(String::from("messages"), context.messages.clone());
-    params.insert(
-        String::from("caching"),
-        Json::Bool(router.settings.cache_responses),
-    );
+    params.insert(String::from("caching"), Json::Bool(cache_responses));
     params.insert(String::from("client"), client);
-    params.extend(kwargs);
+    params.extend(context.request.clone());
     params.shift_remove(ATTEMPTED_TARGETS);
     // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
     let model_name = context.model_name.clone().unwrap_or_default();
     params.insert(String::from("model"), Json::Text(model_name));
     Ok(take(params))
-}
-
-pub(super) fn mock_reply(
-    model: &str,
-    stream: bool,
-    mut body: JsonObject,
-    mut chunks: [JsonObject; 2],
-) -> CallOutcome {
-    if stream {
-        for chunk in &mut chunks {
-            chunk.insert(String::from("model"), Json::Text(model.to_owned()));
-        }
-        return CallOutcome::ChatStream(ChatStream {
-            model_response: Json::List(chunks.into_iter().map(Json::Object).collect()),
-            json_mode: false,
-            converted_from_mock: true,
-            additional_headers: AdditionalHeaders::new(),
-        });
-    }
-    body.insert(String::from("model"), Json::Text(model.to_owned()));
-    CallOutcome::Response(Json::Object(body))
 }
 
 pub(crate) fn text_field<'request>(
