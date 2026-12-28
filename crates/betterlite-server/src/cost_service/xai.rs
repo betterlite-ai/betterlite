@@ -48,43 +48,40 @@ impl XaiPricing<'_> {
 
     fn policy_error(&self, cause: TokenCostError) -> PolicyError {
         match cause {
-            TokenCostError::Overflow | TokenCostError::Rate(TokenRateError::Overflow) => {
-                PolicyError::Overflow
-            }
+            TokenCostError::Overflow
+            | TokenCostError::Rate(TokenRateError::Overflow)
+            | TokenCostError::Modality(
+                Modality::CacheAllocationOverflow
+                | Modality::ReasoningRemovalOverflow
+                | Modality::PromptCostOverflow
+                | Modality::CacheWritingCostOverflow
+                | Modality::Component(TokenRateError::Overflow),
+            ) => PolicyError::Overflow,
             TokenCostError::InvalidGeoMultiplier { source, .. }
             | TokenCostError::Rate(
                 TokenRateError::Rate { source, .. }
                 | TokenRateError::Tier(TierRate(source))
                 | TokenRateError::OffPeak(Unrepresentable { source, .. }),
+            )
+            | TokenCostError::Modality(
+                Modality::Rate(TierRate(source))
+                | Modality::Component(TokenRateError::Rate { source, .. }),
             ) => PolicyError::InvalidPrice(source),
-            TokenCostError::Modality(error) => self.modality_error(error),
             TokenCostError::UnknownModel
             | TokenCostError::UnsupportedGeoMultiplierShape { .. }
             | TokenCostError::Rate(
                 TokenRateError::InvalidThreshold { .. }
                 | TokenRateError::Tier(UnsupportedRateShape(_) | MalformedRange)
                 | TokenRateError::OffPeak(NonFinite { .. }),
+            )
+            | TokenCostError::Modality(
+                Modality::Rate(UnsupportedRateShape(_) | MalformedRange)
+                | Modality::Component(
+                    TokenRateError::InvalidThreshold { .. }
+                    | TokenRateError::Tier(UnsupportedRateShape(_) | MalformedRange | TierRate(_))
+                    | TokenRateError::OffPeak(NonFinite { .. } | Unrepresentable { .. }),
+                ),
             ) => self.preserve(cause),
-        }
-    }
-
-    fn modality_error(&self, cause: Modality) -> PolicyError {
-        match cause {
-            Modality::CacheAllocationOverflow
-            | Modality::ReasoningRemovalOverflow
-            | Modality::PromptCostOverflow
-            | Modality::CacheWritingCostOverflow
-            | Modality::Component(TokenRateError::Overflow) => PolicyError::Overflow,
-            Modality::Rate(TierRate(source))
-            | Modality::Component(TokenRateError::Rate { source, .. }) => {
-                PolicyError::InvalidPrice(source)
-            }
-            Modality::Rate(UnsupportedRateShape(_) | MalformedRange)
-            | Modality::Component(
-                TokenRateError::InvalidThreshold { .. }
-                | TokenRateError::Tier(UnsupportedRateShape(_) | MalformedRange | TierRate(_))
-                | TokenRateError::OffPeak(NonFinite { .. } | Unrepresentable { .. }),
-            ) => self.preserve(TokenCostError::Modality(cause)),
         }
     }
 
