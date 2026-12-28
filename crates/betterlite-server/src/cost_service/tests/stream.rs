@@ -655,6 +655,7 @@ async fn relay_with_clock(
                 let frame: Frame = transcode(&chunk.body).unwrap();
                 ids.push(Some(frame.id));
                 if frame.usage.is_some() {
+                    assert_eq!(frame.model, "chat");
                     assert!(emitted.is_none());
                     emitted = frame.usage;
                 }
@@ -675,6 +676,7 @@ async fn relay_with_clock(
 #[derive(Deserialize)]
 struct Frame {
     id: String,
+    model: String,
     usage: Option<Usage>,
 }
 
