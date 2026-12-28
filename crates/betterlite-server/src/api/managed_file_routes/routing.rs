@@ -4,9 +4,7 @@ use crate::api::{batch_list_route::credentials::NoProviders, vector_file_resolut
 use crate::state::entity_model_access::content::production_rule;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
-use betterlite_context::cloud_storage::policy::{
-    LegacyCloudSetting, TrustedCloudCredentials, allow_legacy,
-};
+use betterlite_context::cloud_storage::policy::{self, LegacyCloudSetting};
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{
@@ -16,7 +14,9 @@ use betterlite_core::api::file_credentials::{hints::ModelHints, team::apply_team
 use betterlite_core::api::managed_file_routes::{Target, target};
 use betterlite_core::api::model_credentials::CredentialLookupError::Source;
 use betterlite_core::api::model_credentials::{CredentialSource, trusted_snapshot};
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::JsonData::{
+    self, Array, Bool, Null, Number, Object, String as Text,
+};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::{controls::call_params::TrustedCredentials, decisions::Json};
 use betterlite_router::deployment_credentials::params::CredentialParams;
@@ -144,13 +144,11 @@ fn project(params: &Fields) -> Result<TrustedCredentials, ProxyException> {
 
 fn legacy_enabled(value: JsonData) -> bool {
     let setting = match value {
-        JsonData::Bool(flag) => LegacyCloudSetting::Boolean(flag),
-        JsonData::String(text) => LegacyCloudSetting::Text(text),
-        JsonData::Null | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => {
-            LegacyCloudSetting::Other
-        }
+        Bool(flag) => LegacyCloudSetting::Boolean(flag),
+        Text(text) => LegacyCloudSetting::Text(text),
+        Null | Number(_) | Array(_) | Object(_) => LegacyCloudSetting::Other,
     };
-    allow_legacy(Some(&TrustedCloudCredentials::from(setting)))
+    policy::allow_legacy(Some(&policy::TrustedCloudCredentials::from(setting)))
 }
 
 impl DeleteCatalog<'_> {
@@ -166,16 +164,13 @@ impl DeleteCatalog<'_> {
         for (field, value) in entries.0 {
             let raw = value.expose_json();
             let text = match raw {
-                JsonData::Null => {
+                Null => {
                     trusted.values.remove(&field);
                     continue;
                 }
                 setting if field == LEGACY_SETTING => legacy_enabled(setting).to_string(),
-                JsonData::String(text) => text,
-                JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::Array(_)
-                | JsonData::Object(_) => serde_json::to_string(&raw)?,
+                Text(text) => text,
+                Bool(_) | Number(_) | Array(_) | Object(_) => serde_json::to_string(&raw)?,
             };
             trusted.values.insert(field, SecretString::from(text));
         }

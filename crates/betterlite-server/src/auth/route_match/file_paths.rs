@@ -2,11 +2,10 @@ use crate::api::file_read_route::{PROVIDER_FILE_PATH, PROVIDER_FILES_PATH};
 use crate::api::managed_file_routes::validate_provider_path;
 use crate::error_body::denial_response;
 use crate::mcp::oauth_routes::wire::query_parameters;
-use crate::state::ServerState;
+use crate::{state::ServerState, virtual_key_auth::header_text};
 use axum::body::{Body, Bytes, HttpBody as _, to_bytes};
 use axum::extract::{MatchedPath, Request};
-use axum::http::{Method, StatusCode};
-use axum::response::Response;
+use axum::{http::StatusCode, response::Response};
 use betterlite_config::api::provider_settings_list::SettingsListError;
 use betterlite_config::sections::file_upload_routing::FILES_SETTINGS;
 use betterlite_core::api::executed_batch_input::row::batch_error;
@@ -20,7 +19,7 @@ use std::{collections::BTreeMap, convert::Infallible, future::ready, sync::Arc};
 
 pub(super) struct UnknownPath {
     refusal: Box<ProxyException>,
-    provider_error: String,
+    message: String,
 }
 
 pub(super) fn unknown(request: &Request, route: &str) -> Option<UnknownPath> {
@@ -38,22 +37,14 @@ pub(super) fn unknown(request: &Request, route: &str) -> Option<UnknownPath> {
     // Upload looks up the provider in files_settings before converting the name.
     let server = request.extensions().get::<Arc<ServerState>>()?;
     let settings = &server.config.sections.file_upload_routing;
-    let provider_error = if upload && settings.files_settings.is_none() {
-        SettingsListError::Unset {
-            global: FILES_SETTINGS.global,
-        }
-        .to_string()
+    let message = if upload && settings.files_settings.is_none() {
+        let global = FILES_SETTINGS.global;
+        SettingsListError::Unset { global }.to_string()
     } else {
-        FileWriteError::<Infallible>::UnknownProvider {
-            provider: format!("'{name}'"),
-        }
-        .to_string()
+        let provider = format!("'{name}'");
+        FileWriteError::<Infallible>::UnknownProvider { provider }.to_string()
     };
-
-    Some(UnknownPath {
-        refusal,
-        provider_error,
-    })
+    Some(UnknownPath { refusal, message })
 }
 
 // Model routing either supplies its own provider or fails before the path provider is used.
@@ -62,22 +53,14 @@ fn model_selected(request: &Request, suffix: &str) -> bool {
     let hints = ModelHints {
         body: None,
         query: query.shift_remove("model"),
-        header: request
-            .headers()
-            .get("x-litellm-model")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned),
+        header: header_text(request.headers(), "x-litellm-model"),
     };
     let rest = suffix.strip_prefix('/').unwrap_or_default();
     let id = content_file_id(rest).unwrap_or(rest);
     let (embedded, explicit) = extract_model_from_sources(id, &hints);
-    if embedded.is_some() || explicit.is_some() {
-        return true;
-    }
     let target = query.get("target_model_names").map(String::as_str);
-    suffix.is_empty()
-        && request.method() == Method::GET
-        && matches!(select_target(target), TargetSelection::One(_))
+    let selection = (request.method().as_str(), suffix, select_target(target));
+    embedded.or(explicit).is_some() || matches!(selection, ("GET", "", TargetSelection::One(_)))
 }
 
 impl UnknownPath {
@@ -85,9 +68,8 @@ impl UnknownPath {
         if response.status() != StatusCode::INTERNAL_SERVER_ERROR {
             return response;
         }
-        let failure = batch_error(500, &self.provider_error);
-        let Ok(expected) = serde_json::to_vec(&BTreeMap::from([("error", failure.to_body())]))
-        else {
+        let error = batch_error(500, &self.message).to_body();
+        let Ok(expected) = serde_json::to_vec(&BTreeMap::from([("error", error)])) else {
             return response;
         };
         if response.body().size_hint().exact() != u64::try_from(expected.len()).ok() {
@@ -97,8 +79,8 @@ impl UnknownPath {
         match to_bytes(body, expected.len()).await {
             Ok(actual) if actual == expected => denial_response(&self.refusal),
             Ok(other) => Response::from_parts(parts, Body::from(other)),
-            Err(error) => {
-                let failed = once(ready(Err::<Bytes, _>(error)));
+            Err(source) => {
+                let failed = once(ready(Err::<Bytes, _>(source)));
                 Response::from_parts(parts, Body::from_stream(failed))
             }
         }

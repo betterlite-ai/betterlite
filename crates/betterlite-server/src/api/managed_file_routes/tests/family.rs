@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::{Extension, Router, middleware::from_fn, routing::get as get_route};
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
@@ -13,6 +13,9 @@ use tower::ServiceExt as _;
 use super::{
     LEGACY, MASTER, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream,
 };
+use crate::api::file_read_route::PROVIDER_FILE_PATH;
+use crate::auth::route_match::stage;
+use crate::error_body::json_error;
 
 const FILE: &str = r#"{"id":"f","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
@@ -144,6 +147,8 @@ async fn invalid_file_list(#[case] provider: &str, #[case] model: &str, #[case] 
 #[rstest]
 #[case::delete(delete("/unknown-provider/v1/files/f"))]
 #[case::retrieve(get("/unknown-provider/v1/files/f"))]
+#[case::retrieve_ignores_list_target(get("/unknown-provider/v1/files/f?target_model_names=m"))]
+#[case::empty_model(get("/unknown-provider/v1/files/f?model="))]
 #[case::content(get("/unknown-provider/v1/files/f/content"))]
 #[case::list(get("/unknown-provider/v1/files"))]
 #[case::upload({
@@ -192,6 +197,28 @@ async fn file_path_preserves_other_failures(
 }
 
 const PATH_ERROR: &str = "'unknown-provider' is not a valid LlmProviders";
+
+#[tokio::test]
+async fn unrelated_handler_failure() {
+    let (state, _) = gateway("");
+    let message = "'another-provider' is not a valid LlmProviders";
+    let failure = get_route(move || async move {
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            message,
+            "internal_server_error",
+            "500",
+        )
+    });
+    let app = Router::new()
+        .route(PROVIDER_FILE_PATH, failure)
+        .layer(from_fn(stage))
+        .layer(Extension(state));
+    let request = get("/unknown-provider/v1/files/f");
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body.pointer("/error/message").unwrap(), message);
+}
 
 #[rstest]
 #[case::same_length(
