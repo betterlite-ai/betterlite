@@ -7,6 +7,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use tower::ServiceExt as _;
@@ -65,18 +66,19 @@ use crate::api::mcp_rest_tools::{
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 
 #[tokio::test]
-async fn empty_list_denies_access() {
+async fn empty_list_wraps_access_denial() {
     let request = Request::get("/mcp-rest/tools/list")
         .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
         .body(Body::empty())
         .unwrap();
     let response = app().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert!(
-        std::str::from_utf8(&body)
-            .unwrap()
-            .contains("access_denied")
+    let result: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(result.get("tools"), Some(&serde_json::json!([])));
+    assert_eq!(
+        result.get("error"),
+        Some(&serde_json::json!("unexpected_error"))
     );
 }
 
@@ -258,7 +260,7 @@ use std::slice;
 async fn local_call_needs_authorized_server() {
     let ports = ports();
     let registry = &ports.mcp.core.registry;
-    startup::install(registry, &ports.upstream.listing).await;
+    startup::install(registry, &ports.upstream.listing);
     registry
         .tools
         .register_tool("serialize", "serialize", Object::new(), Arc::new(Echo));

@@ -104,13 +104,8 @@ pub(super) fn router(services: Ports) -> Router {
     let ports = Arc::new(services);
     let state = &ports.state;
     let registry = &state.shared.mcp_registry;
-    let servers = Arc::clone(registry);
-    let listing = Arc::clone(&ports.upstream.listing);
-    if let Ok(handle) = Handle::try_current() {
-        let _task = registry.parts.tasks.spawn_on(
-            async move { startup::install(&servers, &listing).await },
-            &handle,
-        );
+    if Handle::try_current().is_ok() {
+        startup::install(registry, &ports.upstream.listing);
     }
     let network = state.trusted_network.settings.as_ref().clone();
     let calls = ToolCallState {

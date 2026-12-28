@@ -17,7 +17,9 @@ use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_mcp::mcp::ops_execution::logging::{CallRecord, LogError, ToolCallLog};
-use betterlite_server_mcp::mcp::ops_execution::types::{CallFailure, RequestData};
+use betterlite_server_mcp::mcp::ops_execution::types::{
+    CallFailure, RequestData, sanitized_request_data,
+};
 use chrono::{DateTime, FixedOffset};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -41,7 +43,7 @@ fn call_handle(ports: &Ports, state: Option<LoggingState>, data: &RequestData) -
     Box::new(Log {
         server: Arc::clone(&ports.state),
         pending: Mutex::new(state),
-        data: data.clone(),
+        data: sanitized_request_data(data),
         failed: OnceLock::new(),
     })
 }

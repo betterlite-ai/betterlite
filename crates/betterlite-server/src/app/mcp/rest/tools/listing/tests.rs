@@ -293,9 +293,11 @@ async fn rest_keeps_unprefixed_names() {
     };
     *registry.servers.write().await =
         ServerRegistry::new(settings, vec![server.clone()], Vec::new());
-    startup::install(registry, listing).await;
+    startup::install(registry, listing);
     assert!(registry.lister.lister.initialized());
-    let names = registry.owners.read().unwrap().mapping.clone();
+    let names = timeout(Duration::from_secs(10), startup_owners(registry))
+        .await
+        .unwrap();
     assert_eq!(names.get("serialize").unwrap(), "toolsrv");
     assert_eq!(names.get("toolsrv-serialize").unwrap(), "toolsrv");
     let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
@@ -413,4 +415,17 @@ async fn check_virtual_listing(ports: &Ports, context: OperationContext) {
         .unwrap();
     assert_eq!(listed.len(), 1);
     assert!(listed.first().unwrap().name.ends_with("serialize"));
+}
+
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
+use tokio::{task::yield_now, time::timeout};
+
+async fn startup_owners(registry: &McpRegistry) -> BTreeMap<String, String> {
+    loop {
+        let names = registry.owners.read().unwrap().mapping.clone();
+        if names.contains_key("serialize") {
+            return names;
+        }
+        yield_now().await;
+    }
 }

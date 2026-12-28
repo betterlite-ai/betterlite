@@ -74,15 +74,12 @@ fn keeps_upstream_auth_and_status() {
 fn stamps_execution_details() {
     use super::{Details, RequestData, StandardLoggingMcpToolCall, ToolCallLog as _};
     use betterlite_models::decisions::Json;
-    use std::sync::{Mutex, OnceLock};
-    let data = RequestData::from([("trace".to_owned(), Json::Text("abc".to_owned()))]);
+    let data: RequestData = serde_json::from_str(r#"{"trace":"abc","raw_headers":{"Authorization":"Bearer secret"},"mcp_auth_header":"MCP secret","mcp_server_auth_headers":{"srv":"secret"},"oauth2_headers":{"Authorization":"oauth"},"user_api_key_auth":{"token":"secret"}}"#).unwrap();
     let meta = StandardLoggingMcpToolCall::without_server("serialize", &RequestData::new(), None);
-    let details = Details {
-        data: Mutex::new(data),
-        snapshot: OnceLock::new(),
-    };
+    let details = Details::from(&data);
     details.set_tool_metadata(&meta, "MCP: serialize");
     let values = details.call_details().unwrap();
+    assert_eq!(values.len(), 3);
     assert_eq!(
         values.get("model"),
         Some(&Json::Text("MCP: serialize".to_owned()))

@@ -66,10 +66,11 @@ async fn metadata_and_error_result() {
 async fn keeps_call_data() {
     let ports = ports();
     let data: RequestData = serde_json::from_str(r#"{"name":"echo"}"#).unwrap();
-    let log = ports.call_log(log_state(), &data);
+    let with_secrets: RequestData = serde_json::from_str(r#"{"name":"echo","raw_headers":{"Authorization":"secret"},"mcp_auth_header":"token","mcp_server_auth_headers":{"srv":"secret"}}"#).unwrap();
+    let log = ports.call_log(log_state(), &with_secrets);
     assert_eq!(log.logging().call_details(), Some(&data));
     assert_eq!(
-        ports.failure_log(&data).logging().call_details(),
+        ports.failure_log(&with_secrets).logging().call_details(),
         Some(&data)
     );
 }

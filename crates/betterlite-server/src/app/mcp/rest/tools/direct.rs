@@ -1,5 +1,5 @@
 mod tests;
-use super::{Ports, execution::byok, startup, tokens::rows};
+use super::{Ports, execution::byok, tokens::rows};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -16,7 +16,7 @@ use betterlite_server_mcp::mcp::ops_execution::execute::Operations;
 use betterlite_server_mcp::mcp::ops_execution::logging::{LogError, ToolCallLog};
 use betterlite_server_mcp::mcp::ops_execution::route::RegistryRouting;
 use betterlite_server_mcp::mcp::ops_execution::types::{
-    Call, RequestData, StandardLoggingMcpToolCall,
+    Call, RequestData, StandardLoggingMcpToolCall, sanitized_request_data,
 };
 use std::mem;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -55,8 +55,16 @@ impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
 
 // B4728 logs the final result. Execution adds server and cost metadata for the post-call guardrails.
 pub(super) struct Details {
-    pub data: Mutex<RequestData>,
-    pub snapshot: OnceLock<RequestData>,
+    data: Mutex<RequestData>,
+    snapshot: OnceLock<RequestData>,
+}
+impl From<&RequestData> for Details {
+    fn from(data: &RequestData) -> Self {
+        Self {
+            data: Mutex::new(sanitized_request_data(data)),
+            snapshot: OnceLock::new(),
+        }
+    }
 }
 impl ToolCallLog for Details {
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
@@ -97,14 +105,12 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
     };
     let core = &ports.mcp.core;
     let registry = &core.registry;
-    startup::install(registry, &ports.upstream.listing).await;
     let (servers, owners) = ports.routing().await;
     let store = rows(ports).map_err(ToolCallFailure::from_access)?;
     let db = store.as_ref().map(|rows| DatabaseRead {
         rows,
         cipher: &registry.parts.cipher,
     });
-    let data = Mutex::new(request_data.clone());
     let ops = Operations {
         routing: RegistryRouting {
             registry: &servers,
@@ -116,10 +122,7 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
         local: ports,
         warm_up: ports,
         post: ports,
-        log: Details {
-            data,
-            snapshot: OnceLock::new(),
-        },
+        log: Details::from(request_data),
         byok: byok(ports, db.as_ref(), root_path),
         access: ports,
         hooks: Some(ports.hooks.as_ref()),

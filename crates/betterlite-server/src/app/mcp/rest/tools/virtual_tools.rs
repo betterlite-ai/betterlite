@@ -11,7 +11,7 @@ use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::hook_payloads::GuardrailContext;
 use betterlite_server_mcp::mcp::ops_execution::error::USER_NOT_ALLOWED;
 use betterlite_server_mcp::mcp::ops_execution::logging::ToolCallLog;
-use betterlite_server_mcp::mcp::ops_execution::types::{RequestData, sanitized_request_data};
+use betterlite_server_mcp::mcp::ops_execution::types::RequestData;
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
     VirtualLogging, VirtualLoggingRequest, VirtualProxyCall, VirtualToolCall, VirtualTools,
 };
@@ -36,7 +36,6 @@ use betterlite_server_mcp::mcp::search_handlers::types::{
 use betterlite_server_mcp::mcp::upstream_auth::Headers;
 use chrono::Utc;
 use std::convert::Infallible;
-use std::sync::{Mutex, OnceLock};
 use tokio::sync::OnceCell;
 
 pub(super) struct Virtual<'call> {
@@ -82,10 +81,7 @@ impl VirtualLogging for Gateway<'_> {
         &self,
         _request: VirtualLoggingRequest<'_>,
     ) -> Result<Box<dyn ToolCallLog>, Self::Error> {
-        Ok(Box::new(Details {
-            data: Mutex::new(sanitized_request_data(&self.data)),
-            snapshot: OnceLock::new(),
-        }))
+        Ok(Box::new(Details::from(&self.data)))
     }
 }
 
