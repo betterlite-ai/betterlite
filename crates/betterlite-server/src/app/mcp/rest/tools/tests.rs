@@ -82,6 +82,22 @@ async fn empty_list_wraps_access_denial() {
     );
 }
 
+#[tokio::test]
+async fn named_list_keeps_access_denial_status() {
+    let request = Request::get("/mcp-rest/tools/list?server_id=missing")
+        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let result: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        result.pointer("/detail/error").and_then(JsonValue::as_str),
+        Some("access_denied")
+    );
+}
+
 pub(super) fn ports() -> Ports {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
