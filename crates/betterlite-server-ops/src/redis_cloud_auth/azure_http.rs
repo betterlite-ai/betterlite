@@ -194,16 +194,14 @@ impl ClientSecretTransport for AzureHttp {
             HttpMethod::Get => (Method::GET, RequestBody::Empty),
             HttpMethod::Post => (Method::POST, form_body(&request.form)),
         };
-        let reply = self.exchange(Exchange {
+        self.form_exchange(Exchange {
             method,
             url: &request.url,
             query: request.query.clone(),
             headers,
             body: request_body,
             deadline: TOKEN_TIMEOUT,
-        })?;
-        let (status, body) = text_reply(reply.status, reply.body)?;
-        Ok(HttpReply { status, body })
+        })
     }
 }
 
