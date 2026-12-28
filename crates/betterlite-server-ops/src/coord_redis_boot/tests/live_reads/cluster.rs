@@ -166,10 +166,14 @@ async fn live_cluster_only_fallback_checks_presence_before_the_build() {
 }
 
 #[rstest]
-#[case::nodes(r#"[{"host":"seed","port":6379}]"#)]
-#[case::empty("[]")]
+#[case::nodes(r#"[{"host":"seed","port":6379}]"#, Some("malformed"))]
+#[case::empty("[]", Some("malformed"))]
+#[case::no_replacement("[]", None)]
 #[tokio::test]
-async fn live_client_cluster_discovered_after_a_miss_requires_recheck(#[case] nodes: &str) {
+async fn live_client_cluster_discovered_after_a_miss_requires_recheck(
+    #[case] nodes: &str,
+    #[case] replacement: Option<&str>,
+) {
     let reader = manager(&[]);
     let secrets = live_with_reader(
         Arc::clone(&reader),
@@ -184,9 +188,17 @@ async fn live_client_cluster_discovered_after_a_miss_requires_recheck(#[case] no
     let client = client_environment(&request, &secrets, Vec::new())
         .await
         .unwrap();
-    replace_answer(&reader, "malformed");
+    if let Some(answer) = replacement {
+        replace_answer(&reader, answer);
+    } else {
+        reader.answers.lock().unwrap().clear();
+    }
     let result = build_selected(request, client, &wiring(), &secrets).await;
-    assert!(matches!(result, Err(CoordRedisError::ClusterNodes { .. })));
+    assert!(matches!(
+        (replacement, result),
+        (Some(_), Err(CoordRedisError::ClusterNodes { .. }))
+            | (None, Err(CoordRedisError::MissingTarget))
+    ));
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 3]
