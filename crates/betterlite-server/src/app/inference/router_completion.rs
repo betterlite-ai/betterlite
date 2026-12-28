@@ -150,12 +150,24 @@ pub(crate) fn assemble_completion(
 ) -> Result<Assembled, RouterPortError> {
     let client = Arc::new(Client::over_calls(state, Arc::clone(&seam.calls)));
     let failure = Arc::new(attempt_exit(state, seam)?);
-    let rows = Arc::new(RowInputs::new(
+    let mut inputs = RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
-    ));
+    );
+    // User admission builds the executor in admitted catalog order. Its router already hashed the restored parameters.
+    if !Arc::ptr_eq(&seam.router, &state.shared.router)
+        && let Some(router) = seam.router.get()
+    {
+        inputs.startup = router
+            .catalog_snapshot()
+            .id_index
+            .iter()
+            .map(|(id, index)| (id.clone(), *index))
+            .collect();
+    }
+    let rows = Arc::new(inputs);
     let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
         client: Arc::clone(&client),
         rows: Arc::clone(&rows),

@@ -172,7 +172,11 @@ impl ChatTarget {
                         .strip_prefix("openai/")
                         .unwrap_or(model)
                         .clone_into(name),
-                    Provider::Unsupported { model: name } => name.clone_from(model),
+                    Provider::Unsupported { model: name } => {
+                        let prefix = name.strip_suffix(&found.litellm_model).unwrap_or_default();
+                        let bare = model.strip_prefix(prefix).unwrap_or(model);
+                        *name = format!("{prefix}{bare}");
+                    }
                 }
             }
             return Ok(picked);

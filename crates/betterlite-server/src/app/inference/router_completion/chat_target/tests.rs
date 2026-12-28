@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_error::error::ErrorClass;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_logging::callback_logger::CallbackLogger;
@@ -29,6 +30,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::router_observations::logged::request_facts;
@@ -39,6 +41,7 @@ use betterlite_sdk::call_wrapper::error::{CallError, class_name};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::AsyncAnswer;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -900,4 +903,48 @@ async fn configured_custom_provider_reaches_sdk_dispatch() {
     let logged = handle.state.lock().unwrap();
     assert_eq!(logged.custom_llm_provider.as_deref(), Some("my-llm"));
     assert_eq!(logged.model, "my-model");
+}
+
+#[tokio::test]
+async fn user_config_generated_id_keeps_the_declared_provider_mock() {
+    let upstream = answering();
+    let users = UserRouterSource {
+        state: installed(upstream.address),
+    };
+    let config = format!(
+        r#"{{"model_list":[{{"model_name":"other","litellm_params":{{"model":"openai/gpt-4o","mock_response":"other"}}}},{{"model_name":"chat","litellm_params":{{"model":"gpt-4o","custom_llm_provider":"openai","api_base":"http://{}/v1","api_key":"user-key","ssl_verify":false,"mock_response":"user-only"}}}}]}}"#,
+        upstream.address
+    );
+    let user = users
+        .build(serde_json::from_str(&config).unwrap())
+        .await
+        .unwrap();
+    let router = &user.calls.completion;
+    let answer = router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the user mock should answer a completion");
+    };
+    assert!(serde_json::to_string(&body).unwrap().contains("user-only"));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn wildcard_keeps_the_configured_provider_prefix_once() {
+    let yaml = "model_list:\n  - model_name: alias/*\n    model_info: {id: pattern}\n    litellm_params: {model: '*', custom_llm_provider: anthropic}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    let chat = target(&state);
+    let expected = "anthropic/claude-sonnet-4-5";
+    for expanded in ["claude-sonnet-4-5", expected] {
+        let mut request = attempt(r#","model_info":{"id":"pattern"}"#);
+        request.insert("model".to_owned(), Json::Text(expanded.to_owned()));
+        let picked = chat.pick(&request).unwrap();
+        let Provider::Unsupported { model } = picked.provider else {
+            panic!("the wildcard uses the Anthropic adapter");
+        };
+        assert_eq!(model, expected);
+        assert_eq!(picked.litellm_model, expanded);
+    }
 }
