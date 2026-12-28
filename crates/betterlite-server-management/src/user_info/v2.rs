@@ -3,7 +3,7 @@ use std::convert::Infallible;
 
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::model_budget_values::spend_reads::SpendCache;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_server_base::key_fields::values::Amount;
@@ -45,6 +45,8 @@ where
             Ok((model.clone(), payload))
         })
         .collect::<Result<BTreeMap<String, Payload>, UserInfoError>>()?;
+    // Prisma treats timezone-free user columns as UTC.
+    let utc = |time: Timestamp| Timestamp::Aware(time.utc().fixed_offset());
     Ok(UserInfoV2Response {
         user_id: row.user_id.clone(),
         user_email: row.user_email.clone(),
@@ -54,10 +56,10 @@ where
         max_budget: row.max_budget.map(Amount),
         models: model_names(&row)?,
         budget_duration: row.budget_duration.clone(),
-        budget_reset_at: row.budget_reset_at,
+        budget_reset_at: row.budget_reset_at.map(utc),
         metadata: redact_scim_metadata(row.metadata.as_ref()),
-        created_at: row.created_at,
-        updated_at: row.updated_at,
+        created_at: row.created_at.map(utc),
+        updated_at: row.updated_at.map(utc),
         sso_user_id: row.sso_user_id.clone(),
         teams: row.teams.clone(),
         object_permission: row.object_permission.clone(),
