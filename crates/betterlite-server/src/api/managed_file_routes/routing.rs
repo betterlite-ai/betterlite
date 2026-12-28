@@ -116,7 +116,7 @@ impl CredentialSource for DeleteCatalog<'_> {
         }
         self.trusted
             .set(trusted)
-            .map_err(|_| failed(&"Multiple file deployments selected"))?;
+            .map_err(|_duplicate| failed(&"Multiple file deployments selected"))?;
         Ok(Some(fields))
     }
 }
