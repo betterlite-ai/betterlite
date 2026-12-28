@@ -70,13 +70,13 @@ pub async fn apply_general_settings_row(
         let previous = cleanup_schedule_of(current);
         held.general_settings
             .apply_db_row(DbRow::GeneralSettings, values.clone());
+        state.policy.publish(&held);
         apply_alerting(
             &held.general_settings,
             &values,
             state.runtime.as_ref(),
             ports.plugins,
         )?;
-        drop(held);
         (cache_size_was_db, previous)
     };
     apply_pass_through_setting(state, &values, installer).await?;
@@ -89,6 +89,7 @@ pub async fn apply_general_settings_row(
         ports.cache,
     )?;
     apply_store_model_in_db(&mut config, &values)?;
+    state.policy.publish(&config);
     apply_retention(
         &config.general_settings,
         cleanup,

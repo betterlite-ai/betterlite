@@ -1,12 +1,17 @@
+mod callbacks;
+mod persistence;
+pub mod settings;
 mod tests;
 
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Router, extract::Request};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::auth_headers::Settings as AuthHeaderSettings;
+use betterlite_config::sections::includes::ConfigMap;
 use betterlite_db::table_ops::{ConfigParamInvalidator, InvalidateFuture};
+use betterlite_server_ops::callback_config;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::ConfigParamCacheInvalidator;
 use betterlite_server_ops::config_update::store::{ConfigUpdateStore, PostgresConfigUpdateStore};
@@ -14,6 +19,8 @@ use betterlite_server_ops::config_update::{self, ConfigUpdateState};
 use betterlite_server_ops::plugin_routes;
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName;
 use betterlite_server_ops::plugin_routes::proxy::PluginState;
+use serde::Serialize;
+use tower::ServiceBuilder;
 
 use crate::admin_settings_views::{
     self, ALERTING_SETTINGS_PATH, AdminSettingsState, MODEL_SETTINGS_PATH,
@@ -22,14 +29,52 @@ use crate::config_fields;
 use crate::config_fields::ports::ConfigFieldRows;
 use crate::config_fields::rows::{RedisParamChangePublisher, TableConfigFieldRows};
 use crate::proxy_logging::state::ProxyLogging;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
+use crate::state::auth_request_policy::RunningSettings;
 use crate::state::shared::Shared;
 
-// LiteLLM's route tables carry none of these, so the route gate admits them here; the plugin proxy's empty path has its own pattern
-pub(crate) const PATHS: [&str; 11] = [
+// Paths admitted by the config area. The plugin proxy's empty path has its own pattern.
+pub(crate) const PATHS: [&str; 47] = [
+    "/get/internal_user_settings",
+    "/update/internal_user_settings",
+    "/get/default_team_settings",
+    "/update/default_team_settings",
+    "/get/mcp_semantic_filter_settings",
+    "/update/mcp_semantic_filter_settings",
+    "/get/websearch_interception_settings",
+    "/update/websearch_interception_settings",
+    "/get/mcp_tool_search_settings",
+    "/update/mcp_tool_search_settings",
+    "/get/allowed_ips",
+    "/add/allowed_ip",
+    "/delete/allowed_ip",
+    "/update/ui_settings",
+    "/get/sso_settings",
+    "/update/sso_settings",
+    "/update/ui_theme_settings",
+    "/upload/logo",
+    "/get/user_banner",
+    "/update/user_banner",
+    "/callbacks/list",
+    "/callbacks/configs",
+    "/config_overrides/hashicorp_vault",
+    "/config_overrides/hashicorp_vault/test_connection",
+    "/config_overrides/cyberark",
+    "/config_overrides/cyberark/test_connection",
+    "/coordination_redis/settings",
+    "/coordination_redis/settings/test",
+    "/config/cost_discount_config",
+    "/config/cost_margin_config",
+    "/config/block_requests_for_models_without_pricing",
+    "/cost/predict-cache",
+    "/cost_optimization/prompt_caching/requests",
     MODEL_SETTINGS_PATH,
     ALERTING_SETTINGS_PATH,
     "/config/update",
+    "/config/callback/delete",
+    "/get/config/callbacks",
+    "/config/yaml",
     "/config/field/update",
     "/config/field/info",
     "/config/list",
@@ -40,11 +85,42 @@ pub(crate) const PATHS: [&str; 11] = [
     "/plugin-proxy/{plugin_name}/{path:path}",
 ];
 
+#[derive(Default)]
+struct Projection(ConfigMap);
+
+impl Projection {
+    fn set<T>(&mut self, name: &str, value: Option<T>)
+    where
+        T: Serialize,
+    {
+        let Some(present) = value else {
+            return;
+        };
+        match serde_json::to_value(present) {
+            Ok(field) => self.0.extend([(name.to_owned(), field)]),
+            Err(error) => tracing::warn!(%error, name, "could not encode a setting"),
+        }
+    }
+}
+
 // invalidate_config_param over the lifespan's litellm_config_cache and its Redis publish, owned so the update store can keep it
 struct ConfigCacheInvalidator {
     cache: Arc<DualCache<LocalMemoryOps>>,
     ttl_seconds: f64,
     publisher: RedisParamChangePublisher,
+}
+
+impl From<&Shared> for ConfigCacheInvalidator {
+    fn from(shared: &Shared) -> Self {
+        let sync = &shared.config_sync;
+        Self {
+            cache: Arc::clone(&sync.config_cache),
+            ttl_seconds: sync.config_ttl_seconds,
+            publisher: RedisParamChangePublisher {
+                cache: shared.redis.usage.clone(),
+            },
+        }
+    }
 }
 
 impl ConfigParamInvalidator for ConfigCacheInvalidator {
@@ -74,6 +150,28 @@ impl KeyHeaderName for AuthKeyHeader {
     }
 }
 
+impl KeyHeaderName for RunningSettings {
+    fn litellm_key_header_name(&self) -> Option<String> {
+        self.general()
+            .get("litellm_key_header_name")?
+            .as_str()
+            .map(str::to_owned)
+    }
+}
+
+// The auth stage still accepts its startup header. Strip the current credential as well.
+fn plugin_router(plugins: PluginState, policy: &Arc<RunningSettings>) -> Router {
+    let live = Arc::clone(policy);
+    plugin_routes::router::router(plugins).layer(ServiceBuilder::new().map_request(
+        move |mut request: Request| {
+            if let Some(header) = live.litellm_key_header_name() {
+                request.headers_mut().remove(header.as_str());
+            }
+            request
+        },
+    ))
+}
+
 // update_config writes through prisma_client, records through the one audit pipeline and ends with add_deployment
 fn update_state(shared: &Shared) -> ConfigUpdateState {
     let sync = &shared.config_sync;
@@ -84,13 +182,7 @@ fn update_state(shared: &Shared) -> ConfigUpdateState {
             Arc::new(PostgresConfigUpdateStore {
                 store: Arc::clone(&stores.writer),
                 cipher: Arc::clone(&sync.cipher),
-                invalidator: Arc::new(ConfigCacheInvalidator {
-                    cache: Arc::clone(&sync.config_cache),
-                    ttl_seconds: sync.config_ttl_seconds,
-                    publisher: RedisParamChangePublisher {
-                        cache: shared.redis.usage.clone(),
-                    },
-                }),
+                invalidator: Arc::new(ConfigCacheInvalidator::from(shared)),
             })
         });
     ConfigUpdateState {
@@ -105,7 +197,7 @@ fn update_state(shared: &Shared) -> ConfigUpdateState {
 pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
     // the field routes hold the registry /api/plugins lists, so a saved general_settings.plugins shows on the next list
-    let fields = shared.general_settings.state.clone();
+    let fields = persistence::fields(state);
     let key_header = AuthKeyHeader {
         settings: Arc::clone(&state.auth_headers.settings),
     };
@@ -125,12 +217,16 @@ pub(crate) fn mount_config(router: Router, state: &Arc<ServerState>) -> Router {
             }),
         alerting: Arc::<ProxyLogging>::clone(&shared.proxy_logging),
     };
-    router
+    settings::mount_keyed(router, state)
         .merge(admin_settings_views::routes(views))
         .merge(config_update::routes(update_state(shared)))
         .merge(config_fields::routes(
             fields,
             Arc::clone(&shared.config_sync.config_overlay),
         ))
-        .merge(plugin_routes::router::router(plugins))
+        .merge(with_request_timeout(callback_config::routes(
+            callbacks::settings(state),
+            Arc::clone(&shared.model_sync.deployment_sync),
+        )))
+        .merge(plugin_router(plugins, &shared.config_sync.policy))
 }
