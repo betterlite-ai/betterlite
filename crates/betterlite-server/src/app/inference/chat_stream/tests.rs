@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ptr;
 use std::str;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,6 +59,7 @@ use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::streaming::items::{UpstreamItems, priced_items, upstream_items};
+use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -553,28 +555,51 @@ async fn billed_stream(state: &Arc<ServerState>, slot: usize, headers: &HeaderMa
     frame.usage.unwrap()
 }
 
+#[rstest]
+#[case::first(0, 8)]
+#[case::second(1, 18)]
 #[tokio::test]
-async fn same_id_uses_selected_slot() {
+async fn same_id_uses_selected_slot(#[case] slot: usize, #[case] expected: i32) {
+    let frames = format!("{FIRST}{LAST}{USAGE}{DONE}");
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let address = upstream.address.to_string();
     let first = config(
-        "127.0.0.1:1",
+        &address,
         "      input_cost_per_token: 1\n      output_cost_per_token: 2\n",
     );
     let other = config(
-        "127.0.0.1:1",
+        &address,
         "      input_cost_per_token: 3\n      output_cost_per_token: 4\n",
     );
     let second = other.strip_prefix("model_list:\n").unwrap();
-    let (_app, state) = booted(&format!("{first}{second}")).await;
-    let rows = &state.executor.deployments;
+    let (app, state) = booted(&format!("{first}{second}")).await;
+    let executor = &state.executor;
+    let rows = &executor.deployments;
     assert_eq!(
         rows.first().unwrap().model_id,
         rows.get(1).unwrap().model_id
     );
-    let headers = HeaderMap::new();
-    let lower = billed_stream(&state, 0, &headers).await;
-    let higher = billed_stream(&state, 1, &headers).await;
-    assert_eq!(lower.cost, Some(Decimal::from(8_i32)));
-    assert_eq!(higher.cost, Some(Decimal::from(18_i32)));
+    // Replay the shuffle that chose this row, keeping both the generated IDs and the weights identical.
+    let target = rows.get(slot).unwrap();
+    let replay = (0..64_usize)
+        .find_map(|_| {
+            let before = executor.random.lock().unwrap().clone();
+            let picked = pick_deployment(executor, "chat").unwrap();
+            ptr::addr_eq(picked, target).then_some(before)
+        })
+        .unwrap();
+    *executor.random.lock().unwrap() = replay;
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(WITH_USAGE))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let usage = final_usage(str::from_utf8(&bytes).unwrap());
+    assert_eq!(usage.cost, Some(Decimal::from(expected)));
+    upstream.finish().unwrap();
 }
 
 #[tokio::test]

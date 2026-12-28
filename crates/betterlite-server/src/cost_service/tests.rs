@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::deployment::tool_settings;
+use super::deployment::{registration_key, tool_settings};
 use super::response::{ChargeResult, FullPrices, prefetch_for_charge, response_cost};
 use super::{Call, CostService, Policies};
 use async_trait::async_trait;
@@ -35,6 +35,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -988,4 +989,12 @@ fn deployment_tool_settings() {
         r#"{"web_search_options":{"type":"web_search"},"file_search":{"type":"file_search"}}"#,
     );
     assert_eq!(tool_settings(&params), expected);
+}
+
+#[test]
+fn prefixed_registration_key() {
+    let (service, _log) = hf_service(1);
+    let map = ModelCostMap::parse(CATALOG.as_bytes()).unwrap();
+    let key = registration_key(&service.lookup, &map, "openai/gpt-4o");
+    assert_eq!(key, "gpt-4o");
 }
