@@ -147,7 +147,8 @@ async fn balance(
         return Ok((source, None));
     };
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let known = is_known_model(model.as_deref(), Some(&queries.lookup)).map_err(internal)?;
     Ok((source, model.filter(|_name| known)))
 }

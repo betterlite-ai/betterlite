@@ -41,7 +41,7 @@ pub(super) fn wrap(
         model_group: request_model(&plan.request).unwrap_or_default(),
         messages: takeover.messages,
         kwargs: plan.request,
-        aliases: router.aliases.clone(),
+        aliases: router.indexes_snapshot().aliases.clone(),
         fallbacks: plan.fallbacks,
         context_window_fallbacks: plan.context_window_fallbacks,
         content_policy_fallbacks: plan.content_policy_fallbacks,
