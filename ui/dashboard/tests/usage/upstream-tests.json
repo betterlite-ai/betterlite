@@ -1,6 +1,11 @@
 [
   "src/app/(dashboard)/old-usage/_components/usage.test.tsx",
   "src/app/(dashboard)/usage/_components/components/EntityUsage/EntityUsage.test.tsx",
+  "src/app/(dashboard)/usage/_components/components/EntityUsage/teamUserSpend.test.ts",
+  "src/app/(dashboard)/usage/_components/components/UsagePageView.test.tsx",
+  "src/app/(dashboard)/usage/_components/components/gatewayActivity.test.ts",
+  "src/app/(dashboard)/usage/_components/hooks/useAggregatedDailyActivity.test.ts",
+  "src/components/UsagePage/keyActivityData.test.ts",
   "src/components/activity_metrics.test.tsx",
   "src/components/per_user_usage.test.tsx",
   "src/components/user_agent_activity.test.tsx",
