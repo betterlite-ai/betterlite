@@ -228,35 +228,39 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
         }
     }
 }
-pub async fn select_usage_redis(
-    database: Option<PrismaClient<'_>>,
-    config: &Config,
-    secrets: &LiveSecrets,
-    wiring: &RedisCacheWiring,
-    attach: &UsageAttach<'_>,
-) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    if let Some(block) = redis_block(database).await {
-        let section = settings::coordination_settings(config)?.litellm_settings;
-        Ok(init_from_db(Some(&block), &section, secrets, wiring, attach).await?)
-    } else {
-        Ok(None)
+
+pub struct RedisStartup<'run> {
+    pub config: &'run Config,
+    pub secrets: &'run LiveSecrets,
+    pub wiring: &'run RedisCacheWiring,
+}
+
+type RedisResult = Result<Option<Arc<RedisCache>>, DatabaseStepError>;
+
+impl RedisStartup<'_> {
+    pub async fn select_usage_redis(
+        &self,
+        database: Option<PrismaClient<'_>>,
+        attach: &UsageAttach<'_>,
+        current: Option<Arc<RedisCache>>,
+    ) -> RedisResult {
+        let Some(block) = redis_block(database).await else {
+            return Ok(current);
+        };
+        let section = settings::coordination_settings(self.config)?.litellm_settings;
+        let persisted =
+            init_from_db(Some(&block), &section, self.secrets, self.wiring, attach).await?;
+        Ok(persisted.or(current))
+    }
+
+    pub async fn build_buffer_redis(&self, usage: Option<&Arc<RedisCache>>) -> RedisResult {
+        let general = settings::coordination_settings(self.config)?.general_settings;
+        buffer_redis(&general, usage, self.wiring, self.secrets)
+            .await
+            .map_err(DatabaseStepError::from)
     }
 }
-pub async fn build_buffer_redis(
-    config: &Config,
-    usage_redis: Option<&Arc<RedisCache>>,
-    secrets: &LiveSecrets,
-    wiring: &RedisCacheWiring,
-) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    buffer_redis(
-        &settings::coordination_settings(config)?.general_settings,
-        usage_redis,
-        wiring,
-        secrets,
-    )
-    .await
-    .map_err(DatabaseStepError::from)
-}
+
 pub fn build_redis_wiring<Sink>(
     config: &Config,
     inputs: RedisWiringInputs<Sink>,

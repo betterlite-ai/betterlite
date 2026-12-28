@@ -31,10 +31,7 @@ use secrecy::ExposeSecret as _;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{Instant, sleep};
 
-use super::super::{
-    DatabaseStepError, RedisWiringInputs, build_buffer_redis, build_redis_wiring,
-    select_usage_redis,
-};
+use super::super::{DatabaseStepError, RedisStartup, RedisWiringInputs, build_redis_wiring};
 use super::super::{OpenDatabase, open_database};
 use super::support::capture_logs;
 use super::{CONFIG_TABLE, ConfigDatabase, config_database, load_config};
@@ -364,13 +361,12 @@ async fn select_saved(
             caches: caches.usage(),
             default_redis_ttl: Some(75.5_f64),
         };
-        select_usage_redis(
-            Some(database.handle.client()),
+        RedisStartup {
             config,
-            &resolve,
+            secrets: &resolve,
             wiring,
-            &attach,
-        )
+        }
+        .select_usage_redis(Some(database.handle.client()), &attach, None)
         .await
         .unwrap()
         .expect("the saved redis builds")
@@ -390,20 +386,27 @@ async fn build_pair(
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let usage = select_usage_redis(
-        Some(database.handle.client()),
+    let startup = RedisStartup {
         config,
-        &resolve,
+        secrets: &resolve,
         wiring,
-        &attach,
-    )
-    .await
-    .unwrap()
-    .expect("usage redis builds");
-    let buffer = build_buffer_redis(config, None, &resolve, wiring)
+    };
+    let buffer = startup
+        .build_buffer_redis(None)
         .await
         .unwrap()
         .expect("buffer redis builds");
+    let usage = startup
+        .select_usage_redis(
+            Some(database.handle.client()),
+            &attach,
+            Some(Arc::clone(&buffer)),
+        )
+        .await
+        .unwrap()
+        .expect("usage redis builds");
+    assert!(!Arc::ptr_eq(&usage, &buffer));
+    assert_all_share(&caches, &usage);
     (usage, buffer)
 }
 
@@ -413,9 +416,14 @@ async fn assert_buffer_skipped(
     wiring: &RedisCacheWiring,
 ) {
     let config = buffer_config(flag);
-    let outcome = build_buffer_redis(&config, None, &live_secrets(env.clone()), wiring)
-        .await
-        .unwrap();
+    let outcome = RedisStartup {
+        config: &config,
+        secrets: &live_secrets(env.clone()),
+        wiring,
+    }
+    .build_buffer_redis(None)
+    .await
+    .unwrap();
     assert!(outcome.is_none());
 }
 
@@ -488,9 +496,14 @@ async fn select_usage_redis_without_database_returns_none() {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let selected = select_usage_redis(None, &config, &resolve, &wiring, &attach)
-        .await
-        .unwrap();
+    let selected = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    }
+    .select_usage_redis(None, &attach, None)
+    .await
+    .unwrap();
     assert!(selected.is_none());
     assert!(caches.all_calls().is_empty());
 }
@@ -507,29 +520,24 @@ async fn select_usage_redis_skips_absent_blocks() {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let selected = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .unwrap();
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    };
+    let selected = startup
+        .select_usage_redis(Some(database.handle.client()), &attach, None)
+        .await
+        .unwrap();
     assert!(selected.is_none());
     assert!(caches.all_calls().is_empty());
     database.close().await;
 
     let null_database = config_database(r#"{"coordination_redis": null}"#).await;
-    let null_selected = select_usage_redis(
-        Some(null_database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .unwrap();
+    let null_selected = startup
+        .select_usage_redis(Some(null_database.handle.client()), &attach, None)
+        .await
+        .unwrap();
     assert!(null_selected.is_none());
     assert!(caches.all_calls().is_empty());
     null_database.close().await;
@@ -538,26 +546,32 @@ async fn select_usage_redis_skips_absent_blocks() {
 #[tokio::test]
 async fn select_usage_redis_ignores_a_saved_block_without_a_target() {
     let database = config_database(r#"{"coordination_redis": {"port": 6380}}"#).await;
-    let config = select_config(Some(false));
+    let config = shared_config();
     let wiring = wiring_for(&config);
-    let env = BTreeMap::new();
-    let resolve = live_secrets(env);
+    let refused = RefusedPort::bind().unwrap();
+    let secrets = live_secrets(port_environment(refused.address.port()));
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &secrets,
+        wiring: &wiring,
+    };
+    let current = startup.build_buffer_redis(None).await.unwrap().unwrap();
     let (logs, _guard) = capture_logs();
-    let selected = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .unwrap();
-    assert!(selected.is_none());
+    let selected = startup
+        .select_usage_redis(
+            Some(database.handle.client()),
+            &attach,
+            Some(Arc::clone(&current)),
+        )
+        .await
+        .unwrap()
+        .expect("the existing client is kept");
+    assert!(Arc::ptr_eq(&selected, &current));
     assert!(caches.all_calls().is_empty());
     assert!(logs.contents().contains(
         "coordination_redis saved in the database names no connection target; ignoring it."
@@ -578,15 +592,15 @@ async fn select_usage_redis_warns_on_an_unreadable_saved_row() {
         default_redis_ttl: Some(75.5_f64),
     };
     let (logs, _guard) = capture_logs();
-    let selected = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .unwrap();
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    };
+    let selected = startup
+        .select_usage_redis(Some(database.handle.client()), &attach, None)
+        .await
+        .unwrap();
     assert!(selected.is_none());
     assert!(caches.all_calls().is_empty());
     let text = logs.contents();
@@ -659,16 +673,16 @@ async fn select_usage_redis_resolves_secrets_through_the_injected_lookup() {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let selected = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .unwrap()
-    .expect("the saved redis builds");
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    };
+    let selected = startup
+        .select_usage_redis(Some(database.handle.client()), &attach, None)
+        .await
+        .unwrap()
+        .expect("the saved redis builds");
     let password = selected
         .transport
         .settings
@@ -693,16 +707,16 @@ async fn select_usage_redis_reports_an_invalid_saved_secret() {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let error = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .err()
-    .expect("a boolean secret stops startup");
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    };
+    let error = startup
+        .select_usage_redis(Some(database.handle.client()), &attach, None)
+        .await
+        .err()
+        .expect("a boolean secret stops startup");
     assert_eq!(error.to_string(), "the coordination Redis selection failed");
     assert!(caches.all_calls().is_empty());
     let DatabaseStepError::Redis(source) = error else {
@@ -725,16 +739,16 @@ async fn select_usage_redis_reports_invalid_document_settings() {
         caches: caches.usage(),
         default_redis_ttl: Some(75.5_f64),
     };
-    let error = select_usage_redis(
-        Some(database.handle.client()),
-        &config,
-        &resolve,
-        &wiring,
-        &attach,
-    )
-    .await
-    .err()
-    .expect("invalid settings stop startup");
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    };
+    let error = startup
+        .select_usage_redis(Some(database.handle.client()), &attach, None)
+        .await
+        .err()
+        .expect("invalid settings stop startup");
     assert!(matches!(error, DatabaseStepError::Redis(_)));
     assert!(caches.all_calls().is_empty());
     database.close().await;
@@ -813,10 +827,15 @@ async fn build_buffer_redis_builds_from_environment() {
         Arc::new(RecordingSink::default()),
         Arc::clone(&factory),
     );
-    let cache = build_buffer_redis(&config, None, &env, &wiring)
-        .await
-        .unwrap()
-        .expect("the buffer redis builds");
+    let cache = RedisStartup {
+        config: &config,
+        secrets: &env,
+        wiring: &wiring,
+    }
+    .build_buffer_redis(None)
+    .await
+    .unwrap()
+    .expect("the buffer redis builds");
     assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
     assert_eq!(cache.transport.settings.host.as_deref(), Some("127.0.0.1"));
     assert_eq!(cache.transport.settings.port, Some(i64::from(port)));
@@ -825,10 +844,15 @@ async fn build_buffer_redis_builds_from_environment() {
     assert_eq!(cache.redis_major_version, MAJOR_VERSION);
     assert_wiring_shared(&cache, &wiring, &factory);
     let text_config = buffer_config(Some(ConfigValue::Text(String::from("true"))));
-    let text_cache = build_buffer_redis(&text_config, None, &env, &wiring)
-        .await
-        .unwrap()
-        .expect("a text true enables the buffer");
+    let text_cache = RedisStartup {
+        config: &text_config,
+        secrets: &env,
+        wiring: &wiring,
+    }
+    .build_buffer_redis(None)
+    .await
+    .unwrap()
+    .expect("a text true enables the buffer");
     assert_eq!(text_cache.transport.settings.port, Some(i64::from(port)));
 }
 
@@ -853,19 +877,29 @@ async fn build_buffer_redis_reuses_the_usage_cache() {
     let env = live_secrets(port_environment(refused.address.port()));
     let config = buffer_config(Some(ConfigValue::Bool(true)));
     let wiring = wiring_for(&config);
-    let first = build_buffer_redis(&config, None, &env, &wiring)
-        .await
-        .unwrap()
-        .expect("the buffer redis builds");
+    let first = RedisStartup {
+        config: &config,
+        secrets: &env,
+        wiring: &wiring,
+    }
+    .build_buffer_redis(None)
+    .await
+    .unwrap()
+    .expect("the buffer redis builds");
     let reuse_config = buffer_config(None);
     let malformed = live_secrets(BTreeMap::from([(
         "REDIS_CLUSTER_NODES".to_owned(),
         String::from("not json"),
     )]));
-    let selected = build_buffer_redis(&reuse_config, Some(&first), &malformed, &wiring)
-        .await
-        .unwrap()
-        .expect("the usage cache is reused");
+    let selected = RedisStartup {
+        config: &reuse_config,
+        secrets: &malformed,
+        wiring: &wiring,
+    }
+    .build_buffer_redis(Some(&first))
+    .await
+    .unwrap()
+    .expect("the usage cache is reused");
     assert!(Arc::ptr_eq(&first, &selected));
 }
 
@@ -877,10 +911,15 @@ async fn build_buffer_redis_reports_malformed_cluster_nodes() {
         "REDIS_CLUSTER_NODES".to_owned(),
         String::from("not json"),
     )]));
-    let error = build_buffer_redis(&config, None, &env, &wiring)
-        .await
-        .err()
-        .expect("a malformed node list fails");
+    let error = RedisStartup {
+        config: &config,
+        secrets: &env,
+        wiring: &wiring,
+    }
+    .build_buffer_redis(None)
+    .await
+    .err()
+    .expect("a malformed node list fails");
     assert_eq!(error.to_string(), "the coordination Redis selection failed");
     let DatabaseStepError::Redis(source) = error else {
         panic!("expected a Redis selection failure");
@@ -925,14 +964,22 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections(#
         caches: caches.usage(),
         default_redis_ttl: None,
     };
-    let selected = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
+    let startup = RedisStartup {
+        config: &config,
+        secrets: &resolve,
+        wiring: &wiring,
+    };
+    let selected = startup
+        .select_usage_redis(Some(client), &attach, None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     flags.writer_unavailable.store(down, Ordering::SeqCst);
     flags.reader_unavailable.store(down, Ordering::SeqCst);
-    let picked = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach).await;
+    let picked = startup
+        .select_usage_redis(Some(client), &attach, None)
+        .await;
     let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
     assert_eq!(port_seen, (!down).then_some(Some(i64::from(port))));
     opened.lifecycle.stop().await;
