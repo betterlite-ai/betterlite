@@ -16,8 +16,6 @@ betterlite-anthropic = { path = "../../betterlite-anthropic" }
 betterlite-models = { path = "../../betterlite-models" }
 betterlite-openai = { path = "../../betterlite-openai" }
 betterlite-provider = { path = ".." }
-futures-executor = "0.3.34"
-futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
 libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
 

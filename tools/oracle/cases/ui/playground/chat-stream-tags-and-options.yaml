@@ -24,7 +24,6 @@ config: |
 env: {}
 database: {seed: {}}
 upstream:
-  # Only the content frame carries the price, cached prompt count and reasoning count.
   - status: 200
     headers: {content-type: text/event-stream}
     events:
@@ -34,28 +33,25 @@ upstream:
         {"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream",
         "choices":[{"index":0,"delta":{"content":"A fig.","provider_specific_fields":{"search_results":[
         {"object":"vector_store.search_results.page","search_query":"fruit","data":[{"score":0.93,"file_id":"file-fruit",
-        "filename":"fruit.txt","content":[{"type":"text","text":"A fig grows on a tree."}]}]}]}},"finish_reason":null}],
-        "usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11,"cost":0.0025,
-        "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}
+        "filename":"fruit.txt","content":[{"type":"text","text":"A fig grows on a tree."}]}]}]}},"finish_reason":null}]}
       - '{"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - >-
         {"id":"chatcmpl-playground","object":"chat.completion.chunk","created":1700000000,"model":"playground-upstream","choices":[],
-        "usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}
+        "usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14,"cost":0.0025,
+        "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}
       - '[DONE]'
   - status: 200
     headers: &sse {content-type: text/event-stream}
     events:
       - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      # The empty finish delta corrects the first price to zero before the unpriced totals.
       - >-
         {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
-        "usage":{"cost":"0.001"}}
+        "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}]}
       - >-
         {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
         "choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"cost":0}}'
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14}}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cost":0}}'
       - '[DONE]'
   - status: 200
     headers: *sse
@@ -71,19 +67,18 @@ upstream:
       - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
       - >-
         {"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"Hi!","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
-        "usage":{"cost":" 0.00019 "}}
+        "choices":[{"index":0,"delta":{"content":"Hi!","provider_specific_fields":{"search_results":[]}},"finish_reason":null}]}
       - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":null}}'
+      - '{"id":"chatcmpl-quoted","object":"chat.completion.chunk","created":1700000020,"model":"brief","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":" 0.00019 "}}'
       - '[DONE]'
-  # Only the empty content delta reports usage. Blank and unusable prices leave the answer readable.
+  # The final usage reports blank or unusable prices alongside valid token totals.
   - status: 200
     headers: *sse
     events:
       - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
       - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"  "}}'
+      - '{"id":"chatcmpl-blank","object":"chat.completion.chunk","created":1700000021,"model":"brief","choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"  "}}'
       - '[DONE]'
   - status: 200
     headers: *sse
@@ -91,197 +86,7 @@ upstream:
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"unpriced"}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-empty","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":""},"finish_reason":null}],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":0.00019}}'
-      - '[DONE]'
-  # Only the combined content and finish event carries the cache breakdown and reasoning count.
-  - status: 200
-    headers: *sse
-    events:
-      - >-
-        {"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],
-        "usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13,"cache_read_input_tokens":2,
-        "cache_creation_input_tokens":3,"reasoning_tokens":1,
-        "prompt_tokens_details":{"cache_creation_token_details":{"ephemeral_5m_input_tokens":3}}}}
-      - '{"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}'
-      - '[DONE]'
-  # A provider may end after its answer without a finish reason or usage.
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-estimate","object":"chat.completion.chunk","created":1700000024,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}]}'
-      - '[DONE]'
-  # An empty delta updates the counts without adding a visible logprobs event.
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"logprobs":{"content":[]},"finish_reason":null}],"usage":{"prompt_tokens":0,"completion_tokens":3,"total_tokens":3}}'
-      - '{"id":"chatcmpl-revised","object":"chat.completion.chunk","created":1700000025,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-multilingual","object":"chat.completion.chunk","created":1700000026,"model":"upstream-alias","choices":[{"index":0,"delta":{"content":"hello world 世界"},"finish_reason":null}]}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-upload","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"reasoning":"hello"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi","reasoning_content":"canonical","reasoning":null},"finish_reason":null}],"service_tier":"priority","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"server_tool_use":{"web_search_requests":1},"inference_geo":"us","speed":"fast"}}'
-      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"reasoning_content":""},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":null,"finish_reason":"stop"}],"system_fingerprint":"fp_first"}'
-      - '{"id":"chatcmpl-meta","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[],"service_tier":"default","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-high","object":"chat.completion.chunk","created":1700000026,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-priority","object":"chat.completion.chunk","created":1700000027,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"service_tier":"priority","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":"0.001"}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-version","object":"chat.completion.chunk","created":1700000027,"model":"brief-v2","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":{"total_cost":0.001}}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-requested-priority","object":"chat.completion.chunk","created":1700000028,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-served-default","object":"chat.completion.chunk","created":1700000028,"model":"brief","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"service_tier":"default"}'
-      - '[DONE]'
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"brief","choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":null}],"usage":null}'
-      - '{"id":"chatcmpl-later-version","object":"chat.completion.chunk","created":1700000028,"model":"brief-v2","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
-      - '[DONE]'
-  # The wrapper rejects the next repeated content after 100 identical chunks.
-  - status: 200
-    headers: *sse
-    events:
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-repeat","object":"chat.completion.chunk","created":1700000029,"model":"brief","choices":[{"index":0,"delta":{"content":"foo"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"unpriced"}}'
       - '[DONE]'
 steps:
   - request:
@@ -329,9 +134,9 @@ steps:
         model: concise
         litellm_trace_id: 0d8c0639-a173-4e31-b66f-44a3df21f35c
         messages:
-          - &first {role: user, content: Which planet is third from the Sun?}
+          - &first {role: user, content: "Which planet is third from the Sun?"}
           - {role: assistant, content: Earth.}
-          - &follow_up {role: user, content: And fourth?}
+          - &follow_up {role: user, content: "And fourth?"}
         temperature: 0
         max_tokens: 16
         stream: true
@@ -369,7 +174,7 @@ steps:
         - {pointer: /1/created, why: *timestamp}
         - {pointer: /2/created, why: *timestamp}
         - {pointer: /3/created, why: *timestamp}
-  # With no correction, the quoted price survives the final null as a string.
+  # The dashboard accepts a quoted amount from the final usage frame.
   - request:
       method: POST
       path: /chat/completions
@@ -388,7 +193,7 @@ steps:
       body:
         model: concise
         litellm_trace_id: playground-trace-blank
-        messages: [{role: user, content: What fruit is in the file?}]
+        messages: [{role: user, content: "What fruit is in the file?"}]
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream
@@ -403,271 +208,3 @@ steps:
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: {authorization: Bearer oracle-master, content-type: application/json}
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-empty
-        messages: [{role: user, content: Which fruit is it?}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *short-stream
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: &auth {authorization: Bearer oracle-master, content-type: application/json}
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-counters
-        messages: [{role: user, content: Greet me.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: &combined
-      headers: [content-type, x-litellm-model-group]
-      headers_present: [x-litellm-call-id]
-      upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /0/created, why: *timestamp}
-        - {pointer: /1/created, why: *timestamp}
-        - {pointer: /2/created, why: *timestamp}
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-estimate
-        messages: [{role: user, content: Hi}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-revised
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-multilingual
-        messages: [{role: user, content: Hi}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-upload
-        messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-metadata
-        messages: [{role: user, content: Hello}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *short-stream
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-high
-        messages: [{role: user, content: [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"detail": "high", "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}]}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-priority
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-version
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-requested-priority
-        service_tier: priority
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-served-default
-        service_tier: priority
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *combined
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-later-version
-        messages: [{role: user, content: Say hello.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare: *short-stream
-  - request:
-      method: POST
-      path: /chat/completions
-      headers: *auth
-      body:
-        model: concise
-        litellm_trace_id: playground-trace-repetition
-        messages: [{role: user, content: Repeat foo.}]
-        stream: true
-        stream_options: {include_usage: true}
-    compare:
-      headers: [content-type, x-litellm-model-group]
-      headers_present: [x-litellm-call-id]
-      upstream_headers: [authorization, content-type]
-      ignore:
-        - {pointer: /0/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /1/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /2/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /3/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /4/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /5/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /6/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /7/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /8/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /9/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /10/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /11/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /12/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /13/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /14/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /15/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /16/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /17/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /18/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /19/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /20/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /21/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /22/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /23/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /24/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /25/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /26/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /27/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /28/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /29/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /30/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /31/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /32/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /33/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /34/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /35/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /36/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /37/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /38/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /39/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /40/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /41/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /42/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /43/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /44/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /45/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /46/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /47/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /48/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /49/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /50/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /51/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /52/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /53/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /54/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /55/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /56/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /57/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /58/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /59/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /60/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /61/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /62/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /63/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /64/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /65/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /66/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /67/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /68/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /69/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /70/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /71/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /72/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /73/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /74/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /75/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /76/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /77/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /78/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /79/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /80/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /81/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /82/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /83/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /84/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /85/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /86/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /87/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /88/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /89/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /90/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /91/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /92/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /93/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /94/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /95/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /96/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /97/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /98/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /99/created, why: LiteLLM timestamps the stream on receipt}
-        - {pointer: /100/error/message, why: The proxy replaces provider diagnostics with a fixed message}

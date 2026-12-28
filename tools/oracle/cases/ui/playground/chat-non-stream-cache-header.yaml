@@ -146,7 +146,7 @@ steps:
       body:
         model: playground-model
         litellm_trace_id: playground-trace-quoted
-        messages: [{role: user, content: Which fruit grows on a tree?}]
+        messages: [{role: user, content: "Which fruit grows on a tree?"}]
         vector_store_ids: [vs_fruit]
         stream: false
     captures:
@@ -173,7 +173,7 @@ steps:
       body:
         model: playground-model
         litellm_trace_id: playground-trace-blank
-        messages: [{role: user, content: What fruit is in the file?}]
+        messages: [{role: user, content: "What fruit is in the file?"}]
         vector_store_ids: [vs_fruit]
         stream: false
     captures: [{name: blank-file, source: *search-result}]

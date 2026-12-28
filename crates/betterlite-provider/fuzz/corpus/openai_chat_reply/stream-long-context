@@ -1,5 +1,0 @@
-data: {"id":"chatcmpl-long-context","object":"chat.completion.chunk","created":1700000030,"model":"gpt-5.4","choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":"stop"}],"usage":{"prompt_tokens":300000,"completion_tokens":2,"total_tokens":300002}}
-
-data: [DONE]
-
-: ignored after the end marker
