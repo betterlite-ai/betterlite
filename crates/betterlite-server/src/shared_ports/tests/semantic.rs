@@ -13,10 +13,18 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::caching::lookup::json::cache_value_json;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_openai::embedding::EncodingFormat;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::GenericRequest;
 use betterlite_sdk::router_completion::types::Selection;
 use betterlite_server_ops::semantic_cache::SemanticBackend;
+use rstest::rstest;
+use serde::Deserialize;
+use serde_json::Number;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
@@ -28,7 +36,7 @@ use crate::app::inference::response_cache::{Found, stored_chat};
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheReinit as _;
 use crate::routes::embeddings::embedding_routes;
-use crate::routes::tests::state_for;
+use crate::routes::tests::state_in;
 use crate::shared_ports::cache::embedding::parse_cache_body;
 use crate::state::ServerState;
 
@@ -42,16 +50,9 @@ async fn record(
     body: String,
 ) -> (StatusCode, &'static str) {
     let path = uri.path();
-    if path == "/embeddings" {
-        assert_eq!(headers["authorization"], "Bearer healthy");
-        assert!(body.contains("actual"));
-        if body.contains("slow embedding") {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
-    if path == "/backup/embeddings" {
-        assert_eq!(headers["authorization"], "Bearer backup-key");
-        assert!(body.contains("spare"));
+    inspect_embedding(&uri, &headers, &body);
+    if path == "/embeddings" && body.contains("slow embedding") {
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
     if path == "/direct/embeddings" {
         assert_eq!(headers["authorization"], "Bearer direct-key");
@@ -66,7 +67,7 @@ async fn record(
     }
     seen.0.lock().unwrap().push((path.to_owned(), body));
     let response = match path {
-        "/backup/embeddings" => {
+        "/backup/embeddings" | "/openai/deployments/embed-up/embeddings" | "/nim/embeddings" => {
             r#"{"object":"list","model":"spare","data":[{"object":"embedding","index":0,"embedding":[1.25]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
         }
         "/embeddings" => {
@@ -82,11 +83,40 @@ async fn record(
     (StatusCode::OK, response)
 }
 
+fn inspect_embedding(uri: &Uri, headers: &HeaderMap, body: &str) {
+    match uri.path() {
+        "/embeddings" => {
+            assert_eq!(headers["authorization"], "Bearer healthy");
+            assert!(body.contains("actual"));
+        }
+        "/backup/embeddings" => {
+            assert_eq!(headers["authorization"], "Bearer backup-key");
+            assert!(body.contains("spare"));
+        }
+        "/openai/deployments/embed-up/embeddings" => {
+            assert_eq!(headers["api-key"], "azure-embed-key");
+            assert_eq!(uri.query(), Some("api-version=2024-10-21"));
+        }
+        "/nim/embeddings" => {
+            assert_eq!(headers["authorization"], "Bearer nim-embed-key");
+            let wire: Extra = serde_json::from_str(body).unwrap();
+            assert_eq!(wire["input_type"], Json::Text("query".to_owned()));
+            assert_eq!(wire["truncate"], Json::Text("END".to_owned()));
+        }
+        _ => {}
+    }
+}
+
 struct Gateway {
     state: Arc<ServerState>,
     seen: Recording,
     base: String,
     _servers: JoinSet<()>,
+}
+
+#[derive(Deserialize)]
+struct RawModels {
+    model_list: Vec<ModelEntry>,
 }
 
 async fn gateway() -> Gateway {
@@ -131,6 +161,21 @@ model_list:
   - model_name: backup
     model_info: {{id: spare}}
     litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup'}}
+  - model_name: azure-embed
+    model_info: {{id: azure-embedding}}
+    litellm_params:
+      model: azure/embed-up
+      api_base: '{base}'
+      api_key: azure-embed-key
+      api_version: '2024-10-21'
+  - model_name: nim-embed
+    model_info: {{id: nim-embedding}}
+    litellm_params:
+      model: nvidia_nim/nvidia/nv-embedqa-e5-v5
+      api_base: '{base}/nim'
+      api_key: nim-embed-key
+      input_type: query
+      truncate: END
 router_settings:
   routing_strategy: simple-shuffle
   fallbacks: [{{embed: [backup]}}]
@@ -139,18 +184,21 @@ litellm_settings:
   api_key: direct-key
 "
     );
+    let environment = BTreeMap::from([("AZURE_API_VERSION".to_owned(), "2024-06-01".to_owned())]);
     let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+        lookup: environment.clone(),
     }
     .load(&source)
     .unwrap();
-    let state = state_for(&config);
+    let raw: RawModels = serde_saphyr::from_str(&source).unwrap();
+    let mut parts = RouterParts::from_config(&config, true, RouterConstruction::default());
+    parts.entries = raw.model_list;
+    let state = state_in(&config, environment);
     assert!(
         state
             .shared
             .router
-            .install_from_config(&config, true, RouterConstruction::default())
-            .unwrap()
+            .install(ProxyRouter::build(parts).unwrap())
     );
     router_calls(&state).unwrap();
     state
@@ -290,18 +338,52 @@ async fn cache_executor_preserves_gateway_failure_status_and_text() {
 }
 
 #[test]
-fn cache_embedding_request_contains_no_deployment_fields() {
+fn cache_embedding_request_keeps_provider_options() {
     let args = serde_json::from_str(
         r#"{"model":"actual","input":"dimension test","metadata":{"semantic-cache-embedding":true},
-        "azure_ad_token":"distinctive-cache-test-private-key","vertex_credentials":"distinctive-cache-test-private-key",
-        "oci_key":"distinctive-cache-test-private-key","dimensions":99,"api_version":"2024-06-01",
-        "headers":{"x-probe":"deployment-header"}}"#,
+        "dimensions":99,"user":"fixture-user","encoding_format":"base64",
+        "api_version":"2024-10-21","headers":{"x-probe":"deployment-header"},
+        "extra_headers":{"x-probe":"request-header"},"input_type":"query","truncate":"END",
+        "drop_params":true,"allowed_openai_params":["dimensions"],"additional_drop_params":["user"]}"#,
     )
     .unwrap();
     let request = parse_cache_body(&args).unwrap();
-    assert!(request.passthrough.is_empty());
-    assert_eq!(request.dimensions, None);
+    let expected: Object = serde_json::from_str(
+        r#"{"api_version":"2024-10-21","headers":{"x-probe":"deployment-header"},
+        "extra_headers":{"x-probe":"request-header"},"input_type":"query","truncate":"END",
+        "drop_params":true,"allowed_openai_params":["dimensions"],"additional_drop_params":["user"]}"#,
+    )
+    .unwrap();
+    assert_eq!(request.dimensions, Some(99_u32));
+    assert_eq!(request.user.as_deref(), Some("fixture-user"));
+    assert_eq!(request.encoding_format, Some(EncodingFormat::Base64));
+    assert_eq!(
+        request.passthrough.into_iter().collect::<Object>(),
+        expected
+    );
+}
+
+#[test]
+fn cache_embedding_request_omits_secrets_and_controls() {
+    let args = serde_json::from_str(
+        r#"{"model":"actual","input":"dimension test","metadata":{"semantic-cache-embedding":true},
+        "azure_ad_token":"distinctive-cache-test-private-key","vertex_credentials":"distinctive-cache-test-private-key",
+        "vertex_ai_credentials":"distinctive-cache-test-private-key","oci_key":"distinctive-cache-test-private-key",
+        "headers":{"x-probe":"safe-header","Authorization":"distinctive-cache-test-private-key"},
+        "extra_body":{"params":[{"api_key":"distinctive-cache-test-private-key","input_type":"query"}]},
+        "client":null,"model_info":{"id":"fixture-deployment"},"weight":1,"timeout":5}"#,
+    )
+    .unwrap();
+    let request = parse_cache_body(&args).unwrap();
     assert!(!format!("{request:?}").contains("distinctive-cache-test-private-key"));
+    let expected: Object = serde_json::from_str(
+        r#"{"headers":{"x-probe":"safe-header"},"extra_body":{"params":[{"input_type":"query"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        request.passthrough.into_iter().collect::<Object>(),
+        expected
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,7 +425,7 @@ async fn cache_embedding_matches_the_inbound_route() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dimension_probe_keeps_deployment_parameters_private() {
+async fn dimension_probe_preserves_dimensions_and_omits_secrets() {
     let gateway = gateway().await;
     let backend = init_redis(&gateway);
     backend.index_info().await.unwrap().unwrap_err();
@@ -352,12 +434,43 @@ async fn dimension_probe_keeps_deployment_parameters_private() {
     assert_eq!(seen[0].0, "/embeddings");
     let wire: Extra = serde_json::from_str(&seen[0].1).unwrap();
     assert_eq!(wire["input"], Json::Text("dimension test".to_owned()));
+    assert_eq!(wire["dimensions"], Json::Number(Number::from(99_u32)));
     assert!(!wire.contains_key("metadata"));
     assert!(!wire.contains_key("litellm_metadata"));
     assert!(!wire.contains_key("oci_key"));
-    assert!(!wire.contains_key("headers"));
-    assert!(!wire.contains_key("extra_headers"));
     assert!(!seen[0].1.contains("distinctive-cache-test-private-key"));
+}
+
+#[rstest]
+#[case::azure("azure-embed", "/openai/deployments/embed-up/embeddings")]
+#[case::nvidia("nim-embed", "/nim/embeddings")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn routed_cache_embedding_preserves_deployment_options(
+    #[case] model: &str,
+    #[case] endpoint: &str,
+) {
+    let gateway = gateway().await;
+    let shared = &gateway.state.shared;
+    let params = cache_params(&format!(
+        r#"{{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
+        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"{model}"}}"#,
+    ));
+    shared.cache_reinit.init_cache(&params).unwrap();
+    let backend = shared.response_cache.snapshot().unwrap().1.unwrap();
+    let SemanticBackend::Redis(cache, _) = backend.as_ref() else {
+        panic!("expected Redis")
+    };
+    assert_eq!(
+        cache
+            .embedder
+            .embed("provider options", None)
+            .await
+            .unwrap(),
+        [1.25_f32]
+    );
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, endpoint);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +13,9 @@ use betterlite_error::status::status_error_class;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
+use betterlite_redact::structured::{Payload, SensitiveDataMasker};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -23,6 +24,7 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
+use crate::routes::chat::provider_fields::provider_body;
 use crate::routes::embeddings::{dispatch_embedding, failed_route, parse_request};
 
 pub(crate) struct CacheEmbedding {
@@ -76,19 +78,32 @@ fn set_cache_timeout(deployment: &mut ChatDeployment, args: &RequestMap) {
 pub(in crate::shared_ports) fn parse_cache_body(
     args: &RequestMap,
 ) -> Result<EmbeddingRequest, EmbeddingError> {
-    let inbound: BTreeMap<_, _> = ["model", "input", "metadata"]
-        .into_iter()
-        .filter_map(|key| args.get(key).map(|value| (key, value)))
-        .collect();
-    let bytes = serde_json::to_vec(&inbound).map_err(|source| EmbeddingError::Body { source })?;
-    let mut request = parse_request(&bytes)?;
-    // The router has already consumed the cache metadata.
-    request.passthrough.shift_remove("metadata");
-    Ok(request)
+    let merged: Object = serde_json::to_value(args)
+        .and_then(serde_json::from_value)
+        .map_err(|source| EmbeddingError::Body { source })?;
+    let mut body = Payload::Object(provider_body(&merged, &merged, []));
+    drop_sensitive_fields(&mut body);
+    let bytes = serde_json::to_vec(&body).map_err(|source| EmbeddingError::Body { source })?;
+    parse_request(&bytes)
 }
 
-fn dispatch_failure(error: CallFailure<DispatchError>, redactor: &Redactor) -> GenericError {
-    match error {
+fn drop_sensitive_fields(body: &mut Payload) {
+    let masker = SensitiveDataMasker::default();
+    let mut pending = vec![body];
+    while let Some(value) = pending.pop() {
+        match value {
+            Payload::Object(fields) => {
+                fields.retain(|name, _| !masker.is_sensitive_key(name, &[]));
+                pending.extend(fields.values_mut());
+            }
+            Payload::Array(items) => pending.extend(items),
+            Payload::Null | Payload::Bool(_) | Payload::Number(_) | Payload::String(_) => (),
+        }
+    }
+}
+
+fn dispatch_failure(failure: CallFailure<DispatchError>, redactor: &Redactor) -> GenericError {
+    match failure {
         CallFailure::Call(error) => embedding_failure(failed_route(error, redactor), redactor),
         CallFailure::Hook(error) => GenericError::from(plain_error(
             &redactor.redact_internal_details(&error.to_string()),

@@ -172,13 +172,13 @@ async fn execute(
         }
         Lookup::Call(kept) => kept,
     };
-    let request = DispatchEmbeddingRequest {
+    let dispatch_request = DispatchEmbeddingRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(request),
         calls: Arc::clone(&state.calls),
     };
-    match dispatch_embedding(&state.dispatch, request, call.stepped.as_mut()).await {
+    match dispatch_embedding(&state.dispatch, dispatch_request, call.stepped.as_mut()).await {
         Ok(result) => {
             let served = finished(pending, result);
             Box::pin(answered(served, requested, deployment, call, redactor)).await
