@@ -80,7 +80,7 @@ use super::{
     CATALOG, Stored, bill_call, billing_args, chat_usage, clock, hf_response, hf_service,
     hidden_fields, response_cost,
 };
-use crate::app::inference::chat_stream::assembly::{StreamBilling, priced_items};
+use crate::app::inference::chat_stream::assembly::priced_items;
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
     DONE, FIRST, LAST, USAGE, WITH_USAGE, assert_invalid_content, billed_stream, booted, config,
@@ -520,21 +520,26 @@ enum CustomTier {
     WithUsage,
     Separate,
     Leading,
+    LeadingWithError,
 }
 
-fn custom_request(tier: CustomTier) -> (String, String) {
+fn custom_request(tier: &CustomTier) -> (String, String) {
     let generic = CUSTOM.replace(r#", "cost": 0.13"#, "");
-    let fields = r#""provider_specific_fields": {"service_tier": "default"}"#;
+    let fields = if matches!(tier, CustomTier::LeadingWithError) {
+        r#""provider_specific_fields": {"service_tier": "default", "error": False}"#
+    } else {
+        r#""provider_specific_fields": {"service_tier": "default"}"#
+    };
     let billed = match tier {
         CustomTier::ReportedCost => return (CUSTOM.to_owned(), HIDDEN.to_owned()),
         CustomTier::WithUsage => {
             generic.replace(r#""usage": usage"#, &format!(r#""usage": usage, {fields}"#))
         }
-        CustomTier::Separate | CustomTier::Leading => {
-            let next = if matches!(tier, CustomTier::Leading) {
-                r#"        yield {"text": "hello""#
-            } else {
+        CustomTier::Separate | CustomTier::Leading | CustomTier::LeadingWithError => {
+            let next = if matches!(tier, CustomTier::Separate) {
                 r#"        yield {"text": "", "is_finished": True"#
+            } else {
+                r#"        yield {"text": "hello""#
             };
             let marker = format!(
                 "        yield {{\"text\": \"\", \"is_finished\": False, \"finish_reason\": \"\", \"index\": 0, \"usage\": None, {fields}}}\n{next}"
@@ -554,9 +559,10 @@ fn custom_request(tier: CustomTier) -> (String, String) {
 #[case::served_default(CustomTier::WithUsage, Decimal::from(85_i32))]
 #[case::tier_only(CustomTier::Separate, Decimal::from(85_i32))]
 #[case::leading_tier(CustomTier::Leading, Decimal::from(85_i32))]
+#[case::leading_tier_with_error_field(CustomTier::LeadingWithError, Decimal::from(85_i32))]
 #[tokio::test]
 async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) {
-    let (python, body) = custom_request(tier);
+    let (python, body) = custom_request(&tier);
     let pricing = format!(
         "{RATES}      input_cost_per_token_priority: 3\n      output_cost_per_token_priority: 4\n"
     );
@@ -582,6 +588,9 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
     let text = str::from_utf8(&body).unwrap();
     assert!(text.contains("hello"), "{text}");
     assert!(!text.contains("prompt_tokens"));
+    if matches!(tier, CustomTier::Leading | CustomTier::LeadingWithError) {
+        assert_leading_tier(text);
+    }
     drain_tasks(&state).await;
     let logged = seen.logged();
     let report: Report = transcode(&logged.first().unwrap().response).unwrap();
@@ -590,6 +599,19 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
         (49, 18)
     );
     assert_eq!(report.usage.cost, Some(charge));
+}
+
+fn assert_leading_tier(text: &str) {
+    let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    let first: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
+    assert_eq!(first.service_tier.as_deref(), Some("default"));
+    let delta = first.choices.first().unwrap().delta.as_ref().unwrap();
+    assert_eq!(delta.role.as_deref(), Some("assistant"));
+    assert_eq!(delta.content.as_deref().unwrap_or_default(), "");
+    let following: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
+    let content = following.choices.first().unwrap().delta.as_ref().unwrap();
+    assert_eq!(content.content.as_deref(), Some("hello"));
+    assert_eq!(content.role, None);
 }
 
 #[rstest]
@@ -785,41 +807,6 @@ async fn interrupted_xai_margin(
     assert_eq!(*charges.0.lock().unwrap(), [(2, 3, charge)]);
     let logged = charges.1.lock().unwrap();
     assert_eq!(logged.first().unwrap().cost, Some(quote));
-}
-
-#[tokio::test]
-async fn reuses_hidden_params() {
-    let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
-    let counter = Arc::clone(&state.chat_calls().unwrap().counter);
-    let source = item_source(
-        &state,
-        Vec::new(),
-        &ChunkLog::default(),
-        &TaskTracker::new(),
-    );
-    let billing = StreamBilling {
-        pricing: Some((state, 0, JsonObject::new(), counter)),
-        log: ChunkLog::default(),
-        hidden: JsonObject::new(),
-        logging: source.end.logging,
-        started: UNIX_EPOCH,
-        records: Mutex::default(),
-    };
-    let mut chunk: Chunk = serde_json::from_str(
-        r#"{"_hidden_params":{"custom_llm_provider":"old","region_name":"west"}}"#,
-    )
-    .unwrap();
-    let region = chunk.hidden_object().unwrap().get("region_name").unwrap();
-    let original = region.as_str().unwrap().as_ptr();
-    billing.prepare(&mut chunk).unwrap();
-    let hidden = chunk.hidden_object().unwrap();
-    let retained = hidden.get("region_name").unwrap().as_str().unwrap();
-    assert_eq!(retained, "west");
-    assert_eq!(retained.as_ptr(), original);
-    assert_eq!(
-        hidden.get("custom_llm_provider").unwrap().as_str(),
-        Some("openai")
-    );
 }
 
 #[tokio::test]

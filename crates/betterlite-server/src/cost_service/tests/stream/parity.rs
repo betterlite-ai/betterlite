@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, Request, StatusCode};
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
 use betterlite_http_fixture::reply::reply;
@@ -18,6 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::chunk::Chunk;
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
@@ -173,40 +175,56 @@ async fn stream_bills_elapsed_seconds() {
     assert_eq!(usage.cost, Some(Decimal::ONE));
 }
 
+#[rstest]
+#[case::with_margin("grok-3", Decimal::new(42, 2), Some(Decimal::new(63, 2)))]
+#[case::rejected_quote("missing", Decimal::new(-1, 2), None)]
 #[tokio::test]
-async fn xai_success_keeps_quote() {
-    let report = USAGE.replace(r#""total_tokens":5"#, r#""total_tokens":5,"cost":0.42"#);
-    let frames = format!("{FIRST}{LAST}{report}{DONE}").replace("gpt-4o-mini", "grok-3");
+async fn xai_success_keeps_quote(
+    #[case] model: &str,
+    #[case] quote: Decimal,
+    #[case] expected: Option<Decimal>,
+) {
+    let report = USAGE.replace(
+        r#""total_tokens":5"#,
+        &format!(r#""total_tokens":5,"cost":{quote}"#),
+    );
+    let frames = format!("{FIRST}{LAST}{report}{DONE}").replace("gpt-4o-mini", model);
     let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(fixture, Duration::ZERO).unwrap();
-    let yaml =
-        config(&upstream.address.to_string(), "").replace("openai/gpt-4o-mini", "xai/grok-3");
+    let yaml = config(&upstream.address.to_string(), "")
+        .replace("openai/gpt-4o-mini", &format!("xai/{model}"));
     let settings = "litellm_settings:\n  cost_margin_config:\n    xai: 0.5\n";
     let (app, state) = booted(&format!("{yaml}{settings}")).await;
     let seen = Arc::new(BillingEvents::default());
     record_successes(&state, &seen);
     let exchange = exchanged(app, posted("/v1/chat/completions", WITH_USAGE), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
-    assert_eq!(final_usage(&exchange.body).cost, Some(Decimal::new(42, 2)));
+    assert_eq!(final_usage(&exchange.body).cost, Some(quote));
     assert!(!exchange.body.contains("_hidden_params"));
     drain_tasks(&state).await;
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
     let event = logged.first().unwrap();
-    assert_eq!(event.payload.response_cost, Decimal::new(63, 2));
+    assert_eq!(event.payload.response_cost, expected.unwrap_or_default());
+    assert_eq!(
+        event.payload.hidden_params.response_cost,
+        expected.map(decimal_json)
+    );
     let reply: HiddenReply = transcode(event.payload.response.as_ref().unwrap()).unwrap();
-    assert_eq!(reply.hidden.response_cost, Decimal::new(63, 2));
+    assert_eq!(reply.usage.cost, Some(quote));
+    assert_eq!(reply.hidden.and_then(|fields| fields.response_cost), None);
 }
 
 #[derive(Deserialize)]
 struct HiddenReply {
     #[serde(rename = "_hidden_params")]
-    hidden: HiddenCost,
+    hidden: Option<HiddenCost>,
+    usage: Usage,
 }
 
 #[derive(Deserialize)]
 struct HiddenCost {
-    response_cost: Decimal,
+    response_cost: Option<Decimal>,
 }
 
 fn disconnect_caller(state: &Arc<ServerState>, hit: bool) -> StreamCaller {

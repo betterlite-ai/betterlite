@@ -11,7 +11,7 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
-    StreamSetup, StreamWrapper, UsageDelivery, WrapperError,
+    StreamSetup, StreamWrapper, UsageDelivery, WrapperError, tier_envelope,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -20,6 +20,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
@@ -172,16 +173,13 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
         frames.include_usage,
     );
     let encoded = projected.and_then(|frame| match (frame, served) {
-        (Some(value), Some(tier)) => {
-            let mut fields: JsonObject = serde_json::from_value(value)?;
-            fields.insert("service_tier".to_owned(), Json::Text(tier.to_owned()));
-            serde_json::to_string(&fields).map(Some)
+        (Some(mut value), Some(tier)) => {
+            if let Some(fields) = value.as_object_mut() {
+                fields.insert("service_tier".to_owned(), json!(tier));
+            }
+            serde_json::to_string(&value).map(Some)
         }
-        (None, Some(_)) => {
-            let mut retained = chunk.clone();
-            retained.choices.clear();
-            serde_json::to_string(&retained).map(Some)
-        }
+        (None, Some(tier)) => tier_envelope(chunk, tier).map(Some),
         (frame, None) => frame.as_ref().map(serde_json::to_string).transpose(),
     });
     match encoded {

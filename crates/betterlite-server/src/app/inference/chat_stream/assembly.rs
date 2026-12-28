@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,10 +12,10 @@ use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment};
 use betterlite_openai::stream::chunk::Chunk as ClientFrame;
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::wrapper::is_stripped_chunk_empty;
-use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as ShapedChunk;
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
@@ -28,8 +27,8 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
 
-use super::logging::ChatRequestLogging;
-use super::snapshot::ChunkLog;
+use super::{logging::ChatRequestLogging, snapshot::ChunkLog};
+use crate::cost_service::deployment::CUSTOM_LLM_PROVIDER;
 use crate::cost_service::stream_billing::Charge;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
@@ -50,11 +49,13 @@ pub(super) async fn assembled_chunks(
         .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
         .collect::<Result<Vec<Chunk>, serde_json::Error>>()
         .map_err(|error| CleanupError::Port(error.to_string()))?;
-    // The xAI relay records the settled cost in the private closing frame.
     let xai: &dyn StreamLogging = &Charge(XAI_PROVIDER, Decimal::ZERO);
     let hidden = records.last().and_then(Chunk::hidden_object);
-    let settled = hidden.is_some_and(|fields| fields.contains_key("response_cost"));
-    json_response(assemble(&records, messages, now, None, settled.then_some(xai)).await?)
+    let logging = hidden
+        .and_then(|fields| fields.get(CUSTOM_LLM_PROVIDER))
+        .is_some_and(|provider| provider.as_str() == Some(XAI_PROVIDER))
+        .then_some(xai);
+    json_response(assemble(&records, messages, now, None, logging).await?)
 }
 
 async fn assemble(
@@ -148,16 +149,16 @@ pub(crate) fn priced_items(
         tracing::warn!(%error, "cannot merge streamed chat billing options");
         source.end.request_data.clone()
     });
-    let billing = Arc::new(StreamBilling {
-        pricing: Some((server, slot, params, counter)),
-        log: source.end.log.clone(),
-        hidden: source.hidden.clone(),
-        logging: Arc::clone(&source.end.logging),
-        started,
-        records: Mutex::default(),
-    });
-    let items = upstream_items((source, Arc::clone(&billing)), deployment);
-    (items, Some(billing))
+    let mut billing = StreamBilling::from(&source);
+    let provider = Json::Text(Provider::slug(deployment).to_owned());
+    billing
+        .hidden
+        .insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
+    billing.pricing = Some((server, slot, params, counter));
+    billing.started = started;
+    let active = Arc::new(billing);
+    let items = upstream_items((source, Arc::clone(&active)), deployment);
+    (items, Some(active))
 }
 
 pub(crate) struct StreamBilling {
@@ -167,6 +168,18 @@ pub(crate) struct StreamBilling {
     pub(crate) logging: Arc<ChatRequestLogging>,
     pub(crate) started: SystemTime,
     pub(crate) records: Mutex<Vec<Chunk>>,
+}
+impl From<&UpstreamItems> for StreamBilling {
+    fn from(source: &UpstreamItems) -> Self {
+        Self {
+            pricing: None,
+            log: source.end.log.clone(),
+            hidden: source.hidden.clone(),
+            logging: Arc::clone(&source.end.logging),
+            started: UNIX_EPOCH,
+            records: Mutex::default(),
+        }
+    }
 }
 
 pub(crate) struct PartialCharge(pub(crate) Decimal);
@@ -191,32 +204,19 @@ impl StreamBilling {
         Ok(billing_only)
     }
 
-    pub(crate) fn prepare(&self, first: &mut Chunk) -> Option<&Counter> {
-        let (server, slot, _, counter) = self.pricing.as_ref()?;
-        let provider = Provider::slug(server.executor.deployments.get(*slot)?);
-        let key = "custom_llm_provider".to_owned();
-        let name = JsonValue::String(provider.to_owned());
-        if let Some(JsonValue::Object(hidden)) = &mut first.hidden_params {
-            hidden.insert(key, name);
-        } else {
-            first.hidden_params = Some(JsonValue::Object(BTreeMap::from([(key, name)])));
-        }
-        Some(counter)
-    }
-
     pub(crate) async fn finish(&self, model: &str) -> Option<(JsonObject, Decimal)> {
         let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
-        let counter = self.prepare(chunks.first_mut()?);
+        let pricing = self.pricing.as_ref();
+        let counter = pricing.map(|(_, _, _, active)| active.as_ref());
+        let provider = text(&self.hidden, CUSTOM_LLM_PROVIDER);
         let now = (self.logging.now)();
         let assembled = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
             Ok(reply) => reply,
             Err(error) => {
                 tracing::warn!(%error, "assembling usage without streamed content");
-                for record in &mut chunks {
-                    record.choices.clear();
-                }
+                chunks.iter_mut().for_each(|record| record.choices.clear());
                 assemble(&chunks, None, now, counter, None).await.ok()?
             }
         };
@@ -226,16 +226,20 @@ impl StreamBilling {
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
         let charge = self.cost(&reply, &usage, now).await;
-        let price = charge.as_ref().map(|(amount, _)| *amount);
-        let stamped = reply.usage.cost.or_else(|| price?.for_usage(&reply));
+        let stamped = reply
+            .usage
+            .cost
+            .or_else(|| Charge(provider?, charge.as_ref()?.amount).for_usage(&reply));
         if let Some(amount) = stamped {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
         let mut body = closing_usage(chunks.pop()?, *reply, model, usage)?;
         records().clear();
         let spend = self.record_charge(charge.as_ref());
-        if matches!(price, Some(Charge(XAI_PROVIDER, _))) {
-            let hidden = JsonObject::from([("response_cost".to_owned(), decimal_json(spend))]);
+        // The standard payload fills its hidden cost from the recorded charge.
+        if provider == Some(XAI_PROVIDER) {
+            let provider_key = CUSTOM_LLM_PROVIDER.to_owned();
+            let hidden = JsonObject::from([(provider_key, Json::Text(XAI_PROVIDER.to_owned()))]);
             body.insert("_hidden_params".to_owned(), Json::Object(hidden));
         }
         Some((body, spend))

@@ -26,9 +26,8 @@ use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::edenai_common::set_response_cost;
-use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -136,11 +135,9 @@ fn cost_inputs<'reply>(
 ) -> Result<CostInputs<'reply>, ResponseRewriteError> {
     let mut params: JsonObject = transcode(data)?;
     let configured = &deployment.request_params;
+    let service_tier = configured.service_tier.clone().map(Json::Text);
     for (name, value) in [
-        (
-            "service_tier",
-            configured.service_tier.clone().map(Json::Text),
-        ),
+        ("service_tier", service_tier),
         ("tools", configured.tools.clone()),
         ("web_search_options", configured.web_search_options.clone()),
     ] {

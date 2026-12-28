@@ -110,7 +110,6 @@ fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>)
     false
 }
 
-// The router also registers model_info prices and inherited cache, tier and output rates.
 fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> Option<JsonObject> {
     let service = server.cost_service.service.as_ref().ok()?;
     let builtin = server.shared.model_cost.load();
@@ -171,8 +170,7 @@ pub(super) fn deployment_service(
     let snapshot = server.shared.model_cost.load();
     let catalog = &snapshot.cost_map.entries;
     let key = registration_key(&shared.lookup, &snapshot.cost_map, id);
-    let source = catalog.get(&key).map_or("{}", |row| row.get());
-    let mut entry = serde_json::from_str(source)?;
+    let mut entry = serde_json::from_str(catalog.get(&key).map_or("{}", |row| row.get()))?;
     update_dictionary(&mut entry, rates);
     let raw = to_raw_value(&entry)?;
     let mut entries = IndexMap::from([(key.as_str(), raw.as_ref())]);
@@ -200,14 +198,12 @@ pub(super) fn deployment_service(
 
 pub(crate) const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 
-// Pricing reads requested options and the tool calls that actually completed from different objects.
 pub(crate) struct CostInputs<'reply> {
     params: JsonObject,
     tools: JsonObject,
     body: Json,
     view: ResponseView<'reply>,
 }
-
 impl<'reply> CostInputs<'reply> {
     pub(crate) fn new(params: JsonObject, body: Json, view: ResponseView<'reply>) -> Self {
         let mut tools = JsonObject::new();

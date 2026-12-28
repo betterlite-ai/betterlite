@@ -1,3 +1,4 @@
+use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -89,9 +90,7 @@ impl StreamWrapper {
         let shaped = chunk_creator(&mut self.shaper, &mut self.decode, chunk)?;
         if matches!(self.usage_delivery, UsageDelivery::AsReported) {
             // The shaper already records usage-only updates when there is no visible delta.
-            if let Some(record) = shaped {
-                self.shaper.chunks.push(record);
-            }
+            self.shaper.chunks.extend(shaped);
             let delivered = self.shaper.chunks.get(next).cloned();
             // Repetition detection only reads the last two shaped records.
             let excess = self.shaper.chunks.len().saturating_sub(2);
@@ -150,6 +149,23 @@ impl StreamWrapper {
         chunk.hidden_params.insert("usage".to_owned(), usage);
         Ok(())
     }
+}
+
+// A tier update can carry the initial role even when the ordinary projection has no content.
+pub fn tier_envelope(chunk: &StreamChunk, tier: &str) -> serde_json::Result<String> {
+    let choices: Vec<_> = chunk.choices.iter().filter_map(|choice| {
+        let role = choice.delta.role.as_deref()?;
+        Some(json!({"index": choice.index, "delta": {"role": role, "content": choice.delta.content}}))
+    }).collect();
+    serde_json::to_string(&json!({
+        "id": chunk.id,
+        "object": chunk.object,
+        "created": chunk.created,
+        "model": chunk.model,
+        "system_fingerprint": chunk.system_fingerprint,
+        "choices": choices,
+        "service_tier": tier,
+    }))
 }
 
 // is_model_response_stream_empty once the usage is stripped: a chunk with any field that still carries data goes out.

@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
@@ -55,14 +55,7 @@ pub(crate) type RelaySource = (UpstreamItems, Arc<Billing>);
 
 impl From<UpstreamItems> for RelaySource {
     fn from(source: UpstreamItems) -> Self {
-        let billing = Arc::new(Billing {
-            pricing: None,
-            log: source.end.log.clone(),
-            hidden: source.hidden.clone(),
-            logging: Arc::clone(&source.end.logging),
-            started: (source.end.logging.now)(),
-            records: Mutex::default(),
-        });
+        let billing = Arc::new(Billing::from(&source));
         (source, billing)
     }
 }

@@ -105,31 +105,29 @@ impl Source {
             self.done = true;
             return Some(Poll::Ready(None));
         }
-        match Chunk::parse(event, &self.model, self.include_usage) {
-            Ok(Some(mut chunk)) => {
-                // ChatUsage skips extensions, so restore the reported cost before tool normalization.
-                if let Some(usage) = &mut chunk.usage
-                    && let Ok(billing) = serde_json::from_slice::<BillingChunk>(event)
-                    && let UsageSlot::Key(Some(record)) = billing.usage
-                {
-                    if self.retain_usage && record.completion_tokens_details.is_none() {
-                        usage.completion_tokens_details = None;
-                    }
-                    if let Some(amount) = record.cost
-                        && let Ok(cost) = serde_json::to_value(decimal_json(amount))
-                    {
-                        usage.passthrough.insert(String::from("cost"), cost);
-                    }
-                }
-                Some(Poll::Ready(Some(chunk)))
-            }
-            Ok(None) => None,
+        let mut chunk = match Chunk::parse(event, &self.model, self.include_usage) {
+            Ok(parsed) => parsed?,
             Err(source) => {
                 self.failure = Some(StreamFailure::Chunk { source });
                 self.done = true;
-                Some(Poll::Ready(None))
+                return Some(Poll::Ready(None));
+            }
+        };
+        // ChatUsage skips extensions, so restore the reported cost before tool normalization.
+        if let Some(usage) = &mut chunk.usage
+            && let Ok(billing) = serde_json::from_slice::<BillingChunk>(event)
+            && let UsageSlot::Key(Some(record)) = billing.usage
+        {
+            if self.retain_usage && record.completion_tokens_details.is_none() {
+                usage.completion_tokens_details = None;
+            }
+            if let Some(amount) = record.cost
+                && let Ok(cost) = serde_json::to_value(decimal_json(amount))
+            {
+                usage.passthrough.insert(String::from("cost"), cost);
             }
         }
+        Some(Poll::Ready(Some(chunk)))
     }
 
     // The parser's tail can hold events after the last read, so an ended upstream loops back to them.
