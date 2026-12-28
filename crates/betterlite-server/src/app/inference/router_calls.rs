@@ -190,7 +190,7 @@ fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
     let shared = &state.shared;
     let mut catalog = CatalogTables::new(Arc::clone(&shared.model_cost));
     catalog.environment.clone_from(&shared.environment);
-    let pool = Pool::new(&state.config, &shared.environment, &shared.client, true)
+    let pool = Pool::new(&state.config, &shared.environment, &shared.client, None)
         .map_err(RouterCallsError::Videos)?;
     Ok(VideoClient {
         pool,

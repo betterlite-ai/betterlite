@@ -8,13 +8,11 @@ use betterlite_core::api::video_extension_call::VideoExtensionConfigLookup;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
 use betterlite_core::api::video_remix_call::config::VideoConfigLookup;
 use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
-use betterlite_core::api::video_selection::error::VideoSelectionError;
+use betterlite_core::api::video_selection::error::VideoSelectionError as SelectionError;
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
 use betterlite_core::api::video_status_call::providers::VideoStatusProviders;
 use betterlite_core::api::video_status_transport::config::StatusConfig;
-use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFile, request_file,
-};
+use betterlite_core::api::videos_http_transport::video_config as wire;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
@@ -24,6 +22,7 @@ use betterlite_openai::videos::error::VideoError;
 use secrecy::{ExposeSecret as _, SecretString as Key};
 
 use super::{Provider, SuppliedMedia, Transport};
+use wire::{Headers, Params};
 
 macro_rules! base_url {
     ($method:ident, $failure:ty) => {
@@ -59,7 +58,7 @@ pub(crate) enum TransformError {
 mod character;
 mod edit;
 mod generation;
-mod retrieve;
+pub(super) mod retrieve;
 
 impl Provider<'_> {
     fn credentials(&self, key: Option<&Key>, param: Option<&str>) -> VideoCredentials {
@@ -72,7 +71,6 @@ impl Provider<'_> {
             environment_api_key: settings.openai_api_key.clone(),
         }
     }
-
     fn headers(&self, src: &Headers, key: Option<&Key>, params: Option<&Params>) -> Headers {
         let param = params.and_then(|fields| as_text(fields.get("api_key")?));
         let credentials = self.credentials(key, param);
@@ -85,7 +83,6 @@ impl Provider<'_> {
             .map(|(name, value)| (name, value.expose_secret().to_owned()))
             .collect()
     }
-
     fn video<'media>(
         &'media self,
         value: &'media SuppliedMedia,
@@ -99,16 +96,14 @@ impl Provider<'_> {
                 MediaBody::Stream { name, reader }
             }
             SuppliedMedia::File(file) => MediaBody::Bytes(&file.content),
-            SuppliedMedia::List(items) => match items.first() {
-                Some(first) => self.video(first, reader),
-                None => MediaBody::Text(""),
-            },
+            SuppliedMedia::List(items) => items
+                .first()
+                .map_or(MediaBody::Text(""), |first| self.video(first, reader)),
         }
     }
-
-    fn file(&self, part: MultipartPart<'_>) -> io::Result<RequestFile> {
+    fn file(&self, part: MultipartPart<'_>) -> io::Result<wire::RequestFile> {
         let name = self.upload.as_ref().map(|upload| upload.filename.clone());
-        let mut file = request_file(part, name)?;
+        let mut file = wire::request_file(part, name)?;
         if let Some(upload) = &self.upload {
             file.content_type = upload.content_type.clone().or(file.content_type);
         }
@@ -127,10 +122,7 @@ impl VideoGenerationProviders for Provider<'_> {
 impl VideoContentProviders for Provider<'_> {
     type Config = Self;
     type Source = Transport;
-    fn video_config(
-        &self,
-        provider: ProviderId,
-    ) -> Result<Selection<'_, Self>, VideoSelectionError> {
+    fn video_config(&self, provider: ProviderId) -> Result<Selection<'_, Self>, SelectionError> {
         let tag = get_provider_video_config(None, provider)?;
         Ok(matches!(tag, Some(VideoConfigTag::OpenAi)).then_some((self, self.clients)))
     }
@@ -141,7 +133,7 @@ impl VideoStatusProviders for Provider<'_> {
     fn video_config(
         &self,
         provider: ProviderId,
-    ) -> Result<Option<&StatusConfig<'_, Transport>>, VideoSelectionError> {
+    ) -> Result<Option<&StatusConfig<'_, Transport>>, SelectionError> {
         let tag = get_provider_video_config(None, provider)?;
         Ok(matches!(tag, Some(VideoConfigTag::OpenAi)).then_some(self))
     }

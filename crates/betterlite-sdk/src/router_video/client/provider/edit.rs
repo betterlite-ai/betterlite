@@ -35,7 +35,6 @@ impl BaseVideoConfig for Provider<'_> {
     ) -> Option<(String, Params)> {
         None
     }
-
     fn transform_video_edit_request(
         &self,
         input: VideoEditInput<'_>,
@@ -57,7 +56,6 @@ impl BaseVideoConfig for Provider<'_> {
         });
         Ok((form.url, form.body, files))
     }
-
     fn transform_video_edit_response(
         &self,
         reply: VideoReply<'_>,
@@ -70,7 +68,6 @@ impl BaseVideoConfig for Provider<'_> {
         })?;
         Ok(transcode(&video)?)
     }
-
     // ast-grep-ignore: no-long-names
     fn transform_video_extension_request(
         &self,
@@ -83,7 +80,6 @@ impl BaseVideoConfig for Provider<'_> {
             ));
         Ok((url, body))
     }
-
     // ast-grep-ignore: no-long-names
     fn transform_video_extension_response(
         &self,
@@ -91,7 +87,6 @@ impl BaseVideoConfig for Provider<'_> {
     ) -> Result<VideoObject, BoxError> {
         self.transform_video_edit_response(reply, None)
     }
-
     fn get_error_class(&self, error_message: &str, status_code: u16, headers: &Headers) -> Error {
         let pairs = headers.clone().into_iter().collect();
         get_error_class(error_message, status_code, pairs)

@@ -11,7 +11,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_models::decisions::Json;
-use futures_util::future::BoxFuture;
 
 use self::upload::upload_json;
 use crate::call_setup::RequestMap;
@@ -25,12 +24,34 @@ use crate::router_single_calls::support::router_from_generic;
 // async_wrapper's second named parameter, which it never passes on
 const CLIENT: &str = "client";
 
-type Dispatch = dyn Fn(&'static str, RequestMap) -> BoxFuture<'static, Result<GenericOutcome, GenericError>>
-    + Send
-    + Sync;
+// B6021's dispatch by call type name, a port so a test can stand in for the whole router.
+#[async_trait]
+pub trait GenericDispatch: Send + Sync {
+    async fn dispatch(
+        &self,
+        call_type: &str,
+        request: RequestMap,
+        scope: &AttemptScope,
+    ) -> Result<GenericOutcome, GenericError>;
+}
 
+#[async_trait]
+impl GenericDispatch for RouterGeneric {
+    async fn dispatch(
+        &self,
+        call_type: &str,
+        request: RequestMap,
+        scope: &AttemptScope,
+    ) -> Result<GenericOutcome, GenericError> {
+        self.dispatch_generic_call_type(call_type, request, scope)
+            .await
+    }
+}
+
+// B9944's VideoRouterCalls over the router's generic call, as factory_function's async_wrapper sends the nine video call types.
 pub struct RouterVideo {
-    dispatch: Box<Dispatch>,
+    generic: Arc<dyn GenericDispatch>,
+    scope: AttemptScope,
 }
 
 macro_rules! video_router_calls {
@@ -62,17 +83,11 @@ video_router_calls!(
 
 impl RouterVideo {
     #[must_use]
-    pub fn new(generic: Arc<RouterGeneric>) -> Self {
-        // VideoCallArgs has no request logging or caller state to hand to the attempt.
-        let dispatch: Box<Dispatch> = Box::new(move |name, request| {
-            let router = Arc::clone(&generic);
-            Box::pin(async move {
-                router
-                    .dispatch_generic_call_type(name, request, &AttemptScope::default())
-                    .await
-            })
-        });
-        Self { dispatch }
+    pub fn new(generic: Arc<dyn GenericDispatch>) -> Self {
+        Self {
+            generic,
+            scope: AttemptScope::default(),
+        }
     }
 
     // A failure keeps the class it reached the router with and never becomes NotFound, which only the route plan answers.
@@ -83,7 +98,9 @@ impl RouterVideo {
         args: VideoCallArgs,
     ) -> Result<VideoReply, VideoRouterError> {
         let request = generic_request(model, args)?;
-        let outcome = (self.dispatch)(kind.name(), request)
+        let outcome = self
+            .generic
+            .dispatch(kind.name(), request, &self.scope)
             .await
             .map_err(|error| {
                 let message = error.to_string();

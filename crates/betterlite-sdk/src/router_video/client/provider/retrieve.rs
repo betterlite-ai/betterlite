@@ -2,26 +2,26 @@ use super::super::pool::{NoBlocking, StatusClient};
 use super::{Provider, transcode};
 use async_trait::async_trait;
 use betterlite_core::api::video_records::VideoObject;
-use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
-use betterlite_core::api::video_remix_list_transport::error::ConfigFailure as Failure;
-use betterlite_core::api::video_remix_list_transport::error::ErrorHeaders;
-use betterlite_core::api::video_remix_list_transport::openai::{list, remix, text_headers};
-use betterlite_core::api::video_remix_list_transport::records::{
-    Headers, Params, VideoEnvironment, VideoListQuery, VideoReply as Reply, VideoRequestContext,
+use betterlite_core::api::video_remix_list_transport::{
+    config::VideoRemixListConfig,
+    error::{ConfigFailure as Failure, ErrorHeaders},
+    openai::{config_failure, list, remix, text_headers},
+    records::{
+        Headers, Params, VideoEnvironment, VideoListQuery, VideoReply as Reply, VideoRequestContext,
+    },
 };
-use betterlite_core::api::video_status_transport::config::{VideoErrorClasses, VideoStatusConfig};
-use betterlite_core::api::video_status_transport::error::{
-    BaseLlmException as Status, ProviderFailure, provider_failure,
-};
-use betterlite_core::api::video_status_transport::openai::{error_class, retrieve_object};
-use betterlite_core::api::video_status_transport::records::{
-    VideoEnvironment as StatusEnv, VideoReply as StatusReply, VideoRequestContext as StatusContext,
+use betterlite_core::api::video_status_transport::{
+    config::{VideoErrorClasses, VideoStatusConfig},
+    error::{BaseLlmException as Status, ProviderFailure, provider_failure},
+    openai::{error_class, retrieve_object},
+    records::{
+        VideoEnvironment as StatusEnv, VideoReply as StatusReply,
+        VideoRequestContext as StatusContext,
+    },
 };
 use betterlite_openai::error::ProviderError as Error;
-use betterlite_openai::videos::config::complete_url;
-use betterlite_openai::videos::error::get_error_class;
-use betterlite_openai::videos::segment::path_url;
-use betterlite_openai::videos::status::status_response;
+use betterlite_openai::videos::{config::complete_url, error::get_error_class};
+use betterlite_openai::videos::{list::list_response, segment::path_url, status::status_response};
 use http::header::{HeaderName, HeaderValue};
 
 impl VideoRemixListConfig for Provider<'_> {
@@ -35,11 +35,9 @@ impl VideoRemixListConfig for Provider<'_> {
     ) -> Result<(String, Params), Failure> {
         remix::transformed(video_id, prompt, extra_body, context)
     }
-
     fn transform_video_remix_response(&self, reply: Reply<'_>) -> Result<VideoObject, Failure> {
         remix::converted(&reply)
     }
-
     fn transform_video_list_request(
         &self,
         query: VideoListQuery<'_>,
@@ -47,11 +45,12 @@ impl VideoRemixListConfig for Provider<'_> {
     ) -> Result<(String, Params), Failure> {
         list::transformed(query, context)
     }
-
     fn transform_video_list_response(&self, reply: Reply<'_>) -> Result<Params, Failure> {
+        if self.sdk.python_router {
+            return python_page(&reply.raw_response.body);
+        }
         list::converted(&reply)
     }
-
     fn get_error_class(&self, message: &str, status_code: u16, headers: ErrorHeaders) -> Error {
         get_error_class(message, status_code, text_headers(headers))
     }
@@ -86,7 +85,6 @@ impl VideoStatusConfig for Provider<'_> {
             .map(|url| (url, Params::new()))
             .map_err(provider_failure)
     }
-
     // ast-grep-ignore: no-long-names
     fn transform_video_status_retrieve_response(
         &self,
@@ -95,7 +93,6 @@ impl VideoStatusConfig for Provider<'_> {
     ) -> Result<VideoObject, ProviderFailure> {
         retrieve_object(&reply)
     }
-
     // ast-grep-ignore: no-long-names
     async fn async_transform_video_status_retrieve_response(
         &self,
@@ -109,4 +106,14 @@ impl VideoStatusConfig for Provider<'_> {
             .map_err(provider_failure)?;
         transcode(&video).map_err(provider_failure)
     }
+}
+
+// Only a dictionary containing data goes through the OpenAI identifier transformation.
+pub(in crate::router_video::client) fn python_page(body: &[u8]) -> Result<Params, Failure> {
+    let fields: Params = serde_json::from_slice(body).map_err(config_failure)?;
+    if !fields.contains_key("data") {
+        return Ok(fields);
+    }
+    let page = list_response(body, Some("openai")).map_err(config_failure)?;
+    transcode(&page).map_err(config_failure)
 }

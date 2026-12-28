@@ -24,7 +24,6 @@ impl CharacterProviderFailure for TransformError {
         }
         None
     }
-
     fn message(&self) -> String {
         self.to_string()
     }
@@ -47,10 +46,9 @@ impl ErrorClasses for Provider<'_> {
 
 impl CharacterConfig for Provider<'_> {
     fn validate_environment(&self, environment: CharacterEnvironment<'_>) -> RequestHeaders {
-        let param = if let Some(JsonValue::Text(text)) = environment.litellm_params.get("api_key") {
-            Some(text.as_str())
-        } else {
-            None
+        let param = match environment.litellm_params.get("api_key") {
+            Some(JsonValue::Text(text)) => Some(text.as_str()),
+            _ => None,
         };
         let credentials = self.credentials(environment.api_key, param);
         validate_environment(environment.headers, &credentials)
@@ -86,7 +84,6 @@ impl CharacterConfig for Provider<'_> {
         }
         Ok((request.url, parts))
     }
-
     fn transform_get_request(
         &self,
         character_id: &str,
@@ -94,7 +91,6 @@ impl CharacterConfig for Provider<'_> {
     ) -> Result<LookupRequest, Self::Error> {
         Ok((get(character_id, context.api_base)?, Vec::new()))
     }
-
     fn transform_create_response(
         &self,
         reply: &UpstreamResponse,
@@ -102,7 +98,6 @@ impl CharacterConfig for Provider<'_> {
     ) -> Result<CharacterObject, Self::Error> {
         Ok(transcode(&decode_character_reply(&reply.body)?)?)
     }
-
     fn transform_get_response(
         &self,
         reply: &UpstreamResponse,

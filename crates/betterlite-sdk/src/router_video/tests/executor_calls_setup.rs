@@ -5,21 +5,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use super::Provider;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::video_character_transport::clients::CharacterClients as _;
+use betterlite_core::api::video_character_transport::config::{
+    CharacterConfig as _, CharacterEnvironment,
+};
 use betterlite_core::api::videos_http_transport::client::{ClientRequest, ClientSource as _};
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::interactions::base::Params;
+use betterlite_http::interactions::base::RequestHeaders;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::controls::json_value::JsonValue as Parameter;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use super::{
     ErrorClass, JsonValue, OBJECT, VideoOptions, VideoReply, class_message, plain_args, reply,
@@ -38,7 +45,7 @@ fn clients(environment: &BTreeMap<String, String>) -> (ProxiedClient, Pool) {
     .load("model_list: []")
     .unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let pool = Pool::new(&config, environment, &client, true).unwrap();
+    let pool = Pool::new(&config, environment, &client, None).unwrap();
     (client, pool)
 }
 
@@ -73,7 +80,7 @@ fn executor_calls_share_the_router_pool(
         global.to_owned(),
     )]));
     let value = ssl_verify.map(JsonValue::Bool);
-    let source = pool.select(value.as_ref()).unwrap();
+    let source = &pool.select(value.as_ref());
     let client = source
         .client(ClientRequest {
             kind: ClientKind::Asynchronous,
@@ -85,7 +92,12 @@ fn executor_calls_share_the_router_pool(
     assert!(Arc::ptr_eq(&client.policy, &base.policy));
     assert!(Arc::ptr_eq(
         &client.deployments,
-        &pool.select(value.as_ref()).unwrap().http.deployments
+        &pool
+            .select(value.as_ref())
+            .clients
+            .unwrap()
+            .http
+            .deployments
     ));
     let mut characters = source;
     let Err(failure) = characters.select_sync(&Params::new(), None) else {
@@ -108,8 +120,11 @@ async fn executor_calls_override_disabled_tls(#[case] character: bool) {
         ),
     ]))
     .1;
-    sdk.pool.select(None).unwrap();
-    sdk.pool.select(Some(&JsonValue::Bool(false))).unwrap();
+    sdk.pool.select(None).clients.unwrap();
+    sdk.pool
+        .select(Some(&JsonValue::Bool(false)))
+        .clients
+        .unwrap();
     let entries = sdk.entries();
     let entry = if character {
         entries.get_character
@@ -229,8 +244,11 @@ async fn executor_calls_list_rejects_malformed_error_pages() {
     assert!(matches!(result, Err(ErrorClass::InternalServer(_))));
 }
 
+#[rstest]
+#[case::unusable_global(JsonValue::Bool(true))]
+#[case::unknown_bundle(JsonValue::String("missing.pem".to_owned()))]
 #[tokio::test]
-async fn executor_calls_mock_status_before_tls() {
+async fn executor_calls_mock_status_before_tls(#[case] verify: JsonValue) {
     let mut sdk = provider_client();
     sdk.pool = clients(&BTreeMap::from([
         ("SSL_VERIFY".to_owned(), "false".to_owned()),
@@ -241,10 +259,32 @@ async fn executor_calls_mock_status_before_tls() {
     ]))
     .1;
     let mut args = plain_args(&[("video_id", "video_1"), ("mock_response", OBJECT)]);
-    args.fields
-        .insert("ssl_verify".to_owned(), JsonValue::Bool(true));
+    args.fields.insert("ssl_verify".to_owned(), verify);
     let VideoReply::Json(video) = sdk.entries().status.call(args).await.unwrap() else {
         panic!("expected a mock status")
     };
     assert_eq!(video["id"], "video_1");
+}
+
+#[rstest]
+#[case::configured(Some("configured"), "Bearer configured")]
+#[case::absent(None, "Bearer None")]
+fn executor_calls_character_deployment_key(#[case] key: Option<&str>, #[case] expected: &str) {
+    let sdk = provider_client();
+    let provider = Provider {
+        sdk: &sdk,
+        clients: &sdk.pool.select(None),
+        upload: None,
+    };
+    let mut params = Params::new();
+    if let Some(text) = key {
+        params.insert("api_key".to_owned(), Parameter::Text(text.to_owned()));
+    }
+    let headers = provider.validate_environment(CharacterEnvironment {
+        api_key: None,
+        headers: RequestHeaders::new(),
+        model: "sora-2",
+        litellm_params: &params,
+    });
+    assert_eq!(headers["Authorization"].expose_secret(), expected);
 }

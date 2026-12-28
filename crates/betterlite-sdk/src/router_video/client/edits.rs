@@ -4,15 +4,13 @@ use betterlite_core::api::video_character_calls::{
     avideo_create_character, avideo_get_character,
 };
 use betterlite_core::api::video_character_transport::service::CharacterTransport;
-use betterlite_core::api::video_edit_call::{VideoEditCall, VideoEditDeps, avideo_edit};
+use betterlite_core::api::video_edit_call as edit;
 use betterlite_core::api::video_edit_transport::config::VideoLogging;
 use betterlite_core::api::video_edit_transport::handler::VideoTransport;
 use betterlite_core::api::video_edit_transport::seams::{
     SharedErrorConvert, VideoLoggingHandle, VideoPreCall,
 };
-use betterlite_core::api::video_extension_call::{
-    VideoExtensionCall, VideoExtensionDeps, avideo_extension,
-};
+use betterlite_core::api::video_extension_call as extension;
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::error::PrePostError;
@@ -27,7 +25,7 @@ macro_rules! character {
         let request = read_args!($session.fields, $ty, extra;
             extra_headers, extra_body, extra_query, mock_response, litellm_call_id;
             $($key: $value,)+
-            custom_llm_provider: $session.fields.take("custom_llm_provider")?.unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
+            custom_llm_provider: $session.fields.take::<Option<String>>("custom_llm_provider")?.unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
             timeout: Some($session.fields.timeout_seconds()?),
             is_async: true,
         );
@@ -37,7 +35,7 @@ macro_rules! character {
             && let Ok(Some(tag)) = get_provider_video_config(None, id)
             && !matches!(tag, VideoConfigTag::OpenAi) {
             let error = CharacterCallError::$unsupported { provider: provider.clone() };
-            return Err(failure(error, provider, &$session.sdk.redactor).class);
+            return Err(failure(error, provider, &$session.provider.sdk.redactor).class);
         }
         let mut clients = $session.provider.clients;
         let state = $session.logging.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -45,8 +43,8 @@ macro_rules! character {
             &$session.provider, &mut clients, state, &$session.env,
         );
         let deps = CharacterCallDeps {
-            redactor: &$session.sdk.redactor,
-            request_timeout_seconds: $session.sdk.timeout_seconds,
+            redactor: &$session.provider.sdk.redactor,
+            request_timeout_seconds: $session.provider.sdk.timeout_seconds,
         };
         let object = $call(&mut handler, deps, &request).await.map_err(|error| error.class)?;
         json(&object)
@@ -54,21 +52,21 @@ macro_rules! character {
 }
 
 macro_rules! invoke {
-    ($session:ident, $transport:ident, $fields:ident, $body:ident, $deps:ident, $ty:ident, $call:ident, $key:ident: $value:expr) => {{
-        let deps = $deps {
+    ($session:ident, $transport:ident, $fields:ident, $body:ident, $api:ident, $deps:ident, $ty:ident, $call:ident, $key:ident: $value:expr) => {{
+        let deps = $api::$deps {
             configs: &$session.provider,
             handler: &$transport,
             logging: &$session.logging,
-            redactor: &$session.sdk.redactor,
+            redactor: &$session.provider.sdk.redactor,
             request_timeout: $session.timeout,
             client: None,
         };
-        let provider = $fields.take::<String>("custom_llm_provider")?;
-        let headers = $fields.take("extra_headers")?;
-        let query = $fields.take("extra_query")?;
-        let request = $ty {
-            video_id: &$fields.required("video_id")?,
-            prompt: &$fields.required("prompt")?,
+        let provider = $fields.take::<Option<String>>("custom_llm_provider")?;
+        let headers: Option<_> = $fields.take("extra_headers")?;
+        let query: Option<_> = $fields.take("extra_query")?;
+        let request = $api::$ty {
+            video_id: &$fields.take::<String>("video_id")?,
+            prompt: &$fields.take::<String>("prompt")?,
             $key: $value,
             timeout: $fields.duration()?,
             custom_llm_provider: provider.as_deref(),
@@ -77,7 +75,9 @@ macro_rules! invoke {
             extra_body: $body.as_ref(),
             kwargs: &$fields.kwargs()?,
         };
-        let object = $call(&deps, &request).await.map_err(|error| error.class)?;
+        let object = $api::$call(&deps, &request)
+            .await
+            .map_err(|error| error.class)?;
         json(&object)
     }};
 }
@@ -85,13 +85,13 @@ macro_rules! invoke {
 pub(super) async fn create_character(mut session: Session<'_>) -> Answer {
     let media = session.fields.media("video", &session.provider)?;
     character!(session, CreateCharacterCall, avideo_create_character, CreateUnsupported,
-        name: session.fields.required("name")?, video: media.ok_or_else(|| invalid("video"))?,
+        name: session.fields.take("name")?, video: media.ok_or_else(|| invalid("video"))?,
     )
 }
 
 pub(super) async fn get_character(mut session: Session<'_>) -> Answer {
     character!(session, GetCharacterCall, avideo_get_character, GetUnsupported,
-        character_id: session.fields.required("character_id")?,
+        character_id: session.fields.take("character_id")?,
     )
 }
 
@@ -106,18 +106,17 @@ pub(super) async fn change(session: Session<'_>, job: Job) -> Answer {
         let body = serde_json::from_str(raw).map_err(|_syntax| invalid("extra_body"))?;
         fields.0.insert("extra_body".to_owned(), body);
     }
-    let extra_body = fields.take("extra_body")?;
-    fields
-        .0
-        .insert("litellm_logging_obj".to_owned(), JsonValue::Bool(true));
+    let extra_body: Option<_> = fields.take("extra_body")?;
+    let logging = "litellm_logging_obj".to_owned();
+    fields.0.insert(logging, JsonValue::Bool(true));
     match job {
         Job::Edit => {
             let video = fields.media("video", &session.provider)?;
-            invoke!(session, transport, fields, extra_body, VideoEditDeps, VideoEditCall, avideo_edit, video: video.as_ref())
+            invoke!(session, transport, fields, extra_body, edit, VideoEditDeps, VideoEditCall, avideo_edit, video: video.as_ref())
         }
         Job::Extension => {
-            let seconds = fields.required("seconds")?;
-            invoke!(session, transport, fields, extra_body, VideoExtensionDeps, VideoExtensionCall, avideo_extension, seconds: &seconds)
+            let seconds = fields.take::<String>("seconds")?;
+            invoke!(session, transport, fields, extra_body, extension, VideoExtensionDeps, VideoExtensionCall, avideo_extension, seconds: &seconds)
         }
     }
 }

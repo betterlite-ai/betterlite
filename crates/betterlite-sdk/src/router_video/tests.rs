@@ -56,8 +56,8 @@ use betterlite_openai::openai_video_identifiers::ids::{
 use betterlite_openai::videos::VideoOptions;
 use rstest::rstest;
 
-use super::RouterVideo;
 use super::executor::{VideoEntries, VideoEntry, video_executors};
+use super::{AttemptScope, GenericDispatch, RouterVideo};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError};
@@ -85,12 +85,15 @@ struct FakeDispatch {
     seen: Mutex<Vec<(String, RequestMap)>>,
 }
 
-impl FakeDispatch {
+#[async_trait]
+impl GenericDispatch for FakeDispatch {
     async fn dispatch(
         &self,
         call_type: &str,
         request: RequestMap,
+        scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
+        assert!(scope.logging.is_none() && scope.caller.is_none());
         self.seen
             .lock()
             .unwrap()
@@ -178,13 +181,7 @@ fn dispatch(executors: GenericExecutors, failure: Option<GenericError>) -> Arc<F
 }
 
 fn router(dispatch: &Arc<FakeDispatch>) -> RouterVideo {
-    let fake = Arc::clone(dispatch);
-    RouterVideo {
-        dispatch: Box::new(move |name, request| {
-            let handle = Arc::clone(&fake);
-            Box::pin(async move { handle.dispatch(name, request).await })
-        }),
-    }
+    RouterVideo::new(Arc::<FakeDispatch>::clone(dispatch))
 }
 
 async fn route(
@@ -565,7 +562,7 @@ fn executor_calls_generation_options(#[case] timeout: Option<JsonValue>, #[case]
     let sdk = provider_client();
     let provider = Provider {
         sdk: &sdk,
-        clients: sdk.pool.select(None).unwrap(),
+        clients: &sdk.pool.select(None),
         upload: None,
     };
     let mut fields = options(&[("prompt", "dawn"), ("user", "author"), ("tag", "keep")]);
@@ -752,7 +749,7 @@ fn executor_calls_keep_provider_errors() {
     let sdk = provider_client();
     let provider = Provider {
         sdk: &sdk,
-        clients: sdk.pool.select(None).unwrap(),
+        clients: &sdk.pool.select(None),
         upload: None,
     };
     let headers = Headers::new();
@@ -830,9 +827,12 @@ async fn executor_calls_keep_http_failures(#[case] name: &str, #[case] path: &st
 #[rstest]
 fn executor_calls_do_not_start_blocking_http() {
     let sdk = provider_client();
-    let source = sdk.pool.select(None).unwrap();
+    let source = &sdk.pool.select(None);
     let client = EditSource::sync_client(source, None).unwrap();
-    assert!(Arc::ptr_eq(&client.deployments, &source.http.deployments));
+    assert!(Arc::ptr_eq(
+        &client.deployments,
+        &source.clients.as_ref().unwrap().http.deployments
+    ));
     let url = "https://example.test/videos";
     let status = StatusRequest {
         method: StatusMethod::Get,
@@ -865,7 +865,7 @@ fn executor_calls_share_the_status_decoder() {
     let sdk = provider_client();
     let provider = Provider {
         sdk: &sdk,
-        clients: sdk.pool.select(None).unwrap(),
+        clients: &sdk.pool.select(None),
         upload: None,
     };
     let mut log = logging_state(

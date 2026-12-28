@@ -11,8 +11,9 @@ use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_router_calls::types::{VideoCallKind as Kind, VideoUpload};
 use betterlite_core::operation::video_edit::Job;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
-use betterlite_logging::logging_pre_post::env::TracingSink;
-use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::resolution::CatalogTables;
@@ -26,7 +27,7 @@ use super::{Arc, JsonValue, RequestMap, VideoCallArgs, VideoReply, async_trait, 
 use crate::call_wrapper::ports::{IdSource, WrapperClock};
 use crate::router_container::stack::logging_state;
 
-// Pull the optional fields named by each SDK signature before forwarding the remaining kwargs.
+// Pull the fields named by each SDK signature before forwarding the remaining kwargs.
 macro_rules! read_args {
     ($fields:expr, $ty:ident, $rest:ident; $($named:ident),+; $($key:ident: $value:expr),+ $(,)?) => {
         $ty {
@@ -52,21 +53,13 @@ pub struct VideoClient {
     pub drop_params: bool,
 }
 
-struct Entry {
-    sdk: Arc<VideoClient>,
-    kind: Kind,
-}
+struct Entry(Arc<VideoClient>, Kind);
 
 impl VideoClient {
     #[must_use]
     pub fn entries(self) -> VideoEntries {
         let sdk = Arc::new(self);
-        let entry = |kind| {
-            Arc::new(Entry {
-                sdk: Arc::clone(&sdk),
-                kind,
-            })
-        };
+        let entry = |kind| Arc::new(Entry(Arc::clone(&sdk), kind));
         VideoEntries {
             generation: entry(Kind::Generation),
             list: entry(Kind::List),
@@ -84,7 +77,6 @@ impl VideoClient {
 type Answer = Result<VideoReply, ErrorClass>;
 
 struct Session<'sdk> {
-    sdk: &'sdk VideoClient,
     fields: Fields,
     provider: Provider<'sdk>,
     logging: Mutex<LoggingState>,
@@ -110,35 +102,38 @@ impl VideoEntry for Entry {
             // The transport reapplies extras after OpenAI validates the deployment key.
             headers.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
         }
-        let session = self.prepare(args)?;
-        match self.kind {
-            Kind::Generation | Kind::List => {
-                let snapshot = self.sdk.catalog.model_cost.load();
-                let context = self.sdk.catalog.context(&snapshot);
-                if self.kind == Kind::Generation {
-                    session.generation(&context).await
-                } else {
-                    session.list(&context).await
-                }
-            }
-            Kind::Status | Kind::Content => session.retrieve(self.kind == Kind::Content).await,
+        let Self(sdk, kind) = self;
+        let policy = args.fields.remove("ssl_verify");
+        let clients = sdk.pool.select(policy.as_ref());
+        let session = self.prepare(args, &clients)?;
+        let answer = match kind {
+            Kind::Generation => session.generation().await,
+            Kind::List => session.list().await,
+            Kind::Status | Kind::Content => session.retrieve(*kind == Kind::Content).await,
             Kind::Remix => session.remix().await,
             Kind::CreateCharacter => edits::create_character(session).await,
             Kind::GetCharacter => edits::get_character(session).await,
             Kind::Edit => edits::change(session, Job::Edit).await,
             Kind::Extension => edits::change(session, Job::Extension).await,
+        };
+        if let (true, Err(error)) = (clients.requested.into_inner(), clients.clients) {
+            return Err(error);
         }
+        answer
     }
 }
 
 impl Entry {
-    fn prepare(&self, mut args: VideoCallArgs) -> Result<Session<'_>, ErrorClass> {
-        let sdk = self.sdk.as_ref();
+    fn prepare<'sdk>(
+        &'sdk self,
+        mut args: VideoCallArgs,
+        clients: &'sdk Transport,
+    ) -> Result<Session<'sdk>, ErrorClass> {
+        let Self(sdk, kind) = self;
         let clock = sdk.clock.as_ref();
         let fields = args.fields;
         let call_id = fields.get("litellm_call_id").and_then(JsonValue::as_str);
-        let kind = self.kind.name();
-        let logging = logging_state(kind, call_id, &sdk.redactor, sdk.ids.as_ref(), clock)
+        let logging = logging_state(kind.name(), call_id, &sdk.redactor, sdk.ids.as_ref(), clock)
             .map_err(|error| plain_error(&error.to_string()))?;
         let env = PrePostEnv {
             debug: DebugSettings::default(),
@@ -156,14 +151,12 @@ impl Entry {
         };
         let timeout = Duration::try_from_secs_f64(sdk.timeout_seconds)
             .map_err(|_invalid| invalid("request_timeout"))?;
-        let provider = Provider {
-            sdk,
-            clients: sdk.pool.select(fields.get("ssl_verify"))?,
-            upload: args.uploads.pop(),
-        };
         Ok(Session {
-            sdk,
-            provider,
+            provider: Provider {
+                sdk,
+                clients,
+                upload: args.uploads.pop(),
+            },
             fields: Fields(fields),
             logging,
             env,
@@ -179,35 +172,26 @@ impl Fields {
         mut self,
         provider: &Provider<'_>,
     ) -> Result<VideoGenerationRequest, ErrorClass> {
+        if let Some(value @ JsonValue::Number(_)) = self.0.get_mut("seconds") {
+            *value = JsonValue::String(value.to_string());
+        }
         Ok(read_args!(self, VideoGenerationRequest, kwargs;
-            model, size, user, custom_llm_provider, extra_headers, extra_body, extra_query;
-            prompt: self.required("prompt")?,
-            seconds: self.seconds()?,
+            prompt, model, size, user, seconds, custom_llm_provider, extra_headers, extra_body, extra_query;
             timeout: Some(self.timeout_seconds()?),
             input_reference: self.media("input_reference", provider)?,
         ))
     }
 
-    fn take<T>(&mut self, key: &'static str) -> Result<Option<T>, ErrorClass>
+    fn take<T>(&mut self, key: &'static str) -> Result<T, ErrorClass>
     where
         T: DeserializeOwned,
     {
-        match self.0.remove(key) {
-            None => Ok(None),
-            Some(value) => serde_json::from_value(value).map_err(|_invalid| invalid(key)),
-        }
-    }
-
-    fn required(&mut self, key: &'static str) -> Result<String, ErrorClass> {
-        if let Some(JsonValue::String(text)) = self.0.remove(key) {
-            Ok(text)
-        } else {
-            Err(invalid(key))
-        }
+        serde_json::from_value(self.0.remove(key).unwrap_or_default())
+            .map_err(|_invalid| invalid(key))
     }
 
     fn duration(&mut self) -> Result<Option<Duration>, ErrorClass> {
-        self.take("timeout")?
+        self.take::<Option<f64>>("timeout")?
             .map(Duration::try_from_secs_f64)
             .transpose()
             .map_err(|_invalid| invalid("timeout"))
@@ -215,17 +199,8 @@ impl Fields {
 
     // The SDK treats None as the configured timeout, while these signatures default to 600.
     fn timeout_seconds(&mut self) -> Result<f64, ErrorClass> {
-        self.take("timeout")
+        self.take::<Option<f64>>("timeout")
             .map(|value| value.unwrap_or(DEFAULT_TIMEOUT_SECONDS))
-    }
-
-    fn seconds(&mut self) -> Result<Option<String>, ErrorClass> {
-        if let Some(JsonValue::Number(number)) = self.0.get("seconds") {
-            let text = number.to_string();
-            self.0.remove("seconds");
-            return Ok(Some(text));
-        }
-        self.take("seconds")
     }
 
     fn media(
@@ -236,7 +211,7 @@ impl Fields {
         if let Some(upload) = &provider.upload {
             return Ok(Some(SuppliedMedia::Bytes(upload.bytes.clone())));
         }
-        Ok(self.take(key)?.map(SuppliedMedia::Text))
+        Ok(self.take::<Option<String>>(key)?.map(SuppliedMedia::Text))
     }
 
     fn kwargs(self) -> Result<RequestMap, ErrorClass> {
