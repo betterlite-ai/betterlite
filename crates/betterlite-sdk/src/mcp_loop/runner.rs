@@ -142,7 +142,7 @@ where
         let executor = ResponsesMcpExecute {
             port: &self.service,
             logging: &self.service,
-            settings: self.settings.clone(),
+            settings: self.settings,
             limits: self.limits,
             prefixes: self.prefixes.clone(),
             timeout: self.loop_timeout,
@@ -227,7 +227,6 @@ fn reply_kind(outcome: &CallOutcome) -> Result<InitialReply, CompletionCallError
     }
 }
 
-// Every call task is tracked until its sessions have registered and finished their cleanup.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
         self.service.cancelled.cancel();
