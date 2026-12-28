@@ -103,13 +103,12 @@ def metadata_rows(key: str) -> list[dict[str, CallValue]]:
 
 
 def format_rows(key: str | None) -> list[dict[str, CallValue]]:
-    params: dict[str, CallValue] = {"model": "os.environ/ROUTER_MODEL"}
-    if key is not None:
-        params[key] = UserDict({"events": [UserDict({"at": STARTED})]})
-    return [
-        {"model_name": "chat", "litellm_params": {**params, "response_format": value}}
-        for value in (Answer, response_format_value(Answer))
-    ]
+    metadata = {key: UserDict({"events": [UserDict({"at": STARTED})]})} if key is not None else {}
+    params: dict[str, CallValue] = {"model": "os.environ/ROUTER_MODEL", **metadata}
+    params["response_format"] = Answer
+    original: dict[str, CallValue] = {"model_name": "chat", "litellm_params": params}
+    schema_params = {**params, "response_format": response_format_value(Answer)}
+    return [original, {**original, "litellm_params": schema_params}]
 
 
 def pricing_rows(per_second: int, *, database: bool) -> list[dict[str, JsonValue]]:
