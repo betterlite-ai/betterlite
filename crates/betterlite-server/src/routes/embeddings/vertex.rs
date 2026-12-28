@@ -1,22 +1,24 @@
-use super::{EmbeddingError, client_mock};
 use axum::http::HeaderMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
-use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
+use betterlite_openai::chat::client_mock;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::provider::embedding::{Adapter, Context};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
-use super::embedding_mocks_resolve;
+use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
@@ -118,13 +120,30 @@ impl EmbeddingCall for EmbeddingCalls {
             .await
         };
         let (response, upstream_headers, upstream_time) =
-            answered.map_err(super::embedding_port_failure)?;
+            answered.map_err(embedding_port_failure)?;
         Ok(EmbeddingResult {
             response,
             upstream_headers,
             upstream_time,
         })
     }
+}
+
+pub(super) fn embedding_mocks_resolve(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    request: &EmbeddingRequest,
+) -> Result<bool, EmbeddingError> {
+    let (client_response, client_tool_calls) =
+        client_mock(&request.passthrough, executor.mock.permission)
+            .map_err(|source| EmbeddingError::Body { source })?;
+    let resolved = resolve_mock(
+        executor.mock.responses.get(&deployment.model_id),
+        client_response.as_ref(),
+        client_tool_calls.as_deref(),
+        None,
+    );
+    Ok(resolved.and_then(|plan| plan.response).is_some())
 }
 
 impl EmbeddingCalls {
@@ -145,7 +164,7 @@ impl EmbeddingCalls {
     }
 }
 
-pub(super) fn calls(
+pub(crate) fn calls(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     runtimes: Runtimes<'_>,

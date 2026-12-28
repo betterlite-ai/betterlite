@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use betterlite_env::number;
+use betterlite_env::{flag as env_flag, number};
 use betterlite_models::decisions::Json;
 use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -17,13 +17,16 @@ use super::value::{ResolvedValue, Secrets, number_error};
 pub(super) const CACHE_KEY: &str = "cache";
 pub(super) const AUTH_CACHE_KEY: &str = "enable_redis_auth_cache";
 const CACHE_PARAMS_KEY: &str = "cache_params";
-const FLOAT_OPTIONS: [&str; 4] = [
+const FLOAT_OPTIONS: [&str; 6] = [
+    "similarity_threshold",
+    "semantic_cache_embedding_timeout",
     "ttl",
     "default_in_memory_ttl",
     "default_in_redis_ttl",
     "default_redis_ttl",
 ];
-const FLUSH_OPTION: &str = "redis_flush_size";
+const INTEGER_OPTIONS: [&str; 2] = ["redis_flush_size", "qdrant_semantic_cache_vector_size"];
+const INPUT_LIMIT: &str = "semantic_cache_embedding_max_input_tokens";
 
 pub(super) struct ResolvedCacheEntries {
     items: Vec<(String, ResolvedValue)>,
@@ -125,7 +128,8 @@ pub(super) fn resolve_cache_entries(
     let masker = SensitiveDataMasker::default();
     let mut resolved = Vec::with_capacity(entries.len());
     for (key, value) in entries {
-        let sensitive = key == "url" || masker.is_sensitive_key(key, &[]);
+        let sensitive =
+            matches!(key.as_str(), "url" | "redis_url") || masker.is_sensitive_key(key, &[]);
         let Some(item) = resolve_cache_entry(key, value, sensitive, secrets, environment)? else {
             continue;
         };
@@ -156,7 +160,13 @@ fn convert_cache_option(
     value: ResolvedValue,
     name: &str,
 ) -> Result<Option<ResolvedValue>, RouterBootError> {
-    if !FLOAT_OPTIONS.contains(&key) && key != FLUSH_OPTION {
+    if key == "ssl" {
+        let ResolvedValue::Text(text) = value else {
+            return Ok(Some(value));
+        };
+        return Ok(env_flag(name, &text)?.map(ResolvedValue::Bool));
+    }
+    if key != INPUT_LIMIT && !FLOAT_OPTIONS.contains(&key) && !INTEGER_OPTIONS.contains(&key) {
         return Ok(Some(value));
     }
     let text = match value {
@@ -168,7 +178,12 @@ fn convert_cache_option(
         | ResolvedValue::List(_)
         | ResolvedValue::Object(_)) => return Ok(Some(other)),
     };
-    if key == FLUSH_OPTION {
+    if key == INPUT_LIMIT {
+        return Ok(
+            number::<i64>(name, &text)?.map(|limit| ResolvedValue::Number(Number::from(limit)))
+        );
+    }
+    if INTEGER_OPTIONS.contains(&key) {
         let Some(size) = number::<usize>(name, &text)? else {
             return Ok(None);
         };
