@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_config::sections::fallback_plans::chains::{FallbackTarget, ParameterizedTarget};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RoutingStrategy;
@@ -21,7 +23,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as DispatchS
 use betterlite_router::weighted_failover::FailoverInputs;
 use indexmap::IndexMap;
 
-use super::Successors;
+use super::{Successors, Targets};
 use crate::completion_ports::errors::{EXCLUDED_IDS, object};
 use crate::completion_ports::routing_helpers::skipped_ids;
 use crate::proxy_router::indexes::RouterIndexes;
@@ -51,7 +53,7 @@ impl Pool {
         };
         let group = failed.group.as_deref().unwrap_or_default();
         let strategy = indexes.routing_groups.strategy_for(group).map_or_else(
-            || configured_strategy(walk.router.settings.routing_strategy),
+            || configured_strategy(walk.source.router.settings.routing_strategy),
             DispatchStrategy::wire_name,
         );
         let mut pool = Self {
@@ -61,13 +63,14 @@ impl Pool {
             strategy,
             bucket,
         };
-        if let (Some(services), FallbackError::Provider(failure), "simple-shuffle") =
-            (&walk.weighted, &failed.error, strategy)
+        if walk.weighted
+            && strategy == "simple-shuffle"
+            && let FallbackError::Provider(failure) = &failed.error
             && failure.deployment_id.is_some()
         {
             pool.prior = skipped_ids(&object(failed.request, bucket.key()), PRIOR);
             pool.ids = deployment_ids(deployments);
-            pool.cooling = services.cooling_deployments(&pool.ids).await;
+            pool.cooling = walk.source.services.cooling_deployments(&pool.ids).await;
         }
         pool
     }
@@ -188,21 +191,16 @@ pub(super) fn expected(error: &FallbackError) -> bool {
 
 // A nested retry may have used targets from the carried attempt set.
 pub(super) fn ordinary(
-    successors: &Successors,
+    successors: &mut Successors,
     failed: &FailedHop<'_>,
     walk: &Walk<'_, '_>,
-) -> Vec<FallbackTarget> {
-    if successors.chains.client_format {
-        return successors.chains.client_targets();
+) -> Targets {
+    let chains = Arc::clone(&successors.source.chains);
+    if chains.client_format {
+        return Arc::clone(&successors.client_targets);
     }
     let metadata = request_metadata(failed.request);
     let lookup = fallback_lookup_groups(&metadata, failed.group.as_deref());
-    let resolved = successors.resolved(&lookup, walk);
-    resolved
-        .ordinary
-        .targets()
-        .iter()
-        .copied()
-        .cloned()
-        .collect()
+    let resolved = Successors::resolved(&chains, &lookup, walk);
+    successors.shared(&resolved.ordinary)
 }

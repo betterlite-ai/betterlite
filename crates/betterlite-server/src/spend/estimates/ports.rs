@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::provider_budget_view::ProviderBudgetConfig;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::provider_budget_view::view::ProviderBudgetReads;
@@ -17,7 +18,7 @@ pub trait EstimateRouterPort: Send + Sync {
 
 // The wiring's router adapter: B844's deployment list, the configured aliases, and the provider budget view.
 pub struct ConfiguredRouter {
-    pub deployments: Vec<DeploymentSpec>,
+    pub catalog: Arc<DeploymentCatalog>,
     pub model_group_alias: AliasMap,
     pub provider_budget_config: Option<IndexMap<String, ProviderBudgetConfig>>,
     pub budget_limiter: Option<Arc<dyn ProviderBudgetReads>>,
@@ -25,7 +26,7 @@ pub struct ConfiguredRouter {
 
 impl EstimateRouterPort for ConfiguredRouter {
     fn deployments(&self) -> &[DeploymentSpec] {
-        &self.deployments
+        &self.catalog.models
     }
 
     fn model_group_alias(&self) -> &AliasMap {

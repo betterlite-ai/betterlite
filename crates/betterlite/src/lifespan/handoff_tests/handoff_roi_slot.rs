@@ -7,7 +7,7 @@ const ROI_STEP: &str = "step RoiScheduledSync";
 #[tokio::test]
 async fn roi_step_gets_the_started_slot() {
     let handoff = start_handoff(HandoffSetup {
-        extras: &[Extra::Database, Extra::Jobs],
+        extras: &[Extra::Database],
         ..PLAIN
     })
     .await;
@@ -25,11 +25,7 @@ async fn roi_step_gets_the_started_slot() {
 
 #[tokio::test]
 async fn no_scheduler_skips_roi_step() {
-    let handoff = start_handoff(HandoffSetup {
-        extras: &[Extra::Database],
-        ..PLAIN
-    })
-    .await;
+    let handoff = start_handoff(PLAIN).await;
     assert_eq!(count(&handoff.entries(), ROI_STEP), 0);
     handoff.stop().await;
 }

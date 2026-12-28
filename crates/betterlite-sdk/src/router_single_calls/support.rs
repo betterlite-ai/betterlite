@@ -8,10 +8,11 @@ use super::{
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
-use crate::router_call_contract::GenericOutcome;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
+use crate::router_call_contract::{GenericOutcome, GenericStream};
 use crate::router_completion::ORIGINAL_FUNCTION;
-use crate::router_completion::types::RouterError;
+use crate::router_completion::types::{RouterError, RouterStream};
+use async_trait::async_trait;
 
 // A public call's prologue: the model, the call's main argument, and the attempt under original_function, on the request the fallback executor will carry.
 pub(crate) fn bind_arguments(
@@ -259,7 +260,7 @@ pub fn router_from_generic(error: GenericError) -> RouterError {
     router
 }
 
-// A router answer carries JSON, so byte, stream and http outcomes of these calls cannot cross it.
+// Calls without a stream adapter carry a JSON response.
 pub(crate) fn carry_json(call: &str, outcome: GenericOutcome) -> Result<Json, GenericError> {
     let form = match outcome {
         GenericOutcome::Json(body) => return Ok(body),
@@ -269,4 +270,25 @@ pub(crate) fn carry_json(call: &str, outcome: GenericOutcome) -> Result<Json, Ge
     };
     let message = format!("the {call} call answered {form}, which a router answer cannot carry");
     Err(GenericError::from(plain_error(&message)))
+}
+
+// Generic streams containing one JSON record per chunk can feed either native iterator.
+pub struct JsonStream(pub Box<dyn GenericStream>);
+
+#[async_trait]
+impl RouterStream for JsonStream {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        let bytes = self.0.next_chunk().await.map_err(router_from_generic)?;
+        bytes
+            .map(|chunk| serde_json::from_slice(&chunk).map_err(RouterError::from))
+            .transpose()
+    }
+
+    async fn close(&mut self) {
+        self.0.close().await;
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        self.0.hidden_params()
+    }
 }

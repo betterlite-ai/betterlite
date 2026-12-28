@@ -1,4 +1,5 @@
 use std::mem;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -6,15 +7,18 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource};
+use betterlite_router::fallback_attempts::error::FallbackError;
+use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource, request_integer};
+use betterlite_router::fallback_attempts::metadata::{include_fallback_errors, model_group};
 use betterlite_router::retry_policy::eligibility::Availability;
 use betterlite_router::router_core::candidates::without_blocked;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_retries::attempt::{
-    AttemptDispatch, AttemptFailure, AttemptRequest,
+    AttemptDispatch, AttemptFailure, AttemptRequest, ProviderFailure,
 };
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, RouterError, SyncAnswer, SyncAttempt,
 };
@@ -22,8 +26,34 @@ use rand::Rng;
 
 use super::chains::ParsedChains;
 use super::errors::RETRY_SKIPPED;
-use super::fallback_support::provider_failure;
+use super::fallback_support::{fallback_error, provider_failure};
 use crate::proxy_router::router::ProxyRouter;
+
+// common_utils' arguments for a hop that already failed, read from the request before the walk takes it
+pub(super) struct Resumed {
+    pub(super) error: FallbackError,
+    pub(super) group: Option<String>,
+    pub(super) depth: i64,
+    pub(super) max_fallbacks: i64,
+    pub(super) include_fallback_errors: bool,
+}
+
+impl Resumed {
+    pub(super) fn new(
+        request: &RequestMap,
+        failure: ErrorClass,
+        max_fallbacks: i64,
+    ) -> Result<Self, RouterError> {
+        let integer = |key| request_integer(request, key).map_err(fallback_error);
+        Ok(Self {
+            error: FallbackError::Provider(Box::new(provider_failure(RouterError::from(failure)))),
+            group: model_group(request).map_err(fallback_error)?,
+            depth: integer("fallback_depth")?.unwrap_or(0_i64),
+            max_fallbacks: integer("max_fallbacks")?.unwrap_or(max_fallbacks),
+            include_fallback_errors: include_fallback_errors(request),
+        })
+    }
+}
 
 pub(super) enum AttemptKind {
     Async(Arc<dyn AsyncAttempt>),
@@ -35,40 +65,90 @@ pub(super) enum Answer {
     Sync(SyncAnswer),
 }
 
+pub(super) fn retain_failure(error: &mut FallbackError) -> FallbackError {
+    // The engine needs the parent's class for events while the caller owns the original error.
+    let event = FallbackError::Provider(Box::new(ProviderFailure {
+        error: error.class(),
+        deployment_id: None,
+        deployment_num_retries: None,
+        retry_after: None,
+    }));
+    mem::replace(error, event)
+}
+
 // A walk and its successors share the snapshot taken before the first attempt.
 pub(super) struct Source {
     pub(super) kind: AttemptKind,
     pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
-    // The retry engine reports its last attempt. The successor takes that attempt before calling another provider.
+    // Only the last retry can supply facts when the successor selects this hop.
     pub(super) pending: Arc<Mutex<Option<RouterError>>>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) chains: Arc<ParsedChains>,
 }
 
-// Borrow the source for just this hop so the fallback future remains Send.
-pub(super) struct Dispatch<'hop> {
-    source: &'hop Source,
+pub(super) struct Dispatch<'hop, Shared> {
+    source: Shared,
     hop: &'hop HopRequest,
+    retain_facts: bool,
 }
 
 impl HopSource for Source {
-    type Dispatch<'hop> = Dispatch<'hop>;
+    type Dispatch<'hop> = Dispatch<'hop, &'hop Self>;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
-        Dispatch { source: self, hop }
+        Dispatch {
+            source: self,
+            hop,
+            retain_facts: true,
+        }
     }
 
     fn model_group_size(&self, model_group: &str) -> usize {
-        self.snapshot
+        let direct = WalkSource {
+            source: self,
+            retain_facts: true,
+        };
+        direct.model_group_size(model_group)
+    }
+}
+
+pub(super) struct WalkSource<Shared> {
+    pub(super) source: Shared,
+    pub(super) retain_facts: bool,
+}
+
+impl<Shared> HopSource for WalkSource<Shared>
+where
+    Shared: Deref<Target = Source> + Clone + Send + Sync,
+{
+    type Dispatch<'hop>
+        = Dispatch<'hop, Shared>
+    where
+        Self: 'hop;
+
+    fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
+        Dispatch {
+            source: self.source.clone(),
+            hop,
+            retain_facts: self.retain_facts,
+        }
+    }
+
+    fn model_group_size(&self, model_group: &str) -> usize {
+        self.source
+            .snapshot
             .name_index
             .get(model_group)
             .map_or(0, Vec::len)
     }
 }
 
-impl Dispatch<'_> {
+impl<Shared> Dispatch<'_, Shared>
+where
+    Shared: Deref<Target = Source>,
+{
     fn finish(&self, mut answer: Answer) -> Response {
         let marker = match &mut answer {
             Answer::Async(AsyncAnswer::Response(body))
@@ -94,7 +174,10 @@ impl Dispatch<'_> {
 }
 
 #[async_trait]
-impl AttemptDispatch for Dispatch<'_> {
+impl<Shared> AttemptDispatch for Dispatch<'_, Shared>
+where
+    Shared: Deref<Target = Source> + Clone + Send + Sync,
+{
     type Response = Response;
 
     async fn attempt<R>(
@@ -122,21 +205,22 @@ impl AttemptDispatch for Dispatch<'_> {
             AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
         }
         .map_err(|error| {
-            let failure = provider_failure(error.clone());
-            let mut pending = self
-                .source
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *pending = Some(error);
-            AttemptFailure::Provider(Box::new(failure))
+            if self.retain_facts {
+                let mut pending = self
+                    .source
+                    .pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *pending = Some(error.clone());
+            }
+            AttemptFailure::Provider(Box::new(provider_failure(error)))
         })?;
         Ok(self.finish(answer))
     }
 
     // _async_get_healthy_deployments, whose lookup failure leaves no deployments, then the three chains as given
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
-        let source = self.source;
+        let source = self.source.clone();
         let group = Some(self.hop.model_group.as_str());
         let all = source
             .router

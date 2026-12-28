@@ -1,13 +1,19 @@
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-
+use self::eligibility::passthrough_router;
+use self::route_inputs::{RouteInputs, RouteShape, prepared_route, route_context};
+use super::affinity_parts::AffinityParts;
+use super::chains::{parse_chain, resolve};
+use super::error_classes::selection_error;
+use super::errors::sdk_deployment;
+use super::fallback_support::NameTables;
+use super::routing_helpers::{self, RoutingView, routing_scope};
+use crate::proxy_router::indexes::RouterIndexes;
+use crate::proxy_router::router::ProxyRouter;
+use crate::router_source::{NoRouter, RouterSource};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::context::tag_routing::TagInputs;
 use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -30,27 +36,53 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, Picked, RouterError, Selection};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
-
-use self::route_inputs::{RouteInputs, RouteShape, prepared_route, route_context};
-use super::affinity_parts::AffinityParts;
-use super::chains::{parse_chain, resolve};
-use super::error_classes::selection_error;
-use super::errors::sdk_deployment;
-use super::fallback_support::NameTables;
-use super::routing_helpers::{self, RoutingView};
-use crate::proxy_router::indexes::RouterIndexes;
-use crate::proxy_router::router::ProxyRouter;
-use crate::router_source::RouterSource;
-
-mod eligibility;
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+pub(crate) mod eligibility;
 mod pre_call;
-mod route_inputs;
-
-// Everything B016's selection, B364's pre-call checks and B399's response gate need from the server.
+pub(crate) mod route_inputs;
+const SYNC_PLUGIN_REFUSAL: &str = "Router(plugins=[...]) is configured, but this call resolved to the synchronous deployment-selection path, which never runs the routing-plugin pipeline. This happens for sync Router methods (e.g. Router.completion()) and for async calls with a routing_strategy that has no async-native selector (e.g. legacy 'usage-based-routing', v1). Silently skipping configured plugins would let a policy plugin (e.g. a deny-all rule) be bypassed. Use an async Router method with a supported routing_strategy (simple-shuffle, usage-based-routing-v2, cost-based-routing, latency-based-routing, least-busy), or remove `plugins` from the Router config.";
+pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
+    match error {
+        GenericError::UnknownCallType(call_type) => RouterError::from(format!(
+            "no executor is registered for the call type {call_type}"
+        )),
+        GenericError::Failed(failure) => generic_failure_router(&failure),
+    }
+}
+pub(crate) fn generic_failure_router(failure: &GenericFailure) -> RouterError {
+    let mut router = match &failure.cause {
+        FailureCause::Class(class)
+        | FailureCause::Messages { class, .. }
+        | FailureCause::Hop { class, .. } => RouterError::from(class.clone()),
+        FailureCause::Context { class, error } => {
+            let mut raised = RouterError::from(class.clone());
+            raised.context = Some(Box::new(error.clone()));
+            raised
+        }
+        FailureCause::Passthrough(error) => passthrough_router(error),
+        FailureCause::Argument { key, expected } => {
+            RouterError::from(format!("the {key} argument is not {expected}"))
+        }
+    };
+    router.failed_deployment_id = failure
+        .retry_skip_deployment_id
+        .clone()
+        .or_else(|| failure.failed_deployment_id.clone());
+    router.response_headers = failure.response_headers.clone().or(router.response_headers);
+    router
+}
+impl From<NoRouter> for GenericError {
+    fn from(error: NoRouter) -> Self {
+        Self::from(RouterError::from(error).class)
+    }
+}
 pub struct RoutingConfig {
     pub services: Arc<dyn RouteServices>,
     pub limits: Arc<dyn TokenLimits + Send + Sync>,
@@ -66,17 +98,13 @@ pub struct RoutingConfig {
     pub tool_calls: Arc<dyn ToolCallViews>,
     pub tokens: Arc<dyn TokenCounter + Send + Sync>,
 }
-
-// The tool-call cache a caller may read; B10570 scopes the server's cache per caller.
 pub trait ToolCallViews: Send + Sync {
     fn view(&self, caller: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>;
 }
-
 pub struct RoutingAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<RoutingConfig>,
 }
-
 impl RoutingAdapter {
     fn prepare_route(
         &self,
@@ -89,7 +117,6 @@ impl RoutingAdapter {
         let context = route_context(self, &request, inputs);
         let snapshot = inputs.snapshot.as_ref();
         let aliases = indexes.alias_targets();
-        let model_alias = BTreeMap::new();
         let view = RoutingView {
             tag_group: (!matches!(inputs.shape.kind, RouteKind::Blocking))
                 .then(|| Cell::new(inputs.model.to_owned())),
@@ -100,13 +127,12 @@ impl RoutingAdapter {
         let catalog = CatalogResolver {
             catalog: snapshot,
             model_group_alias: &aliases,
-            model_alias_map: &model_alias,
+            model_alias_map: &BTreeMap::new(),
             view: &view,
         };
         let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
             .map_err(|error| RouterError::from(error.to_string()))?;
-        let (groups, shadowing) =
-            routing_helpers::routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
+        let (groups, shadowing) = routing_scope(indexes, snapshot, &mut dispatch, &aliases)?;
         let mut strategy_route = StrategyRoute {
             dispatch: &mut dispatch,
             override_strategy: StrategyOverride::Absent,
@@ -117,24 +143,9 @@ impl RoutingAdapter {
         };
         let resolved = pipeline::prepare(&catalog, &context, &mut strategy_route)
             .map_err(|error| selection_error(error, Some(inputs.model)))?;
-        inputs.tags = self.resolved_tags(view, kwargs)?;
+        inputs.tags = route_inputs::resolved_tags(self, view, kwargs)?;
         Ok((dispatch, resolved))
     }
-
-    fn resolved_tags(
-        &self,
-        view: RoutingView<'_>,
-        kwargs: &RequestMap,
-    ) -> Result<Option<TagInputs>, RouterError> {
-        let Some(group) = view.tag_group else {
-            return Ok(None);
-        };
-        let startup = self.config.services.tag_policy();
-        let applied = view.router.applied_settings();
-        let tags = TagInputs::from_request(group.into_inner(), kwargs, startup, &applied)?;
-        Ok(Some(tags))
-    }
-
     async fn route_with(
         &self,
         inputs: &RouteInputs<'_>,
@@ -152,8 +163,6 @@ impl RoutingAdapter {
             .await
             .map_err(|error| selection_error(error, Some(inputs.model)))
     }
-
-    // One pick of the selection's group, with the request parts lent to the encrypted content affinity check when given
     async fn pick(
         &self,
         router: &ProxyRouter,
@@ -161,6 +170,11 @@ impl RoutingAdapter {
         affinity: Option<&Mutex<AffinityRequest>>,
         kind: RouteKind,
     ) -> Result<Deployment, RouterError> {
+        let synchronous =
+            kind == RouteKind::Blocking || self.config.strategy == RoutingStrategy::Lar1;
+        if synchronous && !router.routing_plugins.is_empty() {
+            return Err(RouterError::from(String::from(SYNC_PLUGIN_REFUSAL)));
+        }
         if let Some(handle) = selection.5 {
             handle
                 .arm(selection.0, selection.3, selection.1, selection.4)
@@ -170,12 +184,12 @@ impl RoutingAdapter {
             specific_deployment: selection.2.is_some(),
             affinity,
             kind,
+            synchronous,
         };
         let (inputs, dispatch, resolved) = prepared_route(self, router, selection, shape).await?;
         let attempt = self.route_with(&inputs, dispatch, resolved).await?;
         Ok(sdk_deployment(&attempt.deployment))
     }
-
     async fn route_facts(
         &self,
         snapshot: &DeploymentCatalog,
@@ -189,66 +203,51 @@ impl RoutingAdapter {
         facts
     }
 }
-
 #[async_trait]
 impl Routing for RoutingAdapter {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         Ok(self.select_editing(selection).await?.deployment)
     }
-
-    // get_available_deployment never runs the callback filters, so the sync pick lends the encrypted content check nothing
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         let router = self.source.current()?;
         self.pick(&router, selection, None, RouteKind::Blocking)
             .await
     }
-
-    // The encrypted content affinity check rewrites the request it routes, so the pick carries those edits back
     async fn select_editing(&self, selection: &Selection<'_>) -> Result<Picked, RouterError> {
-        // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
         let router = self.source.current()?;
-        let kind = match self.config.strategy {
+        let (kind, parts) = match self.config.strategy {
             RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
-                RouteKind::Blocking
+                (RouteKind::Blocking, None)
             }
+            // Async lar1 filters tags but still has no native plugin selector.
+            RoutingStrategy::Lar1 => (RouteKind::Selection, None),
             RoutingStrategy::SimpleShuffle
-            | RoutingStrategy::Lar1
             | RoutingStrategy::UsageBasedRoutingV2
             | RoutingStrategy::CostBasedRouting
             | RoutingStrategy::LatencyBasedRouting
-            | RoutingStrategy::LeastBusy => RouteKind::Selection,
+            | RoutingStrategy::LeastBusy => {
+                let services = self.config.services.as_ref();
+                let lent = AffinityParts::lend(services, selection.3, selection.1);
+                (RouteKind::Selection, lent)
+            }
         };
-        let parts = if matches!(kind, RouteKind::Blocking) {
-            None
-        } else {
-            AffinityParts::lend(self.config.services.as_ref(), selection.3, selection.1)
-        };
-        let deployment = self
-            .pick(
-                &router,
-                selection,
-                parts.as_ref().map(|held| &held.lent),
-                kind,
-            )
-            .await?;
+        let affinity = parts.as_ref().map(|held| &held.lent);
+        let deployment = self.pick(&router, selection, affinity, kind).await?;
         Ok(Picked {
             deployment,
             edits: parts.map_or_else(|| Ok(RequestMap::new()), AffinityParts::edits)?,
         })
     }
-
     fn model_names_contains(&self, model: &str) -> bool {
         self.source
             .current()
             .is_ok_and(|router| router.catalog_snapshot().model_names.contains(model))
     }
-
     fn has_model_id(&self, model: &str) -> bool {
         self.source
             .current()
             .is_ok_and(|router| router.catalog_snapshot().id_index.contains_key(model))
     }
-
     async fn check(
         &self,
         deployment: &Deployment,
@@ -256,7 +255,6 @@ impl Routing for RoutingAdapter {
     ) -> Result<(), RouterError> {
         pre_call::run_check(self, deployment, request).await
     }
-
     async fn check_sync(
         &self,
         deployment: &Deployment,
@@ -264,8 +262,6 @@ impl Routing for RoutingAdapter {
     ) -> Result<(), RouterError> {
         pre_call::run_sync_check(self, deployment, request)
     }
-
-    // _has_content_policy_fallback over the chain the request or the router sets, keyed as common_utils keys it
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool {
         let Ok(router) = self.source.current() else {
             return false;

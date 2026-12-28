@@ -1,0 +1,30 @@
+name: mcp-server-admin-create-view-only-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-create-view-only-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-user}]
+    keys:
+      - {token: sk-mcp-user, user_id: mcp-user, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: {authorization: Bearer sk-mcp-user, content-type: application/json}
+      body:
+        server_id: docs
+        server_name: docs_search
+        transport: http
+        url: https://mcp.example.test/mcp
+    captures:
+      - {name: denied, source: {body: {pointer: /error/type}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own admin viewer authorization message}
