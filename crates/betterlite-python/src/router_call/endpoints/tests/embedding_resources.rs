@@ -752,9 +752,10 @@ impl WorkloadIdentityTransport for IdentityExchange {
     }
 }
 
-fn identity_settings(path: &str, key: Option<&str>) -> String {
+fn identity_settings(path: &str, key: Option<&str>, retries: usize) -> String {
+    let budget = retries.to_string();
     let mut env = BTreeMap::from([
-        ("DEFAULT_MAX_RETRIES", "0"),
+        ("DEFAULT_MAX_RETRIES", budget.as_str()),
         ("OPENAI_IDENTITY_PROVIDER_ID", "provider"),
         ("OPENAI_SERVICE_ACCOUNT_ID", "account"),
         ("OPENAI_IDENTITY_TOKEN_FILE", path),
@@ -779,7 +780,7 @@ fn endpoint_moderation_identity(
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
     fs::write(&path, "mounted\n").unwrap();
-    let config = identity_settings(path.to_str().unwrap(), key);
+    let config = identity_settings(path.to_str().unwrap(), key, 0);
     let client = identity_client(&config, None, Challenge::Accept);
     let deployment = TextSession::build(&config)
         .unwrap()
@@ -839,7 +840,7 @@ fn identity_client(
 fn endpoint_identity_retry(#[case] custom: Option<&str>, #[case] challenge: Challenge) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
-    let config = identity_settings(path.to_str().unwrap(), None);
+    let config = identity_settings(path.to_str().unwrap(), None, 0);
     if custom.is_none() {
         fs::write(&path, "mounted").unwrap();
     }
@@ -886,9 +887,8 @@ fn endpoint_refresh_failure(
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
     fs::write(&path, "mounted").unwrap();
-    let config = identity_settings(path.to_str().unwrap(), None);
-    let mut client = identity_client(&config, None, challenge);
-    Arc::get_mut(&mut client.state).unwrap().default_max_retries = i64::try_from(retries).unwrap();
+    let config = identity_settings(path.to_str().unwrap(), None, retries);
+    let client = identity_client(&config, None, challenge);
     let deployment = TextSession::build(&config)
         .unwrap()
         .moderation_deployment("omni-moderation-latest", None, None)
@@ -935,7 +935,7 @@ fn endpoint_moderation_rejected(#[case] config: &[(&str, &str)], #[case] detail:
 #[rstest]
 #[case::variants("authorization: Custom\ncontent-type: text/plain", "key", &["Bearer sk-test", "Custom"], &["application/json", "text/plain"])]
 #[case::exact("Authorization: Custom\nContent-Type: text/plain", "key", &["Custom"], &["text/plain"])]
-#[case::basic("Authorization: Custom", "basic", &["Basic dTpw"], &["application/json"])]
+#[case::basic("Authorization: Custom\nauthorization: variant\nContent-Type: text/plain", "basic", &["Basic dTpw"], &["text/plain"])]
 #[case::admin("Authorization: Custom", "admin", &["Custom"], &["application/json"])]
 fn endpoint_moderation_defaults(
     #[case] custom: &str,
