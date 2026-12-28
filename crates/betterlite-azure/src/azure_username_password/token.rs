@@ -245,15 +245,18 @@ fn reject_federated(
             source: PasswordTokenError::Http(reply.status),
         });
     }
-    let result = check_realm(&reply.body);
-    let empty = reply.body.expose_secret().is_empty();
-    let decoded = !matches!(result, Err(UsernamePasswordError::Realm(_)));
-    if (200..300).contains(&reply.status) && (empty || decoded) {
+    let body = Arc::new(reply.body);
+    if (200..300).contains(&reply.status) {
+        // Azure Core accepts empty bodies and any valid JSON before MSAL inspects the realm.
+        let text = body.expose_secret();
+        if !text.is_empty() {
+            serde_json::from_str::<IgnoredAny>(text).map_err(UsernamePasswordError::Realm)?;
+        }
         let now = clock.now_unix_seconds();
-        let realm = Cached::Realm(request.url, Some(Arc::new(reply.body)));
+        let realm = Cached::Realm(request.url, Some(Arc::clone(&body)));
         throttle.insert(now..now.saturating_add(86_400), realm);
     }
-    result
+    check_realm(&body)
 }
 
 pub fn request_token(

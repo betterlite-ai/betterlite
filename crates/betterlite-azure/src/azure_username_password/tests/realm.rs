@@ -6,6 +6,7 @@ use crate::azure_username_password::token::{PasswordTokenError, request_token};
 use crate::azure_username_password::{Throttle, UsernamePasswordError};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use serde_json::error::Category;
 
 fn realm_outcome(realm: Reply) -> (Result<(), String>, usize) {
     let fixture = Fixture::new(vec![openid(HOST), realm, token(&token_body())]);
@@ -257,10 +258,18 @@ fn nested_lifetime_is_shared_error() {
 }
 
 #[rstest]
-#[case::no_content(204, "", true)]
-#[case::empty(200, "", true)]
-#[case::malformed(200, "{", false)]
-fn realm_decode_failure_cache(#[case] status: u16, #[case] body: &str, #[case] cached: bool) {
+#[case::no_content(204, "", Category::Eof, true)]
+#[case::empty(200, "", Category::Eof, true)]
+#[case::malformed(200, "{", Category::Eof, false)]
+#[case::whitespace(200, " ", Category::Eof, false)]
+#[case::wrong_shape(200, "null", Category::Data, true)]
+#[case::trailing_data(200, "{}!", Category::Syntax, false)]
+fn realm_decode_failure_cache(
+    #[case] status: u16,
+    #[case] body: &str,
+    #[case] category: Category,
+    #[case] cached: bool,
+) {
     let fixture = Fixture::new(vec![
         openid(HOST),
         Reply::status(status, "userrealm", body),
@@ -273,17 +282,19 @@ fn realm_decode_failure_cache(#[case] status: u16, #[case] body: &str, #[case] c
     let fetch = || {
         assert!(matches!(
             provider.token(),
-            Err(UsernamePasswordError::Realm(source)) if source.is_eof()
+            Err(UsernamePasswordError::Realm(source)) if source.classify() == category
         ));
     };
     fetch();
     if cached {
         fetch();
+        fixture.clock.set(NOW + 86_399);
+        fetch();
         fixture.clock.set(NOW + 86_400);
     }
     assert_eq!(fixture.transport.requests().len(), 2);
     assert!(fixture.transport.posts().is_empty());
-    provider.token().unwrap();
+    assert_eq!(provider.token().unwrap().token.expose_secret(), "tok-1");
     assert_eq!(fixture.transport.requests().len(), 4);
     assert_eq!(fixture.transport.posts().len(), 1);
 }
@@ -313,9 +324,10 @@ fn federated_discovery_is_cached() {
 }
 
 #[rstest]
-#[case::short_first(Some("10"))]
-#[case::insertion_order(None)]
-fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>) {
+#[case::short_first(Some("10"), None)]
+#[case::insertion_order(None, None)]
+#[case::strict_capacity(None, Some("10"))]
+fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>, #[case] last: Option<&str>) {
     let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
     replies.push(token(&token_body()));
     let fixture = Fixture::new(replies);
@@ -340,12 +352,18 @@ fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>) {
     );
     assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
     assert_eq!(fixture.transport.posts().len(), 1023);
-    assert_eq!(fetch("last", None).unwrap_err().wire_status(), Some(429));
-    assert_eq!(
-        fetch("first", None).unwrap().access_token.expose_secret(),
-        "tok-1"
-    );
-    assert_eq!(fixture.transport.requests().len(), 1026);
+    assert_eq!(fetch("last", last).unwrap_err().wire_status(), Some(429));
+    if last.is_some() {
+        assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
+        assert_eq!(fixture.transport.requests().len(), 1025);
+    } else {
+        assert_eq!(
+            fetch("first", None).unwrap().access_token.expose_secret(),
+            "tok-1"
+        );
+        assert_eq!(fixture.transport.requests().len(), 1026);
+    }
+    assert_eq!(throttle.0.len(), 1024);
 }
 
 #[test]
