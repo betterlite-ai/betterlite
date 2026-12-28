@@ -134,12 +134,12 @@ pub(super) async fn dispatch(
         },
     };
     let mut args = ToolArguments::new();
-    let request = match action {
-        Action::Forward(call) => call,
+    let result = match action {
+        Action::Forward(call) => dispatch_virtual_mcp_tool(&tools, &ops, call).await,
         Action::Search(call) => {
             args.insert("query".to_owned(), Json::Text(call.query.to_owned()));
             args.extend(call.top_k.map(|k| ("top_k".to_owned(), k.clone())));
-            VirtualCall {
+            let request = VirtualCall {
                 name: call.tool_name,
                 arguments: Some(&args),
                 auth: Some(key),
@@ -147,7 +147,8 @@ pub(super) async fn dispatch(
                 client_ip: call.client_ip,
                 mcp_proxy_mode: false,
                 start_time: Utc::now().fixed_offset(),
-            }
+            };
+            dispatch_virtual_mcp_tool(&tools, &ops, request).await
         }
         Action::Tool(call) => {
             let input = VirtualToolCall {
@@ -155,19 +156,21 @@ pub(super) async fn dispatch(
                 arguments: &convert(call.arguments)?,
                 logging: Some(call.log.logging()),
             };
-            return tools.tool_call(input).await.map(Some).map_err(failure);
+            tools
+                .tool_call(input)
+                .await
+                .map(Some)
+                .map_err(VirtualError::Handler)
         }
     };
-    dispatch_virtual_mcp_tool(&tools, &ops, request)
-        .await
-        .map_err(|error| match error {
-            VirtualError::Handler(handler) => Failure::Http {
-                status: handler.status_code().as_u16(),
-                detail: serde_json::json!(handler.to_string()),
-                headers: BTreeMap::new(),
-            },
-            other @ (VirtualError::Log(_) | VirtualError::MissingAuth | VirtualError::Build(_)) => {
-                failure(other)
-            }
-        })
+    result.map_err(|error| match error {
+        VirtualError::Handler(handler) => Failure::Http {
+            status: handler.status_code().as_u16(),
+            detail: serde_json::json!(handler.to_string()),
+            headers: BTreeMap::new(),
+        },
+        other @ (VirtualError::Log(_) | VirtualError::MissingAuth | VirtualError::Build(_)) => {
+            failure(other)
+        }
+    })
 }

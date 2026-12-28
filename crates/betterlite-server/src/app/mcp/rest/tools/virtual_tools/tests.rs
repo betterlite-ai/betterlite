@@ -430,3 +430,77 @@ async fn rejects_changed_grant() {
     let failure = operations.execute_mcp_tool(call).await.unwrap_err();
     assert_eq!(failure.detail, "User not allowed to call this tool.");
 }
+
+use crate::api::mcp_rest_tool_execution::{
+    failure::ToolCallFailure,
+    ports::{ToolCallLogs as _, ToolCallPorts as _, VirtualSearchCall, VirtualToolCallRequest},
+};
+
+#[tokio::test]
+async fn live_virtual_denial() {
+    let ports = ports();
+    let data = RequestData::new();
+    let log = ports.failure_log(&data);
+    let request = VirtualToolCallRequest {
+        tool_name: "ungranted",
+        arguments: &data,
+        auth: &auth(),
+        client_ip: Some("10.0.0.1"),
+        mcp: &McpRequestHeaders {
+            raw_headers: BTreeMap::new(),
+            mcp_auth_header: None,
+            server_auth_headers: BTreeMap::new(),
+        },
+        oauth2_headers: &BTreeMap::new(),
+        guardrail_context: &GuardrailContext::default(),
+        log: log.as_ref(),
+        request_data: &data,
+    };
+    let reply = ports.virtual_tool_call(request).await;
+    assert!(matches!(
+        reply,
+        Err(ToolCallFailure::Http { status: 403, .. })
+    ));
+}
+
+#[rstest]
+#[case(MCP_TOOL_SEARCH_TOOL_NAME, "[]", false)]
+#[case(AGENT_SEARCH_TOOL_NAME, "agent search needs", true)]
+#[tokio::test]
+async fn live_search(#[case] tool_name: &str, #[case] expected: &str, #[case] is_error: bool) {
+    let ports = ports();
+    let key = auth();
+    let request = VirtualSearchCall {
+        tool_name,
+        query: "find",
+        top_k: Some(&Json::Text("2".to_owned())),
+        auth: &key,
+        client_ip: Some("10.0.0.1"),
+        mcp: &McpRequestHeaders {
+            raw_headers: BTreeMap::new(),
+            mcp_auth_header: None,
+            server_auth_headers: BTreeMap::new(),
+        },
+        oauth2_headers: &BTreeMap::new(),
+    };
+    let result = ports.virtual_search(request).await.unwrap();
+    assert_eq!(result.is_error, is_error);
+    assert!(
+        matches!(result.content.as_slice(),[ContentBlock::Text(content)] if content.text.starts_with(expected))
+    );
+    let args = RequestData::from([("query".to_owned(), Json::Text("find".to_owned()))]);
+    let forwarded = VirtualCall {
+        name: tool_name,
+        arguments: Some(&args),
+        auth: Some(&key),
+        raw_headers: &[],
+        client_ip: None,
+        mcp_proxy_mode: false,
+        start_time: Utc::now().fixed_offset(),
+    };
+    let second = ports.dispatch_virtual(forwarded).await.unwrap().unwrap();
+    assert_eq!(second.is_error, is_error);
+    assert!(
+        matches!(second.content.as_slice(),[ContentBlock::Text(content)] if content.text.starts_with(expected))
+    );
+}
