@@ -14,6 +14,7 @@ mod writer;
 use std::sync::{Arc, PoisonError};
 
 use axum::middleware::from_fn_with_state;
+use axum::routing::get_service;
 use axum::{Extension, Router};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
@@ -55,7 +56,8 @@ use crate::spend::estimates::ports::SystemClock;
 use crate::spend::runtime::SpendRuntime;
 use crate::spend::spend_routes;
 use crate::spend::startup::{self, SpendSettings, SpendStartup, SpendTrackerParts};
-use crate::spend::totals::prometheus::{daily_spend_source, logs_route};
+use crate::spend::totals;
+use crate::spend::totals::prometheus::daily_spend_source;
 use crate::spend::totals::state::TotalsState;
 use crate::spend::totals::store::{PostgresTotalsStore, TotalsStore};
 use crate::state::ServerState;
@@ -115,7 +117,7 @@ fn report_routes(state: &ServerState, users: Option<Arc<UserLookup>>) -> Router 
         max_budget: state.config.sections.spend_storage.max_budget,
     };
     spend_routes::log_routes(payload, results, sessions, list, capture_handle(state))
-        .route("/global/spend/logs", logs_route(totals))
+        .route("/global/spend/logs", get_service(totals::routes(totals)))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
