@@ -78,6 +78,9 @@ description: >-
   RedirectAllowlists (Arc::ptr_eq) holding both, lowercased, after the built-in cursor callback.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/stage_request.rs"
+    - "crates/betterlite-server/src/auth/auth_admission.rs"
+    - "crates/betterlite-server/src/virtual_key_auth/builder.rs"
     - "crates/betterlite-server/src/virtual_key_auth.rs"
     - "crates/betterlite-server/src/auth/auth_errors.rs"
     - crates/betterlite-server/src/app/mcp/state.rs
