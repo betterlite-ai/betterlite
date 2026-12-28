@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, ProxyServer};
+use betterlite_config::sections::provider_url_destination::pattern::Scheme;
 use reqwest::{ClientBuilder, Proxy};
 use secrecy::ExposeSecret as _;
 
@@ -10,8 +11,12 @@ pub(super) enum Follow {
     Never,
 }
 
-fn forward_proxy(policy: &Arc<ProxyPolicy>, server: &Arc<ProxyServer>) -> Proxy {
-    let target = format!("http://{}:{}", server.host, server.port);
+fn forward_proxy(policy: &Arc<ProxyPolicy>, server: &Arc<ProxyServer>, scheme: Scheme) -> Proxy {
+    let protocol = match scheme {
+        Scheme::Http => "http",
+        Scheme::Https => "https",
+    };
+    let target = format!("{protocol}://{}:{}", server.host, server.port);
     let routing = Arc::clone(policy);
     let chosen = Arc::clone(server);
     let proxy = Proxy::custom(move |url| match routing.route(url) {
@@ -38,9 +43,9 @@ pub(crate) fn with_forward_routes(
         tracing::warn!(?warning, "proxy setting ignored");
     }
     let mut configured = builder;
-    for route in policy.primary.values().chain(policy.fallback.values()) {
+    for (mount, route) in policy.primary.iter().chain(&policy.fallback) {
         if let ProxyRoute::Forward(server) = route {
-            configured = configured.proxy(forward_proxy(policy, server));
+            configured = configured.proxy(forward_proxy(policy, server, mount.scheme));
         }
     }
     configured

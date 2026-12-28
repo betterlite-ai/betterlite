@@ -1,9 +1,64 @@
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use url::Url;
 
-use super::{ProxyPolicy, bypasses, environment_proxies, parse_route};
+use super::{ProxyPolicy, environment_proxies, parse_route};
+use crate::sections::provider_url_destination::pattern::Scheme;
+
+// Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
+#[derive(Clone, Debug, Eq)]
+pub struct Mount {
+    pub(super) target: String,
+    pub scheme: Scheme,
+}
+
+impl Borrow<str> for Mount {
+    fn borrow(&self) -> &str {
+        &self.target
+    }
+}
+
+impl PartialEq for Mount {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+    }
+}
+
+impl Ord for Mount {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.target.cmp(&other.target)
+    }
+}
+
+impl PartialOrd for Mount {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(super) fn bypasses(no_proxy: &str, host: &str) -> bool {
+    if no_proxy == "*" {
+        return true;
+    }
+    let lowered = host.to_lowercase();
+    let host_only = lowered
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(lowered.as_str(), |(prefix, _)| prefix);
+    no_proxy
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let name = entry.trim_start_matches('.').to_lowercase();
+            let suffix = format!(".{name}");
+            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
+            host_only == name || lowered == name || lowered.ends_with(&suffix)
+        })
+}
 
 // Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
 const HTTPX_NO_PROXY_PREFIX: &str = "\0";
@@ -17,8 +72,7 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
         .map(|(name, value)| {
             let prefix = if value.contains("://") { "" } else { "http://" };
-            let route = parse_route(&name, &format!("{prefix}{value}"), None);
-            (name, route)
+            parse_route(&name, &format!("{prefix}{value}"), None, true)
         })
         .collect();
     ProxyPolicy {

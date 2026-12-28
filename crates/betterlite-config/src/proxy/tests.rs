@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -11,7 +12,9 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::loader::ConfigLoader;
+use crate::proxy::bypass::resolve_httpx;
 use crate::proxy::{ProxyPolicy, ProxyRoute, ProxyWarning};
+use crate::sections::provider_url_destination::pattern::Scheme;
 use crate::types::ProxyTrust;
 
 const PROXY: &str = "http://proxy.local:3128";
@@ -135,6 +138,7 @@ fn policy_from(settings: &str, variables: &[(&str, &str)]) -> ProxyPolicy {
 #[case::wss_prefers_wss("", &[("WSS_PROXY", "http://wss.local:1"), ("SOCKS_PROXY", "socks5://socks.local:2"), ("HTTPS_PROXY", "http://https.local:3")], "wss://api.example.com", "wss.local:1")]
 #[case::wss_socks_before_https("", &[("SOCKS_PROXY", "socks5://socks.local:2"), ("HTTPS_PROXY", "http://https.local:3")], "wss://api.example.com", "unsupported socks5")]
 #[case::wss_https("", &[("HTTPS_PROXY", "http://https.local:3")], "wss://api.example.com", "https.local:3")]
+#[case::wss_secure_proxy("", &[("HTTPS_PROXY", "https://proxy.local:8443")], "wss://api.example.com", "unsupported https")]
 #[case::wss_ignores_ws_and_http("", &[("WS_PROXY", "http://ws.local:4"), ("HTTP_PROXY", "http://http.local:5")], "wss://api.example.com", "direct")]
 #[case::ws_prefers_ws("", &[("WS_PROXY", "http://ws.local:4"), ("SOCKS_PROXY", "socks5://socks.local:2"), ("HTTPS_PROXY", "http://https.local:3"), ("HTTP_PROXY", "http://http.local:5")], "ws://api.example.com", "ws.local:4")]
 #[case::ws_socks_before_https("", &[("SOCKS_PROXY", "socks5h://socks.local:2"), ("HTTPS_PROXY", "http://https.local:3")], "ws://api.example.com", "unsupported socks5h")]
@@ -190,4 +194,60 @@ fn shared_env_proxy_trust(#[case] name: &str) {
         .to_string();
     assert!(error.contains(name));
     assert!(!error.contains("maybe"));
+}
+
+#[rstest]
+#[case::tls("https://proxy.example:8443", Scheme::Https, 8443)]
+#[case::default_tls("HTTPS://proxy.example", Scheme::Https, 443)]
+#[case::cleartext("http://proxy.example:443", Scheme::Http, 443)]
+#[case::implicit("proxy.example", Scheme::Http, 80)]
+fn httpx_exchange_route(#[case] value: &str, #[case] scheme: Scheme, #[case] port: u16) {
+    let env = BTreeMap::from([
+        ("HTTPS_PROXY".to_owned(), value.to_owned()),
+        ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
+        ("ALL_PROXY".to_owned(), "http://fallback:81".to_owned()),
+    ]);
+    let policy = resolve_httpx(&env);
+    let provider = Url::parse("https://api.openai.com/v1/moderations").unwrap();
+    assert!(policy.route(&provider).is_none());
+    let exchange = Url::parse("https://auth.openai.com/oauth/token").unwrap();
+    let Some(ProxyRoute::Forward(server)) = policy.route(&exchange) else {
+        panic!("expected an exchange proxy");
+    };
+    assert_eq!(server.host, "proxy.example");
+    assert_eq!(server.port, port);
+    let (mount, _) = policy.primary.get_key_value("https").unwrap();
+    assert_eq!(mount.scheme, scheme);
+    assert_eq!(render(&policy, "http://example.org"), "fallback:81");
+    assert!(policy.fallback.is_empty());
+}
+
+#[rstest]
+#[case::socks("socks5://proxy.example", "unsupported socks5")]
+#[case::bad_port("https://proxy.example:99999", "invalid all")]
+#[case::bad_escape("https://user:%FF@proxy.example", "invalid all")]
+#[case::credentials("https://user:p%40ss@proxy.example", "user:p@ss@proxy.example:443")]
+fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
+    let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
+    let policy = resolve_httpx(&env);
+    assert_eq!(render(&policy, "https://auth.openai.com"), expected);
+}
+
+#[test]
+fn mount_order_uses_destination() {
+    let policy = resolve_httpx(&BTreeMap::from([
+        ("HTTPS_PROXY".to_owned(), "https://proxy.example".to_owned()),
+        ("HTTP_PROXY".to_owned(), "http://plain.example".to_owned()),
+    ]));
+    let plain = policy_from("", &[("HTTPS_PROXY", PROXY)]);
+    let (secure_target, _) = policy.primary.get_key_value("https").unwrap();
+    let (plain_target, _) = policy.primary.get_key_value("http").unwrap();
+    let (same_target, _) = plain.primary.get_key_value("https").unwrap();
+    assert_eq!(secure_target, same_target);
+    assert_ne!(secure_target, plain_target);
+    assert_eq!(secure_target.cmp(same_target), Ordering::Equal);
+    assert_eq!(
+        plain_target.partial_cmp(secure_target),
+        Some(Ordering::Less)
+    );
 }
