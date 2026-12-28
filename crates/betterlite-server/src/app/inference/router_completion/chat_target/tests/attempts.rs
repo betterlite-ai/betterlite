@@ -19,7 +19,7 @@ use super::{
 };
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::chat_target::dispatch::calls_for;
-use crate::app::inference::router_completion::identity::catalog_ids;
+use crate::app::inference::router_completion::identity::{catalog_ids, startup_ids};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 
@@ -64,7 +64,8 @@ fn unrelated_catalog_rows_cannot_claim_a_startup_client(
         .insert("model".to_owned(), Json::Text(model.to_owned()));
     row.model_info
         .insert("db_model".to_owned(), Json::Bool(database));
-    assert!(catalog_ids(&state.config, &catalog).is_empty());
+    let aliases = startup_ids(&state.config, &BTreeMap::new());
+    assert!(catalog_ids(&state.config, &catalog, &aliases).is_empty());
 }
 
 #[tokio::test]

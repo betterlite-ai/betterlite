@@ -1,0 +1,168 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_models::decisions::Json;
+use betterlite_provider::bedrock_dispatch::runtime::identity;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use rstest::rstest;
+
+use super::{answering, assert_bearer, attempt, installed, target};
+use crate::app::inference::router_completion::identity::file_id;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
+use crate::app::inference::router_completion::tests::{chat_request, state_from};
+
+#[rstest]
+#[case::explicit("model_info: {id: staging}, ", "model_info: {id: production}, ")]
+#[case::implicit("", "")]
+#[tokio::test]
+async fn filtered_catalog_uses_the_active_rows_client(#[case] first: &str, #[case] second: &str) {
+    let staging = answering();
+    let production = answering();
+    let yaml = format!(
+        "model_list:\n  - {{model_name: chat, {first}litellm_params: {{model: openai/gpt-4o, api_key: staging-key, api_base: 'http://{}/v1', ssl_verify: true}}}}\n  - {{model_name: chat, {second}litellm_params: {{model: openai/gpt-4o, api_key: production-key, api_base: 'http://{}/v1', ssl_verify: false}}}}\nrouter_settings:\n  num_retries: 0\n",
+        staging.address, production.address
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    let construction = RouterConstruction {
+        environment: Some("production".to_owned()),
+        ptu_cost_attribution: false,
+        variables: BTreeMap::new(),
+    };
+    let mut parts = RouterParts::from_config(&state.config, false, construction);
+    parts.entries[0].model_info.insert(
+        "supported_environments".to_owned(),
+        Json::List(vec![Json::Text("staging".to_owned())]),
+    );
+    let router = ProxyRouter::build(parts).unwrap();
+    assert_eq!(router.catalog_snapshot().models.len(), 1);
+    assert!(state.shared.router.install(router));
+    let completion = router_completion(&state).unwrap().completion;
+    completion
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_bearer(production, "production-key");
+    assert!(matches!(staging.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn an_exact_executor_key_takes_precedence_over_a_generated_alias() {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let mut chat = target(&state);
+    let rows = Arc::get_mut(&mut chat.rows).unwrap();
+    rows.startup.insert("dep-two".to_owned(), 0);
+    let request = attempt(r#","model_info":{"id":"dep-two"}"#);
+    let picked = chat.pick(&request).unwrap();
+    assert_eq!(picked.model_id, "dep-two");
+    assert_eq!(picked.litellm_model, "openai/gpt-4o-mini");
+}
+
+#[test]
+fn identity_keeps_loaded_references_and_literal_strings_in_yaml_order() {
+    let yaml = "environment_variables: {MODEL: changed, BASE: changed, VERSION: changed}
+model_list:
+  - model_name: chat
+    litellm_params: {api_base: os.environ/BASE, api_key: 'true', model: os.environ/MODEL, api_version: os.environ/VERSION, ssl_verify: true}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("MODEL".to_owned(), "openai/gpt-4o".to_owned()),
+            ("BASE".to_owned(), "https://original.test/v1".to_owned()),
+            ("VERSION".to_owned(), "v1".to_owned()),
+        ]),
+    }
+    .load(yaml)
+    .unwrap();
+    let exported = config
+        .environment_variables
+        .keys()
+        .map(|name| (name.clone(), "changed".to_owned()))
+        .collect();
+    let expected = serde_json::from_str(
+        r#"{"api_base":"https://original.test/v1","api_key":"true","model":"openai/gpt-4o","api_version":"v1","ssl_verify":true}"#
+    ).unwrap();
+    let id = generate_model_id("chat", &expected);
+    assert_eq!(file_id(&config, 0, &exported), Some(id));
+}
+
+#[test]
+fn identity_keeps_the_loaded_aws_and_numeric_parameters_before_exports() {
+    let yaml = "environment_variables: {SETTING: replaced, VALUE: '9'}
+model_list:
+  - model_name: aws
+    litellm_params:
+      model: bedrock/m
+      custom_llm_provider: os.environ/SETTING
+      aws_region_name: os.environ/SETTING
+      aws_access_key_id: os.environ/SETTING
+      aws_secret_access_key: os.environ/SETTING
+      aws_session_token: os.environ/SETTING
+      aws_session_name: os.environ/SETTING
+      aws_profile_name: os.environ/SETTING
+      aws_role_name: os.environ/SETTING
+      aws_web_identity_token: os.environ/SETTING
+      aws_sts_endpoint: os.environ/SETTING
+      aws_external_id: os.environ/SETTING
+      timeout: os.environ/VALUE
+      stream_timeout: os.environ/VALUE
+      max_retries: os.environ/VALUE
+      rpm: os.environ/VALUE
+      tpm: os.environ/VALUE
+      weight: os.environ/VALUE";
+    let lookup = BTreeMap::from([
+        ("SETTING".to_owned(), "bedrock".to_owned()),
+        ("VALUE".to_owned(), "7".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(yaml)
+    .unwrap();
+    let exported = BTreeMap::from([
+        ("SETTING".to_owned(), "replaced".to_owned()),
+        ("VALUE".to_owned(), "9".to_owned()),
+    ]);
+    let original = file_id(&config, 0, &lookup).unwrap();
+    assert_eq!(file_id(&config, 0, &exported), Some(original));
+}
+
+#[test]
+fn bedrock_runtime_preserves_keys_resolved_before_yaml_exports() {
+    let yaml = "environment_variables: {ROW_KEY: exported}
+model_list:
+  - model_name: aws
+    litellm_params: {model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false, api_key: os.environ/ROW_KEY}
+  - model_name: aws
+    litellm_params: {model: bedrock/m, aws_region_name: us-east-1, ssl_verify: false, api_key: exported}";
+    let (config, exported) = load_before_exports(yaml);
+    let expected = serde_json::from_str(
+        r#"{"model":"bedrock/m","aws_region_name":"us-east-1","ssl_verify":false,"api_key":"original"}"#
+    ).unwrap();
+    assert_eq!(
+        file_id(&config, 0, &exported),
+        Some(generate_model_id("aws", &expected))
+    );
+    let state = loaded_state(&config, &exported);
+    let bedrock = state
+        .anthropic_runtime
+        .runtime
+        .as_ref()
+        .unwrap()
+        .bedrock
+        .as_ref()
+        .unwrap();
+    let deployments = &state.executor.deployments;
+    assert_eq!(
+        identity(&bedrock.ids, Some(&deployments[0].model_id)),
+        Some(0)
+    );
+    assert_eq!(
+        identity(&bedrock.ids, Some(&deployments[1].model_id)),
+        Some(1)
+    );
+}

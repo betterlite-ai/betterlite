@@ -124,7 +124,7 @@ async fn row_routed_tls_uses_the_generated_deployments_client() {
     let id = model_info_id(&logged.litellm_params).unwrap();
     assert_eq!(id, expected);
     let startup = &state.executor.deployments[0].model_id;
-    assert_ne!(id, startup);
+    assert_eq!(id, startup);
     assert!(state.executor.client.deployments.contains_key(startup));
 }
 

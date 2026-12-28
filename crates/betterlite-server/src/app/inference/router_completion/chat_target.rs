@@ -152,12 +152,10 @@ impl ChatTarget {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
         if let Some(id) = wanted
-            && let Some(found) = self
-                .rows
-                .startup
-                .get(id)
-                .and_then(|index| startup.get(*index))
-                .or_else(|| startup.iter().find(|deployment| deployment.model_id == id))
+            && let Some(found) = startup
+                .iter()
+                .find(|deployment| deployment.model_id == id)
+                .or_else(|| startup.get(*self.rows.startup.get(id)?))
         {
             let mut picked = found.clone();
             if let Some(Json::Text(key)) = request.get("api_key") {

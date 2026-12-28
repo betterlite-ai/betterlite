@@ -157,7 +157,8 @@ pub(crate) fn assemble_completion(
         Arc::clone(&state.azure_runtime.composition),
     );
     if let Some(router) = seam.router.get() {
-        inputs.startup = identity::catalog_ids(seam.config, &router.catalog_snapshot());
+        inputs.startup =
+            identity::catalog_ids(seam.config, &router.catalog_snapshot(), &inputs.startup);
     }
     let rows = Arc::new(inputs);
     let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
