@@ -84,6 +84,8 @@ description: >-
   its type string kept, and that other types reach the constructor unchanged.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/vertex.rs"
+    - "crates/betterlite-server/src/routes/embeddings.rs"
     - "crates/betterlite-server/src/app/inference/router_calls.rs"
     - "crates/betterlite-server/src/app/inference/router_calls/tests.rs"
     - crates/betterlite-prompts/src/redis_semantic_cache/live.rs
