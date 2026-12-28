@@ -21,6 +21,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::speech_chat_bridge::media_type::resolve_speech_media_type;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use betterlite_router::routing_timeouts::plan::RequestTimeouts;
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rust_decimal::Decimal;
@@ -111,6 +113,12 @@ async fn provider_call(
     let voice = optional_field(data, "voice")?;
     let api_key = optional_field(data, "api_key")?;
     let (options, headers_supplied) = speech_options(data)?;
+    let timeouts = RequestTimeouts {
+        timeout: optional_field(data, "timeout")?.map(Seconds),
+        request_timeout: optional_field(data, "request_timeout")?.map(Seconds),
+        stream_timeout: None,
+        stream: false,
+    };
     state
         .calls
         .speech(SpeechCallInput {
@@ -121,6 +129,7 @@ async fn provider_call(
             headers_supplied,
             response_format: text_field(data, "response_format").map(str::to_owned),
             options,
+            timeouts,
         })
         .await
 }

@@ -15,6 +15,7 @@ use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::request::SpeechOptions;
+use betterlite_router::routing_timeouts::plan::RequestTimeouts;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -35,6 +36,7 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) response_format: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) options: SpeechOptions,
+    pub(crate) timeouts: RequestTimeouts,
 }
 impl SpeechCallInput<'_> {
     pub(super) fn provider_request(

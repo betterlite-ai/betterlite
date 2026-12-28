@@ -42,7 +42,13 @@ pub(super) async fn speech(
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
     let tasks = task_client(state, &deployment.litellm_model, &routing.environment).await?;
-    let submission = Submission::resolve(state, deployment, index, &routing.environment)?;
+    let submission = Submission::resolve(
+        state,
+        deployment,
+        index,
+        &routing.environment,
+        &call.timeouts,
+    )?;
     let initial = submission.initial(state, deployment).await?;
     let snapshot = state.shared.model_cost.load();
     let context = routing.context(&snapshot.catalog);
@@ -125,6 +131,7 @@ fn submission_timeout(
     state: &ServerState,
     deployment: &ChatDeployment,
     index: Option<usize>,
+    request: &RequestTimeouts,
 ) -> Result<Seconds, AudioFailure> {
     if !has_slug(&deployment.litellm_model, &["minimax", "runwayml"]) {
         return Ok(Seconds(deployment.timeout_seconds));
@@ -135,7 +142,7 @@ fn submission_timeout(
     let params = index
         .and_then(|position| settings.deployments.get(position))
         .unwrap_or(&defaults);
-    Ok(select_timeouts(&RequestTimeouts::default(), params, &settings.router).attempt)
+    Ok(select_timeouts(request, params, &settings.router).attempt)
 }
 
 struct Submission {
@@ -152,6 +159,7 @@ impl Submission {
         deployment: &ChatDeployment,
         index: Option<usize>,
         environment: &BTreeMap<String, String>,
+        request: &RequestTimeouts,
     ) -> Result<Self, AudioFailure> {
         let verify = index
             .and_then(|position| state.config.model_list.get(position))
@@ -168,7 +176,7 @@ impl Submission {
         } else {
             Arc::clone(&state.shared.client.policy)
         };
-        let timeout = submission_timeout(state, deployment, index)?;
+        let timeout = submission_timeout(state, deployment, index, request)?;
         let duration = timeout
             .duration("the speech attempt timeout")
             .map_err(client_failure)?;

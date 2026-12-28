@@ -27,6 +27,7 @@ use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::hosted_vllm_media::API_KEY_ENV;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use betterlite_router::routing_timeouts::plan::RequestTimeouts;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -109,6 +110,7 @@ async fn executor_only_rejects_unavailable_providers() {
             headers_supplied: false,
             response_format: None,
             options: SpeechOptions::default(),
+            timeouts: RequestTimeouts::default(),
         })
         .await;
     let Err(AudioFailure::Other(speech_error)) = speech else {
@@ -149,6 +151,7 @@ async fn an_unknown_model_names_the_model_param() {
             headers_supplied: false,
             response_format: None,
             options: SpeechOptions::default(),
+            timeouts: RequestTimeouts::default(),
         })
         .await;
     let Err(AudioFailure::Other(error)) = speech else {
@@ -185,6 +188,7 @@ async fn vertex_speech_propagates_missing_credentials() {
             headers_supplied: !options.extra_headers.is_empty(),
             response_format: Some(String::from("mp3")),
             options,
+            timeouts: RequestTimeouts::default(),
         })
         .await;
     assert!(matches!(result, Err(AudioFailure::Other(_))));
@@ -257,6 +261,7 @@ async fn speech_providers_live_speech(
             headers_supplied: !options.extra_headers.is_empty(),
             response_format: Some(String::from("mp3")),
             options,
+            timeouts: RequestTimeouts::default(),
         })
         .await
         .unwrap();

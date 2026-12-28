@@ -363,26 +363,34 @@ async fn speech_connection_exhausted() {
 }
 
 #[rstest]
-#[case::minimax(MINIMAX, false, 1, "timeout")]
-#[case::runway(RUNWAY, false, 1, "timeout")]
-#[case::minimax_body(MINIMAX, true, 1, "timeout")]
-#[case::runway_body(RUNWAY, true, 1, "timeout")]
-#[case::retry_headers(RUNWAY, false, 2, "timeout")]
-#[case::retry_body(RUNWAY, true, 2, "timeout")]
-#[case::request_timeout(MINIMAX, true, 1, "request_timeout")]
+#[case::minimax(MINIMAX, false, 1, "timeout", None)]
+#[case::runway(RUNWAY, false, 1, "timeout", None)]
+#[case::minimax_body(MINIMAX, true, 1, "timeout", None)]
+#[case::runway_body(RUNWAY, true, 1, "timeout", None)]
+#[case::retry_headers(RUNWAY, false, 2, "timeout", None)]
+#[case::retry_body(RUNWAY, true, 2, "timeout", None)]
+#[case::request_timeout(MINIMAX, true, 1, "request_timeout", None)]
+#[case::caller_timeout(MINIMAX, true, 1, "timeout", Some("timeout"))]
+#[case::caller_request_timeout(RUNWAY, true, 1, "timeout", Some("request_timeout"))]
 #[tokio::test]
 async fn speech_route_timeout(
     #[case] model: &str,
     #[case] partial: bool,
     #[case] attempts: usize,
     #[case] timeout_field: &str,
+    #[case] caller_timeout: Option<&str>,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let base = format!("http://localhost:{port}");
     let (_socket, initial) = (attempts == 2).then(|| refused_provider(port)).unzip();
+    let seconds = if caller_timeout.is_some() {
+        30_u8
+    } else {
+        1_u8
+    };
     let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, {timeout_field}: 1}}"
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, {timeout_field}: {seconds}}}"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), initial);
     let slow = async {
@@ -392,7 +400,11 @@ async fn speech_route_timeout(
         }
         sleep(Duration::from_secs(2)).await;
     };
-    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let body = caller_timeout.map_or_else(
+        || SPEECH_BODY.to_owned(),
+        |field| format!(r#"{{"model":"tts","input":"hello","voice":"alloy","{field}":1}}"#),
+    );
+    let request = post_json(state, SPEECH, &body);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, slow))
         .await
         .unwrap();

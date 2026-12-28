@@ -76,31 +76,24 @@ pub(super) fn failure(
         // aspeech wraps a provider exception without a status in APIConnectionError.
         SpeechFailure::Class { .. } => (500, WireField::Null, WireField::Null),
     };
-    if !has_slug(model, &["minimax", "runwayml"]) {
-        return AudioFailure::Other(generic_failure(
-            exception.message,
-            None,
-            None,
-            Some(status),
-            None,
-        ));
-    }
-    // Classification needs the provider text, but an echoed credential must never reach hooks or callers.
     let mut response = generic_failure(exception.message, None, None, Some(status), None);
-    response.message = format!(
-        "the speech provider request failed with status {}",
-        response.code
-    );
-    // The shared audio renderer carries an explicit null type as an empty string.
-    response.error_type = match error_type {
-        WireField::Text(value) => value,
-        WireField::Null => String::new(),
-        WireField::Missing(_) => String::from("None"),
-    };
-    response.param = match param {
-        WireField::Text(value) => Some(value),
-        WireField::Null => None,
-        WireField::Missing(_) => Some(String::from("None")),
-    };
+    if has_slug(model, &["minimax", "runwayml"]) {
+        // Classification needs the provider text, but an echoed credential must never reach hooks or callers.
+        response.message = format!(
+            "the speech provider request failed with status {}",
+            response.code
+        );
+        // The shared audio renderer carries an explicit null type as an empty string.
+        response.error_type = match error_type {
+            WireField::Text(value) => value,
+            WireField::Null => String::new(),
+            WireField::Missing(_) => String::from("None"),
+        };
+        response.param = match param {
+            WireField::Text(value) => Some(value),
+            WireField::Null => None,
+            WireField::Missing(_) => Some(String::from("None")),
+        };
+    }
     AudioFailure::Other(response)
 }
