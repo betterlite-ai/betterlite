@@ -5,9 +5,7 @@ use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::responses_read_routes::error::internal;
-use crate::cost_service::deployment::{
-    CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request, text,
-};
+use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
@@ -161,6 +159,13 @@ fn cost_inputs<'reply>(
         hidden_params: Some(hidden),
     });
     Ok(CostInputs::new(params, transcode(response)?, view))
+}
+
+pub(super) const fn text(value: Option<&Json>) -> Option<&str> {
+    match value {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        _ => None,
+    }
 }
 
 pub(super) async fn answered(

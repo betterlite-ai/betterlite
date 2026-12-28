@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, Request, StatusCode};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::caching::hit_callbacks::context::CACHING_DETAILS;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -21,6 +22,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use serde::Deserialize;
 
 use super::{RATES, relay_with_clock};
 use crate::app::inference::chat_stream::tests::{
@@ -181,15 +183,30 @@ async fn xai_success_keeps_quote() {
         config(&upstream.address.to_string(), "").replace("openai/gpt-4o-mini", "xai/grok-3");
     let settings = "litellm_settings:\n  cost_margin_config:\n    xai: 0.5\n";
     let (app, state) = booted(&format!("{yaml}{settings}")).await;
-    let seen = Arc::new(SeenSuccesses::default());
+    let seen = Arc::new(BillingEvents::default());
     record_successes(&state, &seen);
     let exchange = exchanged(app, posted("/v1/chat/completions", WITH_USAGE), upstream).await;
     assert_eq!(exchange.status, StatusCode::OK, "{}", exchange.body);
     assert_eq!(final_usage(&exchange.body).cost, Some(Decimal::new(42, 2)));
+    assert!(!exchange.body.contains("_hidden_params"));
     drain_tasks(&state).await;
     let logged = seen.logged();
     assert_eq!(logged.len(), 1);
-    assert_eq!(logged.first().unwrap().response_cost, Decimal::new(63, 2));
+    let event = logged.first().unwrap();
+    assert_eq!(event.payload.response_cost, Decimal::new(63, 2));
+    let reply: HiddenReply = transcode(event.payload.response.as_ref().unwrap()).unwrap();
+    assert_eq!(reply.hidden.response_cost, Decimal::new(63, 2));
+}
+
+#[derive(Deserialize)]
+struct HiddenReply {
+    #[serde(rename = "_hidden_params")]
+    hidden: HiddenCost,
+}
+
+#[derive(Deserialize)]
+struct HiddenCost {
+    response_cost: Decimal,
 }
 
 fn disconnect_caller(state: &Arc<ServerState>, hit: bool) -> StreamCaller {

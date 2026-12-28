@@ -22,6 +22,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::{DataResidency, infer_openai_data_residency};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use indexmap::IndexMap;
 use serde_json::value::to_raw_value;
@@ -50,7 +51,7 @@ pub(crate) async fn calculate(
     let sections = &state.config.sections;
     let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
     let info = sections.model_info_v1.deployments.get(slot);
-    let base = text(params.get("base_model")).or_else(|| info?.base_model.as_deref());
+    let base = text(params, "base_model").or_else(|| info?.base_model.as_deref());
     let provider = bill.custom_llm_provider;
     let residency = infer_openai_data_residency(provider, Some(&deployment.api_base));
     let catalog = service.lookup.resolution().catalog;
@@ -73,13 +74,6 @@ pub(crate) async fn calculate(
     ports.calculate(&request).await.ok()
 }
 
-pub(crate) const fn text(value: Option<&Json>) -> Option<&str> {
-    match value {
-        Some(Json::Text(name)) => Some(name.as_str()),
-        _ => None,
-    }
-}
-
 fn mantle_region(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<String> {
     if bill.custom_llm_provider != Some("bedrock_mantle") {
         return None;
@@ -88,8 +82,14 @@ fn mantle_region(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<St
     let aws = sections.bedrock_settings.deployments.get(slot)?;
     let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
     let fields = bill.logging.params.unwrap_or(bill.optional_params);
-    let region = text(fields.get("aws_region_name")).or(aws.region_name.as_deref());
-    let endpoint = text(fields.get("api_base").or_else(|| params.get("api_base")));
+    let region = text(fields, "aws_region_name").or(aws.region_name.as_deref());
+    let endpoint = match fields.get("api_base") {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        None => text(params, "api_base"),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    };
     resolve_region(region, endpoint, &attempt_mantle(state)).ok()
 }
 
@@ -240,7 +240,7 @@ pub(crate) fn cost_request<'call>(
         model,
         // LiteLLM prices the replay for the header before recording the cache hit for spend.
         cache_hit: Some(false),
-        custom_llm_provider: text(hidden.get(CUSTOM_LLM_PROVIDER)),
+        custom_llm_provider: text(hidden, CUSTOM_LLM_PROVIDER),
         base_model: None,
         call_type: <&str>::from(call_type),
         optional_params: if replay { empty } else { &inputs.params },

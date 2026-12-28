@@ -20,6 +20,7 @@ use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as ShapedChunk;
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
+use betterlite_streaming::streamed_response_assembly::cost::{StreamLogging, XAI_PROVIDER};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
@@ -49,7 +50,11 @@ pub(super) async fn assembled_chunks(
         .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
         .collect::<Result<Vec<Chunk>, serde_json::Error>>()
         .map_err(|error| CleanupError::Port(error.to_string()))?;
-    json_response(assemble(&records, messages, now, None).await?)
+    // The xAI relay records the settled cost in the private closing frame.
+    let xai: &dyn StreamLogging = &Charge(XAI_PROVIDER, Decimal::ZERO);
+    let hidden = records.last().and_then(Chunk::hidden_object);
+    let settled = hidden.is_some_and(|fields| fields.contains_key("response_cost"));
+    json_response(assemble(&records, messages, now, None, settled.then_some(xai)).await?)
 }
 
 async fn assemble(
@@ -57,6 +62,7 @@ async fn assemble(
     messages: Option<&[Json]>,
     now: SystemTime,
     active: Option<&Counter>,
+    logging: Option<&dyn StreamLogging>,
 ) -> Result<Option<Response>, CleanupError> {
     let typed = typed_messages(messages);
     let counter = CollectedCounter::bundled().ok_or_else(|| {
@@ -69,7 +75,7 @@ async fn assemble(
         chunks: Some(records),
         messages: typed.as_deref(),
         count_prompt_tokens: None,
-        logging: None,
+        logging,
         costs: &NoCosts,
         counter: selected.unwrap_or(&counter),
         metadata: None,
@@ -204,14 +210,14 @@ impl StreamBilling {
         let messages = self.log.collected().messages;
         let counter = self.prepare(chunks.first_mut()?);
         let now = (self.logging.now)();
-        let assembled = match assemble(&chunks, messages.as_deref(), now, counter).await {
+        let assembled = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
             Ok(reply) => reply,
             Err(error) => {
                 tracing::warn!(%error, "assembling usage without streamed content");
                 for record in &mut chunks {
                     record.choices.clear();
                 }
-                assemble(&chunks, None, now, counter).await.ok()?
+                assemble(&chunks, None, now, counter, None).await.ok()?
             }
         };
         let Response::Chat(reply) = assembled? else {
@@ -225,9 +231,14 @@ impl StreamBilling {
         if let Some(amount) = stamped {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
-        let body = closing_usage(chunks.pop()?, *reply, model, usage)?;
+        let mut body = closing_usage(chunks.pop()?, *reply, model, usage)?;
         records().clear();
-        Some((body, self.record_charge(charge.as_ref())))
+        let spend = self.record_charge(charge.as_ref());
+        if matches!(price, Some(Charge(XAI_PROVIDER, _))) {
+            let hidden = JsonObject::from([("response_cost".to_owned(), decimal_json(spend))]);
+            body.insert("_hidden_params".to_owned(), Json::Object(hidden));
+        }
+        Some((body, spend))
     }
 }
 

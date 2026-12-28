@@ -214,7 +214,7 @@ impl Reader {
         }
     }
 
-    fn logged_chunk(&self, body: JsonObject) -> StreamItem {
+    fn logged_chunk(&self, mut body: JsonObject) -> StreamItem {
         self.source
             .end
             .log
@@ -223,6 +223,7 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner)
             .chunks
             .push(body.clone());
+        body.shift_remove("_hidden_params");
         StreamItem::Chunk(StreamChunk {
             body,
             kind: ChunkKind::ModelStream,
