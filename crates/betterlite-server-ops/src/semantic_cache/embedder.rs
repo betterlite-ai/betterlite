@@ -3,11 +3,16 @@ use std::sync::{Arc, Weak};
 use std::time::TryFromFloatSecsError;
 use tokio::sync::OnceCell;
 
+use super::routed::RoutedEmbeddings;
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_bedrock::credentials::chain::ChainError;
+use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
+use betterlite_config::loader::ConfigError;
 use betterlite_models::call_helpers::token_limit::coerce_token_limit;
-use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::decisions::Json;
+use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::embedding::EmbeddingVector;
 use betterlite_prompts::arguments::json::Object;
@@ -17,6 +22,8 @@ use betterlite_prompts::qdrant_semantic_cache::ports::{
 use betterlite_prompts::redis_semantic_cache::ports::{SemanticEmbedError, SemanticEmbedder};
 use betterlite_provider::azure_dispatch::error::AzureProviderError;
 use betterlite_provider::ollama_generate::error::OllamaGenerateError;
+use betterlite_provider::operation::OperationError;
+use betterlite_provider::prepared::deployment::DeploymentError;
 use betterlite_router::semantic_embedding_inputs::{
     ConfiguredTokenLimits, MetadataMap, ModelListEntry,
 };
@@ -26,12 +33,13 @@ use betterlite_router::semantic_embeddings::{
     EmbeddedReply, EmbeddingCalls, EmbeddingFailure, EmbeddingMode, EmbeddingRequest,
     EmbeddingRoute, SemanticEmbeddingService, SemanticEmbeddingSettings,
 };
-use betterlite_sdk::router_completion::ports::Routing;
-use betterlite_sdk::router_completion::types::{RouterError, Selection};
+use betterlite_sdk::call_wrapper::error::class_status;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_tokenizer::engine::selection::Selector;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, json};
 use thiserror::Error;
 
@@ -43,7 +51,7 @@ pub(super) struct RouterEmbedder {
     pub(super) model: String,
     pub(super) limit: Option<i64>,
     pub(super) timeout: f64,
-    pub(super) routing: Arc<OnceCell<Weak<dyn Routing>>>,
+    pub(super) routing: Arc<OnceCell<Weak<dyn RoutedEmbeddings>>>,
     pub(super) selector: Arc<Selector>,
     pub(super) providers: Providers,
 }
@@ -84,11 +92,25 @@ pub(super) enum CallError {
     #[error(transparent)]
     Provider(#[from] Box<EmbeddingError>),
     #[error(transparent)]
+    Resolve(#[from] Box<ResolutionError>),
+    #[error(transparent)]
+    Config(#[from] Box<ConfigError>),
+    #[error(transparent)]
+    Bedrock(#[from] Box<EmbeddingCallError>),
+    #[error(transparent)]
+    Credentials(#[from] Box<ChainError>),
+    #[error(transparent)]
+    Deployment(#[from] Box<DeploymentError>),
+    #[error(transparent)]
+    Operation(#[from] Box<OperationError>),
+    #[error(transparent)]
     Azure(#[from] Box<AzureProviderError>),
     #[error(transparent)]
     Ollama(#[from] Box<OllamaGenerateError>),
     #[error(transparent)]
-    Router(#[from] Box<RouterError>),
+    Router(#[from] GenericError),
+    #[error("unexpected embedding stream")]
+    Stream,
     #[error("the live embedding router is unavailable")]
     Unavailable,
     #[error("unsupported embedding provider {0}")]
@@ -105,21 +127,33 @@ impl EmbeddingFailure for CallError {
             Self::Provider(error) => error.status_code(),
             Self::Azure(error) => error.status(),
             Self::Ollama(error) => error.status(),
-            Self::Timeout(_)
+            Self::Router(error) => class_status(&error.class()),
+            Self::Operation(error) => {
+                if let OperationError::Provider { response } = error.as_ref() {
+                    return Some(response.status);
+                }
+                None
+            }
+            Self::Bedrock(error) => error.status(),
+            Self::Config(_)
+            | Self::Credentials(_)
+            | Self::Resolve(_)
+            | Self::Deployment(_)
+            | Self::Timeout(_)
             | Self::Decode(_)
-            | Self::Router(_)
+            | Self::Stream
             | Self::Unavailable
             | Self::Unsupported(_) => None,
         }
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct Reply {
     pub(super) data: Vec<Vector>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct Vector {
     #[serde(deserialize_with = "vector")]
     pub(super) embedding: Vec<f64>,
@@ -160,8 +194,13 @@ impl EmbeddingCalls for &RouterEmbedder {
     }
 
     async fn aembedding(&self, request: &EmbeddingRequest) -> Result<Reply, CallError> {
-        let params = match request.route {
-            EmbeddingRoute::Direct => Extra::new(),
+        match request.route {
+            EmbeddingRoute::Direct => {
+                let fields = serde_json::from_value(json!({
+                    "model":request.model,"input":request.input,"timeout":request.timeout
+                }))?;
+                self.providers.embed(fields).await
+            }
             EmbeddingRoute::Router => {
                 let router = self
                     .routing
@@ -173,12 +212,13 @@ impl EmbeddingCalls for &RouterEmbedder {
                     "metadata":request.metadata,"timeout":request.timeout,"num_retries":request.num_retries,
                 }))?;
                 let input = Json::Text(request.input.clone());
-                let selection = Selection(&request.model, &input, None, &fields, None, None);
-                let selected = router.select(&selection).await.map_err(Box::new)?;
-                selected.litellm_params
+                let answer = router.embed(&request.model, input, fields).await?;
+                let AsyncAnswer::Response(body) = answer else {
+                    return Err(CallError::Stream);
+                };
+                Ok(serde_json::from_value(serde_json::to_value(body)?)?)
             }
-        };
-        self.providers.embed(request, params).await
+        }
     }
 }
 

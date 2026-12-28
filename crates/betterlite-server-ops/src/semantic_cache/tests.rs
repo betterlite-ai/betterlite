@@ -64,7 +64,7 @@ use super::embedder::{CallError, metadata_map};
 use super::tokenizer::{Worker, selector};
 use super::{
     EmbeddingRouter, QdrantSemanticCache, RedisSemanticCache, SemanticBackend, SemanticDeps,
-    build_response_cache, build_semantic_backend,
+    SystemClock, build_response_cache, build_semantic_backend,
 };
 use crate::cache_settings_update::manager::CacheParams;
 
@@ -100,8 +100,10 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SemanticDeps {
+        signing_clock: Arc::new(SystemClock),
         routing: Arc::default(),
         sdk: SdkSettings::default(),
+        family: None,
         selector: selector(&client, None),
         router: Arc::new(Models::default()),
         factory: Arc::new(LiveClientFactory::new(None)),

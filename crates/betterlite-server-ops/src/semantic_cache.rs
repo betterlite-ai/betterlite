@@ -1,14 +1,18 @@
 pub mod backend;
 mod build;
-mod dispatch;
+pub mod dispatch;
 mod embedder;
+pub mod routed;
 mod tests;
 pub mod tokenizer;
 
+use betterlite_bedrock::embedding_call::Clock;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
+use std::time::SystemTime;
 use tokio::sync::OnceCell;
 
+use self::routed::RoutedEmbeddings;
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
 use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::configuration::callback_registration::CacheCallbacks;
@@ -20,9 +24,9 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::qdrant_semantic_cache::{QdrantSemanticCache, error::QdrantSemanticError};
 use betterlite_prompts::redis_semantic_cache::{RedisSemanticCache, error::RedisSemanticError};
 use betterlite_prompts::valkey_semantic_cache::{ValkeySemanticCache, error::ValkeySemanticError};
+use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_tokenizer::engine::selection::Selector;
 use thiserror::Error;
 use url::Origin;
@@ -35,10 +39,19 @@ pub trait EmbeddingRouter: Send + Sync {
     fn deployment(&self, model: &str) -> Option<DeploymentSpec>;
 }
 
+pub struct SystemClock;
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
 pub struct SemanticDeps {
-    pub routing: Arc<OnceCell<Weak<dyn Routing>>>,
+    pub signing_clock: Arc<dyn Clock>,
+    pub routing: Arc<OnceCell<Weak<dyn RoutedEmbeddings>>>,
     pub selector: Arc<Selector>,
     pub sdk: Settings,
+    pub family: Option<FamilySettings>,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
     pub cloud_target: Option<Origin>,

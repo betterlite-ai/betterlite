@@ -1,12 +1,15 @@
+mod bedrock;
+mod family;
+
 use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_bedrock::embedding_call::Clock;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_models::resolution::inferred::inferred_provider;
-use betterlite_models::resolution::{CatalogTables, ProviderIdentity};
+use betterlite_models::resolution::{CatalogTables, ProviderIdentity, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::compatible_embedding::{EmbeddingPlan, Mode, request_body, send_embedding};
@@ -14,18 +17,23 @@ use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::azure_dispatch::{call, compose};
+use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_provider::ollama_generate::config::DEFAULT_API_BASE;
 use betterlite_provider::ollama_generate::embed::{embed_url, transform_embedding_request};
-use betterlite_router::semantic_embeddings::EmbeddingRequest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::OnceCell;
 
-use super::build::Options;
+use self::bedrock::Bedrock;
+use super::SemanticDeps;
 use super::embedder::{CallError, Reply, Vector};
 
-pub(super) struct Providers {
+pub struct Providers {
+    signing_clock: Arc<dyn Clock>,
     tables: CatalogTables,
+    family: Option<FamilySettings>,
+    bedrock: OnceCell<Bedrock>,
     client: ProxiedClient,
     base: String,
     key: Option<SecretString>,
@@ -38,7 +46,9 @@ pub(super) struct Providers {
 
 #[derive(Deserialize)]
 struct Params {
-    model: Option<String>,
+    model: String,
+    input: String,
+    timeout: f64,
     api_base: Option<String>,
     api_key: Option<SecretString>,
     api_version: Option<String>,
@@ -52,25 +62,25 @@ struct Params {
 }
 
 #[derive(Deserialize)]
-struct OllamaReply {
+struct NestedVectors {
     embeddings: Vec<Vec<f64>>,
 }
 
 impl Providers {
-    pub(super) fn new(options: &Options<'_>) -> Self {
-        let deps = options.deps;
+    #[must_use]
+    pub fn new(deps: &SemanticDeps) -> Self {
         let sdk = &deps.sdk;
         let base = sdk
             .api_base
             .clone()
-            .or_else(|| options.env("OPENAI_BASE_URL"))
-            .or_else(|| options.env("OPENAI_API_BASE"))
+            .or_else(|| deps.env("OPENAI_BASE_URL"))
+            .or_else(|| deps.env("OPENAI_API_BASE"))
             .unwrap_or_else(|| "https://api.openai.com/v1".to_owned());
         let key = sdk
             .api_key
             .clone()
             .or_else(|| sdk.openai_key.clone())
-            .or_else(|| options.env("OPENAI_API_KEY").map(SecretString::from));
+            .or_else(|| deps.env("OPENAI_API_KEY").map(SecretString::from));
         let org = sdk
             .organization
             .clone()
@@ -80,46 +90,59 @@ impl Providers {
         azure.globals.azure_key = sdk.azure_key.clone();
         azure.globals.api_base = sdk.api_base.clone();
         azure.globals.api_version = sdk.api_version.clone();
+        let mut tables = CatalogTables::new(Arc::new(CatalogStore::bundled()));
+        tables.environment.clone_from(&deps.env);
         Self {
-            tables: CatalogTables::new(Arc::new(CatalogStore::bundled())),
+            signing_clock: Arc::clone(&deps.signing_clock),
+            tables,
+            family: deps.family.clone(),
+            bedrock: OnceCell::new(),
             client: deps.client.clone(),
             base,
             key,
             org,
             azure,
             global_base: sdk.api_base.clone(),
-            ollama_base: options
+            ollama_base: deps
                 .env("OLLAMA_API_BASE")
                 .unwrap_or_else(|| DEFAULT_API_BASE.to_owned()),
-            encoding: options.env("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
+            encoding: deps.env("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
         }
     }
 
-    pub(super) async fn embed(
-        &self,
-        request: &EmbeddingRequest,
-        params: Extra,
-    ) -> Result<Reply, CallError> {
-        let options: Params = serde_json::from_value(serde_json::to_value(params)?)?;
-        let name = options.model.as_deref().unwrap_or(&request.model);
+    fn resolve(&self, args: &Extra) -> Result<(Params, ProviderIdentity), CallError> {
+        let mut options: Params = serde_json::from_value(serde_json::to_value(args)?)?;
+        let request = ResolutionRequest {
+            model: &options.model,
+            custom_llm_provider: options.custom_llm_provider.as_deref(),
+            api_base: options.api_base.as_deref(),
+            api_key: options.api_key.as_ref(),
+        };
         let snapshot = self.tables.model_cost.load();
-        let inferred = inferred_provider(name, &self.tables.context(&snapshot));
-        let fallback = inferred.as_ref().map_or("", ProviderIdentity::slug);
-        let (prefix, model) = name.split_once('/').unwrap_or((fallback, name));
-        let provider = options.custom_llm_provider.as_deref().unwrap_or(prefix);
-        let input = Json::Text(request.input.clone());
+        let resolved = resolve(&request, &self.tables.context(&snapshot)).map_err(Box::new)?;
+        options.model = resolved.model;
+        options.api_base = resolved.api_base;
+        options.api_key = resolved.api_key.or(options.api_key);
+        Ok((options, resolved.provider))
+    }
+
+    pub(super) async fn embed(&self, args: Extra) -> Result<Reply, CallError> {
+        let (options, identity) = self.resolve(&args)?;
+        let provider = identity.slug();
+        let input = Json::Text(options.input.clone());
         let (url, mut headers, data) = match provider {
-            "azure" => self.azure(&options, model, request)?,
+            "azure" => self.azure(&options)?,
             "ollama" => {
                 let endpoint = self.ollama_url(options.api_base.as_deref());
-                let prompts = slice::from_ref(&request.input);
-                let body = transform_embedding_request(model, prompts, &Object::new())
+                let prompts = slice::from_ref(&options.input);
+                let body = transform_embedding_request(&options.model, prompts, &Object::new())
                     .map_err(Box::new)?;
                 let fields = serde_json::from_value(serde_json::to_value(body)?)?;
                 (endpoint, Headers::new(), fields)
             }
-            "openai" => self.openai(&options, model, &input)?,
-            other => return Err(CallError::Unsupported(other.to_owned())),
+            "openai" => self.openai(&options, &input)?,
+            "bedrock" => return self.bedrock(&options, &args).await,
+            _ => return self.family_embed(&options, &identity).await,
         };
         headers.extend(options.headers.unwrap_or_default());
         headers.extend(options.extra_headers.unwrap_or_default());
@@ -128,13 +151,17 @@ impl Providers {
             headers,
             data,
             input,
-            timeout: Duration::try_from_secs_f64(request.timeout)?,
+            timeout: Duration::try_from_secs_f64(options.timeout)?,
             mode: Mode::Async,
         };
-        let sent = send_embedding(&self.client, &plan).await;
+        self.send(&plan, provider == "ollama").await
+    }
+
+    async fn send(&self, plan: &EmbeddingPlan, nested: bool) -> Result<Reply, CallError> {
+        let sent = send_embedding(&self.client, plan).await;
         let value = serde_json::to_value(sent.map_err(Box::new)?)?;
-        if provider == "ollama" {
-            let reply: OllamaReply = serde_json::from_value(value)?;
+        if nested {
+            let reply: NestedVectors = serde_json::from_value(value)?;
             let vectors = reply.embeddings.into_iter();
             let data = vectors.map(|embedding| Vector { embedding }).collect();
             return Ok(Reply { data });
@@ -142,12 +169,7 @@ impl Providers {
         Ok(serde_json::from_value(value)?)
     }
 
-    fn openai(
-        &self,
-        params: &Params,
-        model: &str,
-        input: &Json,
-    ) -> Result<(String, Headers, Extra), CallError> {
+    fn openai(&self, params: &Params, input: &Json) -> Result<(String, Headers, Extra), CallError> {
         let base = self.base.trim_end_matches('/');
         let endpoint = params.api_base.as_deref().unwrap_or(base);
         let target = endpoint.trim_end_matches('/');
@@ -167,7 +189,11 @@ impl Providers {
         {
             extra.insert("encoding_format".to_owned(), Json::Text(format.clone()));
         }
-        Ok((url, headers, request_body(model.to_owned(), input, extra)))
+        Ok((
+            url,
+            headers,
+            request_body(params.model.clone(), input, extra),
+        ))
     }
 
     fn ollama_url(&self, deployment: Option<&str>) -> String {
@@ -179,12 +205,7 @@ impl Providers {
         embed_url(base)
     }
 
-    fn azure(
-        &self,
-        params: &Params,
-        model: &str,
-        request: &EmbeddingRequest,
-    ) -> Result<(String, Headers, Extra), CallError> {
+    fn azure(&self, params: &Params) -> Result<(String, Headers, Extra), CallError> {
         let defaults = call::Credentials::default();
         let credentials = call::Credentials {
             api_base: params.api_base.clone(),
@@ -194,9 +215,9 @@ impl Providers {
             ..defaults
         };
         let embedding = call::EmbeddingCall {
-            model: model.to_owned(),
+            model: params.model.clone(),
             request: serde_json::from_value(
-                json!({"input":request.input, "encoding_format":params.encoding_format,
+                json!({"input":params.input, "encoding_format":params.encoding_format,
                     "dimensions":params.dimensions, "user":params.user}),
             )?,
             credentials,

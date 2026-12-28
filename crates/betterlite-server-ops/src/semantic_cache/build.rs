@@ -62,15 +62,18 @@ impl Options<'_> {
             .and_then(serde_json::from_value)
             .map_err(|_error| SemanticBuildError::Invalid { field })
     }
+}
 
+impl SemanticDeps {
     pub(super) fn env(&self, name: &str) -> Option<String> {
-        self.deps
-            .env
-            .get(name)
-            .filter(|text| !text.is_empty())
-            .cloned()
+        match self.env.get(name)?.as_str() {
+            "" => None,
+            text => Some(text.to_owned()),
+        }
     }
+}
 
+impl Options<'_> {
     fn numeric<T: FromStr>(&self, name: &str) -> Result<Option<T>, EnvError> {
         self.deps
             .env
@@ -94,7 +97,7 @@ impl Options<'_> {
             timeout: resolve_embedding_timeout(timeout, default),
             router: Arc::clone(&self.deps.router),
             routing: Arc::clone(&self.deps.routing),
-            providers: Providers::new(self),
+            providers: Providers::new(self.deps),
             selector: Arc::clone(&self.deps.selector),
         })
     }
@@ -114,9 +117,9 @@ impl Options<'_> {
             embedding_timeout: embedder.timeout,
         };
         let env = RedisEnv {
-            redis_host: self.env("REDIS_HOST"),
-            redis_port: self.env("REDIS_PORT"),
-            redis_password: self.env("REDIS_PASSWORD").map(SecretString::from),
+            redis_host: self.deps.env("REDIS_HOST"),
+            redis_port: self.deps.env("REDIS_PORT"),
+            redis_password: self.deps.env("REDIS_PASSWORD").map(SecretString::from),
         };
         let target = self.deps.cloud_target.clone();
         let factory = Arc::new(SharedIndexConnector {
@@ -141,8 +144,11 @@ impl Options<'_> {
         if let Some(raw) = self.deps.env.get("REDIS_URL").filter(|url| !url.is_empty()) {
             return redis_origin(&Url::parse(raw).ok()?);
         }
-        let host = self.env("REDIS_HOST")?;
-        let port = self.env("REDIS_PORT").unwrap_or_else(|| "6379".to_owned());
+        let host = self.deps.env("REDIS_HOST")?;
+        let port = self
+            .deps
+            .env("REDIS_PORT")
+            .unwrap_or_else(|| "6379".to_owned());
         redis_origin(&Url::parse(&format!("redis://{host}:{port}")).ok()?)
     }
 
@@ -181,9 +187,9 @@ impl Options<'_> {
             index: None,
         };
         let env = ValkeyEnv {
-            valkey_host: self.env("VALKEY_HOST"),
-            valkey_port: self.env("VALKEY_PORT"),
-            valkey_password: self.env("VALKEY_PASSWORD").map(SecretString::from),
+            valkey_host: self.deps.env("VALKEY_HOST"),
+            valkey_port: self.deps.env("VALKEY_PORT"),
+            valkey_password: self.deps.env("VALKEY_PASSWORD").map(SecretString::from),
             redis_host: fallback.redis_host,
             redis_port: fallback.redis_port,
             redis_password: fallback.redis_password,

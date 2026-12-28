@@ -1,27 +1,36 @@
+use betterlite_bedrock::embedding_call::Clock;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::routed::RoutedEmbeddings;
 use async_trait::async_trait;
 use axum::{
     Json, Router,
-    http::{HeaderMap, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     routing::post,
     serve,
 };
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::{
+    embedding_host_settings, embedding_provider_settings, voyage_credentials,
+};
 use betterlite_models::decisions::Json as ModelValue;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
+use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::CallResult;
 use futures_util::future::{Either, select};
 use rstest::rstest;
+use secrecy::SecretString;
 use serde_json::{Number, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use super::super::dispatch::Providers;
 use super::super::embedder::Reply;
 use super::{
     DEFAULT_MODEL, Models, REDIS, SemanticBackend, SemanticDeps, build, deps, install, provider,
@@ -74,7 +83,7 @@ pub(super) fn attach(inputs: &mut SemanticDeps, models: &Arc<Models>) -> Arc<Ava
     inputs.router = Arc::<Models>::clone(models);
     let available = Arc::new(Available {
         models: Arc::clone(models),
-        executor: inputs.embedding_executor(),
+        executor: Arc::new(Providers::new(inputs)),
         seen: Mutex::default(),
     });
     let routing: Arc<dyn RoutedEmbeddings> = Arc::<Available>::clone(&available);
@@ -436,7 +445,10 @@ async fn embedder_resolves_cohere_by_catalog() {
     let route = post(
         |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
             assert_eq!(headers["authorization"], "Bearer cohere-secret");
-            let expected:RequestMap=serde_json::from_str(r#"{"model":"embed-english-v3.0","texts":["hello"],"input_type":"search_document"}"#).unwrap();
+            let expected: RequestMap = serde_json::from_value(json!({
+                "model":"embed-english-v3.0","texts":["hello"],"input_type":"search_document"
+            }))
+            .unwrap();
             assert_eq!(body, expected);
             r#"{"embeddings":{"float":[[0.75]]}}"#
         },
@@ -465,6 +477,13 @@ async fn embedder_resolves_cohere_by_catalog() {
     );
 }
 
+struct Fixed;
+impl Clock for Fixed {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH
+    }
+}
+
 #[tokio::test]
 async fn embedder_signs_bedrock_for_selected_deployment() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -474,6 +493,7 @@ async fn embedder_signs_bedrock_for_selected_deployment() {
             let auth = headers["authorization"].to_str().unwrap();
             assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=deployment-access/"));
             assert!(auth.contains("/eu-west-1/bedrock/aws4_request"));
+            assert_eq!(headers["x-amz-date"], "19700101T000000Z");
             assert_eq!(headers["x-amz-security-token"], "deployment-token");
             assert_eq!(headers["x-project"], "semantic");
             assert_eq!(body["inputText"], ModelValue::Text("hello".to_owned()));
@@ -484,6 +504,7 @@ async fn embedder_signs_bedrock_for_selected_deployment() {
     let mut tasks = JoinSet::new();
     tasks.spawn(async move { serve(listener, app).await.unwrap() });
     let mut inputs = deps(&[("OPENAI_API_KEY", "foreign"), ("AWS_REGION", "us-east-1")]);
+    inputs.signing_clock = Arc::new(Fixed);
     let models = Arc::new(Models::default());
     install(&models, &base);
     let _router = attach(&mut inputs, &models);
@@ -500,4 +521,39 @@ async fn embedder_signs_bedrock_for_selected_deployment() {
         qdrant.embedder.embed("hello", None).await.unwrap(),
         [0.125_f64, -0.5_f64]
     );
+}
+
+#[tokio::test]
+async fn embedder_routes_provider_status_with_configured_credentials() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let route = post(|headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bearer voyage-key");
+        StatusCode::TOO_MANY_REQUESTS
+    });
+    let app = Router::new().route("/embeddings", route);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { serve(listener, app).await.unwrap() });
+    let mut inputs = deps(&[]);
+    inputs.family = Some(FamilySettings {
+        provider: embedding_provider_settings::Settings::default(),
+        host: embedding_host_settings::Settings::default(),
+        voyage: voyage_credentials::Settings {
+            api_key: Some(SecretString::from("voyage-key")),
+        },
+    });
+    let executor = Providers::new(&inputs);
+    let request = GenericRequest {
+        call_type: "aembedding".to_owned(),
+        args: serde_json::from_value(json!({
+            "model":"voyage/voyage-3","api_base":base,"input":"hello","timeout":5
+        }))
+        .unwrap(),
+        logging: None,
+        caller: None,
+    };
+    let Err(failure) = executor.call(request).await else {
+        panic!("expected provider failure")
+    };
+    assert_eq!(class_status(&failure.class()), Some(429));
 }
