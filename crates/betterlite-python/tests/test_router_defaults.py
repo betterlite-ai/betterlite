@@ -1,7 +1,7 @@
 import asyncio
 import datetime as dt
 from contextlib import closing
-from typing import Final, Literal, NoReturn
+from typing import Final, Literal, NoReturn, Protocol
 
 import httpx
 import pytest
@@ -83,19 +83,31 @@ def check_chat_params(
     return sent["body"]["model"], sent["body"]["logit_bias"]
 
 
+class MockEncoder(Protocol):
+    def __call__(self, value: CallValue, model: str, provider: str) -> JsonValue: ...
+
+
+class MockDispatch(Protocol):
+    @property
+    def mock_response_value(self) -> MockEncoder: ...
+
+    @mock_response_value.setter
+    def mock_response_value(self, handler: MockEncoder) -> None: ...
+
+
 class MockRecorder(list[CallValue]):
     def __call__(self, value: CallValue, model: str, provider: str) -> NoReturn:
         self.append(value)
         raise BadRequestError("captured mock", model, provider)
 
 
-def check_stream_mock(entry: dict[str, JsonValue]) -> None:
+def check_stream_mock(entry: dict[str, JsonValue], *, dispatch: MockDispatch = calls) -> None:
     chunk = ModelResponseStream(id="default")
     replacement = ModelResponseStream(id="replacement")
     router = Router([entry], default_litellm_params={"mock_response": chunk})
     received = MockRecorder()
-    original = calls.mock_response_value
-    calls.mock_response_value = received
+    original = dispatch.mock_response_value
+    dispatch.mock_response_value = received
     try:
         with pytest.raises(BadRequestError, match="captured mock"):
             router.completion("chat", PROMPT, stream=True)
@@ -106,7 +118,7 @@ def check_stream_mock(entry: dict[str, JsonValue]) -> None:
         with pytest.raises(BadRequestError, match="captured mock"):
             asyncio.run(router.acompletion("chat", PROMPT, stream=True, mock_response=replacement))
     finally:
-        calls.mock_response_value = original
+        dispatch.mock_response_value = original
     sync, override, asynchronous, async_override = received
     assert sync is asynchronous is router.default_litellm_params["mock_response"] is chunk
     assert override is async_override is replacement
