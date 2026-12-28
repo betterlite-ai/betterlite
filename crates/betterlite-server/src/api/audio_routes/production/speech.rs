@@ -139,7 +139,7 @@ fn request(
     timeout: f64,
 ) -> Result<SpeechCall, AudioFailure> {
     let connection = route.connection;
-    let deployment_org = || connection.and_then(|entry| entry.organization.clone());
+    let api_base = connection.map(|entry| entry.api_base.as_str());
     let mut kwargs = Object::new();
     if call.headers_supplied {
         let headers = serde_json::to_value(&call.options.extra_headers).map_err(|source| {
@@ -152,11 +152,11 @@ fn request(
         input: call.input.to_owned(),
         voice: call.voice,
         api_key: call.api_key.or_else(|| route.api_key.cloned()),
-        api_base: connection
-            .map(|entry| entry.api_base.clone())
-            .filter(|base| !base.is_empty()),
+        api_base: api_base.filter(|base| !base.is_empty()).map(str::to_owned),
         api_version: None,
-        organization: call.organization.or_else(deployment_org),
+        organization: call
+            .organization
+            .or_else(|| connection.and_then(|entry| entry.organization.clone())),
         project: call.project,
         custom_llm_provider: call.custom_llm_provider,
         base_url: None,
