@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use redis::Value;
 use redis::cmd;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use url::{Origin, Url};
 
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_factories::url::UrlClient;
@@ -88,23 +89,101 @@ impl SemanticIndexConnector for LiveSemanticIndexConnector {
         &self,
         redis_url: &str,
     ) -> Result<Arc<dyn SemanticRedisIndex>, RedisSemanticError> {
-        let record = UrlClient {
-            url: SecretString::from(redis_url.to_owned()),
+        SharedIndexConnector::default().connect(redis_url).await
+    }
+}
+
+#[async_trait]
+impl SemanticIndexConnector for SharedIndexConnector {
+    async fn connect(
+        &self,
+        redis_url: &str,
+    ) -> Result<Arc<dyn SemanticRedisIndex>, RedisSemanticError> {
+        let client = open_index_client(self, &SecretString::from(redis_url)).await?;
+        Ok(Arc::new(LiveSemanticIndex { client }))
+    }
+}
+
+pub struct SharedIndexConnector {
+    pub factory: Arc<LiveClientFactory>,
+    pub cloud_target: Arc<RwLock<CloudTarget>>,
+    pub fallback_target: Option<Origin>,
+}
+
+#[derive(Default)]
+pub enum CloudTarget {
+    #[default]
+    Environment,
+    Coordination(Option<Origin>),
+}
+
+impl CloudTarget {
+    #[must_use]
+    pub const fn origin<'url>(&'url self, fallback: Option<&'url Origin>) -> Option<&'url Origin> {
+        match self {
+            Self::Environment => fallback,
+            Self::Coordination(origin) => origin.as_ref(),
+        }
+    }
+}
+
+#[must_use]
+pub fn redis_origin(url: &Url) -> Option<Origin> {
+    let host = url.host()?.to_owned();
+    let port = url.port().unwrap_or(6379);
+    Some(Origin::Tuple(url.scheme().to_owned(), host, port))
+}
+
+impl SharedIndexConnector {
+    #[must_use]
+    pub fn uses_cloud(&self, store: &Url) -> bool {
+        store.username().is_empty()
+            && store.password().is_none()
+            && self
+                .cloud_target
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .origin(self.fallback_target.as_ref())
+                .is_some_and(|target| redis_origin(store).as_ref() == Some(target))
+    }
+}
+
+impl Default for SharedIndexConnector {
+    fn default() -> Self {
+        Self {
+            factory: Arc::new(LiveClientFactory::new(None)),
+            cloud_target: Arc::default(),
+            fallback_target: None,
+        }
+    }
+}
+
+pub(crate) async fn open_index_client(
+    connector: &SharedIndexConnector,
+    url: &SecretString,
+) -> Result<LiveAsyncClient, LiveClientError> {
+    let factory = &connector.factory;
+    let use_cloud = Url::parse(url.expose_secret()).is_ok_and(|store| connector.uses_cloud(&store));
+    let target = |credential_provider| {
+        RedisClient::Url(UrlClient {
+            url: url.clone(),
             username: None,
             socket_timeout: None,
             socket_connect_timeout: None,
             socket_keepalive: None,
             max_connections: None,
             health_check_interval: None,
-            credential_provider: false,
+            credential_provider,
             credential_provider_settings: None,
             passthrough: BTreeMap::new(),
-        };
-        let client = LiveClientFactory::new(None)
-            .open_async(&RedisClient::Url(record), None)
-            .await?;
-        Ok(Arc::new(LiveSemanticIndex { client }))
+        })
+    };
+    let opened = factory.open_async(&target(use_cloud), None).await;
+    // A missing source is detected before connecting. Never fall back on an authentication or network failure.
+    if matches!(opened, Err(LiveClientError::CredentialSourceMissing)) {
+        return factory.open_async(&target(false), None).await;
     }
+    opened
 }
 
 const CREATE_SCHEMA: [&str; 10] = [
