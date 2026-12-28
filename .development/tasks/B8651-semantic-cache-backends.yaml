@@ -155,5 +155,5 @@ pitfalls:
   - "An injected backend must not change the Cache's type string, because GET /cache/ping returns str(litellm.cache.type)."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
