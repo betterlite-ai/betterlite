@@ -73,14 +73,20 @@ struct Annotations {
 #[serde(try_from = "Number")]
 struct Priority(f64);
 
+#[derive(Debug, thiserror::Error)]
+enum PriorityError {
+    #[error("annotation priority must be a finite number")]
+    NonFinitePriority,
+}
+
 impl TryFrom<Number> for Priority {
-    type Error = &'static str;
+    type Error = PriorityError;
 
     fn try_from(number: Number) -> Result<Self, Self::Error> {
         number
             .as_f64()
             .map(Self)
-            .ok_or("annotation priority must be a finite number")
+            .ok_or(PriorityError::NonFinitePriority)
     }
 }
 
