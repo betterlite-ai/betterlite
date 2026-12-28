@@ -103,6 +103,7 @@ use crate::lifespan::ports::{DatabaseSetupInputs, Env, StartupSteps as _};
 use crate::lifespan::production::{ProductionStartup, StartupResources};
 use crate::proxy_state::ProxyState;
 use crate::scheduled_job_stagger::NextRunTime;
+use crate::startup_checks::database_steps::settings::StartupMasterKey;
 use crate::startup_checks::database_steps::{OpenDatabase, RedisWiringInputs, build_redis_wiring};
 use crate::startup_checks::error::StartupCheckError;
 
@@ -164,6 +165,7 @@ pub(super) fn setup_inputs<'run>(
         config,
         env,
         lookup,
+        master_key: StartupMasterKey::Resolve,
         reporter: reporter(),
         state: Arc::new(ProxyState::default()),
         availability: Arc::new(Availability::default()),
