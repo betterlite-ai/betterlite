@@ -790,12 +790,8 @@ async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
     let redis = &ports.coordination.settings;
     let shared_config = state.shared.config_sync.live_config.as_ref();
     assert!(ptr::eq(redis.live().unwrap().config, shared_config));
-    assert!(ptr::eq(
-        redis.secrets().unwrap(),
-        &state.shared.live_secrets
-    ));
     let saved = redis
-        .decode(br#"{"settings":{"host":"cache","password":"sensitive"}}"#)
+        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST","password":"sensitive"}}"#)
         .unwrap();
     let params = redis.validated_params(&saved).await.unwrap();
     assert_eq!(params.host.as_deref(), Some("cache"));

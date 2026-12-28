@@ -94,7 +94,6 @@ pub(crate) enum ValidationPlan {
 }
 
 pub(crate) struct FakeSettings {
-    pub(crate) secrets: Option<LiveSecrets>,
     pub(crate) current: Result<Option<JsonValue>, SettingsFailure>,
     pub(crate) validation: ValidationPlan,
 }
@@ -102,7 +101,6 @@ pub(crate) struct FakeSettings {
 impl Default for FakeSettings {
     fn default() -> Self {
         Self {
-            secrets: None,
             current: Ok(None),
             validation: ValidationPlan::Accept,
         }
@@ -112,10 +110,6 @@ impl Default for FakeSettings {
 // The route's half of B1652 for the tests: the same merge, redaction, masking and scrub rules.
 #[async_trait]
 impl CoordinationSettings for FakeSettings {
-    fn secrets(&self) -> Option<&LiveSecrets> {
-        self.secrets.as_ref()
-    }
-
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
         match serde_json::from_slice::<JsonValue>(bytes) {
             Ok(JsonValue::Object(mut fields)) => match fields.remove("settings") {
@@ -336,6 +330,7 @@ pub(crate) enum ProbePlan {
 }
 
 pub(crate) struct FakeProbe {
+    pub(crate) secrets: LiveSecrets,
     pub(crate) plan: ProbePlan,
     pub(crate) builds: Arc<Mutex<u32>>,
     pub(crate) built: Mutex<Vec<CoordinationRedisParams>>,
@@ -349,6 +344,11 @@ struct FakeRedis {
 
 #[async_trait]
 impl DisposableRedisFactory for FakeProbe {
+    #[cfg(feature = "testing")]
+    fn fixture_secrets(&self) -> Option<&LiveSecrets> {
+        Some(&self.secrets)
+    }
+
     async fn build(
         &self,
         params: &CoordinationRedisParams,
@@ -465,7 +465,7 @@ impl Default for HarnessParts {
 }
 
 impl Harness {
-    pub(crate) fn start(mut parts: HarnessParts) -> Self {
+    pub(crate) fn start(parts: HarnessParts) -> Self {
         let timeline = timeline();
         let database = parts.database.map(|mut database| {
             database.timeline = Arc::clone(&timeline);
@@ -477,6 +477,10 @@ impl Harness {
             timeline: Arc::clone(&timeline),
         });
         let probe = Arc::new(FakeProbe {
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(parts.environment)),
+            },
             plan: parts.probe,
             builds: Arc::new(Mutex::new(0)),
             built: Mutex::new(Vec::new()),
@@ -493,10 +497,6 @@ impl Harness {
         proxy_config
             .general_settings
             .load_yaml(parts.general_settings_yaml);
-        parts.settings.secrets.get_or_insert_with(|| LiveSecrets {
-            lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(AsyncMutex::new(parts.environment)),
-        });
         let config = Arc::new(proxy_config);
         Self {
             settings: Arc::new(parts.settings),
@@ -554,6 +554,9 @@ impl Harness {
             audit,
             config: Arc::clone(&self.config),
             cache_is_redis: self.cache_is_redis,
+            #[cfg(not(feature = "testing"))]
+            secrets: self.probe.secrets.clone(),
+            #[cfg(feature = "testing")]
             environment: Arc::default(),
         }
     }

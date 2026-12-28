@@ -4,7 +4,6 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
-use tokio::sync::Mutex;
 
 use super::support::{
     FakeDatabase, FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin,
@@ -112,14 +111,14 @@ async fn the_read_checks_the_live_manager_for_a_redis_source() {
     let reader = Arc::new(RecordingReader::default());
     *reader.answers.lock().unwrap() =
         BTreeMap::from([("REDIS_HOST".to_owned(), "redis.example".to_owned())]);
-    let environment = Arc::new(Mutex::new(BTreeMap::new()));
-    let mut parts = HarnessParts::default();
-    parts.settings.secrets = Some(live_with_reader(
+    let harness = Harness::start(HarnessParts::default());
+    let secrets = &harness.probe.secrets;
+    let installed = live_with_reader(
         Arc::clone(&reader),
         Some(vec!["REDIS_HOST".to_owned()]),
-        Arc::clone(&environment),
-    ));
-    let harness = Harness::start(parts);
+        Arc::clone(&secrets.environment),
+    );
+    *secrets.lookup.manager.write().unwrap() = installed.lookup.manager.read().unwrap().clone();
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "environment");
@@ -131,7 +130,8 @@ async fn the_read_checks_the_live_manager_for_a_redis_source() {
     assert_eq!(missing_status, StatusCode::OK);
     assert_eq!(missing["source"], JsonValue::Null);
 
-    environment
+    secrets
+        .environment
         .lock()
         .await
         .insert("REDIS_URL".to_owned(), "redis://cache:6379".to_owned());

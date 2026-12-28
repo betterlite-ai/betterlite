@@ -1,7 +1,7 @@
-#[cfg(any(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 use std::collections::BTreeMap;
 
-#[cfg(any(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 use crate::coordination_redis_settings::source::coordination_redis_source;
 use crate::coordination_redis_settings::source::{
     CacheBackendKind, CoordinationRedisSource, live_source,
@@ -68,10 +68,6 @@ pub trait CoordinationSettings: Send + Sync {
         None
     }
 
-    fn secrets(&self) -> Option<&LiveSecrets> {
-        None
-    }
-
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError>;
 
     async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure>;
@@ -109,7 +105,7 @@ pub trait CoordinationSettings: Send + Sync {
     }
 
     // The B1653 oracle fixture still implements the map-based port.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     fn source(
         &self,
         settings: Option<&JsonValue>,

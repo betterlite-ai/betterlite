@@ -4,16 +4,14 @@ use async_trait::async_trait;
 use betterlite_cache::configuration::cache::Backend;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_ops::coordination_redis_routes::{
     database::{DatabaseGeneralSettings, GeneralSettingsRows},
     invalidation::ConfigParamInvalidation,
-    probe::UsageRedisProbe,
     settings::{
         CoordinationSettings, LiveSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
     },
-    state::CoordinationRedisRoutesState,
+    state::{CoordinationRedisRoutesState, RedisRoutePorts},
 };
 use betterlite_server_ops::coordination_redis_settings::{
     catalog::fields,
@@ -37,7 +35,7 @@ pub(super) fn coordination(shared: &Arc<Shared>) -> CoordinationRedisRoutesState
     let database = routed.map(|stores| -> Arc<dyn GeneralSettingsRows> {
         Arc::new(DatabaseGeneralSettings { stores })
     });
-    CoordinationRedisRoutesState {
+    RedisRoutePorts {
         settings: Arc::new(Settings {
             shared: Arc::clone(shared),
             store,
@@ -46,15 +44,13 @@ pub(super) fn coordination(shared: &Arc<Shared>) -> CoordinationRedisRoutesState
         invalidation: Arc::new(ConfigParamInvalidation {
             invalidator: Arc::new(ConfigCacheInvalidator::from(shared.as_ref())),
         }),
-        probe: Arc::new(UsageRedisProbe {
-            wiring: Arc::clone(&shared.cache_reinit.env.wiring),
-            secrets: shared.live_secrets.clone(),
-        }),
         audit: Arc::<Parts>::clone(&shared.audit),
         config: Arc::clone(&shared.proxy_config),
-        cache_is_redis: false,
-        environment: Arc::default(),
     }
+    .mount(
+        Arc::clone(&shared.cache_reinit.env.wiring),
+        &shared.live_secrets,
+    )
 }
 
 struct Settings {
@@ -75,10 +71,6 @@ impl CoordinationSettings for Settings {
             config: &self.shared.config_sync.live_config,
             backend,
         })
-    }
-
-    fn secrets(&self) -> Option<&LiveSecrets> {
-        Some(&self.shared.live_secrets)
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {

@@ -9,17 +9,46 @@ use crate::coordination_redis_routes::{
 };
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use std::{collections::BTreeMap, sync::Arc};
+#[cfg(feature = "testing")]
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
+#[cfg(feature = "testing")]
 #[test]
-fn offline_redis_source_uses_the_supplied_environment() {
+fn oracle_redis_source_uses_the_case_environment() {
     let ports = Ports::default();
     let env = BTreeMap::from([("REDIS_HOST".to_owned(), "redis.test".to_owned())]);
-    assert!(ports.secrets().is_none());
     assert_eq!(ports.source(None, false, &BTreeMap::new()), None);
     assert_eq!(ports.source(None, false, &env), Some("environment"));
     assert_eq!(ports.source(None, true, &env), Some("cache_backend"));
+}
+
+#[tokio::test]
+async fn offline_redis_source_uses_the_supplied_environment() {
+    let ports = Ports::default();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    };
+    assert_eq!(
+        ports.live_source(None, false, &secrets).await.unwrap(),
+        None
+    );
+    secrets
+        .environment
+        .lock()
+        .await
+        .insert("REDIS_HOST".to_owned(), "redis.test".to_owned());
+    assert_eq!(
+        ports.live_source(None, false, &secrets).await.unwrap(),
+        Some("environment")
+    );
+    assert_eq!(
+        ports.live_source(None, true, &secrets).await.unwrap(),
+        Some("cache_backend")
+    );
 }
 
 #[async_trait]
@@ -58,8 +87,15 @@ impl GeneralSettingsInvalidation for Ports {
         Ok(())
     }
 }
+pub(super) struct OfflineProbe(pub(super) LiveSecrets);
+
 #[async_trait]
-impl DisposableRedisFactory for Ports {
+impl DisposableRedisFactory for OfflineProbe {
+    #[cfg(feature = "testing")]
+    fn fixture_secrets(&self) -> Option<&LiveSecrets> {
+        Some(&self.0)
+    }
+
     async fn build(
         &self,
         _params: &CoordinationRedisParams,

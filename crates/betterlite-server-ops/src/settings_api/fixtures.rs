@@ -20,6 +20,7 @@ use axum::{
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, diagnostics::TracingDiagnostics,
 };
@@ -43,6 +44,10 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
     let (ports, signup) = (Arc::new(Ports::default()), state(fake, false));
     let (ui, theme, banner) = management(&ports);
     let (allowed_ips, sso) = access(&ports);
+    let probe = redis::OfflineProbe(LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::default(),
+    });
     SettingsState {
         prompt_cache: prompt_cache_routes(Mode::Ready),
         parent: parent_routes(),
@@ -51,11 +56,14 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             settings: Arc::<Ports>::clone(&ports),
             database: None,
             invalidation: Arc::<Ports>::clone(&ports),
-            probe: Arc::<Ports>::clone(&ports),
             audit: Arc::<Ports>::clone(&ports),
             config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
             cache_is_redis: false,
+            #[cfg(not(feature = "testing"))]
+            secrets: probe.0.clone(),
+            #[cfg(feature = "testing")]
             environment: Arc::default(),
+            probe: Arc::new(probe),
         },
         search: SearchState {
             config: Arc::clone(&signup.config),
