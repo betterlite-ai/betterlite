@@ -50,10 +50,17 @@ fn failure<E: Display>(error: E) -> ChatFailure {
         message: error.to_string(),
     }
 }
+type Answer<T> = Result<T, ChatFailure>;
+
+struct Round {
+    start: Instant,
+    plan: ChatMcpPlansResult<Json>,
+    first: Reply<'static>,
+    context: CallContext,
+}
 impl ChatMcpCall {
-    async fn begin(
-        &self,
-    ) -> Result<(ChatMcpPlansResult<Json>, Reply<'static>, CallContext), ChatFailure> {
+    async fn begin(&self) -> Answer<Round> {
+        let start = Instant::now();
         let plan = self.runner.plan(&self.input).await.map_err(failure)?;
         if let Some(discovery) = &plan.discovery
             && discovery.allowed_server_names.is_empty()
@@ -85,7 +92,12 @@ impl ChatMcpCall {
             credential_names(&ports.registered_servers()),
         )
         .map_err(failure)?;
-        Ok((plan, first, context))
+        Ok(Round {
+            start,
+            plan,
+            first,
+            context,
+        })
     }
 
     pub(crate) fn select(
@@ -170,45 +182,32 @@ fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) {
         }
     }
 }
-#[async_trait]
-impl ChatCall for ChatMcpCall {
-    fn prepare(&self, request: &ChatRequest) -> Result<ControlOptions, ChatFailure> {
-        control_options(request).map_err(ChatFailure::from)
-    }
-    async fn complete(
-        &self,
-        _call: ChatCallInput<'_>,
-        _control: ControlOptions,
-    ) -> Result<ChatCompletionAnswer, ChatFailure> {
-        let start = Instant::now();
-        let (plan, first, context) = self.begin().await?;
-        let result = self.runner.run_loop(&plan, first, self, &context).await;
+impl Round {
+    async fn finish(self, call: &ChatMcpCall) -> Answer<ChatCompletionAnswer> {
+        let result = call
+            .runner
+            .run_loop(&self.plan, self.first, call, &self.context)
+            .await;
         let Reply::Completion(mut response) = result.map_err(failure)? else {
             return Err(ChatFailure::Mismatched);
         };
-        add_listing(&plan, &mut response);
+        add_listing(&self.plan, &mut response);
         Ok(ChatCompletionAnswer {
             body: serde_json::to_vec(&response).map_err(failure)?,
-            upstream_time: start.elapsed(),
+            upstream_time: self.start.elapsed(),
             upstream_headers: HeaderMap::new(),
         })
     }
-    async fn stream(
-        &self,
-        _call: ChatCallInput<'_>,
-        _control: ControlOptions,
-    ) -> Result<ChatStreamAnswer, ChatFailure> {
-        let start = Instant::now();
-        let (plan, first, context) = self.begin().await?;
-        let transport = self.clone();
+    fn into_stream(self, transport: ChatMcpCall) -> ChatStreamAnswer {
+        let upstream_time = self.start.elapsed();
         let body = async_stream::try_stream! {
-            let result = transport.runner.run_loop(&plan, first, &transport, &context).await.map_err(stream_error)?;
+            let result = transport.runner.run_loop(&self.plan, self.first, &transport, &self.context).await.map_err(stream_error)?;
             if let Reply::Stream(mut chunks) = result {
                 while let Some(item) = chunks.next().await {
                     let mut chunk = item.map_err(stream_error)?;
-                    if plan.follow_up.is_none() && !plan.openai_tools.is_empty() {
+                    if self.plan.follow_up.is_none() && !self.plan.openai_tools.is_empty() {
                         for choice in chunk.choices.iter_mut().filter(|c| c.finish_reason.is_some()) {
-                            let tools = serde_json::to_value(&plan.openai_tools).and_then(serde_json::from_value).map_err(stream_error)?;
+                            let tools = serde_json::to_value(&self.plan.openai_tools).and_then(serde_json::from_value).map_err(stream_error)?;
                             choice.delta.provider_specific_fields.get_or_insert_default().insert("mcp_list_tools".to_owned(), tools);
                         }
                     }
@@ -221,11 +220,28 @@ impl ChatCall for ChatMcpCall {
             }
             yield b"data: [DONE]\n\n".to_vec();
         };
-        Ok(ChatStreamAnswer {
+        ChatStreamAnswer {
             body: body.boxed(),
             upstream_headers: HeaderMap::new(),
-            upstream_time: start.elapsed(),
-        })
+            upstream_time,
+        }
+    }
+}
+
+#[async_trait]
+impl ChatCall for ChatMcpCall {
+    fn prepare(&self, request: &ChatRequest) -> Answer<ControlOptions> {
+        control_options(request).map_err(ChatFailure::from)
+    }
+    async fn complete(
+        &self,
+        _: ChatCallInput<'_>,
+        _: ControlOptions,
+    ) -> Answer<ChatCompletionAnswer> {
+        self.begin().await?.finish(self).await
+    }
+    async fn stream(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<ChatStreamAnswer> {
+        Ok(self.begin().await?.into_stream(self.clone()))
     }
 }
 

@@ -254,7 +254,12 @@ impl Drop for ChatMcpRunner {
 
 #[async_trait]
 impl McpLoopRunner for ChatMcpRunner {
-    async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
+    async fn run(
+        &self,
+        call: &PreparedCall,
+        target: &dyn CallTarget,
+        _acompletion: bool,
+    ) -> Result<CallOutcome, CompletionCallError> {
         let cancellation = self.service.cancelled.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let service = self.service.for_call(cancellation);
