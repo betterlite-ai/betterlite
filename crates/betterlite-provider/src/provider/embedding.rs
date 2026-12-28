@@ -11,7 +11,7 @@ use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::{
     loader::EnvironmentLookup, sections::bedrock_settings::AwsSettings, types::Config,
 };
-use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
+use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_core::operation::embedding::{EmbeddingCallInput, EmbeddingResult};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -86,7 +86,7 @@ impl Adapter {
         context: Context<'_>,
     ) -> Result<EmbeddingResult, Error> {
         let started = Instant::now();
-        let mut call = prepare(model, input, &context)?;
+        let mut call = prepare(model, input, &owned_names(), &context)?;
         let shared = call.shared;
         let decoded;
         if !matches!(self, Self::Foundry)
@@ -121,11 +121,11 @@ impl Adapter {
     }
 }
 const EXTRA: &str = "extra_headers";
-const CONTROLS: &str =
-    "azure_ad_token mock_tool_calls default_headers deployment_id stream headers";
+const SKIP: &str = "azure_ad_token mock_tool_calls default_headers deployment_id stream headers";
 fn prepare<'call>(
     model: &'call str,
     input: &'call EmbeddingCallInput<'_>,
+    owned: &[String],
     context: &'call Context<'call>,
 ) -> Result<Call<'call>, Error> {
     let deployment = &input.deployment;
@@ -148,10 +148,11 @@ fn prepare<'call>(
     fields.extend(convert::<_, Object>(input.request).map_err(internal)?);
     fields.retain(|name, value| {
         !matches!(value, Json::Null)
-            && !is_litellm_owned_kwarg(name)
+            && !owned.contains(name)
+            && !name.starts_with("_litellm_")
             && !name.starts_with("aws_")
             && !RESERVED_PARAMETER_NAMES.contains(&name.as_str())
-            && !CONTROLS.split_whitespace().any(|key| key == name)
+            && !SKIP.split_whitespace().any(|key| key == name)
     });
     Ok(Call {
         deployment,

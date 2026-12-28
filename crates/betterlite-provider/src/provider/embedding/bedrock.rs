@@ -7,7 +7,7 @@ use crate::bedrock_dispatch::runtime::Sources;
 use crate::bedrock_other_dispatch::call::{
     BedrockOtherOperation, EmbeddingInput as Input, EmbeddingOperation,
 };
-use crate::bedrock_other_dispatch::execute::{Services, embedding};
+use crate::bedrock_other_dispatch::execute::{Services, embedding::embedding};
 use crate::enterprise_ml_dispatch::{call::signing_params, transport::SharedCredentials};
 use betterlite_bedrock::aws_endpoints::provider::{
     BedrockEmbeddingProvider as Family, embedding_provider,
