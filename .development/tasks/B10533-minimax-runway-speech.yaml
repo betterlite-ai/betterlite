@@ -47,6 +47,19 @@ description: >-
   and runway-speech-polling.yaml (task create, poll and artifact steps).
 scope:
   paths:
+    - "crates/betterlite-server/src/api/audio_routes/calls.rs"
+    - "crates/betterlite-server/src/api/audio_routes/speech.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/vertex.rs"
+    - "crates/betterlite-server/src/api/audio_routes/tests/support.rs"
+    - "crates/betterlite-server/src/api/audio_routes/tests/provider_reads.rs"
+    - "crates/betterlite-server/src/api/audio_routes/tests/errors.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs"
+    - "crates/betterlite-server/src/api/audio_routes/render.rs"
+    - "crates/betterlite-server/src/api/audio_routes/production/provider_error.rs"
+    - "tools/oracle/src/runner/http_scenarios/fixtures/run.rs"
+    - "tools/oracle/src/runner/http_scenarios/fixtures/run/tls_front.rs"
+    - "tools/oracle/src/runner/http_scenarios/fixtures/run/tls_front/tests.rs"
+    - "tools/oracle/src/http_scenarios/run/peer.rs"
     - "crates/betterlite-core/src/api/speech_providers/live_reads.rs"
     - "crates/betterlite-core/src/api/runway/speech/response.rs"
     - crates/betterlite-core/src/api/speech_providers.rs
