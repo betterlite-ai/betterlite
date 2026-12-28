@@ -613,8 +613,7 @@ impl Write for Log {
     }
 }
 
-#[tokio::test]
-async fn debug_log_names_original_id() {
+fn recording() -> (Log, tracing::subscriber::DefaultGuard) {
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -623,7 +622,44 @@ async fn debug_log_names_original_id() {
         .with_max_level(Level::DEBUG)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = subscriber::set_default(subscriber);
+    (log, subscriber::set_default(subscriber))
+}
+
+fn missing_credential(log: &Log) -> String {
+    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let warning = output
+        .lines()
+        .find(|line| line.contains("Credential 'missing' not found in credential_list"))
+        .unwrap();
+    assert!(warning.contains("WARN"));
+    assert!(!warning.contains("sk-batch-read"));
+    output
+}
+
+#[tokio::test]
+async fn warn_before_provider_filter() {
+    let (log, _guard) = recording();
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let mut models = deployment("first", "a", "https://unused.invalid").replace(
+        "openai/gpt-4o",
+        "azure/gpt-4o\n      litellm_credential_name: missing",
+    );
+    models.push_str(deployment("second", "b", &base).trim_start_matches("model_list:\n"));
+    let (state, _) = gateway(&models);
+    let app = router(state, Router::new(), Router::new());
+    let response = app.oneshot(delete("/openai/v1/files/f")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        seen_lines(&seen),
+        ["DELETE /v1/files/f Bearer sk-batch-read"]
+    );
+    let output = missing_credential(&log);
+    assert!(!output.contains("Deleted file using model: first"));
+}
+
+#[tokio::test]
+async fn debug_log_names_original_id() {
+    let (log, _guard) = recording();
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let models = deployment("m", "d", &base).replace(
         "openai/gpt-4o",
@@ -635,13 +671,7 @@ async fn debug_log_names_original_id() {
     let response = app.oneshot(delete(&format!("/files/{id}"))).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(seen_lines(&seen).len(), 1);
-    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    let warning = output
-        .lines()
-        .find(|line| line.contains("Credential 'missing' not found in credential_list"))
-        .unwrap();
-    assert!(warning.contains("WARN"));
-    assert!(!warning.contains("sk-batch-read"));
+    let output = missing_credential(&log);
     assert!(
         output.contains("Deleted file using model: m, original_id: f"),
         "{output}"

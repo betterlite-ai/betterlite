@@ -100,11 +100,11 @@ impl CredentialSource for DeleteCatalog<'_> {
         let name = selected.model;
         let (prefix, _) = name.split_once('/').unwrap_or(("openai", ""));
         let provider = text_of(params, "custom_llm_provider").unwrap_or_else(|| prefix.to_owned());
+        let mut trusted = project(params)?;
+        self.overlay(text_of(params, "litellm_credential_name"), &mut trusted);
         if self.provider.is_some_and(|expected| expected != provider) {
             return Ok(None);
         }
-        let mut trusted = project(params)?;
-        self.overlay(text_of(params, "litellm_credential_name"), &mut trusted);
         let mut fields = Fields::from([
             ("model".to_owned(), Text(name)),
             ("custom_llm_provider".to_owned(), Text(provider)),
