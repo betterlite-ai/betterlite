@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigError;
@@ -8,9 +8,11 @@ use betterlite_config::sections::deployment_request_params::{self, DeploymentReq
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
 use betterlite_config::sections::{provider_resolution, xai_oauth_settings};
 use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::{CatalogTables, ResolutionContext};
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
@@ -176,9 +178,12 @@ pub(super) fn resolve_entry(
 
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
 pub(crate) struct RowInputs {
-    defaults: OpenAiDefaults,
+    pub(crate) defaults: OpenAiDefaults,
     pub(crate) globals: GlobalCredentials,
-    pub(crate) tables: CatalogTables,
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) model_cost: Arc<CatalogStore>,
+    providers: BTreeSet<String>,
+    registry: JSONProviderRegistry,
     pub(crate) startup: BTreeMap<String, usize>,
     azure: Arc<Composition>,
     bases: AnthropicBases,
@@ -192,18 +197,35 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
-        let mut tables = CatalogTables::new(model_cost);
-        tables.environment = environment;
-        tables.custom_providers = custom_providers(config);
+        let startup = startup_ids(config, &environment);
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
-            startup: startup_ids(config, &tables.environment),
-            tables,
+            startup,
+            environment,
+            model_cost,
+            providers: custom_providers(config),
+            registry: JSONProviderRegistry::load(),
             azure,
             bases: AnthropicBases::new(config),
             credentials: config.sections.anthropic_credentials.clone(),
         }
+    }
+
+    pub(crate) fn with_context<T, F>(&self, lookup: F) -> T
+    where
+        F: FnOnce(&ResolutionContext<'_>) -> T,
+    {
+        let snapshot = self.model_cost.load();
+        lookup(&ResolutionContext {
+            catalog: &snapshot.catalog,
+            known_model_names: &BTreeSet::new(),
+            custom_providers: &self.providers,
+            environment: &self.environment,
+            registry: self.registry.clone(),
+            policies: ProviderPolicies::default(),
+            globals: self.globals.clone(),
+        })
     }
 
     pub(crate) fn resolve(
@@ -211,18 +233,17 @@ impl RowInputs {
         deployment: &ModelDeployment,
         litellm_params: &JsonObject,
     ) -> Result<ChatDeployment, RowError> {
-        let sections = EntrySections::of_row(litellm_params, &self.tables.environment)?;
-        let snapshot = self.tables.model_cost.load();
-        let mut resolution = self.tables.context(&snapshot);
-        resolution.globals.clone_from(&self.globals);
-        let inputs = EntryInputs {
-            defaults: &self.defaults,
-            resolution: &resolution,
-            azure: &self.azure,
-            bases: &self.bases,
-            credentials: &self.credentials,
-        };
-        Ok(resolve_entry(&inputs, deployment, sections)?)
+        let sections = EntrySections::of_row(litellm_params, &self.environment)?;
+        self.with_context(|resolution| {
+            let inputs = EntryInputs {
+                defaults: &self.defaults,
+                resolution,
+                azure: &self.azure,
+                bases: &self.bases,
+                credentials: &self.credentials,
+            };
+            Ok(resolve_entry(&inputs, deployment, sections)?)
+        })
     }
 }
 

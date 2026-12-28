@@ -24,7 +24,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
-use crate::app::inference::completion_target::targets::Attempt;
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
@@ -41,11 +41,16 @@ pub(crate) enum Leg {
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
-    pub(crate) failure: Arc<FailureExit>,
     pub(crate) leg: Leg,
 }
 
-impl ChatTarget {
+// Embeddings reuse the deployment picker without opening a chat failure exit.
+pub(super) struct LoggedTarget {
+    pub(super) picker: ChatTarget,
+    pub(super) failure: Arc<FailureExit>,
+}
+
+impl LoggedTarget {
     async fn attempt(
         &self,
         mut request: RequestMap,
@@ -57,11 +62,11 @@ impl ChatTarget {
         if let Some(handle) = logging {
             request.insert(
                 "acompletion".to_owned(),
-                Json::Bool(matches!(self.leg, Leg::Async)),
+                Json::Bool(matches!(self.picker.leg, Leg::Async)),
             );
             record_attempt(handle, &request)?;
         }
-        let outcome = self.dispatch(request, logging, attempt).await;
+        let outcome = self.picker.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);
@@ -86,9 +91,9 @@ impl ChatTarget {
 }
 
 #[async_trait]
-impl CallTarget for ChatTarget {
+impl CallTarget for LoggedTarget {
     fn name(&self) -> &'static str {
-        match self.leg {
+        match self.picker.leg {
             Leg::Async => "acompletion",
             Leg::Blocking => "completion",
         }
@@ -146,7 +151,11 @@ fn exception_facts(error: &CallError) -> ExceptionFacts {
     facts
 }
 
-impl ChatTarget {
+impl DeploymentPick for ChatTarget {
+    fn client(&self) -> &Client {
+        &self.client
+    }
+
     // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
@@ -157,27 +166,7 @@ impl ChatTarget {
                 .find(|deployment| deployment.model_id == id)
                 .or_else(|| startup.get(*self.rows.startup.get(id)?))
         {
-            let mut picked = found.clone();
-            if let Some(Json::Text(key)) = request.get("api_key") {
-                picked.api_key = Some(SecretString::from(key.clone()));
-            }
-            if picked.litellm_model.contains('*')
-                && let Some(Json::Text(model)) = request.get("model")
-            {
-                picked.litellm_model.clone_from(model);
-                match &mut picked.provider {
-                    Provider::OpenAi { model: name } => model
-                        .strip_prefix("openai/")
-                        .unwrap_or(model)
-                        .clone_into(name),
-                    Provider::Unsupported { model: name } => {
-                        let prefix = name.strip_suffix(&found.litellm_model).unwrap_or_default();
-                        let bare = model.strip_prefix(prefix).unwrap_or(model);
-                        *name = format!("{prefix}{bare}");
-                    }
-                }
-            }
-            return Ok(picked);
+            return Ok(for_attempt(found, request));
         }
         let mut row = row_of(request, wanted);
         // A direct call must never inherit a configured row's mock, TLS settings or provider credentials.
@@ -188,6 +177,30 @@ impl ChatTarget {
             .resolve(&row, request)
             .map_err(|error| row_error(&self.client, &row.model_name, error))
     }
+}
+
+fn for_attempt(found: &ChatDeployment, request: &RequestMap) -> ChatDeployment {
+    let mut picked = found.clone();
+    if let Some(Json::Text(key)) = request.get("api_key") {
+        picked.api_key = Some(SecretString::from(key.clone()));
+    }
+    if picked.litellm_model.contains('*')
+        && let Some(Json::Text(model)) = request.get("model")
+    {
+        picked.litellm_model.clone_from(model);
+        match &mut picked.provider {
+            Provider::OpenAi { model: name } => model
+                .strip_prefix("openai/")
+                .unwrap_or(model)
+                .clone_into(name),
+            Provider::Unsupported { model: name } => {
+                let prefix = name.strip_suffix(&found.litellm_model).unwrap_or_default();
+                let bare = model.strip_prefix(prefix).unwrap_or(model);
+                *name = format!("{prefix}{bare}");
+            }
+        }
+    }
+    picked
 }
 
 // main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote

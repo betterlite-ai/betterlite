@@ -24,7 +24,7 @@ use chrono::Utc;
 use thiserror::Error;
 
 use self::assemble::parts;
-use self::chat_target::{ChatTarget, Leg};
+use self::chat_target::{ChatTarget, Leg, LoggedTarget};
 use self::check_loggers::register_check_loggers;
 use self::settings::router_settings;
 use crate::app::inference::completion_target::{Client, SetupError};
@@ -162,19 +162,17 @@ pub(crate) fn assemble_completion(
             identity::catalog_ids(seam.config, &router.catalog_snapshot(), &inputs.startup);
     }
     let rows = Arc::new(inputs);
-    let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
-        client: Arc::clone(&client),
-        rows: Arc::clone(&rows),
-        failure: Arc::clone(&failure),
-        leg: Leg::Async,
-    });
-    let sync_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {
-        client,
-        rows,
-        failure,
-        leg: Leg::Blocking,
-    });
-    assemble_with_targets(state, seam, async_target, sync_target)
+    let target = |leg| -> Arc<dyn CallTarget> {
+        Arc::new(LoggedTarget {
+            picker: ChatTarget {
+                client: Arc::clone(&client),
+                rows: Arc::clone(&rows),
+                leg,
+            },
+            failure: Arc::clone(&failure),
+        })
+    };
+    assemble_with_targets(state, seam, target(Leg::Async), target(Leg::Blocking))
 }
 
 fn assemble_with_targets(

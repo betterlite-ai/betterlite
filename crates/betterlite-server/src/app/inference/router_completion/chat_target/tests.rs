@@ -51,9 +51,10 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::{ChatTarget, Leg, exception_facts};
+use super::{ChatTarget, Leg, LoggedTarget, exception_facts};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::slot::chat_calls;
 use crate::app::inference::router_completion::assemble::parts;
@@ -89,19 +90,21 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
     state
 }
 
-fn target(state: &ServerState) -> ChatTarget {
+fn target(state: &ServerState) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
-    ChatTarget {
-        client: Arc::new(Client::over_calls(state, seam.calls)),
+    LoggedTarget {
         failure: Arc::new(exit),
-        rows: Arc::new(RowInputs::new(
-            &state.config,
-            state.shared.environment.clone(),
-            Arc::clone(&state.executor.model_cost),
-            Arc::clone(&state.azure_runtime.composition),
-        )),
-        leg: Leg::Async,
+        picker: ChatTarget {
+            client: Arc::new(Client::over_calls(state, seam.calls)),
+            rows: Arc::new(RowInputs::new(
+                &state.config,
+                state.shared.environment.clone(),
+                Arc::clone(&state.executor.model_cost),
+                Arc::clone(&state.azure_runtime.composition),
+            )),
+            leg: Leg::Async,
+        },
     }
 }
 
@@ -134,16 +137,16 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
     let state = installed(upstream.address);
     let chat = target(&state);
     assert!(Arc::ptr_eq(
-        &chat.client.calls,
+        &chat.picker.client.calls,
         &state.chat_calls().unwrap()
     ));
     let request = attempt(r#","model_info":{"id":"dep-one"}"#);
-    let picked = chat.pick(&request).unwrap();
+    let picked = chat.picker.pick(&request).unwrap();
     let startup = &state.executor.deployments[0];
     assert_eq!(picked.model_id, startup.model_id);
     assert_eq!(picked.endpoint, startup.endpoint);
     // the dispatch runs on the startup executor, whose outbound clients are keyed by the startup deployment's id
-    let executor = &chat.client.calls.executor;
+    let executor = &chat.picker.client.calls.executor;
     assert!(Arc::ptr_eq(executor, &state.executor));
     assert!(Arc::ptr_eq(
         &executor.client.deployments,
@@ -188,7 +191,7 @@ async fn typed_router_id_selects_the_startup_row_in_file_order() {
     let startup = &state.executor.deployments[0];
     assert_ne!(id, startup.model_id);
     let request = attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
-    let picked = target(&state).pick(&request).unwrap();
+    let picked = target(&state).picker.pick(&request).unwrap();
     assert_eq!(picked.model_id, startup.model_id);
     assert!(state.executor.client.deployments.contains_key(&id));
 }
@@ -210,7 +213,7 @@ async fn a_new_router_row_keeps_its_xai_oauth_flag() {
         r#"{"model":"xai/grok-4","model_info":{"id":"dep-new"},"use_xai_oauth":true}"#,
     )
     .unwrap();
-    assert!(target(&state).pick(&request).unwrap().use_xai_oauth);
+    assert!(target(&state).picker.pick(&request).unwrap().use_xai_oauth);
 }
 
 #[tokio::test]
@@ -492,7 +495,7 @@ async fn a_request_without_model_info_resolves_from_its_own_model_and_credential
         upstream.address
     ))
     .unwrap();
-    let picked = target(&state).pick(&request).unwrap();
+    let picked = target(&state).picker.pick(&request).unwrap();
     assert_eq!(picked.model_group, "openai/gpt-4o");
     let clients = &state.executor.client.deployments;
     assert!(!clients.contains_key(&picked.model_id));
@@ -588,7 +591,7 @@ async fn the_attempt_keeps_the_routers_alternate_metadata_and_api_base() {
         r#"{{"model":"openai/gpt-4o","messages":[{{"role":"user","content":"hi"}}],"api_base":"http://{}/v1","api_key":"live-key","model_info":{{"id":"live"}},"litellm_metadata":{{"model_group":"mapped","deployment":"openai/gpt-4o","model_group_alias":"alias","api_base":"http://{}/v1"}}}}"#,
         upstream.address, upstream.address
     )).unwrap();
-    assert_eq!(chat.pick(&request).unwrap().model_group, "mapped");
+    assert_eq!(chat.picker.pick(&request).unwrap().model_group, "mapped");
     let expected = request.get("litellm_metadata").cloned().unwrap();
     let base = request.get("api_base").cloned().unwrap();
     chat.call(request, Some(&handle)).await.unwrap();
@@ -820,7 +823,7 @@ async fn direct_calls_cannot_select_a_configured_mock_by_model_name() {
         upstream.address
     ));
     let chat = target(&state);
-    assert_ne!(chat.pick(&request).unwrap().model_id, "gpt-4o");
+    assert_ne!(chat.picker.pick(&request).unwrap().model_id, "gpt-4o");
     chat.call(request, None).await.unwrap();
     assert_bearer(upstream, "direct-key");
 }
@@ -919,7 +922,7 @@ async fn wildcard_keeps_the_configured_provider_prefix_once(#[case] expanded: &s
     let chat = target(&state);
     let mut request = attempt(r#","model_info":{"id":"pattern"}"#);
     request.insert("model".to_owned(), Json::Text(expanded.to_owned()));
-    let picked = chat.pick(&request).unwrap();
+    let picked = chat.picker.pick(&request).unwrap();
     let Provider::Unsupported { model } = picked.provider else {
         panic!("the wildcard uses the Anthropic adapter");
     };

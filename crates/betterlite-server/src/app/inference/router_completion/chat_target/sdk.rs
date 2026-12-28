@@ -24,7 +24,7 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime
 
 use super::dispatch::calls_for;
 use super::{ChatTarget, Leg, model_info_id, seconds};
-use crate::app::inference::completion_target::targets::Attempt;
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -123,19 +123,13 @@ impl ModelMetadata for ChatTarget {
         &self,
         lookup: &ProviderLookup<'_>,
     ) -> Result<ResolvedModel, ResolutionError> {
-        let tables = &self.rows.tables;
-        let snapshot = tables.model_cost.load();
-        let mut context = tables.context(&snapshot);
-        context.globals.clone_from(&self.rows.globals);
-        resolve(
-            &ResolutionRequest {
-                model: lookup.model,
-                custom_llm_provider: lookup.custom_llm_provider,
-                api_base: lookup.api_base,
-                api_key: lookup.api_key,
-            },
-            &context,
-        )
+        let request = ResolutionRequest {
+            model: lookup.model,
+            custom_llm_provider: lookup.custom_llm_provider,
+            api_base: lookup.api_base,
+            api_key: lookup.api_key,
+        };
+        self.rows.with_context(|context| resolve(&request, context))
     }
 
     fn chat_policy<'config>(
