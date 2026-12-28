@@ -52,6 +52,7 @@ out_of_scope:
   - "The router endpoint methods themselves and their destination guard: B8355."
   - "Workload identity exchange errors, HTTPS proxy routing and concurrent token refresh in the shared OpenAI client belong to B10668."
   - "Redirect cookie matching beyond name, host and path (host-only versus Domain cookies, the Port attribute, percent-escape path normalization, the localhost.local effective host) belongs to B10669."
+  - "Several Content-Type values in OPENAI_CUSTOM_HEADERS, which the SDK joins with commas before its multipart check (openai/_base_client.py:545-557): B10669."
 pitfalls:
   - The blocking and async video list paths differ in LiteLLM; keep the routing metadata on avideo_list while dropping it from the blocking call.
 review_level: standard
