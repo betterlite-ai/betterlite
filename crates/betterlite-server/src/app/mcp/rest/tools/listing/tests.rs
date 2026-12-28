@@ -1,0 +1,236 @@
+#![cfg(test)]
+
+use crate::app::mcp::state::McpState;
+use crate::routes::tests::{empty_config, state_for};
+use axum::Router;
+use betterlite_mcp::server_record::MCPServer as Server;
+use rmcp::model::{
+    ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{RoleServer, ServerHandler};
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_mcp::credentials::AuthValue;
+use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault};
+use betterlite_mcp::rest_access::headers::ServerAuthHeader;
+use betterlite_server_mcp::mcp::catalog_guard::{
+    CatalogAlert,
+    types::{MCPServer, MCPTool},
+};
+use betterlite_server_mcp::mcp::tool_listing::catalog::CatalogLogging;
+use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError};
+use futures_util::future::BoxFuture;
+use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+
+use super::ServerListing;
+use crate::api::mcp_rest_tools::{
+    error::ToolFetchError,
+    ports::{FaultTag, ServerToolsRequest},
+};
+
+struct Logging;
+
+impl CatalogLogging for Logging {
+    fn scan<'call>(
+        &'call self,
+        _server: &'call MCPServer,
+        tools: Vec<MCPTool>,
+        _drift: Option<CatalogAlert>,
+    ) -> BoxFuture<'call, Vec<MCPTool>> {
+        Box::pin(async move { tools })
+    }
+}
+
+#[rstest]
+#[case::with_guardrails(true)]
+#[case::catalog(false)]
+fn listing_keeps_the_caller(#[case] guardrails: bool) {
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([(
+        "user_id".to_owned(),
+        JsonData::String("mcp-owner".to_owned()),
+    )])))
+    .unwrap();
+    let server =
+        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+            .unwrap();
+    let raw = BTreeMap::from([("test-header".to_owned(), "kept".to_owned())]);
+    let listing = ServerListing::from(ServerToolsRequest {
+        server: &server,
+        server_auth_header: Some(ServerAuthHeader::Shared(SecretString::from("shared"))),
+        extra_headers: Some(BTreeMap::from([(
+            "Authorization".to_owned(),
+            "Bearer forwarded".to_owned(),
+        )])),
+        raw_headers: &raw,
+        client_ip: Some("192.0.2.1"),
+        user_auth: Some(&caller),
+        guardrails,
+    });
+    let request = listing.request(&Logging);
+    assert!(std::ptr::eq(request.caller.auth.unwrap(), &caller));
+    assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
+    assert_eq!(
+        request
+            .caller
+            .raw_headers
+            .first()
+            .unwrap()
+            .1
+            .expose_secret(),
+        "kept"
+    );
+    assert_eq!(
+        request
+            .extra_headers
+            .get("Authorization")
+            .unwrap()
+            .expose_secret(),
+        "Bearer forwarded"
+    );
+    assert!(
+        matches!(request.mcp_auth_header,Some(AuthValue::Text(value)) if value.expose_secret()=="shared")
+    );
+    assert_eq!(request.logging.is_some(), guardrails);
+    assert!(!request.add_prefix);
+}
+
+#[test]
+fn per_server_headers_stay_named() {
+    let raw = BTreeMap::new();
+    let server =
+        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+            .unwrap();
+    let listing = ServerListing::from(ServerToolsRequest {
+        server: &server,
+        server_auth_header: Some(ServerAuthHeader::PerServer(BTreeMap::from([(
+            "X-Key".to_owned(),
+            SecretString::from("per-server"),
+        )]))),
+        extra_headers: None,
+        raw_headers: &raw,
+        client_ip: None,
+        user_auth: None,
+        guardrails: false,
+    });
+    let request = listing.request(&Logging);
+    assert!(request.caller.auth.is_none());
+    assert!(request.extra_headers.is_empty());
+    assert!(
+        matches!(request.mcp_auth_header,Some(AuthValue::Headers(map)) if map.get("X-Key").unwrap().expose_secret()=="per-server")
+    );
+}
+
+#[rstest]
+#[case::auth(ListFaultCategory::AuthRequired, FaultTag::AuthRequired)]
+#[case::forbidden(ListFaultCategory::Forbidden, FaultTag::Forbidden)]
+#[case::timeout(ListFaultCategory::Timeout, FaultTag::Timeout)]
+#[case::unreachable(ListFaultCategory::Unreachable, FaultTag::Unreachable)]
+#[case::upstream(ListFaultCategory::UpstreamError, FaultTag::UpstreamError)]
+#[case::internal(ListFaultCategory::Internal, FaultTag::Internal)]
+fn retains_listing_fault(#[case] tag: ListFaultCategory, #[case] expected: FaultTag) {
+    let failure = ListingError::Failed {
+        carrier: ListCarrier::ServerList {
+            fault: ServerListFault {
+                tag,
+                status_code: Some(503),
+            },
+            server_name: "toolsrv".to_owned(),
+        },
+        source: Box::new(Failure::Connection(std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused,
+        ))),
+    };
+    assert!(
+        matches!(ToolFetchError::from(failure),ToolFetchError::Listed(error) if error.fault.tag==expected && error.fault.status_code==Some(503) && error.server_name=="toolsrv")
+    );
+}
+
+#[test]
+fn retains_upstream_challenge() {
+    let failure = ListingError::Failed {
+        carrier: ListCarrier::UpstreamAuth {
+            status_code: 401,
+            www_authenticate: Some("Bearer".to_owned()),
+            server_name: "toolsrv".to_owned(),
+        },
+        source: Box::new(Failure::Connection(std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused,
+        ))),
+    };
+    assert!(
+        matches!(ToolFetchError::from(failure),ToolFetchError::UpstreamAuth(error) if error.status_code==401 && error.www_authenticate.as_deref()==Some("Bearer") && error.server_name=="toolsrv")
+    );
+}
+
+struct Catalog;
+
+impl ServerHandler for Catalog {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> {
+        ready(Ok(ListToolsResult::with_all_items(vec![Tool::new(
+            "serialize",
+            "Return JSON",
+            JsonObject::new(),
+        )])))
+    }
+}
+
+#[tokio::test]
+async fn rest_keeps_unprefixed_names() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service: StreamableHttpService<Catalog, LocalSessionManager> = StreamableHttpService::new(
+        || Ok(Catalog),
+        Arc::default(),
+        StreamableHttpServerConfig::default(),
+    );
+    let app = Router::new().nest_service("/mcp", service);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut server: Server =
+        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+            .unwrap();
+    server.fields.url = Some(format!("http://{address}/mcp"));
+    let raw = BTreeMap::new();
+    let input = ServerListing::from(ServerToolsRequest {
+        server: &server,
+        server_auth_header: None,
+        extra_headers: None,
+        raw_headers: &raw,
+        client_ip: None,
+        user_auth: None,
+        guardrails: true,
+    });
+    let listing = &mcp.upstream.as_ref().unwrap().listing;
+    let tools = Box::pin(input.list_server_tools(listing, &Logging))
+        .await
+        .unwrap();
+    tasks.shutdown().await;
+    assert_eq!(tools.len(), 1);
+    let tool = tools.first().unwrap();
+    assert_eq!(tool.name, "serialize");
+    assert_eq!(tool.description.as_deref(), Some("Return JSON"));
+}
