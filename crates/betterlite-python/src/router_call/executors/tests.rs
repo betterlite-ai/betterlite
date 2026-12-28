@@ -614,7 +614,16 @@ async fn video_credentials_boolean_before_file_for_references_only() {
     let literal_server = https_origin(&literal);
     let roots = NamedTempFile::new().unwrap();
     let env_server = https_origin(&roots);
+    let other_roots = NamedTempFile::new().unwrap();
+    fs::copy(roots.path(), other_roots.path()).unwrap();
     verify_content("reference_named_true", true, roots, env_server).await;
+    verify_content(
+        "reference_named_true",
+        false,
+        other_roots,
+        literal_server.clone(),
+    )
+    .await;
     let unrelated = NamedTempFile::new().unwrap();
     let _other = https_origin(&unrelated);
     verify_content("literal_named_true", true, unrelated, literal_server).await;
