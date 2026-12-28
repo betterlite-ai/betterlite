@@ -82,19 +82,14 @@ impl GrantReply {
     // MSAL caches terminal replies for integer seconds even though Azure Core accepts fractional waits.
     pub fn throttle_seconds(&self) -> Result<i64, GrantError> {
         let Some(header) = &self.retry_after else {
-            return Ok(if matches!(self.status, 400 | 429 | 500..) {
-                60
-            } else {
-                0
+            return Ok(match self.status {
+                400 | 429 | 500.. => 60,
+                _ => 0,
             });
         };
-        let integer = Regex::new(r"^[+-]?[0-9](_?[0-9])*$").map_err(|error| {
-            rejected(
-                self.status,
-                self.content_type.clone(),
-                ReplyError::Pattern(error),
-            )
-        })?;
+        let integer = Regex::new(r"^[+-]?[0-9](_?[0-9])*$")
+            .map_err(ReplyError::Pattern)
+            .map_err(|error| rejected(self.status, self.content_type.clone(), error))?;
         let raw = header.trim();
         if !integer.is_match(raw) {
             return Ok(60);

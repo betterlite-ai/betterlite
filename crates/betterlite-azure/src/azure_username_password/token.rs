@@ -5,6 +5,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_with::rust::unwrap_or_skip;
+use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
@@ -242,7 +243,7 @@ fn reject_federated(
     Ok(())
 }
 
-pub type Throttle = Option<(Range<i64>, GrantReply)>;
+pub type Throttle = Option<(Range<i64>, [String; 4], SecretString, GrantReply)>;
 
 pub fn request_token(
     transport: &dyn Transport,
@@ -252,11 +253,19 @@ pub fn request_token(
     throttle: &mut Throttle,
 ) -> Result<PasswordToken, UsernamePasswordError> {
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
-    reject_federated(transport, &authority.instance, &input.username)?;
     let now = clock.now_unix_seconds();
-    if let Some((_, reply)) = throttle.as_ref().filter(|(valid, _)| valid.contains(&now)) {
+    let endpoint = &authority.token_endpoint;
+    let password = input.password.expose_secret().as_bytes();
+    let key = [endpoint, &input.client_id, &input.username, &decorated];
+    if let Some((valid, previous, secret, reply)) = throttle
+        && valid.contains(&now)
+        && previous.each_ref() == key
+        && bool::from(password.ct_eq(secret.expose_secret().as_bytes()))
+    {
         return reply.decode(&input.client_id, now);
     }
+    *throttle = None;
+    reject_federated(transport, &authority.instance, &input.username)?;
     let request = HttpRequest {
         method: HttpMethod::Post,
         url: authority.token_endpoint.clone(),
@@ -267,7 +276,17 @@ pub fn request_token(
     let reply = transport.send_grant(&request, clock)?;
     let received = clock.now_unix_seconds();
     let result = reply.decode(&input.client_id, received);
+    if let Err(UsernamePasswordError::Authentication {
+        source: PasswordTokenError::RejectedReply { .. },
+        ..
+    }) = &result
+    {
+        return result;
+    }
     let ttl = reply.throttle_seconds()?;
-    *throttle = (ttl > 0).then(|| (received..received.saturating_add(ttl), reply));
+    if ttl > 0 {
+        let valid = received..received.saturating_add(ttl);
+        *throttle = Some((valid, key.map(Clone::clone), input.password.clone(), reply));
+    }
     result
 }

@@ -13,9 +13,19 @@ use tokio::time::sleep;
 
 pub struct ProductionClock;
 
+impl ProductionClock {
+    fn unix_seconds() -> i64 {
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_secs();
+        i64::try_from(elapsed).unwrap_or(i64::MAX)
+    }
+}
+
 impl TokenClock for ProductionClock {
     fn now_unix_seconds(&self) -> i64 {
-        i64::try_from(self.now_unix().as_secs()).unwrap_or(i64::MAX)
+        Self::unix_seconds()
     }
 
     fn now_unix(&self) -> Duration {
@@ -27,7 +37,10 @@ impl TokenClock for ProductionClock {
 
 impl OidcClock for ProductionClock {
     fn now_unix_seconds(&self) -> f64 {
-        self.now_unix().as_secs_f64()
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO);
+        elapsed.as_secs_f64()
     }
 }
 
@@ -83,6 +96,6 @@ impl ArcHost for ProductionHost {
     }
 
     fn now_unix_seconds(&self) -> i64 {
-        TokenClock::now_unix_seconds(&ProductionClock)
+        ProductionClock::unix_seconds()
     }
 }

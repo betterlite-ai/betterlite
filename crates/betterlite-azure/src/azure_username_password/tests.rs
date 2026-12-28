@@ -15,7 +15,7 @@ use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 use crate::azure_client_secret::transport::{Clock, HttpReply};
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
-use crate::azure_username_password::token::PasswordTokenError;
+use crate::azure_username_password::token::{PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
     GrantReply, HttpRequest, ReplyError, Transport, retry_delay, retry_post,
 };
@@ -467,7 +467,8 @@ impl Transport for ThrottledEndpoint {
             &mut |_| {
                 let response = self.send(post)?;
                 let mut headers = HeaderMap::new();
-                if response.status == 429 {
+                headers.insert("content-type", HeaderValue::from_static("application/json"));
+                if matches!(response.status, 200 | 429) {
                     headers.insert("retry-after", HeaderValue::from_static(self.delay));
                 }
                 Ok(UpstreamResponse {
@@ -514,13 +515,14 @@ fn terminal_throttle(#[case] delay: &'static str, #[case] seconds: i64) {
     let first = credential.token().unwrap_err();
     assert_eq!(first.wire_status(), Some(429));
     assert!(first.to_string().contains("last_reply"));
+    let sent = fixture.transport.requests();
     assert_eq!(fixture.transport.posts().len(), 4);
     if seconds > 0 {
         fixture.clock.set(fixture::NOW + seconds - 1);
         let cached = credential.token().unwrap_err();
         assert_eq!(cached.to_string(), first.to_string());
         assert_eq!(cached.wire_status(), Some(429));
-        assert_eq!(fixture.transport.posts().len(), 4);
+        assert_eq!(fixture.transport.requests(), sent);
     }
     fixture.clock.set(fixture::NOW + seconds);
     assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
@@ -550,6 +552,96 @@ fn default_throttle(#[case] status: u16, #[case] seconds: i64) {
     fixture.clock.set(fixture::NOW + seconds);
     assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
     assert_eq!(fixture.transport.posts().len(), 2);
+}
+
+#[test]
+fn malformed_grant_is_not_cached() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(400, "/oauth2/v2.0/token", "{"),
+        token(&token_body()),
+    ]);
+    let endpoint = ThrottledEndpoint {
+        transport: Arc::clone(&fixture.transport),
+        delay: "0",
+    };
+    let clock = Arc::clone(&fixture.clock);
+    let credential = UsernamePasswordProvider::new(
+        &input_for(USERNAME, "password", None),
+        None,
+        Arc::new(endpoint),
+        clock,
+    )
+    .unwrap();
+    let failure = credential.token().unwrap_err();
+    let cause = rejection_cause(failure, 400, Some("application/json"));
+    assert!(matches!(cause, ReplyError::Json(_)));
+    assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 2);
+}
+
+#[rstest]
+#[case::scope(HOST, CLIENT, USERNAME, "password", "scope-two")]
+#[case::endpoint("other.example", CLIENT, USERNAME, "password", "scope-one")]
+#[case::client(HOST, "another", USERNAME, "password", "scope-one")]
+#[case::user(HOST, CLIENT, "another", "password", "scope-one")]
+#[case::password(HOST, CLIENT, USERNAME, "changed", "scope-one")]
+fn throttle_grant_key(
+    #[case] host: &str,
+    #[case] client: &str,
+    #[case] user: &str,
+    #[case] password: &str,
+    #[case] scope: &str,
+) {
+    let fixture = Fixture::new(vec![
+        token(&token_body()),
+        token(&scenarios::second_token_body()),
+    ]);
+    let endpoint = ThrottledEndpoint {
+        transport: Arc::clone(&fixture.transport),
+        delay: "30",
+    };
+    let mut throttle = None;
+    let mut fetch = |instance, credentials| {
+        let mut authority = grant::authority();
+        authority.token_endpoint = fixture::token_url(instance);
+        request_token(
+            &endpoint,
+            &*fixture.clock,
+            &authority,
+            credentials,
+            &mut throttle,
+        )
+        .unwrap()
+    };
+    let first = input_for(USERNAME, "password", Some("scope-one"));
+    let second = input(client, user, password, Some(scope));
+    assert_eq!(fetch(HOST, &first).access_token.expose_secret(), "tok-1");
+    assert_eq!(fetch(HOST, &first).access_token.expose_secret(), "tok-1");
+    assert_eq!(fetch(host, &second).access_token.expose_secret(), "tok-2");
+    assert_eq!(fixture.transport.requests().len(), 4);
+}
+
+#[test]
+fn expired_throttle_stays_evicted() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(429, "/oauth2/v2.0/token", "{}"),
+        Reply::failure("/oauth2/v2.0/token"),
+        token(&token_body()),
+    ]);
+    let credential = fixture
+        .provider(&input_for(USERNAME, "password", None))
+        .unwrap();
+    assert_eq!(credential.token().unwrap_err().wire_status(), Some(429));
+    fixture.clock.set(fixture::NOW + 60);
+    assert!(matches!(
+        credential.token(),
+        Err(UsernamePasswordError::Transport { .. })
+    ));
+    fixture.clock.set(fixture::NOW + 1);
+    assert_eq!(credential.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 3);
 }
 
 #[test]

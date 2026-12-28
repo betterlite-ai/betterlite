@@ -62,7 +62,7 @@ impl Transport for Endpoint<'_> {
     }
 }
 
-fn authority() -> Authority {
+pub(super) fn authority() -> Authority {
     Authority {
         instance: HOST.to_owned(),
         tenant: "organizations".to_owned(),
