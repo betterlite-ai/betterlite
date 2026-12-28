@@ -14,6 +14,7 @@ use self::openai::{
     run_speech, run_transcription, speech_connection, transcription_connection,
     transcription_request,
 };
+use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
@@ -21,10 +22,16 @@ use super::calls::{
 };
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::routing::simple_shuffle::pick_deployment;
+use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
@@ -38,6 +45,7 @@ use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::Audio;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
+use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -60,9 +68,16 @@ pub(crate) struct ProductionCalls<Context> {
 }
 #[async_trait]
 impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
-    async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
+    async fn speech(&self, mut call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
+        let rows = &executor.deployments;
+        let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
+        let route = call.route(state, deployment, index)?;
+        if route.submission.is_some() {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            return speech::speech(server, call, deployment, index, &route).await;
+        }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             return vertex::speech(server, deployment, model, call, &self.vertex_mint).await;
@@ -72,8 +87,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             let request = SpeechRequest {
                 model,
                 input: call.input,
-                voice: call.voice,
-                options: call.options,
+                voice: call.named_voice()?,
+                options: &call.options,
             };
             let response = if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
@@ -91,7 +106,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             });
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        speech::speech(server, call, deployment).await
+        speech::speech(server, call, deployment, index, &route).await
     }
     async fn transcription(
         &self,
@@ -152,6 +167,28 @@ impl<Context> ProductionCalls<Context> {
         transcription::transcription(server, call, deployment).await
     }
 }
+async fn build_client(
+    state: &ServerState,
+    tls: TlsPolicy,
+    limits: TransportLimits,
+    policy: Arc<ProxyPolicy>,
+) -> Result<ProxiedClient, AudioFailure> {
+    let shared = &state.shared.client;
+    // Applying TLS policy can read SSL_CERT_FILE synchronously.
+    let mut client = shared
+        .tracker
+        .spawn_blocking(move || {
+            let builder = apply_policy(base_builder(), &tls)?;
+            ProxiedClient::build(builder, &policy, limits).map_err(TlsError::Http)
+        })
+        .await
+        .map_err(client_failure)?
+        .map_err(client_failure)?;
+    client.tracker = shared.tracker.clone();
+    client.network_mock = shared.network_mock;
+    Ok(client)
+}
+
 async fn openai_transcription(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
