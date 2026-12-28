@@ -421,7 +421,7 @@ fn incomplete_results() {
     assert_eq!(bare_error.wire_status(), Some(200));
     assert!(matches!(
         bare_error,
-        UsernamePasswordError::Token(PasswordTokenError::Record(_))
+        UsernamePasswordError::Token(200, PasswordTokenError::Record(_))
     ));
     let claims_without_expiry = r#"{"access_token":"tok","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#;
     let fixture = Fixture::new(vec![openid(HOST), token(claims_without_expiry)]);
@@ -433,9 +433,10 @@ fn incomplete_results() {
     assert_eq!(expiry_error.wire_status(), Some(200));
     assert!(matches!(
         expiry_error,
-        UsernamePasswordError::Token(PasswordTokenError::Shared(
-            ClientSecretError::TokenExpiresInMissing
-        ))
+        UsernamePasswordError::Token(
+            200,
+            PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing)
+        )
     ));
 }
 

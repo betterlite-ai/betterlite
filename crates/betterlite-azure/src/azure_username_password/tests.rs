@@ -4,15 +4,19 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use betterlite_http::proxy::limits::read_bounded;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{UpstreamResponse, base_builder};
+use futures_util::future::join;
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 use tracing::subscriber::with_default;
 use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -674,27 +678,115 @@ fn throttle_scope_and_rollback() {
     assert_eq!(fixture.transport.posts().len(), 3);
 }
 
-#[test]
-fn transport_retry_deadline() {
-    let fixture = Fixture::new(Vec::new());
-    let mut attempts = 0_usize;
+struct RetryClock(Mutex<Instant>);
+
+impl Clock for RetryClock {
+    fn now_unix_seconds(&self) -> i64 {
+        fixture::NOW
+    }
+
+    fn monotonic(&self) -> Instant {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[rstest]
+#[case::cumulative(4000, [4000, 3900, 2200])]
+#[case::exact_limit(5100, [5100, 5000, 3300])]
+fn transport_retry_deadline(#[case] timeout: u64, #[case] expected: [u128; 3]) {
+    let clock = RetryClock(Mutex::new(Instant::now()));
+    let mut remaining = Vec::new();
     let waits = Mutex::new(Vec::new());
     let error = retry_post(
-        &*fixture.clock,
+        &clock,
         |_| None,
-        Duration::from_millis(1500),
-        &mut |_| {
-            attempts += 1;
+        Duration::from_millis(timeout),
+        &mut |left| {
+            remaining.push(left.as_millis());
+            *clock.0.lock().unwrap() += Duration::from_millis(100);
             attempt(Some(Attempt::Connect))
         },
-        &|delay| waits.lock().unwrap().push(delay),
+        &|delay| {
+            waits.lock().unwrap().push(delay);
+            *clock.0.lock().unwrap() += delay;
+        },
     )
     .unwrap_err();
-    assert_eq!(attempts, 2);
-    assert_eq!(waits.into_inner().unwrap(), [Duration::ZERO]);
+    assert_eq!(remaining, expected);
+    assert_eq!(waits.into_inner().unwrap(), [Duration::ZERO, BACKOFF]);
     assert!(
         matches!(error, UsernamePasswordError::Transport { source } if source.kind() == io::ErrorKind::TimedOut)
     );
+}
+
+async fn truncated_reply() -> TransportError {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+    let client = base_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let ((), response) = join(
+        async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{")
+                .await
+                .unwrap();
+            socket.shutdown().await.unwrap();
+        },
+        client.post(url).send(),
+    )
+    .await;
+    let mut received = response.unwrap();
+    let failure = read_bounded(&mut received, 1024).await.unwrap_err();
+    TransportError::reading(failure)
+}
+
+#[rstest]
+#[case::exhausted(3, &[0, 1600, 3200], false)]
+#[case::unchanged_history(2, &[0, 1600, 1600], true)]
+#[case::initial(0, &[0], true)]
+#[tokio::test]
+async fn incomplete_grant_budget(
+    #[case] throttles: usize,
+    #[case] expected: &[u128],
+    #[case] success: bool,
+) {
+    let fixture = Fixture::new(Vec::new());
+    let mut incomplete = Some(truncated_reply().await);
+    let mut posts = 0_usize;
+    let waits = Mutex::new(Vec::new());
+    let result = retry_post(
+        &*fixture.clock,
+        |_| None,
+        Duration::from_secs(30),
+        &mut |_| {
+            posts += 1;
+            if posts <= throttles {
+                attempt(Some(Attempt::Throttled))
+            } else if let Some(failure) = incomplete.take() {
+                Err(io::Error::other(failure))
+            } else {
+                attempt(None)
+            }
+        },
+        &|delay| waits.lock().unwrap().push(delay.as_millis()),
+    );
+    assert_eq!(posts, expected.len() + 1);
+    assert_eq!(waits.into_inner().unwrap(), expected);
+    if success {
+        assert_eq!(result.unwrap().status, 200);
+    } else {
+        assert!(
+            matches!(result, Err(UsernamePasswordError::Transport { source })
+            if matches!(source.get_ref().and_then(|err| err.downcast_ref::<TransportError>()),
+                Some(TransportError::Body(_))))
+        );
+    }
 }
 
 #[test]
@@ -725,9 +817,7 @@ fn account_requires_subject(#[case] status: u16, #[case] extra: &str) {
         error,
         UsernamePasswordError::Authentication {
             sdk_status: None,
-            source: PasswordTokenError::Account {
-                source: RecordError::ClaimMissing { claim: "sub" }
-            },
+            source: PasswordTokenError::Account(RecordError::ClaimMissing { claim: "sub" }),
             ..
         }
     ));
@@ -756,7 +846,7 @@ fn account_failure_stops_oidc(#[case] client_info: &str, #[case] json: bool) {
     let UsernamePasswordError::Authentication {
         status: 200,
         sdk_status: None,
-        source: PasswordTokenError::Account { source },
+        source: PasswordTokenError::Account(source),
     } = error
     else {
         panic!("expected an account cache rejection");

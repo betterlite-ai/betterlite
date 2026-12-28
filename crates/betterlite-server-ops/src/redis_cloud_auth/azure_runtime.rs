@@ -29,9 +29,7 @@ impl TokenClock for ProductionClock {
     }
 
     fn now_unix(&self) -> Duration {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
+        UNIX_EPOCH.elapsed().unwrap_or_default()
     }
 }
 

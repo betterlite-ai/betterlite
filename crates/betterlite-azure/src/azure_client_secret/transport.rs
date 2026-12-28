@@ -1,6 +1,6 @@
 use std::fmt;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use secrecy::SecretString;
 
@@ -53,6 +53,10 @@ pub trait Transport: Send + Sync {
 
 pub trait Clock: Send + Sync {
     fn now_unix_seconds(&self) -> i64;
+
+    fn monotonic(&self) -> Instant {
+        Instant::now()
+    }
 
     fn now_unix(&self) -> Duration {
         Duration::from_secs(u64::try_from(self.now_unix_seconds()).unwrap_or_default())

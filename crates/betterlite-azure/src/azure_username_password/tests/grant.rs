@@ -306,21 +306,19 @@ fn incomplete_grants_retain_status() {
     let bare = grant(403, None, r#"{"access_token":"access"}"#).unwrap_err();
     assert!(matches!(
         bare,
-        UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::Record(RecordError::IdentityTokenMissing)
-        }
+        UsernamePasswordError::Token(
+            403,
+            PasswordTokenError::Record(RecordError::IdentityTokenMissing)
+        )
     ));
     let body = token_body().replace(r#""expires_in":3600,"#, "");
     let error = grant(401, None, &body).unwrap_err();
     assert!(matches!(
         error,
-        UsernamePasswordError::Authentication {
-            status: 401,
-            sdk_status: None,
-            source: PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing)
-        }
+        UsernamePasswordError::Token(
+            401,
+            PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing)
+        )
     ));
 }
 
@@ -337,11 +335,10 @@ fn provider_rejection_wire_status() {
     assert_eq!(error.wire_status(), Some(403));
     assert!(matches!(
         error,
-        UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::Record(RecordError::IdentityTokenMissing)
-        }
+        UsernamePasswordError::Token(
+            403,
+            PasswordTokenError::Record(RecordError::IdentityTokenMissing)
+        )
     ));
     assert_eq!(UsernamePasswordError::ReservedScope.wire_status(), None);
 }
@@ -477,9 +474,7 @@ fn supplied_account_needs_subject_before_raw_identity() {
         UsernamePasswordError::Authentication {
             status: 200,
             sdk_status: None,
-            source: PasswordTokenError::Account {
-                source: RecordError::ClaimMissing { claim: "sub" }
-            }
+            source: PasswordTokenError::Account(RecordError::ClaimMissing { claim: "sub" })
         }
     ));
     let empty = body.replace(r#"{"aud":"ignored"}"#, "{}");

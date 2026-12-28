@@ -39,15 +39,9 @@ pub struct UsernamePasswordInput {
 pub enum UsernamePasswordError {
     #[error(transparent)]
     Authority(#[from] ClientSecretError),
-    #[error(transparent)]
-    Token(#[from] token::PasswordTokenError),
-    #[error("{}{source}", if matches!(source, TokenError::RejectedReply { .. }) {
-        format!("Authentication failed: HTTP {status}: ")
-    } else if matches!(source, TokenError::Record(_) | TokenError::Shared(_)) {
-        String::new()
-    } else {
-        "Authentication failed: ".to_owned()
-    })]
+    #[error("{1}")]
+    Token(u16, #[source] TokenError),
+    #[error("Authentication failed: {}{source}", if matches!(source, TokenError::RejectedReply { .. }) { format!("HTTP {status}: ") } else { String::new() })]
     Authentication {
         status: u16,
         // Azure Identity attaches the HTTP response only when it can match the OAuth error.
@@ -75,11 +69,12 @@ pub enum UsernamePasswordError {
 
 impl UsernamePasswordError {
     #[must_use]
-    pub fn wire_status(&self) -> Option<u16> {
-        if let Self::Authentication { status, .. } = self {
-            return Some(*status);
+    pub const fn wire_status(&self) -> Option<u16> {
+        if let Self::Authentication { status, .. } | Self::Token(status, _) = self {
+            Some(*status)
+        } else {
+            None
         }
-        matches!(self, Self::Token(_)).then_some(200)
     }
 }
 
@@ -127,7 +122,6 @@ fn check_account(client_info: Option<&str>, subject: bool) -> Result<(), RecordE
             return Ok(());
         }
     }
-    subject
-        .then_some(())
-        .ok_or(RecordError::ClaimMissing { claim: "sub" })
+    let missing = RecordError::ClaimMissing { claim: "sub" };
+    subject.then_some(()).ok_or(missing)
 }

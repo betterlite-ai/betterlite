@@ -77,19 +77,14 @@ fn token_failure(error: &UsernamePasswordError, attempt: &Attempt) -> Value {
 
 fn token_reason(error: &UsernamePasswordError, token_requests: usize) -> (&'static str, String) {
     match error {
-        UsernamePasswordError::Token(PasswordTokenError::Record(_))
-        | UsernamePasswordError::Authentication {
-            source: PasswordTokenError::Record(_),
-            ..
-        } => ("auth_record", error.to_string()),
+        UsernamePasswordError::Token(_, PasswordTokenError::Record(_)) => {
+            ("auth_record", error.to_string())
+        }
         UsernamePasswordError::ReservedScope => ("reserved_scope", error.to_string()),
-        UsernamePasswordError::Token(PasswordTokenError::Shared(
-            ClientSecretError::TokenExpiresInMissing,
-        ))
-        | UsernamePasswordError::Authentication {
-            source: PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing),
-            ..
-        } => ("missing_expires_in", String::new()),
+        UsernamePasswordError::Token(
+            _,
+            PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing),
+        ) => ("missing_expires_in", String::new()),
         UsernamePasswordError::Authentication { .. } => {
             let message = if token_requests > 0 {
                 error.to_string()
@@ -100,7 +95,7 @@ fn token_reason(error: &UsernamePasswordError, token_requests: usize) -> (&'stat
         }
         UsernamePasswordError::Authority(_) => ("authentication_failed", String::new()),
         UsernamePasswordError::Transport { .. } => ("transport", String::new()),
-        UsernamePasswordError::Token(_)
+        UsernamePasswordError::Token(_, _)
         | UsernamePasswordError::FederatedAccount
         | UsernamePasswordError::Realm(_)
         | UsernamePasswordError::ExpiryOverflow

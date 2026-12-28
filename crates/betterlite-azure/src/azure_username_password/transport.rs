@@ -1,7 +1,9 @@
+use std::error::Error as _;
 use std::fmt;
 use std::io;
+use std::iter::successors;
 use std::str::Utf8Error;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError as Wire;
@@ -82,10 +84,8 @@ impl GrantReply {
     // MSAL caches terminal replies for integer seconds even though Azure Core accepts fractional waits.
     pub fn throttle_seconds(&self) -> Result<i64, GrantError> {
         let Some(header) = &self.retry_after else {
-            return Ok(match self.status {
-                400 | 429 | 500.. => 60,
-                _ => 0,
-            });
+            let throttle = matches!(self.status, 400 | 429 | 500..);
+            return Ok(if throttle { 60 } else { 0 });
         };
         let integer = Regex::new(r"^[+-]?[0-9](_?[0-9])*$")
             .map_err(ReplyError::Pattern)
@@ -94,11 +94,9 @@ impl GrantReply {
         if !integer.is_match(raw) {
             return Ok(60);
         }
-        if raw.starts_with('-') {
-            return Ok(0);
-        }
-        let seconds = raw.replace('_', "").parse::<u32>().unwrap_or(3600);
-        Ok(i64::from(seconds.min(3600)))
+        let limit = if raw.starts_with('-') { 0 } else { 3600 };
+        let seconds = raw.replace('_', "").parse::<i64>().unwrap_or(limit);
+        Ok(seconds.clamp(0, 3600))
     }
 
     fn json_body(&self) -> Result<&str, ReplyError> {
@@ -134,8 +132,8 @@ impl GrantReply {
             decode_password_token(text.as_bytes(), client_id, now, attached)
         };
         result.map_err(|source| {
-            if status == 200 && matches!(source, TokenError::Record(_) | TokenError::Shared(_)) {
-                return GrantError::Token(source);
+            if matches!(source, TokenError::Record(_) | TokenError::Shared(_)) {
+                return GrantError::Token(status, source);
             }
             let oauth = matches!(source, TokenError::OAuth { .. });
             GrantError::Authentication {
@@ -159,31 +157,26 @@ fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn delay(
-    header: &str,
-    shift: i32,
-    date: &dyn Fn() -> Option<Decimal>,
-) -> Result<Decimal, ReplyError> {
+fn delay(raw: &str, shift: i32, date: &dyn Fn() -> Option<Decimal>) -> Result<Decimal, ReplyError> {
     let run = "[0-9](_?[0-9])*";
     let rule = format!(r"(?i-u)^[+-]?(inf(inity)?|nan|({run}\.?|({run})?\.{run})(e[+-]?{run})?)$");
-    if !Regex::new(&rule)?.is_match(header) {
+    if !Regex::new(&rule)?.is_match(raw) {
         return date().ok_or(ReplyError::RetryAfter);
     }
-    let raw = header.replace('_', "").to_ascii_lowercase();
-    if matches!(raw.trim_start_matches('+'), "inf" | "infinity") {
-        return Ok(Decimal::MAX);
-    }
-    let (base, power) = raw.split_once('e').unwrap_or((&raw, "0"));
+    let number = raw.replace('_', "").to_ascii_lowercase();
+    let (base, power) = number.split_once('e').unwrap_or((&number, "0"));
     let limit = power.strip_prefix('-').map_or(i32::MAX, |_| i32::MIN);
     let exponent = power.parse::<i32>().unwrap_or(limit);
     let shifted = format!("{base}e{}", exponent.saturating_add(shift));
     // At 10^324 scale the SDK rounds seconds once, but milliseconds round again after division by 1000.
     let half = Decimal::from_i128_with_scale(24_703_282_292_062_327_208_828_439_643, 28);
     let midpoint = half.saturating_mul(Decimal::new(if shift == 321 { 1001 } else { 1000 }, 3));
+    let minimum = Decimal::new(1, 28);
     Ok(match base.trim_matches(['+', '0', '.']) {
+        "inf" | "infinity" => Decimal::MAX,
         value if value.starts_with('-') || matches!(value, "" | "nan") => Decimal::ZERO,
         _ if parse(&shifted).is_ok_and(|value| value <= midpoint) => Decimal::ZERO,
-        _ => parse(&raw).unwrap_or(Decimal::MAX).max(Decimal::new(1, 28)),
+        _ => parse(&number).unwrap_or(Decimal::MAX).max(minimum),
     })
 }
 
@@ -211,8 +204,7 @@ pub fn retry_delay(
         Some(difference.saturating_sub(Decimal::new(i64::from(now.subsec_nanos()), 9)))
     })
     .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
-    let scale = Decimal::new(1, places);
-    let mut wait = amount.checked_mul(scale).unwrap_or(Decimal::MAX);
+    let mut wait = amount.saturating_mul(Decimal::new(1, places));
     wait.rescale(9);
     let nanos = wait.fract().mantissa().to_u32().unwrap_or_default();
     Ok(Some(match wait.to_u64() {
@@ -222,6 +214,15 @@ pub fn retry_delay(
     }))
 }
 
+fn incomplete_read(error: &io::Error) -> bool {
+    let Some(Wire::Body(body)) = error.get_ref().and_then(|err| err.downcast_ref::<Wire>()) else {
+        return false;
+    };
+    successors(body.source(), |&cause| cause.source())
+        .filter_map(|cause| cause.downcast_ref::<io::Error>())
+        .any(|cause| cause.kind() == io::ErrorKind::UnexpectedEof)
+}
+
 pub fn retry_post(
     clock: &dyn Clock,
     date: fn(&str) -> Option<i64>,
@@ -229,19 +230,25 @@ pub fn retry_post(
     send: &mut dyn FnMut(Duration) -> io::Result<UpstreamResponse>,
     sleep: &dyn Fn(Duration),
 ) -> Result<GrantReply, GrantError> {
-    let start = Instant::now();
+    let start = clock.monotonic();
+    let elapsed = || clock.monotonic().duration_since(start);
     let expired = || io::Error::from(io::ErrorKind::TimedOut);
     let [mut statuses, mut connections, mut reads] = [0_u8..3, 0..3, 0..3];
     let mut backoff = GRANT_BACKOFF_MS.into_iter().map(Duration::from_millis);
-    let reply = loop {
-        let base = backoff.next().unwrap_or_default();
-        let remaining = timeout.checked_sub(start.elapsed()).ok_or_else(expired)?;
-        let delay = match send(remaining) {
-            Ok(reply) if statuses.next().is_none() => break reply,
+    let mut base = Duration::ZERO;
+    loop {
+        let remaining = timeout.checked_sub(elapsed()).ok_or_else(expired)?;
+        let response = send(remaining);
+        let truncated = response.as_ref().is_err_and(incomplete_read);
+        if !truncated {
+            base = backoff.next().unwrap_or_default();
+        }
+        let delay = match response {
+            Ok(reply) if statuses.next().is_none() => return Ok(GrantReply::from(reply)),
             Ok(reply) => {
                 let now = clock.now_unix();
                 let Some(wait) = retry_delay(reply.status, &reply.headers, now, base, date)? else {
-                    break reply;
+                    return Ok(GrantReply::from(reply));
                 };
                 wait
             }
@@ -249,6 +256,7 @@ pub fn retry_post(
                 let cause = error.get_ref().and_then(|err| err.downcast_ref::<Wire>());
                 let budget = match cause {
                     Some(Wire::Connect(_) | Wire::ConnectTimeout(_)) => &mut connections,
+                    Some(Wire::Body(_)) if truncated => &mut statuses,
                     Some(Wire::Deadline(_) | Wire::Request(_) | Wire::Body(_)) => &mut reads,
                     Some(_) | None => return Err(GrantError::from(error)),
                 };
@@ -256,17 +264,22 @@ pub fn retry_post(
                 base
             }
         };
-        if delay >= timeout.saturating_sub(start.elapsed()) {
+        if delay >= timeout.saturating_sub(elapsed()) {
             return Err(GrantError::from(expired()));
         }
         sleep(delay);
-    };
-    Ok(GrantReply {
-        status: reply.status,
-        retry_after: combined_header(&reply.headers, "retry-after"),
-        content_type: combined_header(&reply.headers, "content-type"),
-        body: SecretSlice::from(reply.body),
-    })
+    }
+}
+
+impl From<UpstreamResponse> for GrantReply {
+    fn from(reply: UpstreamResponse) -> Self {
+        Self {
+            status: reply.status,
+            retry_after: combined_header(&reply.headers, "retry-after"),
+            content_type: combined_header(&reply.headers, "content-type"),
+            body: SecretSlice::from(reply.body),
+        }
+    }
 }
 
 pub trait Transport: Send + Sync {

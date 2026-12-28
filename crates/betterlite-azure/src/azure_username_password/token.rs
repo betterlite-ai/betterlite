@@ -66,11 +66,8 @@ pub enum PasswordTokenError {
     Audience,
     #[error("the token response field {field} has the wrong type")]
     FieldType { field: &'static str },
-    #[error("{}", if matches!(source, RecordError::ClaimMissing { .. }) { "'sub'" } else { "invalid client_info" })]
-    Account {
-        #[from]
-        source: RecordError,
-    },
+    #[error("{}", if matches!(.0, RecordError::ClaimMissing { .. }) { "'sub'" } else { "invalid client_info" })]
+    Account(#[from] RecordError),
     #[error("Failed to build AuthenticationRecord from unexpected identity token")]
     Record(#[source] RecordError),
     #[error(transparent)]
@@ -279,10 +276,8 @@ pub fn request_token(
     let reply = transport.send_grant(&request, clock)?;
     let received = clock.now_unix_seconds();
     let result = reply.decode(&input.client_id, received);
-    if let Err(UsernamePasswordError::Authentication {
-        source: PasswordTokenError::RejectedReply { .. },
-        ..
-    }) = &result
+    if let Err(UsernamePasswordError::Authentication { source, .. }) = &result
+        && matches!(source, PasswordTokenError::RejectedReply { .. })
     {
         return result;
     }
