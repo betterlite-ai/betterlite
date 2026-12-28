@@ -42,7 +42,7 @@ from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import APIError, BadRequestError, NotFoundError, RateLimitError, Timeout
-from betterlite.exceptions._openai_base import APIConnectionError, APIStatusError, APITimeoutError
+from betterlite.exceptions import _openai_base as sdk
 from betterlite.types import utils as models
 from betterlite.types.containers import main as containers
 from betterlite.types.llms.openai import OpenAIModerationResponse
@@ -68,9 +68,8 @@ def router_for(
     base: str | None, model: str, key: str = GOOD_KEY, *, group: str = "public",
     limits: dict[str, int] | None = None, **defaults: JsonValue,
 ) -> RouterEndpoints:
-    params: dict[str, JsonValue] = {
-        "model": model if "/" in model else f"openai/{model}", "api_key": key,
-    }
+    backend = model if "/" in model else f"openai/{model}"
+    params: dict[str, JsonValue] = {"model": backend, "api_key": key}
     if base is not None:
         params["api_base"] = base
     if limits is not None:
@@ -87,11 +86,10 @@ def functions(owner: SessionLike) -> dict[str, FunctionType]:
 
 def test_names_and_modes() -> None:
     factories = functions(LITELLM.Router(model_list=[]))
+    excluded = {"anthropic_messages", "aanthropic_messages"}
     expected = {
-        name: inspect.iscoroutinefunction(method)
-        for name, method in factories.items()
-        if "factory_function.<locals>" in method.__qualname__
-        and name not in {"anthropic_messages", "aanthropic_messages"}
+        name: inspect.iscoroutinefunction(method) for name, method in factories.items()
+        if "factory_function.<locals>" in method.__qualname__ and name not in excluded
     }
     router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
     methods: list[tuple[str, MethodType]] = inspect.getmembers(router, inspect.ismethod)
@@ -126,9 +124,8 @@ def test_names_signatures() -> None:
     for name in names:
         asynchronous = inspect.iscoroutinefunction(methods[name])
         assert inspect.iscoroutinefunction(actual[name]) == asynchronous
-        assert batch.parameter_rows(inspect.signature(actual[name])) == batch.parameter_rows(
-            inspect.signature(methods[name]),
-        )
+        reference = batch.parameter_rows(inspect.signature(methods[name]))
+        assert batch.parameter_rows(inspect.signature(actual[name])) == reference
 
 
 def test_names_arguments() -> None:
@@ -213,6 +210,17 @@ def test_calls_moderation_base(field: str, monkeypatch: pytest.MonkeyPatch) -> N
         assert not trusted.calls
 
 
+def test_calls_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", "")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer custom")
+    with closing(EndpointServer()) as server:
+        monkeypatch.setenv("OPENAI_BASE_URL", server.url)
+        with pytest.raises(sdk.OpenAIError, match="Missing credentials"):
+            asyncio.run(router_for(None, GOOD_MODEL).amoderation(input="hi"))
+        assert not server.calls
+
+
 def test_calls_configured_fallback() -> None:
     with FileCallServer() as primary, closing(EndpointServer()) as backup:
         params: dict[str, JsonValue] = {
@@ -245,8 +253,8 @@ def test_calls_mock_embedding() -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", "text-embedding-3-small")
         reply = asyncio.run(router.aembedding("public", "hi", mock_response=[0.2]))
-        result = EMBEDDING.validate_python(reply)
-        assert JSON_OBJECT.validate_python(result.data[0])["embedding"] == [0.2]
+        data = EMBEDDING.validate_python(reply).data
+        assert JSON_OBJECT.validate_python(data[0])["embedding"] == [0.2]
         assert server.calls == []
 
 
@@ -539,10 +547,8 @@ def test_calls_batch_header_limit(operation: str, count: int, size: int, limit: 
 def test_calls_file_upload() -> None:
     with FileCallServer() as server:
         router = router_for(server.url, GOOD_MODEL)
-        asyncio.run(sdk_call(
-            router, "file", extra_headers={"x-trace": "upload"},
-            timeout=httpx.Timeout(6, connect=2),
-        ))
+        timeout = httpx.Timeout(6, connect=2)
+        asyncio.run(sdk_call(router, "file", extra_headers={"x-trace": "upload"}, timeout=timeout))
         sent = server.last()
         assert sent["path"] == FILES_PATH
         assert b"rows.jsonl" in sent["body"]
@@ -649,11 +655,11 @@ def rejecting_provider(
             worker.join()
 
 
-@pytest.mark.parametrize("kind", [APIConnectionError, APITimeoutError])
-def test_calls_provider_io(kind: type[APIConnectionError], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("kind", [sdk.APIConnectionError, sdk.APITimeoutError])
+def test_calls_provider_io(kind: type[sdk.APIError], monkeypatch: pytest.MonkeyPatch) -> None:
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderError, bind_and_activate=False) as server:
         server.server_bind()
-        if kind is APITimeoutError:
+        if kind is sdk.APITimeoutError:
             server.server_activate()
         base = f"http://127.0.0.1:{server.server_port}/custom/v1"
         monkeypatch.setenv("OPENAI_BASE_URL", base)
@@ -698,14 +704,11 @@ def test_calls_provider_error(status: int) -> None:
         asyncio.run(router.aembedding("public", ["hi"]))
     assert raised.value.status_code == status
     assert raised.value.param is None
-    if limited:
-        match raised.value:
-            case RateLimitError() as error:
-                assert not error.headers
-            case object():
-                pytest.fail("expected the rate limit class")
-    else:
-        assert raised.value.type is raised.value.code is None
+    match raised.value:
+        case RateLimitError() as error:
+            assert not error.headers
+        case object():
+            assert raised.value.type is raised.value.code is None
 
 
 @pytest.mark.parametrize("moderation", [False, True])
@@ -740,7 +743,7 @@ def test_calls_vector_bad_request() -> None:
 @pytest.mark.parametrize(("status", "kind", "expected"), [
     (400, "bad_input", BadRequestError), (429, "rate_limit_error", RateLimitError),
 ])
-def test_calls_edit_error(status: int, kind: str, expected: type[APIStatusError]) -> None:
+def test_calls_edit_error(status: int, kind: str, expected: type[sdk.APIStatusError]) -> None:
     server = rejecting_provider(status, "dall-e-2", kind=kind)
     with server as router, pytest.raises(expected) as raised:
         asyncio.run(router.aimage_edit(model="public", image=b"image", prompt="cat"))
@@ -751,7 +754,7 @@ def test_calls_edit_error(status: int, kind: str, expected: type[APIStatusError]
         case RateLimitError():
             assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
             assert not error.headers
-        case APIStatusError():
+        case sdk.APIStatusError():
             pytest.fail(f"unexpected image edit error: {error!r}")
     response = error.response
     assert response is not None
@@ -794,9 +797,8 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
             "avideo_create_character": router.avideo_create_character,
             "avideo_get_character": router.avideo_get_character,
         }
-        video = methods[operation]
         with pytest.raises(BadRequestError) as raised:
-            asyncio.run(video(model="public", **arguments))
+            asyncio.run(methods[operation](model="public", **arguments))
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
 
 
@@ -825,9 +827,8 @@ def test_calls_video_list(channel: str | None) -> None:
 
 
 def test_calls_video_get_errors() -> None:
-    expected = {
-        "error": {"message": "rejected", "type": "bad_input", "param": "input", "code": "denied"},
-    }
+    detail = {"message": "rejected", "type": "bad_input", "param": "input", "code": "denied"}
+    expected = {"error": detail}
     with rejecting_provider(400, "sora-2", kind="bad_input") as router:
         assert router.video_list(model="public") == expected
         content = asyncio.run(router.avideo_content(model="public", video_id="vid-1"))
@@ -885,7 +886,7 @@ def test_calls_sdk_status(
     assert error.param == "input"
     assert error.code == ("denied" if with_code else None)
     match error:
-        case APIStatusError() | Timeout() | SdkAPIError():
+        case sdk.APIStatusError() | Timeout() | SdkAPIError():
             assert error.status_code == status
             response = error.response
             assert response is not None

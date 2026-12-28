@@ -933,20 +933,24 @@ fn endpoint_moderation_rejected(#[case] config: &[(&str, &str)], #[case] detail:
 }
 
 #[rstest]
-#[case::variants("authorization: Custom\ncontent-type: text/plain", false, &["Bearer sk-test", "Custom"], &["application/json", "text/plain"])]
-#[case::exact("Authorization: Custom\nContent-Type: text/plain", false, &["Custom"], &["text/plain"])]
-#[case::basic("Authorization: Custom", true, &["Basic dTpw"], &["application/json"])]
+#[case::variants("authorization: Custom\ncontent-type: text/plain", "key", &["Bearer sk-test", "Custom"], &["application/json", "text/plain"])]
+#[case::exact("Authorization: Custom\nContent-Type: text/plain", "key", &["Custom"], &["text/plain"])]
+#[case::basic("Authorization: Custom", "basic", &["Basic dTpw"], &["application/json"])]
+#[case::admin("Authorization: Custom", "admin", &["Custom"], &["application/json"])]
 fn endpoint_moderation_defaults(
     #[case] custom: &str,
-    #[case] basic: bool,
+    #[case] source: &str,
     #[case] expected_auth: &[&str],
     #[case] expected_types: &[&str],
 ) {
     let server = serve_each(vec![reply("200 OK", &[], MODERATION)]).unwrap();
     let base = format!("http://u:p@{}/v1", server.address);
     let mut settings = vec![("OPENAI_CUSTOM_HEADERS", custom)];
-    if basic {
+    if source == "basic" {
         settings.push(("OPENAI_BASE_URL", base.as_str()));
+    }
+    if source == "admin" {
+        settings.extend([("OPENAI_ADMIN_KEY", "sk-admin"), ("OPENAI_API_KEY", "")]);
     }
     send_moderation(server.address, &settings).unwrap();
     let requests = server.finish().unwrap();
