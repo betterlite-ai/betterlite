@@ -183,33 +183,36 @@ where
     }
 
     pub(super) fn ensure_vantage_logger(&self, names: &[String]) {
-        if !names.iter().any(|name| name == VANTAGE_CALLBACK)
-            || self
-                .vantage_loggers
-                .has_registered_in(VantageCallbackList::Callbacks)
+        let requested = names.iter().any(|name| name == VANTAGE_CALLBACK);
+        if !requested {
+            return;
+        }
+        if self
+            .vantage_loggers
+            .has_registered_in(VantageCallbackList::Callbacks)
         {
             return;
         }
-        let deps = self.focus_logger_deps();
-        match VantageLogger::new(&self.environment, VantageLoggerParams::default(), deps) {
-            Ok(logger) => {
-                let export_logger: Arc<dyn VantageExportLogger> = Arc::new(logger);
-                self.vantage_loggers
-                    .register(Arc::clone(&export_logger), VantageCallbackList::Callbacks);
-                self.vantage_loggers
-                    .register(Arc::clone(&export_logger), VantageCallbackList::Success);
-                self.vantage_loggers
-                    .register(Arc::clone(&export_logger), VantageCallbackList::Failure);
-                self.vantage_loggers.register(
-                    Arc::clone(&export_logger),
-                    VantageCallbackList::AsyncSuccess,
-                );
-                self.vantage_loggers
-                    .register(export_logger, VantageCallbackList::AsyncFailure);
-            }
+        let created = VantageLogger::new(
+            &self.environment,
+            VantageLoggerParams::default(),
+            self.focus_logger_deps(),
+        );
+        let logger: Arc<dyn VantageExportLogger> = match created {
+            Ok(logger) => Arc::new(logger),
             Err(error) => {
                 tracing::error!(%error, "the Vantage logger could not be created");
+                return;
             }
+        };
+        for list in [
+            VantageCallbackList::Callbacks,
+            VantageCallbackList::Success,
+            VantageCallbackList::Failure,
+            VantageCallbackList::AsyncSuccess,
+            VantageCallbackList::AsyncFailure,
+        ] {
+            self.vantage_loggers.register(Arc::clone(&logger), list);
         }
     }
 }
