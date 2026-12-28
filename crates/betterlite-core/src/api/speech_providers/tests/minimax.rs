@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::{Ready, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,6 +53,7 @@ async fn speech_dict_voices(#[case] fields: &str, #[case] expected: &str) {
     call.api_key = Some(SecretString::from("given"));
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -93,6 +95,7 @@ async fn speech_live_key_rotation() {
     ]);
     let configs = SpeechProviderConfigs::default();
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -133,6 +136,7 @@ async fn speech_key_tiers(#[case] record: &str, #[case] key: &str) {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &globals(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -160,6 +164,7 @@ async fn speech_missing_key() {
         .unwrap()
         .insert(KEY.to_owned(), String::new());
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -190,6 +195,7 @@ async fn speech_reply_errors(#[case] body: &str, #[case] status: u16, #[case] de
     call.api_key = Some(SecretString::from("given"));
     call.api_base = Some(format!("http://{}", server.address));
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -218,6 +224,7 @@ async fn speech_invalid_options(#[case] params: &str, #[case] field: &str) {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -245,6 +252,7 @@ async fn speech_record_base_and_status() {
     call.api_base = Some(String::new());
     let reader = Arc::new(RecordingReader::default());
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &Settings::default(),
         secrets: &live_with_reader(Arc::clone(&reader), None, Arc::default()),
@@ -286,13 +294,15 @@ async fn speech_retries_disconnect() {
     call.api_base = Some(format!("http://{}", server.address));
     let transport = SpeechClients {
         shared: &client(),
+        tasks: &client(),
         deployment: Some("voice"),
         fresh: |source: &TransportError| {
             assert!(matches!(source, TransportError::Request(_)));
-            Some(client())
+            ready(Some(client()))
         },
     };
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -333,8 +343,9 @@ async fn speech_uses_deployment_tls() {
     shared.tracker.close();
     let transport = SpeechClients {
         shared: &shared,
+        tasks: &client(),
         deployment: Some("voice"),
-        fresh: |_: &TransportError| -> Option<ProxiedClient> {
+        fresh: |_: &TransportError| -> Ready<Option<ProxiedClient>> {
             panic!("the deployment client must handle this submission")
         },
     };
@@ -347,6 +358,7 @@ async fn speech_uses_deployment_tls() {
     let mut call = mapped_call(&configs, Minimax, None, "{}");
     call.api_base = Some(format!("http://{}", server.address));
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &transport,
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),

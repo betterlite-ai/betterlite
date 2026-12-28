@@ -135,6 +135,7 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
     call.api_base = Some(format!("http://{}", listener.local_addr().unwrap()));
     let provider = call.provider.clone();
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &client(),
         settings: &globals(),
         secrets: &live_with_reader(Arc::default(), None, Arc::default()),
@@ -164,6 +165,7 @@ pub(super) async fn managed_key(tag: TextToSpeechConfigTag, store: Store, key: &
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
+        task_deadline: Duration::from_secs(600),
         transport: &capture,
         settings: &Settings::default(),
         secrets: &secrets,

@@ -7,26 +7,28 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::{GeneralSettings, LiteLlmParams};
+use betterlite_config::types::{Config, GeneralSettings, LiteLlmParams};
 use betterlite_core::api::deepgram::transcription::request::API_KEY_VARIABLE;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use futures_util::FutureExt as _;
 use futures_util::future::join;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
 
 use super::support::{
-    BodyPreparation, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post, post_json,
-    transcription_form,
+    BodyPreparation, FakeHooks, NoHooks, SPEECH_BODY, body_bytes, body_json, config_with, post,
+    post_json, transcription_form,
 };
 use crate::api::audio_routes::AudioState;
+use crate::api::audio_routes::calls::AudioFailure;
 use crate::api::audio_routes::production::ProductionCalls;
 use crate::api::audio_routes::production::upstream::{Upstream, serve};
 use crate::server::chat_setup::chat_executor;
@@ -38,11 +40,14 @@ fn audio_routes(base: &str, model: &str, key: &str, reader: &Arc<RecordingReader
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', timeout: 5}}\n"
     );
-    configured_routes(&source, Some(key), reader)
+    configured_routes(config_with(&source, &[]), Some(key), reader)
 }
 
-fn configured_routes(source: &str, key: Option<&str>, reader: &Arc<RecordingReader>) -> AudioState {
-    let config = config_with(source, &[]);
+fn configured_routes(
+    config: Config,
+    key: Option<&str>,
+    reader: &Arc<RecordingReader>,
+) -> AudioState {
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut dependencies = shared(
         Arc::clone(&executor.model_cost),
@@ -190,7 +195,7 @@ fn speech_state(base: &str, model: &str, reader: &Arc<RecordingReader>) -> Audio
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, timeout: 1}}\n"
     );
-    configured_routes(&source, None, reader)
+    configured_routes(config_with(&source, &[]), None, reader)
 }
 
 #[rstest]
@@ -257,7 +262,6 @@ async fn assert_envelope(response: Response, status: u16, kind: &JsonValue) {
 
 #[rstest]
 #[case::disconnected(Vec::new())]
-#[case::truncated(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{".to_vec())]
 #[case::protocol(b"not HTTP\r\n\r\n".to_vec())]
 #[tokio::test]
 async fn speech_reconnects(#[case] first: Vec<u8>) {
@@ -282,24 +286,24 @@ async fn speech_connection_exhausted() {
 }
 
 #[rstest]
-#[case::minimax(MINIMAX, false)]
-#[case::runway(RUNWAY, false)]
-#[case::minimax_body(MINIMAX, true)]
-#[case::runway_body(RUNWAY, true)]
+#[case::minimax(MINIMAX, false, 1)]
+#[case::runway(RUNWAY, false, 1)]
+#[case::minimax_body(MINIMAX, true, 1)]
+#[case::runway_body(RUNWAY, true, 1)]
+#[case::retry_headers(RUNWAY, false, 2)]
+#[case::retry_body(RUNWAY, true, 2)]
 #[tokio::test]
-async fn speech_route_timeout(#[case] model: &str, #[case] partial: bool) {
+async fn speech_route_timeout(#[case] model: &str, #[case] partial: bool, #[case] attempts: usize) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let state = speech_state(&base, model, &Arc::default());
     let slow = async {
-        let (mut socket, _address) = listener.accept().await.unwrap();
-        let mut buffer = [0_u8; 2048];
-        assert_ne!(socket.read(&mut buffer).await.unwrap(), 0);
+        if attempts == 2 {
+            drop(accept_post(&listener).await);
+        }
+        let mut socket = accept_post(&listener).await;
         if partial {
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")
-                .await
-                .unwrap();
+            socket.write_all(TRUNCATED).await.unwrap();
         }
         sleep(Duration::from_secs(2)).await;
     };
@@ -307,7 +311,72 @@ async fn speech_route_timeout(#[case] model: &str, #[case] partial: bool) {
     let (response, ()) = timeout(Duration::from_secs(5), join(request, slow))
         .await
         .unwrap();
-    assert_envelope(response, 408, &JsonValue::Null).await;
+    if attempts == 2 {
+        assert_envelope(response, 500, &JsonValue::from("internal_server_error")).await;
+    } else {
+        assert_envelope(response, 408, &JsonValue::Null).await;
+    }
+}
+
+const TRUNCATED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{";
+
+async fn accept_post(listener: &TcpListener) -> TcpStream {
+    let (mut socket, _address) = listener.accept().await.unwrap();
+    let mut buffer = [0_u8; 2048];
+    let size = socket.read(&mut buffer).await.unwrap();
+    assert!(buffer.get(..size).unwrap().starts_with(b"POST "));
+    socket
+}
+
+#[rstest]
+#[case::minimax(MINIMAX)]
+#[case::runway(RUNWAY)]
+#[tokio::test]
+async fn speech_truncated_once(#[case] model: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let state = speech_state(&base, model, &Arc::default());
+    let truncate = async {
+        let mut socket = accept_post(&listener).await;
+        socket.write_all(TRUNCATED).await.unwrap();
+    };
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, truncate))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // A replay would leave a second submission queued, even if it timed out.
+    assert!(listener.accept().now_or_never().is_none());
+}
+
+#[rstest]
+#[case::minimax(MINIMAX)]
+#[case::runway(RUNWAY)]
+#[tokio::test]
+async fn speech_hides_echoed_key(#[case] model: &str) {
+    let echo = "Authorization: Bearer deployed";
+    let server = serve_each(vec![reply("429 Too Many Requests", &[], echo)]).unwrap();
+    let base = format!("http://{}", server.address);
+    let mut state = speech_state(&base, model, &Arc::default());
+    let hooks = FakeHooks::new();
+    state.hooks = Arc::<FakeHooks>::clone(&hooks);
+    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        server.finish().unwrap()[0]
+            .head
+            .contains("authorization: Bearer deployed")
+    );
+    let body = body_json(response).await;
+    let AudioFailure::Other(failure) = hooks.only_failure() else {
+        panic!("expected the speech provider error")
+    };
+    assert!(!failure.message.contains("deployed"));
+    assert!(!body.to_string().contains("deployed"));
+    assert_eq!(
+        body.pointer("/error/message").and_then(JsonValue::as_str),
+        Some(failure.message.as_str())
+    );
 }
 
 #[tokio::test]
@@ -331,4 +400,23 @@ async fn speech_requires_named_voice(#[case] request: &str) {
     let body = body_json(response).await;
     let message = body.pointer("/error/message").and_then(JsonValue::as_str);
     assert_eq!(message, Some("the speech request has no voice"));
+}
+
+#[tokio::test]
+async fn speech_invalid_task_timeout() {
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{RUNWAY}', api_base: 'http://127.0.0.1:9', api_key: deployed, timeout: 1}}\n"
+    );
+    let mut config = config_with(&source, &[]);
+    let global = &mut config.sections.routing_timeouts.global;
+    global.explicitly_set = true;
+    global.seconds = -1.0_f64;
+    let state = configured_routes(config, None, &Arc::default());
+    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let error = body_json(response).await;
+    assert_eq!(
+        error.pointer("/error/message").and_then(JsonValue::as_str),
+        Some("could not initialize the speech client")
+    );
 }

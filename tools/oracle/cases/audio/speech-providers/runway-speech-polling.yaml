@@ -34,6 +34,9 @@ steps:
       - status: 200
         headers: {content-type: application/json}
         body: {status: RUNNING}
+      - status: 307
+        headers: {location: /v1/tasks/speech-1/result}
+        body: {}
       - status: 200
         headers: {content-type: application/json}
         body: {status: SUCCEEDED, output: ["{{upstream}}/artifacts/clip.mp3"]}

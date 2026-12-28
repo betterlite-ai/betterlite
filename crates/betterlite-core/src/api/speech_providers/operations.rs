@@ -5,8 +5,9 @@ pub mod runway;
 mod transport;
 
 use std::collections::BTreeMap;
-use std::future::ready;
+use std::future::{Future, ready};
 use std::mem;
+use std::time::Duration;
 
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_http::error::HttpError;
@@ -23,7 +24,6 @@ use futures_util::{StreamExt as _, stream};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-use url::Url;
 
 use super::live_reads::{AudioProvider, CallValues, lookup, provider_answers};
 use crate::api::polly::speech::credentials::CredentialResolver;
@@ -35,13 +35,15 @@ use crate::api::speech_call::service::SPEECH_BODY_LIMIT;
 
 pub struct SpeechClients<'call, Fresh> {
     pub shared: &'call ProxiedClient,
+    pub tasks: &'call ProxiedClient,
     pub deployment: Option<&'call str>,
     pub fresh: Fresh,
 }
 
-impl<Fresh> SpeechTransport for SpeechClients<'_, Fresh>
+impl<Fresh, Retry> SpeechTransport for SpeechClients<'_, Fresh>
 where
-    Fresh: Fn(&TransportError) -> Option<ProxiedClient> + Sync,
+    Fresh: Fn(&TransportError) -> Retry + Sync,
+    Retry: Future<Output = Option<ProxiedClient>> + Send,
 {
     async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
         let Some(id) = self.deployment.filter(|_| !self.shared.network_mock) else {
@@ -61,22 +63,27 @@ where
             deadline: request.deadline,
         };
         match post(client, first).await {
-            Err(
-                error @ (TransportError::Connect(_)
-                | TransportError::Request(_)
-                | TransportError::Body(_)),
-            ) => {
-                let Some(fresh) = (self.fresh)(&error) else {
+            Err(error) => {
+                let Some(fresh) = (self.fresh)(&error).await else {
                     return Err(error);
                 };
-                post(&fresh, request).await
+                // LiteLLM's timeout handler only surrounds the initial attempt.
+                post(&fresh, request).await.map_err(retry_error)
             }
-            result => result,
+            Ok(reply) => Ok(reply),
         }
     }
 }
 
-// The non-streaming POST can fail with a remote protocol error even after the status arrived.
+fn retry_error(failure: TransportError) -> TransportError {
+    if let TransportError::Deadline(source) | TransportError::ConnectTimeout(source) = failure {
+        TransportError::Request(source)
+    } else {
+        failure
+    }
+}
+
+// Buffer within each attempt so a payload read failure cannot replay an accepted submission.
 async fn post(
     client: &ProxiedClient,
     request: OutboundRequest,
@@ -93,30 +100,9 @@ async fn post(
     })
 }
 
-impl<Fresh> TaskTransport for SpeechClients<'_, Fresh>
-where
-    Fresh: Sync,
-{
-    async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
-        TaskTransport::get(self.shared, url, headers).await
-    }
-}
-
-impl<Fresh> ArtifactTransport for SpeechClients<'_, Fresh>
-where
-    Fresh: Sync,
-{
-    async fn fetch(
-        &self,
-        request: OutboundRequest,
-        max_bytes: usize,
-    ) -> Result<UpstreamResponse, TransportError> {
-        self.shared.fetch(request, max_bytes).await
-    }
-}
-
 pub struct ProviderSpeechOperations<'deps, T> {
     pub transport: &'deps T,
+    pub task_deadline: Duration,
     pub settings: &'deps Settings,
     pub secrets: &'deps LiveSecrets,
     pub credentials: Option<&'deps dyn CredentialResolver>,
@@ -246,7 +232,23 @@ fn extra_headers(extra: Option<&Object>) -> Result<HeaderMap, SpeechCallError> {
         Ok((name.clone(), text.to_owned()))
     });
     let headers = fields.collect::<Result<IndexMap<_, _>, SpeechCallError>>()?;
+    check_extra_headers(&headers)?;
     transport::header_map(&headers)
+}
+
+// Match the chat request budget, leaving capacity for authentication and transport headers.
+pub fn check_extra_headers(headers: &IndexMap<String, String>) -> Result<(), SpeechCallError> {
+    let remaining = headers
+        .iter()
+        .try_fold(0x0000_F000_usize, |bytes, (name, value)| {
+            bytes.checked_sub(name.len())?.checked_sub(value.len())
+        });
+    if headers.len() > 1024 || remaining.is_none() {
+        return Err(SpeechCallError::BadRequest {
+            message: String::from("the speech request headers exceed the size limit"),
+        });
+    }
+    Ok(())
 }
 
 fn call_key(operation: &SpeechOperation<'_>) -> Option<SecretString> {

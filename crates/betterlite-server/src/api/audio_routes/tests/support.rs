@@ -384,6 +384,7 @@ pub(super) struct FakeHooks {
     pre_call_failure: Mutex<Option<AudioFailure>>,
     answer: Mutex<Option<HeaderMap>>,
     seen: Mutex<Vec<SeenCall>>,
+    failures: Mutex<Vec<AudioFailure>>,
 }
 
 impl FakeHooks {
@@ -392,7 +393,14 @@ impl FakeHooks {
             pre_call_failure: Mutex::new(None),
             answer: Mutex::new(None),
             seen: Mutex::new(Vec::new()),
+            failures: Mutex::default(),
         })
+    }
+
+    pub(super) fn only_failure(&self) -> AudioFailure {
+        let mut failures = self.failures.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        failures.pop().unwrap()
     }
 
     pub(super) fn fail_pre_call(&self, failure: AudioFailure) {
@@ -456,8 +464,9 @@ impl AudioHooks for FakeHooks {
         &self,
         _key: &UserAPIKeyAuth,
         _data: &JsonObject,
-        _failure: &AudioFailure,
+        failure: &AudioFailure,
     ) {
+        self.failures.lock().unwrap().push(failure.clone());
     }
 }
 

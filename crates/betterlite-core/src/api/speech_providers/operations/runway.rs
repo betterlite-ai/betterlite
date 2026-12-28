@@ -1,22 +1,25 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
-use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::outbound::text_headers;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use http::HeaderMap;
 use http::header::AUTHORIZATION;
+use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use tokio::time::Instant;
+use url::Url;
 
 use super::{
-    ProviderSpeechOperations, call_base, call_key, extra_headers, json_request, lookup,
-    provider_error, submit,
+    ProviderSpeechOperations, SpeechClients, call_base, call_key, extra_headers, json_request,
+    lookup, provider_error, submit,
 };
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::runway::speech::dispatch::{
@@ -69,6 +72,7 @@ where
     let mut handler = Handler {
         secrets: operations.secrets,
         transport: operations.transport,
+        deadline: operations.task_deadline,
         settings: &settings,
     };
     dispatch_text_to_speech(call, &mut handler)
@@ -120,6 +124,7 @@ struct Handler<'deps, T> {
     secrets: &'deps LiveSecrets,
     transport: &'deps T,
     settings: &'deps RunwaySettings,
+    deadline: Duration,
 }
 
 impl<T> TextToSpeechHandler for Handler<'_, T>
@@ -186,7 +191,7 @@ where
             },
             settings: self.settings,
             limits: ApiLimits::default(),
-            deadline: TransportLimits::DEFAULT.read_timeout,
+            deadline: self.deadline,
         };
         transform
             .transform(&submission, &original)
@@ -242,4 +247,34 @@ pub fn map_failure(class: &str, message: &str, model: &str, redactor: &Redactor)
         exception_type: class.to_owned(),
     };
     dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+}
+
+impl<Fresh> TaskTransport for SpeechClients<'_, Fresh>
+where
+    Fresh: Sync,
+{
+    async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
+        let request = OutboundRequest {
+            method: Method::GET,
+            url,
+            query: Vec::new(),
+            headers,
+            body: RequestBody::Empty,
+            deadline: self.tasks.limits.read_timeout,
+        };
+        self.fetch(request, self.tasks.limits.body_bytes).await
+    }
+}
+
+impl<Fresh> ArtifactTransport for SpeechClients<'_, Fresh>
+where
+    Fresh: Sync,
+{
+    async fn fetch(
+        &self,
+        request: OutboundRequest,
+        max_bytes: usize,
+    ) -> Result<UpstreamResponse, TransportError> {
+        self.tasks.fetch(request, max_bytes).await
+    }
 }
