@@ -28,8 +28,8 @@ use serde::Deserialize;
 
 use super::{RATES, relay_with_clock};
 use crate::app::inference::chat_stream::tests::{
-    DONE, FIRST, LAST, USAGE, WITH_USAGE, booted, chat_usage, config, final_usage, logging_state,
-    send, sse,
+    DONE, FIRST, LAST, PRIORITY_REQUEST, USAGE, WITH_USAGE, booted, chat_usage, config,
+    final_usage, logging_state, send, sse,
 };
 use crate::app::inference::chat_stream::{
     ChatStreamInput, DeploymentSlot, StreamCaller, chat_stream,
@@ -133,21 +133,38 @@ async fn deployment_tier(
 }
 
 #[rstest]
-#[case::created(r#"data: {"id":"c3","object":"chat.completion.chunk","model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#)]
-#[case::envelope(
-    r#"data: {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#
+#[case::created(
+    r#"data: {"id":"c3","object":"chat.completion.chunk","model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#,
+    WITH_USAGE, None, Decimal::new(7, 2)
 )]
-#[case::different_timestamp(r#"data: {"id":"c3","object":"chat.completion.chunk","created":8,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#)]
-#[case::tier_without_envelope(concat!(
-    "data: {\"service_tier\":\"default\"}\n\n",
+#[case::envelope(
     r#"data: {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#,
-))]
+    WITH_USAGE,
+    None,
+    Decimal::new(7, 2)
+)]
+#[case::different_timestamp(
+    r#"data: {"id":"c3","object":"chat.completion.chunk","created":8,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"cost":0.07}}"#,
+    WITH_USAGE, None, Decimal::new(7, 2)
+)]
+#[case::tier_without_envelope(
+    concat!(
+        "data: {\"service_tier\":\"default\"}\n\n",
+        r#"data: {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
+    ),
+    PRIORITY_REQUEST, Some("default"), Decimal::new(8, 1)
+)]
 #[tokio::test]
-async fn usage_inherits_missing_metadata(#[case] report: &str) {
+async fn usage_inherits_missing_metadata(
+    #[case] report: &str,
+    #[case] request: &'static str,
+    #[case] tier: Option<&str>,
+    #[case] expected: Decimal,
+) {
     let frames = format!("{FIRST}{LAST}{report}\n\n{DONE}");
     let response = send(
         "/v1/chat/completions",
-        WITH_USAGE,
+        request,
         "text/event-stream",
         &frames,
         "",
@@ -157,7 +174,7 @@ async fn usage_inherits_missing_metadata(#[case] report: &str) {
     let text = str::from_utf8(&body).unwrap();
     let usage = final_usage(text);
     assert_eq!(usage.total_tokens, 5);
-    assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
+    assert_eq!(usage.cost, Some(expected));
     let visible = text.strip_suffix(DONE).unwrap().trim_end();
     let tail = visible
         .lines()
@@ -167,6 +184,7 @@ async fn usage_inherits_missing_metadata(#[case] report: &str) {
         .unwrap();
     let frame: Chunk = serde_json::from_str(tail).unwrap();
     assert_eq!(frame.created, 7);
+    assert_eq!(frame.service_tier.as_deref(), tier);
 }
 
 #[tokio::test]

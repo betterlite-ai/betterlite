@@ -171,6 +171,7 @@ fn charge_keeps_provider() {
 }
 
 pub(crate) const WITH_USAGE: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+pub(crate) const PRIORITY_REQUEST: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"service_tier":"priority","stream":true,"stream_options":{"include_usage":true}}"#;
 
 #[derive(Deserialize)]
 struct UsageFrame {
@@ -271,9 +272,8 @@ async fn deployment_usage_cost(#[case] field: &str, #[case] expected: Decimal) {
 #[case::served_default(r#","service_tier":"default""#, Decimal::new(8, 1))]
 #[tokio::test]
 async fn priority_cost(#[case] tier: &str, #[case] expected: Decimal) {
-    let request = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"service_tier":"priority","stream":true,"stream_options":{"include_usage":true}}"#;
     let last = LAST.replace(r#""created":7"#, &format!(r#""created":7{tier}"#));
-    let stream = chat_usage(&format!("{last}{USAGE}"), request, "")
+    let stream = chat_usage(&format!("{last}{USAGE}"), PRIORITY_REQUEST, "")
         .await
         .cost;
     assert_eq!(stream, Some(expected));

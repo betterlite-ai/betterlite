@@ -59,7 +59,7 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
     StreamSetup, StreamWrapper, UsageDelivery,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamOptions};
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use chrono::DateTime;
@@ -527,6 +527,8 @@ fn custom_request(tier: &CustomTier) -> (String, String) {
     let generic = CUSTOM.replace(r#", "cost": 0.13"#, "");
     let fields = if matches!(tier, CustomTier::LeadingWithError) {
         r#""provider_specific_fields": {"service_tier": "default", "error": False}"#
+    } else if matches!(tier, CustomTier::Leading) {
+        r#""provider_specific_fields": {"service_tier": "default", "citation": "source"}"#
     } else {
         r#""provider_specific_fields": {"service_tier": "default"}"#
     };
@@ -588,9 +590,7 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
     let text = str::from_utf8(&body).unwrap();
     assert!(text.contains("hello"), "{text}");
     assert!(!text.contains("prompt_tokens"));
-    if matches!(tier, CustomTier::Leading | CustomTier::LeadingWithError) {
-        assert_leading_tier(text);
-    }
+    assert_custom_tier(text, &tier);
     drain_tasks(&state).await;
     let logged = seen.logged();
     let report: Report = transcode(&logged.first().unwrap().response).unwrap();
@@ -601,17 +601,37 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
     assert_eq!(report.usage.cost, Some(charge));
 }
 
-fn assert_leading_tier(text: &str) {
+fn assert_custom_tier(text: &str, tier: &CustomTier) {
+    if matches!(tier, CustomTier::ReportedCost | CustomTier::WithUsage) {
+        return;
+    }
     let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
     let first: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
-    assert_eq!(first.service_tier.as_deref(), Some("default"));
-    let delta = first.choices.first().unwrap().delta.as_ref().unwrap();
-    assert_eq!(delta.role.as_deref(), Some("assistant"));
+    let second: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
+    let initial = first.choices.first().unwrap().delta.as_ref().unwrap();
+    let following = second.choices.first().unwrap().delta.as_ref().unwrap();
+    assert_eq!(initial.role.as_deref(), Some("assistant"));
+    assert_eq!(following.role, None);
+    let (update, message) = if matches!(tier, CustomTier::Separate) {
+        (&second, initial)
+    } else {
+        (&first, following)
+    };
+    assert_eq!(message.content.as_deref(), Some("hello"));
+    assert_eq!(update.service_tier.as_deref(), Some("default"));
+    let choice = update.choices.first().unwrap();
+    let delta = choice.delta.as_ref().unwrap();
     assert_eq!(delta.content.as_deref().unwrap_or_default(), "");
-    let following: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
-    let content = following.choices.first().unwrap().delta.as_ref().unwrap();
-    assert_eq!(content.content.as_deref(), Some("hello"));
-    assert_eq!(content.role, None);
+    let fields = choice.provider_fields().unwrap();
+    assert_eq!(
+        fields.get("service_tier").unwrap().as_str(),
+        Some("default")
+    );
+    if matches!(tier, CustomTier::LeadingWithError) {
+        assert_eq!(fields.get("error"), Some(&JsonValue::Bool(false)));
+    } else if matches!(tier, CustomTier::Leading) {
+        assert_eq!(fields.get("citation").unwrap().as_str(), Some("source"));
+    }
 }
 
 #[rstest]

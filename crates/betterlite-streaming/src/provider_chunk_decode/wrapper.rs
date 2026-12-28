@@ -149,12 +149,22 @@ impl StreamWrapper {
     }
 }
 
-// A tier update can carry the initial role even when the ordinary projection has no content.
+// Keep provider metadata nested so an "error" field cannot turn a tier update into a stream failure.
 pub fn tier_envelope(chunk: &StreamChunk, tier: &str) -> serde_json::Result<String> {
-    let choices: Vec<_> = chunk.choices.iter().filter_map(|choice| {
-        let role = choice.delta.role.as_deref()?;
-        Some(json!({"index": choice.index, "delta": {"role": role, "content": choice.delta.content}}))
-    }).collect();
+    let choices: Vec<_> = chunk
+        .choices
+        .iter()
+        .map(|choice| {
+            json!({
+                "index": choice.index,
+                "delta": {
+                    "role": choice.delta.role,
+                    "content": choice.delta.content,
+                    "provider_specific_fields": choice.delta.provider_specific_fields,
+                }
+            })
+        })
+        .collect();
     serde_json::to_string(&json!({
         "id": chunk.id,
         "object": chunk.object,
