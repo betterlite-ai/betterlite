@@ -50,6 +50,21 @@ async fn record(
         assert!(body.contains("text-embedding-3-small"));
         assert!(!body.contains("direct-key"));
         if body.contains("reject direct") {
+            let wire: Extra = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                wire["dimensions"],
+                Json::Number(serde_json::Number::from(2_u32))
+            );
+            for control in [
+                "weight",
+                "order",
+                "ssl_verify",
+                "request_timeout",
+                "timeout",
+                "_litellm_private",
+            ] {
+                assert!(!wire.contains_key(control));
+            }
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 r#"{"error":{"message":"embedding capacity reached","type":"rate_limit_error"}}"#,
@@ -255,8 +270,10 @@ async fn cache_executor_preserves_gateway_failure_status_and_text() {
         .unwrap();
     let request = GenericRequest {
         call_type: "aembedding".to_owned(),
-        args: serde_json::from_str(r#"{"model":"text-embedding-3-small","input":"reject direct"}"#)
-            .unwrap(),
+        args: serde_json::from_str(
+            r#"{"model":"text-embedding-3-small","input":"reject direct","dimensions":2,
+            "weight":1,"order":1,"ssl_verify":true,"request_timeout":2,"timeout":2,"_litellm_private":"local"}"#,
+        ).unwrap(),
         logging: None,
         caller: None,
     };
