@@ -17,17 +17,18 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tracing::subscriber::with_default;
+use tracing::Level;
+use tracing::subscriber::{set_default, with_default};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::azure_client_secret::transport::{Clock, HttpReply};
-use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
     GrantReply, HttpRequest, ReplyError, Transport, retry_delay, retry_post,
 };
+use crate::azure_username_password::{Throttle, UsernamePasswordError};
 
 use fixture::{
     CLIENT, Fixture, FixtureTransport, HOST, Reply, USERNAME, form_map, input, input_for, openid,
@@ -260,7 +261,11 @@ fn replay_header(name: &str, bytes: &[u8]) {
         ));
     } else {
         let cause = rejection_cause(rejection, 403, Some(header));
-        assert!(matches!(cause, ReplyError::UnsupportedMediaType));
+        if name.starts_with("media_text_") {
+            assert!(matches!(cause, ReplyError::NonJson));
+        } else {
+            assert!(matches!(cause, ReplyError::UnsupportedMediaType));
+        }
     }
 }
 
@@ -614,7 +619,7 @@ fn throttle_grant_key(
         transport: Arc::clone(&fixture.transport),
         delay: "30",
     };
-    let mut throttle = None;
+    let mut throttle = Throttle::default();
     let mut fetch = |instance, credentials| {
         let mut authority = grant::authority();
         authority.token_endpoint = fixture::token_url(instance);
@@ -632,7 +637,12 @@ fn throttle_grant_key(
     assert_eq!(fetch(HOST, &first).access_token.expose_secret(), "tok-1");
     assert_eq!(fetch(HOST, &first).access_token.expose_secret(), "tok-1");
     assert_eq!(fetch(host, &second).access_token.expose_secret(), "tok-2");
-    assert_eq!(fixture.transport.requests().len(), 4);
+    assert_eq!(fetch(HOST, &first).access_token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.posts().len(), 2);
+    assert_eq!(
+        fixture.transport.requests().len(),
+        if user == USERNAME { 3 } else { 4 }
+    );
 }
 
 #[test]
@@ -729,7 +739,37 @@ fn transport_retry_deadline(#[case] timeout: u64, #[case] expected: [u128; 3]) {
     );
 }
 
-async fn truncated_reply() -> TransportError {
+#[test]
+fn sleep_reaches_deadline() {
+    let clock = RetryClock(Mutex::new(Instant::now()));
+    let mut remaining = Vec::new();
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_static("1"));
+    let error = retry_post(
+        &clock,
+        |_| None,
+        Duration::from_secs(2),
+        &mut |left| {
+            remaining.push(left);
+            Ok(UpstreamResponse {
+                status: 429,
+                headers: headers.clone(),
+                body: Vec::new(),
+            })
+        },
+        &|delay| {
+            assert_eq!(delay, Duration::from_secs(1));
+            clock.advance(Duration::from_secs(2));
+        },
+    )
+    .unwrap_err();
+    assert_eq!(remaining, [Duration::from_secs(2)]);
+    assert!(
+        matches!(error, UsernamePasswordError::Transport { source } if source.kind() == io::ErrorKind::TimedOut)
+    );
+}
+
+async fn broken_reply(chunked: bool) -> TransportError {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/token", listener.local_addr().unwrap());
     let client = base_builder()
@@ -742,10 +782,12 @@ async fn truncated_reply() -> TransportError {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 1024];
             assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{")
-                .await
-                .unwrap();
+            let reply: &[u8] = if chunked {
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nX\r\nsecret"
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nsecret"
+            };
+            socket.write_all(reply).await.unwrap();
             socket.shutdown().await.unwrap();
         },
         client.post(url).send(),
@@ -757,17 +799,22 @@ async fn truncated_reply() -> TransportError {
 }
 
 #[rstest]
-#[case::exhausted(3, &[0, 1600, 3200], false)]
-#[case::unchanged_history(2, &[0, 1600, 1600], true)]
-#[case::initial(0, &[0], true)]
+#[case::exhausted(3, &[0, 1600, 3200], false, "Incomplete download.")]
+#[case::unchanged_history(2, &[0, 1600, 1600], false, "Incomplete download.")]
+#[case::initial(0, &[0], false, "Incomplete download.")]
+#[case::invalid_size(3, &[0, 1600, 3200], true, "Unable to stream download.")]
+#[case::chunk_history(2, &[0, 1600, 1600], true, "Unable to stream download.")]
 #[tokio::test]
 async fn incomplete_grant_budget(
     #[case] throttles: usize,
     #[case] expected: &[u128],
-    #[case] success: bool,
+    #[case] chunked: bool,
+    #[case] warning: &str,
 ) {
     let fixture = Fixture::new(Vec::new());
-    let mut incomplete = Some(truncated_reply().await);
+    let mut incomplete = Some(broken_reply(chunked).await);
+    let capture = Capture::default();
+    let _guard = set_default(tracing_subscriber::registry().with(capture.clone()));
     let mut posts = 0_usize;
     let waits = Mutex::new(Vec::new());
     let result = retry_post(
@@ -788,7 +835,12 @@ async fn incomplete_grant_budget(
     );
     assert_eq!(posts, expected.len().checked_add(1).unwrap());
     assert_eq!(waits.into_inner().unwrap(), expected);
-    if success {
+    let events = capture.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].level, Level::WARN);
+    assert_eq!(events[0].message, warning);
+    assert!(events[0].fields.is_empty());
+    if throttles < 3 {
         assert_eq!(result.unwrap().status, 200);
     } else {
         assert!(

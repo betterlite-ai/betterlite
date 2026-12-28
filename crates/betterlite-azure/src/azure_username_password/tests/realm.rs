@@ -1,5 +1,10 @@
-use super::fixture::{Fixture, HOST, PASSWORD, Reply, USERNAME, input_for, openid, token};
+use super::fixture::{Fixture, HOST, NOW, PASSWORD, Reply, USERNAME, input_for, openid, token};
+use super::grant;
 use super::scenarios::token_body;
+use crate::azure_username_password::token::{PasswordTokenError, request_token};
+use crate::azure_username_password::{Throttle, UsernamePasswordError};
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 fn realm_outcome(realm: Reply) -> (Result<(), String>, usize) {
     let fixture = Fixture::new(vec![openid(HOST), realm, token(&token_body())]);
@@ -72,4 +77,191 @@ pub(super) fn realm_failures_stop_the_grant() {
     for (realm, message) in cases {
         assert_eq!(realm_outcome(realm), (Err(message.to_owned()), 0));
     }
+}
+
+#[rstest]
+#[case::informational(199, 1, 4)]
+#[case::managed(200, 86_399, 3)]
+#[case::last_success(299, 1, 3)]
+#[case::not_cached(300, 1, 4)]
+#[case::elapsed(200, 86_400, 4)]
+#[case::unsupported(404, 86_400, 3)]
+#[case::redirect(302, 1, 4)]
+fn realm_cache_lifetime(#[case] status: u16, #[case] seconds: i64, #[case] total: usize) {
+    let fixture = Fixture::new(vec![
+        Reply::status(status, "userrealm", "{}"),
+        token(&token_body()),
+        token(&token_body()),
+    ]);
+    let mut throttle = Throttle::default();
+    let mut fetch = || {
+        request_token(
+            &*fixture.transport,
+            &*fixture.clock,
+            &grant::authority(),
+            &input_for(USERNAME, PASSWORD, None),
+            &mut throttle,
+        )
+    };
+    fetch().unwrap();
+    fixture.clock.set(NOW.checked_add(seconds).unwrap());
+    fetch().unwrap();
+    assert_eq!(fixture.transport.posts().len(), 2);
+    assert_eq!(fixture.transport.requests().len(), total);
+}
+
+#[rstest]
+#[case::empty_json(400, "application/json", "", true)]
+#[case::plain(429, "text/plain", "slow down", true)]
+#[case::text_parameters(429, "text/plain; charset=UTF-8", "slow down", true)]
+#[case::broken_text_json(429, "text/json", "{", false)]
+#[case::binary(429, "application/octet-stream", "data", false)]
+#[case::malformed(400, "application/json", "{", false)]
+fn cache_after_content_decoding(
+    #[case] status: u16,
+    #[case] media: &str,
+    #[case] body: &str,
+    #[case] cached: bool,
+) {
+    let fixture = Fixture::new(vec![
+        Reply::status(status, "/token", body),
+        token(&token_body()),
+    ]);
+    let endpoint = grant::Endpoint {
+        transport: &fixture.transport,
+        media: Some(media),
+        retry_after: None,
+    };
+    let mut throttle = Throttle::default();
+    let mut fetch = || {
+        request_token(
+            &endpoint,
+            &*fixture.clock,
+            &grant::authority(),
+            &input_for(USERNAME, PASSWORD, None),
+            &mut throttle,
+        )
+    };
+    let first = fetch().unwrap_err();
+    assert_eq!(first.wire_status(), Some(status));
+    let second = fetch();
+    if cached {
+        assert_eq!(second.unwrap_err().to_string(), first.to_string());
+        assert_eq!(fixture.transport.posts().len(), 1);
+    } else {
+        assert_eq!(fixture.transport.posts().len(), 2);
+    }
+    assert_eq!(
+        fixture.transport.requests().len(),
+        if cached { 2 } else { 3 }
+    );
+}
+
+#[rstest]
+#[case::throttled(429, None, true)]
+#[case::server(500, None, true)]
+#[case::bad_request(400, None, false)]
+#[case::retry_after(400, Some("5"), true)]
+fn password_change(#[case] status: u16, #[case] retry_after: Option<&str>, #[case] cached: bool) {
+    let fixture = Fixture::new(vec![
+        Reply::status(status, "/token", "{}"),
+        token(&token_body()),
+    ]);
+    let mut throttle = Throttle::default();
+    let endpoint = grant::Endpoint {
+        transport: &fixture.transport,
+        media: None,
+        retry_after,
+    };
+    let mut fetch = |password| {
+        request_token(
+            &endpoint,
+            &*fixture.clock,
+            &grant::authority(),
+            &input_for(USERNAME, password, None),
+            &mut throttle,
+        )
+    };
+    assert_eq!(fetch(PASSWORD).unwrap_err().wire_status(), Some(status));
+    let next = fetch("updated");
+    if cached {
+        assert_eq!(next.unwrap_err().wire_status(), Some(status));
+        assert_eq!(fixture.transport.posts().len(), 1);
+    } else {
+        assert_eq!(next.unwrap().access_token.expose_secret(), "tok-1");
+        assert_eq!(fixture.transport.posts().len(), 2);
+    }
+}
+
+#[test]
+fn invalid_lifetime_is_auth_failure() {
+    let body = token_body().replace("3600", r#""soon""#);
+    let error = grant::grant(403, None, &body).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Authentication failed: invalid literal for int() with base 10: 'soon'"
+    );
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::InvalidExpiry(..)
+        }
+    ));
+}
+
+#[test]
+fn federated_discovery_is_cached() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::ok("userrealm", r#"{"account_type":"Federated"}"#),
+        token(&token_body()),
+    ]);
+    let provider = fixture
+        .provider(&input_for(USERNAME, PASSWORD, None))
+        .unwrap();
+    assert!(matches!(
+        provider.token(),
+        Err(UsernamePasswordError::FederatedAccount)
+    ));
+    assert!(matches!(
+        provider.token(),
+        Err(UsernamePasswordError::FederatedAccount)
+    ));
+    assert_eq!(fixture.transport.requests().len(), 2);
+    fixture.clock.set(NOW + 86_400);
+    assert_eq!(provider.token().unwrap().token.expose_secret(), "tok-1");
+    assert_eq!(fixture.transport.requests().len(), 4);
+}
+
+#[test]
+fn throttle_evicts_earliest_expiry() {
+    let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
+    replies.push(token(&token_body()));
+    let fixture = Fixture::new(replies);
+    let mut throttle = Throttle::default();
+    let mut fetch = |scope: &str| {
+        request_token(
+            &*fixture.transport,
+            &*fixture.clock,
+            &grant::authority(),
+            &input_for(USERNAME, PASSWORD, Some(scope)),
+            &mut throttle,
+        )
+    };
+    assert_eq!(fetch("first").unwrap_err().wire_status(), Some(429));
+    fixture.clock.set(NOW + 1);
+    assert!(
+        (1..1023_u16)
+            .all(|index| fetch(&index.to_string()).unwrap_err().wire_status() == Some(429))
+    );
+    assert_eq!(fetch("first").unwrap_err().wire_status(), Some(429));
+    assert_eq!(fixture.transport.posts().len(), 1023);
+    assert_eq!(fetch("last").unwrap_err().wire_status(), Some(429));
+    assert_eq!(
+        fetch("first").unwrap().access_token.expose_secret(),
+        "tok-1"
+    );
+    assert_eq!(fixture.transport.requests().len(), 1026);
 }

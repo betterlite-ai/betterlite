@@ -307,7 +307,7 @@ fn reuse_window() {
         "tok-2"
     );
     assert_eq!(renewed.transport.posts().len(), 2);
-    assert_eq!(renewed.transport.requests().len(), 5);
+    assert_eq!(renewed.transport.requests().len(), 4);
 }
 
 fn hard_expiry() {
@@ -323,7 +323,7 @@ fn hard_expiry() {
     fixture.clock.set(NOW + 3600);
     assert_eq!(provider.token().unwrap().token.expose_secret(), "tok-2");
     assert_eq!(fixture.transport.posts().len(), 2);
-    assert_eq!(fixture.transport.requests().len(), 5);
+    assert_eq!(fixture.transport.requests().len(), 4);
 }
 
 fn renewal_sends_the_password_again() {

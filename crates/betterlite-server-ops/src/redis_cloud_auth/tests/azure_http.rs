@@ -327,7 +327,7 @@ async fn retry_exhaustion_preserves_last_reply() {
             sdk_status: None,
             source: PasswordTokenError::RejectedReply {
                 media_type: Some(media),
-                source: ReplyError::UnsupportedMediaType,
+                source: ReplyError::NonJson,
             },
         }) if media == "text/plain"
     ));

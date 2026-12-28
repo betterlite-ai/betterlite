@@ -18,13 +18,13 @@ use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
 use crate::azure_default_chain::grant::{Grant as _, LinkError};
 use crate::azure_default_chain::native::password::{EnvironmentPasswordGrant, State};
-use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordToken, PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
     GRANT_BACKOFF_MS, GrantReply, HttpRequest, ReplyError, Transport, retry_delay, retry_post,
 };
+use crate::azure_username_password::{Throttle, UsernamePasswordError};
 
 use super::fixture::{
     Fixture, FixtureClock, FixtureTransport, HOST, NOW, PASSWORD, Reply, TENANT, USERNAME, input,
@@ -33,9 +33,10 @@ use super::fixture::{
 use super::logs::Capture;
 use super::scenarios::token_body;
 
-struct Endpoint<'io> {
-    transport: &'io FixtureTransport,
-    media: Option<&'io str>,
+pub(super) struct Endpoint<'io> {
+    pub(super) transport: &'io FixtureTransport,
+    pub(super) media: Option<&'io str>,
+    pub(super) retry_after: Option<&'io str>,
 }
 
 impl Transport for Endpoint<'_> {
@@ -58,6 +59,7 @@ impl Transport for Endpoint<'_> {
         }
         let mut reply = self.transport.send_grant(post, clock)?;
         reply.content_type = self.media.map(str::to_owned);
+        reply.retry_after = self.retry_after.map(str::to_owned);
         Ok(reply)
     }
 }
@@ -83,11 +85,12 @@ pub(super) fn grant(
         &Endpoint {
             transport: &fixture.transport,
             media,
+            retry_after: None,
         },
         &*fixture.clock,
         &authority(),
         &input_for(USERNAME, PASSWORD, None),
-        &mut None,
+        &mut Throttle::default(),
     )
 }
 
@@ -414,7 +417,7 @@ fn malformed_text_is_not_oauth(#[case] media: &str) {
             sdk_status: None,
             source: PasswordTokenError::RejectedReply {
                 media_type: Some(content_type),
-                source: ReplyError::UnsupportedMediaType | ReplyError::Json(_),
+                source: ReplyError::NonJson | ReplyError::Json(_),
             },
         } if content_type == media
     ));
@@ -610,8 +613,8 @@ fn direct_clock_warns_for_expired_identity(#[case] now: i64, #[case] expired: bo
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     let credentials = input_for(USERNAME, PASSWORD, None);
-    let mut throttle = None;
-    let access = with_default(subscriber, || {
+    let mut throttle = Throttle::default();
+    let mut fetch = || {
         request_token(
             &*fixture.transport,
             &*fixture.clock,
@@ -619,9 +622,13 @@ fn direct_clock_warns_for_expired_identity(#[case] now: i64, #[case] expired: bo
             &credentials,
             &mut throttle,
         )
-    })
-    .unwrap();
-    assert!(throttle.is_none());
+    };
+    let access = with_default(subscriber, &mut fetch).unwrap();
+    assert!(matches!(
+        fetch(),
+        Err(UsernamePasswordError::Transport { .. })
+    ));
+    assert_eq!(fixture.transport.posts().len(), 2);
     assert_eq!(access.expires_in, 900);
     let events = capture.events();
     assert_eq!(
@@ -735,7 +742,7 @@ fn retry_crosses_skew_boundary(#[case] direct: bool) {
                 &*fixture.clock,
                 &authority(),
                 &credentials,
-                &mut None,
+                &mut Throttle::default(),
             )
         });
         let response = result.unwrap();
