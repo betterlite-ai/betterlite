@@ -10,7 +10,7 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
         default_api_key_rpm_limit: 0
-  router_settings: {num_retries: 0}
+  router_settings: {num_retries: 0, fallbacks: []}
 env: {}
 database:
   seed:

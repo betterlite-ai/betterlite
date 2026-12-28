@@ -9,7 +9,7 @@ config: |
         model: openai/gpt-4o-mini
         api_base: "{{upstream}}"
         api_key: oracle-key
-  router_settings: {num_retries: 0}
+  router_settings: {num_retries: 0, fallbacks: []}
 env: {}
 database:
   seed:
@@ -42,7 +42,16 @@ steps:
         - {pointer: /token_id, why: token_id hashes the minted key}
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
-        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
   # the upstream body carries the implicit max_tokens 250, a quarter of the key's 1000
   - request:
       method: POST
