@@ -259,3 +259,5 @@ fn denied(error: AuthorizedCredentialsError<ProxyException, ProxyException>) -> 
         }
     }
 }
+
+mod tests;

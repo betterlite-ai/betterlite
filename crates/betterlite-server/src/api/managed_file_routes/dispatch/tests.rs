@@ -2,6 +2,8 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::api::batch_create_route::tests::{seen_lines, upstream};
+use axum::http::StatusCode;
 use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, FileParams};
@@ -9,9 +11,11 @@ use betterlite_vertex::studio_files::RequestParams;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::native::deployment;
+use super::super::native::{AdapterError, deployment};
 use super::super::tests::gateway;
 use super::{FileProviderConfig, FineTuningTimeout, Resource, cloud};
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_openai::files::error::FilesError;
 
 #[tokio::test]
 async fn vertex_uses_deployment_credentials() {
@@ -104,4 +108,70 @@ fn native_provider_deployment(#[case] config: FileProviderConfig, #[case] name: 
     let target = deployment(config, &params, FineTuningTimeout::Seconds(10.0)).unwrap();
     assert_eq!(target.model_group, name);
     assert_eq!(target.api_key.unwrap().expose_secret(), "sk-local");
+}
+
+#[test]
+fn native_error_status() {
+    let source = DispatchError::Rejected {
+        status: 429,
+        error_type: "rate_limit_error".to_owned(),
+        param: None,
+        code: "429".to_owned(),
+        message: "slow down".to_owned(),
+    };
+    let error = AdapterError::from(source);
+    assert!(matches!(
+        &error,
+        AdapterError::Dispatch(DispatchError::Rejected { status: 429, .. })
+    ));
+    let FilesError::Status(details) = FilesError::from(error) else {
+        panic!("expected provider status")
+    };
+    assert_eq!(details.status, 429);
+    assert_eq!(details.message, "slow down");
+    assert!(details.param.is_none());
+    assert!(details.error_type.is_none());
+    let FilesError::Status(fallback) = FilesError::from(AdapterError::Reply) else {
+        panic!("expected a missing status to default to 500")
+    };
+    assert_eq!(fallback.status, 500);
+}
+
+#[tokio::test]
+async fn signing_uses_injected_time() {
+    let (base, seen, _tasks) = upstream(StatusCode::NO_CONTENT, "").await;
+    let (server, _) = gateway("");
+    let settings = [
+        ("s3_endpoint_url", base.trim_end_matches("/v1")),
+        ("s3_bucket_name", "allowed"),
+        ("s3_region_name", "us-east-1"),
+        ("s3_access_key_id", "akid"),
+        ("s3_secret_access_key", "secret"),
+    ];
+    let values = settings
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), SecretString::from(value)))
+        .collect();
+    let trusted = TrustedCredentials { values };
+    let resource = Resource {
+        server: &server,
+        id: "s3://allowed/litellm-bedrock-files/f",
+        now: || UNIX_EPOCH,
+        params: DeleteParams {
+            api_key: None,
+            api_base: None,
+            credentials: Some(&trusted),
+        },
+        deadline: Duration::from_secs(5),
+    };
+    let result = cloud::bedrock(&resource).await.unwrap();
+    assert!(result.deleted);
+    assert_eq!(result.id, resource.id);
+    let lines = seen_lines(&seen);
+    assert!(
+        lines
+            .first()
+            .unwrap()
+            .contains("Credential=akid/19700101/us-east-1/s3/aws4_request")
+    );
 }
