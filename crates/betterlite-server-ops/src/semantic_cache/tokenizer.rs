@@ -37,7 +37,7 @@ where
     });
     match jobs.join_next().await {
         Some(Ok(result)) => Ok(result),
-        Some(Err(_error)) | None => Err(EngineError::PoolClosed),
+        Some(Err(_)) | None => Err(EngineError::PoolClosed),
     }
 }
 
