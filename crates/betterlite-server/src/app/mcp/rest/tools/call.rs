@@ -17,6 +17,7 @@ use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
@@ -80,6 +81,28 @@ impl ToolCallPorts for Ports {
             .ok_or_else(|| failure("missing tool reply"))
     }
 }
+impl<'call> From<ExecuteToolCall<'call>> for Call<'call> {
+    fn from(input: ExecuteToolCall<'call>) -> Self {
+        Self {
+            name: input.name,
+            arguments: input.arguments,
+            allowed_servers: input.allowed_servers,
+            requested_server_id: Some(input.requested_server_id),
+            auth: input.auth,
+            mcp_auth_header: input.mcp_auth_header.cloned(),
+            server_auth_headers: Some(input.server_auth_headers),
+            oauth2_headers: input.oauth2_headers,
+            raw_headers: input.raw_headers,
+            client_ip: input.client_ip,
+            root_path: "",
+            scalar_root_path: "",
+            guardrail_context: Some(input.guardrail_context),
+            request_data: input.request_data,
+            wire_compat: WireCompat::Legacy,
+            start_time: input.start_time,
+        }
+    }
+}
 pub(super) enum Action<'a> {
     Search(VirtualSearchCall<'a>),
     Tool(VirtualToolCallRequest<'a>),
@@ -90,10 +113,18 @@ pub(super) async fn dispatch(
     context: OperationContext,
     action: Action<'_>,
 ) -> Result<Option<CallToolResult>, Failure> {
-    let key = match &action {
-        Action::Tool(call) => call.auth,
-        Action::Search(call) => call.auth,
-        Action::Forward(call) => call.auth.ok_or_else(|| failure("missing caller"))?,
+    let (data, guardrails) = match &action {
+        Action::Tool(call) => (call.request_data.clone(), Some(call.guardrail_context)),
+        Action::Forward(_) | Action::Search(_) => (ToolArguments::new(), None),
+    };
+    let ops = Gateway {
+        backend: ports,
+        context,
+        servers: OnceCell::new(),
+        data,
+    };
+    let Some(key) = &ops.context.user_api_key_auth else {
+        return Err(failure("missing caller"));
     };
     let settings = RequestSearch::for_caller(&ports.state, key, &ports.index).map_err(failure)?;
     let subjects = Subjects {
@@ -108,16 +139,8 @@ pub(super) async fn dispatch(
         user_id: auth.user_id,
         team_id: auth.team_id,
         role: auth.user_role,
-        ..CallerScope::default()
-    };
-    let ops = Gateway {
-        backend: ports,
-        context,
-        servers: OnceCell::new(),
-        data: match &action {
-            Action::Tool(call) => call.request_data.clone(),
-            Action::Forward(_) | Action::Search(_) => ToolArguments::new(),
-        },
+        end_user_id: None,
+        api_key_hash: None,
     };
     let tools = Virtual {
         context: HandlerContext {
@@ -127,28 +150,31 @@ pub(super) async fn dispatch(
             settings: &subjects.settings,
             operations: &ops,
         },
-        guardrails: if let Action::Tool(call) = &action {
-            Some(call.guardrail_context)
-        } else {
-            None
-        },
+        guardrails,
     };
+    invoke(&tools, &ops, action).await
+}
+async fn invoke(
+    tools: &Virtual<'_>,
+    ops: &Gateway<'_>,
+    action: Action<'_>,
+) -> Result<Option<CallToolResult>, Failure> {
     let mut args = ToolArguments::new();
     let result = match action {
-        Action::Forward(call) => dispatch_virtual_mcp_tool(&tools, &ops, call).await,
+        Action::Forward(call) => dispatch_virtual_mcp_tool(tools, ops, call).await,
         Action::Search(call) => {
             args.insert("query".to_owned(), Json::Text(call.query.to_owned()));
             args.extend(call.top_k.map(|k| ("top_k".to_owned(), k.clone())));
             let request = VirtualCall {
                 name: call.tool_name,
                 arguments: Some(&args),
-                auth: Some(key),
+                auth: Some(call.auth),
                 raw_headers: &ops.context.raw_headers,
                 client_ip: call.client_ip,
                 mcp_proxy_mode: false,
                 start_time: Utc::now().fixed_offset(),
             };
-            dispatch_virtual_mcp_tool(&tools, &ops, request).await
+            dispatch_virtual_mcp_tool(tools, ops, request).await
         }
         Action::Tool(call) => {
             let input = VirtualToolCall {

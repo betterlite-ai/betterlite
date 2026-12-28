@@ -1,6 +1,9 @@
 #![cfg(test)]
 
-use super::super::{search::RequestSearch, tests::ports};
+use super::super::{
+    search::RequestSearch,
+    tests::{operation, ports},
+};
 use super::{AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -66,16 +69,25 @@ impl SearchPorts for Checks {
         caller: &CallerScope,
     ) -> Result<Vec<AccessibleSkill>, SearchPortError> {
         assert_eq!(caller.user_id.as_deref(), Some("user"));
-        Ok(Vec::new())
+        Ok(vec![AccessibleSkill {
+            skill_id: "granted".to_owned(),
+            description: None,
+            display_title: None,
+        }])
     }
     async fn search_skills(
         &self,
         request: SkillSearchRequest<'_>,
-        _skills: &[AccessibleSkill],
-        _model: Option<&str>,
-        _caller: &CallerScope,
+        skills: &[AccessibleSkill],
+        model: Option<&str>,
+        caller: &CallerScope,
     ) -> Result<SkillSearchOutcome, SearchPortError> {
-        assert_eq!((request.query, request.top_k), ("find", 3));
+        assert_eq!(caller.user_id.as_deref(), Some("user"));
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills.first().unwrap().skill_id, "granted");
+        assert_eq!(model, None);
+        assert_eq!(request.query, "find");
+        assert_eq!(request.top_k, 3);
         Ok(SearchOutcome::EmbeddingFailed {
             reason: "skills".to_owned(),
         })
@@ -97,7 +109,6 @@ use betterlite_server_mcp::mcp::{
         backend::{
             DetailCall, EnrichCall, ExecuteCall, GatewayBackend, ListingCall, ScopedCall, ToolCall,
         },
-        context::OperationContext,
         error::GatewayError,
         operation::ProgressSink,
     },
@@ -201,12 +212,9 @@ impl GatewayBackend for Checks {
 }
 
 fn gateway(scope: &McpRequestScope) -> Gateway<'static> {
-    let context = OperationContext {
-        user_api_key_auth: Some(auth()),
-        client_ip: scope.client_ip.clone(),
-        mcp_servers: scope.mcp_servers.clone(),
-        ..OperationContext::default()
-    };
+    let mut context = operation(auth());
+    context.client_ip.clone_from(&scope.client_ip);
+    context.mcp_servers.clone_from(&scope.mcp_servers);
     Gateway {
         backend: &Checks,
         context,
@@ -241,10 +249,24 @@ fn auth() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
 }
 
+fn local_scope(server: Option<&str>) -> McpRequestScope {
+    McpRequestScope {
+        client_ip: Some("127.0.0.1".to_owned()),
+        mcp_servers: server.map(|name| vec![name.to_owned()]),
+        mcp_auth_header: None,
+        mcp_server_auth_headers: BTreeMap::new(),
+        oauth2_headers: BTreeMap::new(),
+        raw_headers: Default::default(),
+    }
+}
+
 fn user_scope() -> CallerScope {
     CallerScope {
         user_id: Some("user".to_owned()),
-        ..CallerScope::default()
+        team_id: None,
+        end_user_id: None,
+        api_key_hash: None,
+        role: None,
     }
 }
 
@@ -278,10 +300,7 @@ async fn dispatches_virtual_requests(
     let user = auth();
     let index = Mutex::new(SemanticTextIndex::default());
     let settings = RequestSearch::for_caller(&ports.state, &user, &index).unwrap();
-    let scope = McpRequestScope {
-        client_ip: Some("127.0.0.1".to_owned()),
-        ..McpRequestScope::default()
-    };
+    let scope = local_scope(None);
     let caller = user_scope();
     let operations = gateway(&scope);
     let guard: GuardrailContext = serde_json::from_str(r#"{"model":"MCP: echo"}"#).unwrap();
@@ -316,11 +335,7 @@ async fn proxy_unknown_id() {
     let user = auth();
     let index = Mutex::new(SemanticTextIndex::default());
     let settings = RequestSearch::for_caller(&ports.state, &user, &index).unwrap();
-    let scope = McpRequestScope {
-        client_ip: Some("127.0.0.1".to_owned()),
-        mcp_servers: Some(vec!["toolsrv".to_owned()]),
-        ..McpRequestScope::default()
-    };
+    let scope = local_scope(Some("toolsrv"));
     let caller = CallerScope::default();
     let operations = gateway(&scope);
     let tools = Virtual {
@@ -407,10 +422,7 @@ fn gateway_credentials_are_separate() {
 
 #[tokio::test]
 async fn rejects_changed_grant() {
-    let scope = McpRequestScope {
-        client_ip: Some("127.0.0.1".to_owned()),
-        ..McpRequestScope::default()
-    };
+    let scope = local_scope(None);
     let caller = user_scope();
     let operations = gateway(&scope);
     let allowed = operations
@@ -549,10 +561,7 @@ async fn catalog_grants() {
         .await
         .unwrap();
     assert_eq!(key_tools.len(), 1);
-    let input = OperationContext {
-        user_api_key_auth: Some(caller),
-        ..OperationContext::default()
-    };
+    let input = operation(caller);
     let allowed = ports
         .request_scope(ScopedCall::from_context(&input))
         .await
@@ -619,10 +628,7 @@ async fn gateway_errors() {
     use betterlite_server_mcp::mcp::ops_gateway::backend::RequestCredentials;
     let ports = ports();
     let user = auth();
-    let context = OperationContext {
-        user_api_key_auth: Some(user),
-        ..OperationContext::default()
-    };
+    let context = operation(user);
     let data = RequestData::new();
     let call = ToolCall {
         name: "absent",

@@ -1,12 +1,11 @@
 mod tests;
 use super::{Ports, execution::byok, startup, tokens::rows};
-use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
+use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
 use betterlite_mcp::client::tools::result::ToolCallResult;
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::rest_access::error::RestAccessError;
-use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
@@ -22,28 +21,6 @@ use betterlite_server_mcp::mcp::ops_execution::types::{
 use std::mem;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-impl<'call> From<ExecuteToolCall<'call>> for Call<'call> {
-    fn from(input: ExecuteToolCall<'call>) -> Self {
-        Self {
-            name: input.name,
-            arguments: input.arguments,
-            allowed_servers: input.allowed_servers,
-            requested_server_id: Some(input.requested_server_id),
-            auth: input.auth,
-            mcp_auth_header: input.mcp_auth_header.cloned(),
-            server_auth_headers: Some(input.server_auth_headers),
-            oauth2_headers: input.oauth2_headers,
-            raw_headers: input.raw_headers,
-            client_ip: input.client_ip,
-            root_path: "",
-            scalar_root_path: "",
-            guardrail_context: Some(input.guardrail_context),
-            request_data: input.request_data,
-            wire_compat: WireCompat::Legacy,
-            start_time: input.start_time,
-        }
-    }
-}
 impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
     fn from(error: ExecutionError<RestAccessError>) -> Self {
         match error {

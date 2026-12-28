@@ -34,5 +34,5 @@ pub(super) fn router(mcp: &Arc<McpState>, state: &Arc<ServerState>) -> Router {
             client: state.shared.http.clone(),
         }),
     })
-    .merge(tools::router(mcp, state, upstream))
+    .merge(tools::Ports::build(mcp, state, upstream).map_or_else(Router::new, tools::router))
 }

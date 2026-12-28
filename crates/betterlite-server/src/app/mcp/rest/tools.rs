@@ -38,7 +38,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
 
-struct Ports {
+pub(super) struct Ports {
     index: Mutex<SemanticTextIndex>,
     agent_index: AgentSearchIndex,
     skill_index: SkillSearchIndex,
@@ -53,14 +53,13 @@ struct Ports {
     limits: CallLimits,
 }
 impl Ports {
-    fn build(
+    pub(super) fn build(
         mcp: &Arc<McpState>,
         state: &Arc<ServerState>,
         upstream: &Arc<McpUpstream>,
     ) -> Option<Self> {
         let callers = mcp.identity.callers.as_ref().ok()?;
         let sections = &state.config.sections;
-        let shared = &state.shared;
         let registry = &mcp.core.registry;
         let clients = LiveClients {
             upstream: Arc::clone(&upstream.clients),
@@ -72,14 +71,13 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
-        let lists = Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
             discovery: Discovery {
                 clients,
-                lists,
+                lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
                 prefixes: registry.prefixes.clone(),
             },
             state: Arc::clone(state),
@@ -89,29 +87,25 @@ impl Ports {
             scan: ScanSettings {
                 custom_key_header_name: sections.auth_headers.custom_key_header_name.clone(),
                 client_side_auth_header_name: sections.mcp_client_side_auth.header_name.clone(),
-                ..ScanSettings::default()
+                identity_header_names: Vec::new(),
+                upstream_credential_names: Vec::new(),
             },
             alerts: CatalogAlerts::default(),
             limits: CallLimits::default(),
             hooks: Arc::new(ProxyLoggingHooks {
-                logging: Arc::clone(&shared.proxy_logging),
-                policies: Arc::clone(&shared.policies.policies),
-                premium_user: shared.proxy_logging.premium_user(),
+                logging: Arc::clone(&state.shared.proxy_logging),
+                policies: Arc::clone(&state.shared.policies.policies),
+                premium_user: state.shared.proxy_logging.premium_user(),
             }),
         })
     }
 }
-pub(super) fn router(
-    mcp: &Arc<McpState>,
-    state: &Arc<ServerState>,
-    upstream: &Arc<McpUpstream>,
-) -> Router {
-    let Some(ports) = Ports::build(mcp, state, upstream).map(Arc::new) else {
-        return Router::new();
-    };
+pub(super) fn router(services: Ports) -> Router {
+    let ports = Arc::new(services);
+    let state = &ports.state;
     let registry = &state.shared.mcp_registry;
     let servers = Arc::clone(registry);
-    let listing = Arc::clone(&upstream.listing);
+    let listing = Arc::clone(&ports.upstream.listing);
     if let Ok(handle) = Handle::try_current() {
         let _task = registry.parts.tasks.spawn_on(
             async move { startup::install(&servers, &listing).await },

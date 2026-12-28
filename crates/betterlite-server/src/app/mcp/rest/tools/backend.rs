@@ -1,3 +1,4 @@
+mod tests;
 use super::Ports;
 use super::call;
 use super::catalog::{catalog, denial, request, scope};
@@ -15,6 +16,7 @@ use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::ops_auth::ServerAuth;
 use betterlite_server_mcp::mcp::ops_auth::byok::DatabaseRead;
@@ -40,16 +42,16 @@ fn failure<E: Display>(error: E) -> Error {
         message: error.to_string(),
     }
 }
-fn auth(call: &DetailCall<'_>) -> Option<AuthValue> {
-    call.headers.auth.as_ref().map(|value| match value {
-        ServerAuth::Headers(map) => AuthValue::Headers(map.clone()),
-        ServerAuth::Token(token) => AuthValue::Text(token.clone()),
+fn take_auth(call: &mut DetailCall<'_>) -> Option<AuthValue> {
+    call.headers.auth.take().map(|value| match value {
+        ServerAuth::Headers(map) => AuthValue::Headers(map),
+        ServerAuth::Token(token) => AuthValue::Text(token),
     })
 }
-fn detail<'a>(call: DetailCall<'a>, token: &'a Option<AuthValue>) -> ClientRequest<'a> {
+fn detail<'a>(call: DetailCall<'a>, token: Option<&'a AuthValue>) -> ClientRequest<'a> {
     ClientRequest {
         server: call.server,
-        mcp_auth_header: token.as_ref(),
+        mcp_auth_header: token,
         extra_headers: call.headers.extra.unwrap_or_default(),
         stdio_env: None,
         subject_token: None,
@@ -61,6 +63,41 @@ fn detail<'a>(call: DetailCall<'a>, token: &'a Option<AuthValue>) -> ClientReque
         },
         protocol_override: None,
     }
+}
+macro_rules! discover {
+    ($ports:ident, $method:ident, $call:ident, $input:ident) => {{
+        let token = take_auth(&mut $call);
+        let request = detail($call, token.as_ref());
+        $ports
+            .discovery
+            .$method(request, &mut McpContext::default(), $input)
+            .await
+            .map_err(failure)
+    }};
+}
+// Both gateway entry points forward the same credentials, but only a logged call can omit arguments.
+macro_rules! invoke {
+    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr) => {{
+        let input = Invocation::$variant($kind {
+            name: $call.name,
+            arguments: $call.arguments,
+            allowed_servers: $call.allowed_servers,
+            requested_server_id: $server,
+            auth: $call.credentials.auth,
+            mcp_auth_header: $call.credentials.mcp_auth_header.cloned(),
+            server_auth_headers: $call.credentials.server_auth_headers,
+            oauth2_headers: $call.credentials.oauth2_headers,
+            raw_headers: $call.credentials.raw_headers,
+            client_ip: $call.credentials.client_ip,
+            root_path: "",
+            scalar_root_path: "",
+            guardrail_context: $guardrails,
+            request_data: $call.request_data,
+            wire_compat: $call.wire_compat,
+            start_time: $call.start_time,
+        });
+        execute($ports, input).await.map_err(failure)
+    }};
 }
 #[async_trait]
 impl GatewayBackend for Ports {
@@ -81,12 +118,9 @@ impl GatewayBackend for Ports {
         let ops = catalog(self, None);
         Box::pin(ops.discover(kind, &request(call))).await
     }
-    async fn call_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
-        let input = ScopedCall {
-            client_ip: None,
-            ..call
-        };
-        scope(self, input).await.map_err(failure)
+    async fn call_scope(&self, mut call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
+        call.client_ip = None;
+        scope(self, call).await.map_err(failure)
     }
     async fn request_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
         scope(self, call).await.map_err(failure)
@@ -103,82 +137,38 @@ impl GatewayBackend for Ports {
     }
     async fn get_prompt(
         &self,
-        call: DetailCall<'_>,
+        mut call: DetailCall<'_>,
         params: GetPromptRequestParams,
     ) -> Result<GetPromptResult, Error> {
-        let token = auth(&call);
-        self.discovery
-            .get_prompt(detail(call, &token), &mut McpContext::default(), params)
-            .await
-            .map_err(failure)
+        discover!(self, get_prompt, call, params)
     }
     async fn read_resource(
         &self,
-        call: DetailCall<'_>,
+        mut call: DetailCall<'_>,
         url: Url,
     ) -> Result<ReadResourceResult, Error> {
-        let token = auth(&call);
-        self.discovery
-            .read_resource(detail(call, &token), &mut McpContext::default(), url)
-            .await
-            .map_err(failure)
+        discover!(self, read_resource, call, url)
     }
     async fn call_tool(
         &self,
         call: ToolCall<'_>,
         _progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, Error> {
-        let c = call.credentials;
-        let input = CallToolRequest {
-            name: call.name,
-            arguments: call.arguments,
-            allowed_servers: call.allowed_servers,
-            requested_server_id: None,
-            auth: c.auth,
-            mcp_auth_header: c.mcp_auth_header.cloned(),
-            server_auth_headers: c.server_auth_headers,
-            oauth2_headers: c.oauth2_headers,
-            raw_headers: c.raw_headers,
-            client_ip: c.client_ip,
-            root_path: "",
-            scalar_root_path: "",
-            guardrail_context: None,
-            request_data: call.request_data,
-            wire_compat: call.wire_compat,
-            start_time: call.start_time,
-        };
-        execute(self, Invocation::Logged(input))
-            .await
-            .map_err(failure)
+        invoke!(self, Logged, CallToolRequest, call, None, None)
     }
     async fn execute_tool(
         &self,
-        input: ExecuteCall<'_>,
+        call: ExecuteCall<'_>,
         _progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, Error> {
-        let c = input.credentials;
-        let call = Call {
-            name: input.name,
-            arguments: input.arguments,
-            allowed_servers: input.allowed_servers,
-            requested_server_id: input.requested_server_id.as_deref(),
-            auth: c.auth,
-            mcp_auth_header: c.mcp_auth_header.cloned(),
-            server_auth_headers: c.server_auth_headers,
-            oauth2_headers: c.oauth2_headers,
-            raw_headers: c.raw_headers,
-            client_ip: c.client_ip,
-            root_path: "",
-            scalar_root_path: "",
-            guardrail_context: input.guardrail_context,
-            request_data: input.request_data,
-            wire_compat: input.wire_compat,
-            start_time: input.start_time,
-        };
-
-        execute(self, Invocation::Direct(call))
-            .await
-            .map_err(failure)
+        invoke!(
+            self,
+            Direct,
+            Call,
+            call,
+            call.requested_server_id.as_deref(),
+            call.guardrail_context
+        )
     }
     async fn dispatch_virtual(
         &self,
@@ -189,7 +179,13 @@ impl GatewayBackend for Ports {
             raw_headers: request.raw_headers.to_vec(),
             client_ip: request.client_ip.map(str::to_owned),
             mcp_proxy_mode: request.mcp_proxy_mode,
-            ..OperationContext::default()
+            mcp_auth_header: None,
+            mcp_servers: None,
+            mcp_server_auth_headers: None,
+            oauth2_headers: None,
+            wire_compat: WireCompat::Legacy,
+            protocol_version: None,
+            diagnostics: None,
         };
         call::dispatch(self, context, call::Action::Forward(request))
             .await

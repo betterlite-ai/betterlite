@@ -1,3 +1,4 @@
+mod tests;
 use super::{Ports, search::RequestSearch};
 use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::routes::agent_daily_activity::resolver;
@@ -60,6 +61,12 @@ fn failure<E: Display>(error: E) -> Error {
         detail: error.to_string(),
     }
 }
+fn grants<T>(allowed: &OnceCell<Vec<T>>, top_k: i64) -> Result<(&[T], usize), Error> {
+    let rows = allowed
+        .get()
+        .ok_or_else(|| failure("missing search grants"))?;
+    Ok((rows, usize::try_from(top_k).map_err(failure)?))
+}
 impl AgentEmbedders for Subjects<'_> {
     fn embedder_for(&self, model: &str, _caller: &AuthContext) -> Option<Box<dyn Embedder>> {
         let router = self.settings.llm_router()?;
@@ -120,19 +127,15 @@ impl SearchPorts for Subjects<'_> {
             embedders: self,
             index: &self.ports.agent_index,
         };
-        let rows = self
-            .agents
-            .get()
-            .ok_or_else(|| failure("missing agent grants"))?;
-        let count = usize::try_from(request.top_k).map_err(failure)?;
-        let result = search_agents(request.query, rows, count, model, runtime)
+        let (rows, count) = grants(&self.agents, request.top_k)?;
+        search_agents(request.query, rows, count, model, runtime)
             .await
-            .map_err(failure)?;
-        Ok(match result {
-            Agents::Hits(hits) => Outcome::Hits(hits.iter().map(agent_search_result).collect()),
-            Agents::NotConfigured { reason } => Outcome::NotConfigured { reason },
-            Agents::EmbeddingFailed { reason } => Outcome::EmbeddingFailed { reason },
-        })
+            .map_err(failure)
+            .map(|result| match result {
+                Agents::Hits(hits) => Outcome::Hits(hits.iter().map(agent_search_result).collect()),
+                Agents::NotConfigured { reason } => Outcome::NotConfigured { reason },
+                Agents::EmbeddingFailed { reason } => Outcome::EmbeddingFailed { reason },
+            })
     }
     async fn accessible_skills(
         &self,
@@ -173,20 +176,19 @@ impl SearchPorts for Subjects<'_> {
             embedding_model,
             index: &self.ports.skill_index,
         };
-        let rows = self
-            .skills
-            .get()
-            .ok_or_else(|| failure("missing skill grants"))?;
-        let count = usize::try_from(request.top_k).map_err(failure)?;
-        let result = search_skills(request.query, rows, count, runtime)
+        let (rows, count) = grants(&self.skills, request.top_k)?;
+        search_skills(request.query, rows, count, runtime)
             .await
-            .map_err(failure)?;
-        Ok(match result {
-            Skills::Hits(hits) => Outcome::Hits(hits.iter().map(skill_search_result).collect()),
-            Skills::NotConfigured { reason } | Skills::UnsupportedProvider { reason } => {
-                Outcome::NotConfigured { reason }
-            }
-            Skills::EmbeddingFailed { reason } => Outcome::EmbeddingFailed { reason },
-        })
+            .map(skill_outcome)
+            .map_err(failure)
+    }
+}
+fn skill_outcome(result: Skills) -> SkillSearchOutcome {
+    match result {
+        Skills::Hits(hits) => Outcome::Hits(hits.iter().map(skill_search_result).collect()),
+        Skills::NotConfigured { reason } | Skills::UnsupportedProvider { reason } => {
+            Outcome::NotConfigured { reason }
+        }
+        Skills::EmbeddingFailed { reason } => Outcome::EmbeddingFailed { reason },
     }
 }

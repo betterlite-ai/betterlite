@@ -5,7 +5,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::rest_access::headers::McpRequestHeaders;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_mcp::wire_compat::tool_outcome::ToolOutcome;
+use betterlite_mcp::wire_compat::tool_outcome::{ToolOutcome, WireCompat};
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::hook_payloads::GuardrailContext;
@@ -103,7 +103,11 @@ pub(super) fn gateway_context(
         oauth2_headers: Some(oauth.clone()),
         raw_headers,
         client_ip: client_ip.map(str::to_owned),
-        ..OperationContext::default()
+        mcp_servers: None,
+        mcp_proxy_mode: false,
+        wire_compat: WireCompat::Legacy,
+        protocol_version: None,
+        diagnostics: None,
     }
 }
 pub(super) struct Gateway<'call> {

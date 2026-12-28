@@ -1,7 +1,9 @@
 #![cfg(test)]
 
-use super::{Call, ExecuteToolCall, ExecutionError, RestAccessError, ToolCallFailure, WireCompat};
+use super::{Call, ExecutionError, RestAccessError, ToolCallFailure};
+use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
