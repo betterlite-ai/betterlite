@@ -6,29 +6,36 @@ from contextlib import closing
 from functools import partial
 from typing import Final, Protocol
 
+import httpx
 import pytest
+import test_native_router_cooldown
 from batch_server import parameter_rows
-from completion_server import GOOD_KEY
+from completion_server import BROKEN_MODEL, GOOD_KEY, GOOD_MODEL, CompletionServer
 from endpoint_server import EndpointServer
 from pydantic import JsonValue
 from test_native_router_call import RouterServer, deployment
-from test_router_calls import reply
+from test_router_calls import Answer, reply
 from typing_extensions import override
 
 import betterlite
+import betterlite._native as native
+import betterlite._router.settings as router_settings
 import betterlite._router_types as router_models
 from betterlite import Router
 from betterlite import router as public_router
-from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
 from betterlite._completion.completion import settle_outcome
 from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
 from betterlite._router.settings import normalize_strategy, settings_text
+from betterlite._tool_calls import TOOL_CALLS
+from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
 from betterlite.types import router as router_types
 from betterlite.types.router import (
     AlertingConfig,
     AllowedFailsPolicy,
+    CatalogRow,
     DeploymentTypedDict,
     LiteLLMParamsTypedDict,
     RetryPolicy,
@@ -41,6 +48,16 @@ from betterlite.types.utils import EmbeddingResponse, ModelResponse
 
 
 class ReferenceRouter(Protocol):
+    model_list: list[CatalogRow]
+    deployment_names: list[str]
+    deployment_latency_map: dict[str, int]
+    model_id_to_deployment_index_map: dict[str, int]  # ast-grep-ignore: no-long-names
+    model_name_to_deployment_indices: dict[str, list[int]]  # ast-grep-ignore: no-long-names
+
+    def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
+
+    def discard(self) -> None: ...
+
     @staticmethod
     def get_valid_args() -> list[str]: ...
 
@@ -49,10 +66,34 @@ class ReferenceModule(Protocol):
     def __getattr__(self, name: str) -> type[ReferenceRouter]: ...
 
 
+class NativeRecorder:
+    def __init__(self) -> None:
+        self.settings: list[dict[str, JsonValue]] = []
+
+    def __call__(self, text: str, tools: native.NativeToolCalls) -> native.NativeRouter:
+        assert tools is TOOL_CALLS
+        self.settings.append(JSON_OBJECT.validate_json(text))
+        return native.NativeRouter(text, tools)
+
+
+@pytest.fixture(autouse=False)
+def recorded() -> Iterator[list[dict[str, JsonValue]]]:
+    recorder = NativeRecorder()
+    original = router_settings.native_router
+    router_settings.native_router = recorder
+    try:
+        yield recorder.settings
+    finally:
+        router_settings.native_router = original
+
+
 REFERENCE: Final[ReferenceModule] = importlib.import_module("litellm")
+provider = test_native_router_cooldown.provider
 SIGNATURE: Final = inspect.signature(Router.__init__)
 RETRIES: Final = 2
 GLOBAL_FAILS: Final = 7
+AFFINITY_TTL: Final = 3600
+DEFAULT_TIMEOUT: Final = 6000.0
 EMPTY_FALLBACKS: Final[list[str]] = []
 MODEL_ALIASES: Final[dict[str, str | RouterModelGroupAliasItem]] = {"x": "y"}
 EMPTY_PLUGINS: Final[list[RoutingPlugin]] = []
@@ -69,10 +110,15 @@ def _restore_router_globals() -> Iterator[None]:
         betterlite.default_fallbacks,
         betterlite.context_window_fallbacks,
         betterlite.content_policy_fallbacks,
+        betterlite.request_timeout,
+        betterlite.request_timeout_explicitly_set,
+        betterlite.cache,
     )
     try:
         yield
     finally:
+        if betterlite.cache is not original[-1]:
+            disable_cache()
         (
             betterlite.suppress_debug_info,
             betterlite.redact_user_api_key_info,
@@ -82,6 +128,9 @@ def _restore_router_globals() -> Iterator[None]:
             betterlite.default_fallbacks,
             betterlite.context_window_fallbacks,
             betterlite.content_policy_fallbacks,
+            betterlite.request_timeout,
+            betterlite.request_timeout_explicitly_set,
+            betterlite.cache,
         ) = original
 
 
@@ -108,21 +157,125 @@ def test_exports() -> None:
     assert router_types.RetryPolicy is router_models.RetryPolicy
 
 
-def test_build_completion(chat_url: str) -> None:
-    models = [
-        deployment("primary", "openai/gpt-4o", chat_url, GOOD_KEY),
-        deployment("backup", "openai/gpt-4o-mini", chat_url, GOOD_KEY),
-    ]
+@pytest.mark.parametrize("inherited", [False, True])
+def test_build_completion(provider: CompletionServer, *, inherited: bool) -> None:
     fallbacks: list[JsonValue] = [{"primary": ["backup"]}]
-    router = Router(models, fallbacks=fallbacks, num_retries=0)
+    models = [
+        deployment("primary", f"openai/{BROKEN_MODEL}", provider.url, GOOD_KEY),
+        deployment("backup", f"openai/{GOOD_MODEL}", provider.url, GOOD_KEY),
+    ]
+    if inherited:
+        betterlite.fallbacks = fallbacks
+        router = Router(models, num_retries=0)
+    else:
+        router = Router(models, fallbacks=fallbacks, num_retries=0)
     answer = asyncio.run(router.acompletion("primary", [{"role": "user", "content": "echo"}]))
-    assert reply(answer).choices[0].message.content == "echo"
-    assert router.model_list == models
+    assert [call["body"].get("model") for call in provider.calls] == [BROKEN_MODEL, GOOD_MODEL]
+    assert reply(answer).model == GOOD_MODEL
     assert router.model_names == {"primary", "backup"}
     assert router.fallbacks == fallbacks
     assert router.num_retries == 0
     assert router.routing_strategy == "simple-shuffle"
     assert router.cache_responses is False
+
+
+def test_build_catalog(chat_url: str) -> None:
+    shared: dict[str, JsonValue] = {
+        "model": "openai/gpt-4o", "organization": ["x", "y"],
+        "api_base": chat_url, "api_key": GOOD_KEY,
+    }
+    models: list[dict[str, JsonValue]] = [
+        deployment("solo", "openai/gpt-4o-mini", chat_url, GOOD_KEY),
+        {"model_name": "team", "litellm_params": shared},
+        {
+            "model_name": "fixed", "litellm_params": {"model": "openai/gpt-4o"},
+            "model_info": {"id": "pinned", "team_id": "team", "team_public_model_name": "public"},
+        },
+    ]
+    router = Router(models)
+    reference = REFERENCE.Router(models)
+    try:
+        assert router.model_list == reference.model_list
+        assert router.deployment_names == reference.deployment_names
+        assert router.deployment_latency_map == reference.deployment_latency_map
+        assert router.model_id_to_deployment_index_map == reference.model_id_to_deployment_index_map
+        assert router.model_name_to_deployment_indices == reference.model_name_to_deployment_indices
+    finally:
+        reference.discard()
+    solo, first, second, fixed = router.model_list
+    assert solo["model_info"]["id"]
+    assert first["model_info"]["id"] == second["model_info"]["id"]
+    assert first["litellm_params"]["organization"] == "x"
+    assert second["litellm_params"]["organization"] == "y"
+    assert fixed["model_info"]["id"] == "pinned"
+    assert router.team_model_to_deployment_indices == {("team", "public"): [3]}
+    assert router.team_public_model_names == frozenset({"public"})
+    assert router.healthy_deployments is router.model_list
+    assert "model_info" not in models[0]
+    assert shared["organization"] == ["x", "y"]
+    masked = router.print_deployment(solo)
+    assert masked["litellm_params"]["api_key"] == "sk**********"
+    assert solo["litellm_params"]["api_key"] == GOOD_KEY
+
+
+def test_build_catalog_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
+    monkeypatch.setenv("ROUTER_ORGANIZATION", "dev")
+    params: dict[str, JsonValue] = {
+        "model": "openai/gpt-4o", "organization": "os.environ/ROUTER_ORGANIZATION",
+        "metadata": {"source": "router"}, "tpm": 120,
+    }
+    entries: list[dict[str, JsonValue]] = [
+        {
+            "model_name": "openai/*", "litellm_params": params, "rpm": 4, "tpm": 240,
+            "model_info": {
+                "supported_environments": ["development"],
+                "team_id": "trial", "team_public_model_name": "client/*",
+            },
+        },
+        {
+            "model_name": "inactive", "litellm_params": {"model": "openai/gpt-4o-mini"},
+            "model_info": {"supported_environments": ["production"]},
+        },
+    ]
+    router = Router(entries)
+    (active,) = router.model_list
+    assert active["litellm_params"]["organization"] == "dev"
+    assert (active["litellm_params"]["rpm"], active["litellm_params"]["tpm"]) == (4, 120)
+    assert router.provider_default_deployment_ids == [active["model_info"]["id"]]
+    assert router.pattern_router.patterns == {"openai/(.*)": [active]}
+    assert router.team_pattern_routers["trial"].patterns == {"client/(.*)": [active]}
+    assert router.model_names == {"openai/*", "inactive"}
+    assert params["organization"] == "os.environ/ROUTER_ORGANIZATION"
+
+
+def test_build_pattern_order(chat_url: str) -> None:
+    models = [
+        deployment(name, "openai/gpt-4o", chat_url, GOOD_KEY)
+        for name in ("*", "openai/*", "o*ai*")
+    ]
+    models.append(deployment("openai/*", "openai/gpt-4o-mini", chat_url, GOOD_KEY))
+    router = Router(models)
+    patterns = router.pattern_router.patterns
+    assert list(patterns) == ["o(.*)ai(.*)", "openai/(.*)", "(.*)"]
+    assert patterns["openai/(.*)"] == [router.model_list[1], router.model_list[3]]
+
+
+def test_build_invalid_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry: dict[str, JsonValue] = {
+        "model_name": "demo", "litellm_params": {"model": "openai/gpt-4o"},
+        "model_info": {"supported_environments": ["unknown"]},
+    }
+    text = settings_text(SIGNATURE, model_list=[entry])
+    monkeypatch.delenv("LITELLM_ENVIRONMENT", raising=False)
+    with pytest.raises(ValueError, match="LITELLM_ENVIRONMENT"):
+        router_types.DeploymentCatalog(text)
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "invalid")
+    with pytest.raises(ValueError, match="LITELLM_ENVIRONMENT"):
+        router_types.DeploymentCatalog(text)
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
+    with pytest.raises(ValueError, match="supported_environments"):
+        router_types.DeploymentCatalog(text)
 
 
 def test_build_endpoint() -> None:
@@ -195,7 +348,103 @@ def test_build_defaults() -> None:
     assert second.num_retries == RETRIES
 
 
-def test_build_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_public_settings() -> None:
+    router = Router()
+    assert router.set_verbose is False
+    assert router.ignore_invalid_deployments is False
+    assert router.auto_router_capability_limit is None
+    assert router.fallback_access_check is None
+    assert router.fallback_budget_check is None
+    assert router.debug_level == "INFO"
+    assert router.enable_pre_call_checks is False
+    assert router.enable_tag_filtering is False
+    assert router.tag_filtering_match_any is True
+    assert router.tag_routing_prefix == ""
+    assert router.assistants_config is None
+    assert router.client_ttl == AFFINITY_TTL
+    assert router.default_priority is None
+    assert router.retry_after == 0
+    assert router.disable_cooldowns is None
+    assert router.stream_timeout is None
+    assert router.retry_policy is None
+    assert router.allowed_fails_policy is None
+    assert router.enable_health_check_routing is False
+    assert router.enable_weighted_failover is False
+    assert router.health_check_ignore_transient_errors is False
+    assert router.background_health_check_model_groups is None
+    assert router.model_group_affinity_config is None
+    assert router.deployment_affinity_ttl_seconds == AFFINITY_TTL
+    assert router.provider_budget_config is None
+    assert router.alerting_config is None
+    assert router.default_max_parallel_requests is None
+    assert router.default_deployment is None
+    assert router.access_groups is None
+    assert router.router_budget_logger is None
+
+
+def test_build_per_router_state() -> None:
+    first, second = Router(), Router()
+    assert first.team_pattern_routers == {}
+    assert first.pattern_router.patterns == {}
+    assert first.pattern_router is not second.pattern_router
+    assert first.team_pattern_routers is not second.team_pattern_routers
+    assert first.search_tools == []
+    assert first.guardrail_list == []
+    assert first.routing_plugins == []
+    assert first.search_tools is not second.search_tools
+    assert first.guardrail_list is not second.guardrail_list
+    assert first.routing_plugins is not second.routing_plugins
+    assert first.cache is not second.cache
+    for registry in (
+        first.auto_routers, first.adaptive_routers, first.complexity_routers, first.quality_routers,
+    ):
+        assert registry == {}
+    first.total_calls["primary"] += 1
+    first.fail_calls["primary"] += 1
+    first.success_calls["backup"] += 1
+    first.deployment_stats["primary"] = {"num_failures": 1}
+    assert second.total_calls == {}
+    assert second.fail_calls == {}
+    assert second.success_calls == {}
+    assert second.deployment_stats == {}
+
+
+def test_build_shared_cache() -> None:
+    Router()
+    disabled = betterlite.cache
+    assert disabled is None
+    Router(cache_responses=True)
+    match betterlite.cache:
+        case Cache() as cache:
+            assert cache.type == LiteLLMCacheType.LOCAL
+        case object():
+            pytest.fail("enabling response caching did not initialize a Cache")
+    configured = Cache(namespace="existing")
+    betterlite.cache = configured
+    Router(cache_responses=True)
+    assert betterlite.cache is configured
+
+
+@pytest.mark.parametrize("configured", [23.5, DEFAULT_TIMEOUT])
+def test_build_package_timeout(
+    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]], configured: float
+) -> None:
+    monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+    betterlite.request_timeout = configured
+    betterlite.request_timeout_explicitly_set = configured == DEFAULT_TIMEOUT
+    default = Router()
+    explicit = Router(timeout=5)
+    assert (default.timeout, default.request_timeout) == (configured, None)
+    assert (explicit.timeout, explicit.request_timeout) == (5, configured)
+    inherited, separate = recorded
+    assert inherited["timeout"] == configured
+    assert separate["timeout"] == explicit.request_timeout
+    assert "default_litellm_params" not in separate
+
+
+def test_build_timeouts(
+    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]],
+) -> None:
     monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
     monkeypatch.delenv("DEFAULT_COOLDOWN_TIME_SECONDS", raising=False)
     monkeypatch.delenv("ROUTER_MAX_FALLBACKS", raising=False)
@@ -203,6 +452,8 @@ def test_build_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (defaults.timeout, defaults.request_timeout) == (6000, None)
     assert (defaults.cooldown_time, defaults.max_fallbacks) == (5, 5)
     assert Router(timeout=12).request_timeout is None
+    assert "timeout" not in recorded[0]
+    assert recorded[1] == {"timeout": 12}
     monkeypatch.setenv("REQUEST_TIMEOUT", "")
     monkeypatch.setenv("DEFAULT_COOLDOWN_TIME_SECONDS", "")
     monkeypatch.setenv("ROUTER_MAX_FALLBACKS", "")
@@ -224,6 +475,7 @@ def test_build_explicit_settings() -> None:
     params: dict[str, JsonValue] = {"temperature": 0}
     router = Router(
         cache_responses=True,
+        default_priority=1,
         default_litellm_params=params,
         context_window_fallbacks=[{"small": ["large"]}],
         content_policy_fallbacks=[{"first": ["second"]}],
@@ -232,6 +484,7 @@ def test_build_explicit_settings() -> None:
     )
     params.clear()
     assert router.cache_responses is True
+    assert router.default_priority == 1
     assert router.default_litellm_params == {"temperature": 0}
     assert router.context_window_fallbacks == [{"small": ["large"]}]
     assert router.content_policy_fallbacks == [{"first": ["second"]}]
@@ -317,6 +570,45 @@ def test_settings_deployment_mock() -> None:
     assert error.value.__cause__ is failure
 
 
+def test_settings_unknown_values() -> None:
+    params: dict[str, CallValue] = {"model": "openai/gpt-4o", "timeout": httpx.Timeout(10)}
+    with pytest.raises(ValueError, match="timeout"):
+        Router([{"model_name": "demo", "litellm_params": params}])
+    with pytest.raises(ValueError, match="unsupported"):
+        Router(default_litellm_params={"unsupported": object()})
+    with pytest.raises(ValueError, match="timeout"):
+        Router(default_litellm_params={"timeout": Answer})
+    with pytest.raises(ValueError, match="model_list"):
+        Router([{
+            "model_name": "demo", "litellm_params": {"model": "openai/gpt-4o"},
+            "extra": object(),
+        }])
+
+
+def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
+    mock = ModelResponse(model="gpt-4o")
+    Router(default_litellm_params={"mock_response": mock, "timeout": httpx.Timeout(8, connect=1)})
+    (settings,) = recorded
+    assert settings["default_litellm_params"] == {
+        "mock_response": mock.model_dump(exclude_none=True),
+        "timeout": {"connect": 1, "read": 8, "write": 8, "pool": 8},
+    }
+
+
+def test_build_response_format(
+    provider: CompletionServer, recorded: list[dict[str, JsonValue]],
+) -> None:
+    model = deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY)
+    router = Router([model], default_litellm_params={"response_format": Answer})
+    router.completion("structured", [{"role": "user", "content": "answer"}])
+    (settings,) = recorded
+    (sent,) = provider.calls
+    schema = response_format_value(Answer)
+    assert settings["default_litellm_params"] == {"response_format": schema}
+    assert sent["body"].get("response_format") == schema
+    assert router.default_litellm_params["response_format"] is Answer
+
+
 def test_settings_models() -> None:
     assert normalize_strategy(None) is None
     assert normalize_strategy("simple-shuffle") == "simple-shuffle"
@@ -350,7 +642,8 @@ def test_settings_models() -> None:
     ],
 )
 def test_settings_globals(
-    allowed_fails: int | None, num_retries: int | None, expected: tuple[int, int]
+    allowed_fails: int | None, num_retries: int | None, expected: tuple[int, int],
+    recorded: list[dict[str, JsonValue]],
 ) -> None:
     betterlite.allowed_fails = GLOBAL_FAILS
     betterlite.num_retries = 0
@@ -358,16 +651,13 @@ def test_settings_globals(
     router = Router(allowed_fails=allowed_fails, num_retries=num_retries)
     assert betterlite.suppress_debug_info
     assert (router.allowed_fails, router.num_retries) == expected
-    text = settings_text(SIGNATURE, allowed_fails=allowed_fails)
-    if allowed_fails is None:
-        assert JSON_OBJECT.validate_json(text) == {"litellm_allowed_fails": GLOBAL_FAILS}
-    else:
-        assert JSON_OBJECT.validate_json(text) == {
-            "litellm_allowed_fails": GLOBAL_FAILS, "allowed_fails": allowed_fails,
-        }
+    (settings,) = recorded
+    assert settings["num_retries"] == expected[1]
+    assert settings["litellm_allowed_fails"] == GLOBAL_FAILS
+    assert settings.get("allowed_fails") == allowed_fails
 
 
-def test_build_global_fallbacks() -> None:
+def test_build_global_fallbacks(recorded: list[dict[str, JsonValue]]) -> None:
     betterlite.fallbacks = [{"primary": ["backup"]}]
     betterlite.context_window_fallbacks = [{"small": ["large"]}]
     betterlite.content_policy_fallbacks = [{"first": ["second"]}]
@@ -382,6 +672,11 @@ def test_build_global_fallbacks() -> None:
     assert explicit.fallbacks == []
     assert explicit.context_window_fallbacks == []
     assert explicit.content_policy_fallbacks == []
+    inherited, cleared = recorded
+    assert inherited["fallbacks"] == router.fallbacks
+    assert inherited["context_window_fallbacks"] == router.context_window_fallbacks
+    assert inherited["content_policy_fallbacks"] == router.content_policy_fallbacks
+    assert cleared == {}
 
 
 class RecordingRouter(Router):

@@ -6,6 +6,15 @@ deviations:
   - what: An exception supplied as a deployment's mock_response raises ValueError during construction, with that exception as its cause.
     why: Rust cannot store a Python exception in the deployment JSON. Silently serializing it as null could send a mock request to the provider.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1042-L1044
+  - what: A deployment with an httpx.Timeout raises a ValueError that names timeout. A timeout in default_litellm_params retains its individual phases.
+    why: The deployment model accepts scalar timeouts. Discarding the other phases or writing null would silently change the request deadline.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L575
+  - what: Python exposes both timeout and request_timeout. The native router receives the effective attempt timeout when a package override accompanies an explicit router timeout.
+    why: The native settings interface accepts one router timeout and reads the process environment separately. It cannot represent a separate runtime override and overall router deadline together.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1089-L1095
+  - what: The Python catalog, counters and local cache describe initial state. They do not track later updates in the native router.
+    why: Native routing owns live deployments, statistics, scheduling, health and cooldowns. Its Python interface exposes calls without accessors for those services or the service logger.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1121-L1135
   - what: The Python router keeps the supplied default_litellm_params or an empty dictionary. Rust applies timeout, max_retries and metadata defaults to requests.
     why: The native settings parser owns the request defaults. Adding them in Python would change the caller-facing dictionary and duplicate that logic.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1130-L1133

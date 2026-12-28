@@ -30,7 +30,9 @@ from betterlite._router import *
 from betterlite._settings.callbacks import *
 from betterlite._settings.constant_sets import *
 from betterlite._settings.cost import *
+from betterlite._settings.env import env_number as _env_number
 from betterlite._settings.env import env_settings
+from betterlite._settings.env import env_str as _env_str
 from betterlite._settings.model_lists import *
 from betterlite._settings.params import *
 from betterlite._settings.provider_map import *
@@ -77,6 +79,8 @@ from betterlite.vector_stores._manage import *
 from betterlite.videos.main import *
 
 _env = env_settings()
+request_timeout = _env_number("REQUEST_TIMEOUT", 6000.0, float)
+request_timeout_explicitly_set = _env_str("REQUEST_TIMEOUT", "") != ""
 litellm_mode = _env.mode
 max_tokens = _env.max_tokens
 drop_params = _env.drop_params
