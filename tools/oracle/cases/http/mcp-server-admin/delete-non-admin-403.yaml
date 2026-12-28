@@ -1,0 +1,21 @@
+name: mcp-server-admin-delete-non-admin-403
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-mcp-master
+env: {ORACLE_CASE_GROUP: mcp-server-admin-delete-non-admin-403}
+upstream: []
+database:
+  seed:
+    users: [{user_id: mcp-user}]
+    keys:
+      - {token: sk-mcp-user, user_id: mcp-user, role: internal_user}
+steps:
+  - request:
+      method: DELETE
+      path: /v1/mcp/server/docs
+      headers: {authorization: Bearer sk-mcp-user}
+      body: null
+    captures:
+      - {name: reason, source: {body: {pointer: /detail/error}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
