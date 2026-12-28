@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::speech_call::DeploymentOptions;
+use betterlite_core::api::speech_call::call::SpeechCall;
 use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
@@ -11,6 +12,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
@@ -32,7 +35,54 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) options: SpeechOptions,
 }
 impl SpeechCallInput<'_> {
+    pub(super) fn provider_request(
+        mut self,
+        deployment: &ChatDeployment,
+        timeout_seconds: f64,
+    ) -> Result<SpeechCall, AudioFailure> {
+        let model = &deployment.litellm_model;
+        if model.starts_with("runwayml/") {
+            combine_runway_versions(&mut self.options.extra_headers);
+        } else if !model.starts_with("minimax/") {
+            self.named_voice()?;
+        }
+        let options = self.options;
+        let mut kwargs = Object::new();
+        if self.headers_supplied {
+            let headers = serde_json::to_value(&options.extra_headers).map_err(|source| {
+                AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
+            })?;
+            kwargs.insert(String::from("extra_headers"), headers);
+        }
+        Ok(SpeechCall {
+            model: model.clone(),
+            input: self.input.to_owned(),
+            voice: self.voice,
+            api_key: self.api_key.or_else(|| deployment.api_key.clone()),
+            api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
+            api_version: None,
+            organization: deployment.organization.clone(),
+            project: None,
+            custom_llm_provider: None,
+            base_url: None,
+            max_retries: None,
+            timeout_seconds: Some(timeout_seconds),
+            metadata: None,
+            response_format: options
+                .response_format
+                .map(|format| format.wire_name().to_owned()),
+            speed: options.speed,
+            instructions: options.instructions,
+            headers: None,
+            client: None,
+            shared_session: None,
+            aspeech: true,
+            kwargs,
+        })
+    }
+
     pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {
+        self.options.speed = self.options.speed.or(defaults.speed);
         if self.voice.is_none() {
             self.voice = serde_json::to_value(&defaults.voice)
                 .and_then(serde_json::from_value)
@@ -61,6 +111,23 @@ impl SpeechCallInput<'_> {
                 None,
             ))),
         }
+    }
+}
+
+fn combine_runway_versions(headers: &mut IndexMap<String, String>) {
+    const CANONICAL: &str = "X-Runway-Version";
+    let name = if headers.contains_key(CANONICAL) {
+        CANONICAL
+    } else {
+        "x-runway-version"
+    };
+    // Fold aliases before the JSON map sorts the keys, retaining the canonical key's override.
+    let values: Vec<String> = headers
+        .extract_if(.., |key, _value| key.eq_ignore_ascii_case(CANONICAL))
+        .map(|(_key, value)| value)
+        .collect();
+    if !values.is_empty() {
+        headers.insert(name.to_owned(), values.join(", "));
     }
 }
 

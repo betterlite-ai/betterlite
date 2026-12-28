@@ -5,6 +5,7 @@ use std::mem;
 
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,8 @@ struct RawDeployment {
 pub struct DeploymentOptions {
     pub voice: Option<DeploymentVoice>,
     pub extra_headers: Option<IndexMap<String, String>>,
+    #[serde(default, with = "rust_decimal::serde::arbitrary_precision_option")]
+    pub speed: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -45,6 +48,8 @@ pub enum DeploymentVoice {
 // every litellm_settings key speech reads as a module global, plus the two numbers it resolves
 #[derive(Debug, Default, Deserialize)]
 struct RawSettings {
+    #[serde(default)]
+    disable_aiohttp_transport: bool,
     api_base: Option<String>,
     api_key: Option<SecretString>,
     openai_key: Option<SecretString>,
@@ -62,6 +67,7 @@ struct RawSettings {
 pub struct Settings {
     // Keep the original model_list order so defaults follow the selected deployment.
     pub deployments: Box<[DeploymentOptions]>,
+    pub disable_aiohttp_transport: bool,
     pub request_timeout_seconds: f64,
     pub num_retries: Option<u32>,
     pub api_base: Option<String>,
@@ -97,6 +103,7 @@ impl Settings {
     {
         Self {
             deployments: Box::default(),
+            disable_aiohttp_transport: false,
             request_timeout_seconds: RequestTimeout::DEFAULT_SECONDS,
             num_retries: None,
             api_base: None,
@@ -143,6 +150,7 @@ impl Section for Raw {
         let settings = self.settings;
         let mut resolved = Settings::from_environment(lookup);
         resolved.deployments = configured_deployments(self.deployments, lookup)?;
+        resolved.disable_aiohttp_transport = settings.disable_aiohttp_transport;
         resolved.request_timeout_seconds =
             RequestTimeout::resolve_configured(settings.request_timeout, lookup)?.seconds;
         resolved.num_retries = resolve_number(

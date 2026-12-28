@@ -18,6 +18,7 @@ use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::serve_each;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, join, select};
@@ -74,6 +75,17 @@ fn configured_routes(
         })
         .collect();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    production_routes(config, key, reader, first_client, (executor, environment))
+}
+
+fn production_routes(
+    config: Config,
+    key: Option<&str>,
+    reader: &Arc<RecordingReader>,
+    first_client: Option<ProxiedClient>,
+    resources: (ChatExecutor, BTreeMap<String, String>),
+) -> AudioState {
+    let (executor, environment) = resources;
     let mut client = executor.client.clone();
     if let Some(initial) = first_client {
         let id = executor.deployments.first().unwrap().model_id.clone();
@@ -351,19 +363,28 @@ async fn speech_connection_exhausted() {
 }
 
 #[rstest]
-#[case::minimax(MINIMAX, false, 1)]
-#[case::runway(RUNWAY, false, 1)]
-#[case::minimax_body(MINIMAX, true, 1)]
-#[case::runway_body(RUNWAY, true, 1)]
-#[case::retry_headers(RUNWAY, false, 2)]
-#[case::retry_body(RUNWAY, true, 2)]
+#[case::minimax(MINIMAX, false, 1, "timeout")]
+#[case::runway(RUNWAY, false, 1, "timeout")]
+#[case::minimax_body(MINIMAX, true, 1, "timeout")]
+#[case::runway_body(RUNWAY, true, 1, "timeout")]
+#[case::retry_headers(RUNWAY, false, 2, "timeout")]
+#[case::retry_body(RUNWAY, true, 2, "timeout")]
+#[case::request_timeout(MINIMAX, true, 1, "request_timeout")]
 #[tokio::test]
-async fn speech_route_timeout(#[case] model: &str, #[case] partial: bool, #[case] attempts: usize) {
+async fn speech_route_timeout(
+    #[case] model: &str,
+    #[case] partial: bool,
+    #[case] attempts: usize,
+    #[case] timeout_field: &str,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let base = format!("http://localhost:{port}");
     let (_socket, initial) = (attempts == 2).then(|| refused_provider(port)).unzip();
-    let state = configured_routes(speech_config(&base, model), None, &Arc::default(), initial);
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, {timeout_field}: 1}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), initial);
     let slow = async {
         let mut socket = accept_post(&listener).await;
         if partial {
@@ -512,23 +533,31 @@ fn submission_limits() -> TransportLimits {
 }
 
 #[rstest]
-#[case::reset(false, b"")]
-#[case::httpx_disconnect(true, b"")]
-#[case::httpx_truncated(true, TRUNCATED)]
-#[case::httpx_invalid(true, b"HTTP/1.1 200 OK\r\nbad\r\n\r\n")]
+#[case::reset(None, b"")]
+#[case::httpx_disconnect(Some("LITELLM_HTTP2"), b"")]
+#[case::httpx_truncated(Some("LITELLM_HTTP2"), TRUNCATED)]
+#[case::httpx_invalid(Some("LITELLM_HTTP2"), b"HTTP/1.1 200 OK\r\nbad\r\n\r\n")]
+#[case::yaml_transport(Some("DISABLE_AIOHTTP_TRANSPORT"), b"")]
+#[case::invalid_chunk_size(
+    Some("LITELLM_HTTP2"),
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n"
+)]
 #[tokio::test]
-async fn speech_protocol_retry(#[case] http2: bool, #[case] first: &[u8]) {
+async fn speech_protocol_retry(#[case] transport_flag: Option<&str>, #[case] first: &[u8]) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut config = speech_config(&base, MINIMAX);
-    config.environment_variables.insert(
-        String::from("LITELLM_HTTP2"),
-        Some(SecretString::from(http2.to_string())),
-    );
-    let state = configured_routes(config, None, &Arc::default(), None);
+    if let Some(flag) = transport_flag {
+        config
+            .environment_variables
+            .insert(flag.to_owned(), Some(SecretString::from("true")));
+    }
+    let environment = BTreeMap::new();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let state = production_routes(config, None, &Arc::default(), None, (executor, environment));
     let serve_posts = async {
         let mut initial = accept_post(&listener).await;
-        if http2 {
+        if transport_flag.is_some() {
             initial.write_all(first).await.unwrap();
         } else {
             initial.set_zero_linger().unwrap();
@@ -542,6 +571,22 @@ async fn speech_protocol_retry(#[case] http2: bool, #[case] first: &[u8]) {
         .await
         .unwrap();
     assert_eq!(body_bytes(response).await, b"ID3");
+}
+
+#[tokio::test]
+async fn speech_httpx_proxy_wildcard() {
+    let proxy = RefusedPort::bind().unwrap();
+    let upstream = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
+    let base = upstream.address;
+    let address = proxy.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'http://{base}', api_key: deployed, timeout: 1}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTP_PROXY: 'http://{address}'\n  NO_PROXY: 'other.example, *'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    assert_eq!(body_bytes(response).await, b"ID3");
+    let calls = upstream.finish().unwrap();
+    assert_eq!(calls[0].line, "POST /v1/t2a_v2 HTTP/1.1");
 }
 
 async fn write_progressing_reply(listener: &TcpListener, body: &[u8]) {
@@ -614,6 +659,62 @@ async fn speech_retry_keeps_tls() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[rstest]
+#[case::initial(false)]
+#[case::retry(true)]
+#[tokio::test]
+async fn speech_duplicate_id_tls(#[case] reset_first: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let params =
+        format!("model: '{MINIMAX}', api_base: 'https://{address}', api_key: deployed, timeout: 1");
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{{params}, ssl_verify: false}}\n  - model_name: tts\n    litellm_params: {{{params}, ssl_verify: true}}"
+    );
+    let config = config_with(&source, &[]);
+    let environment = BTreeMap::new();
+    let mut executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    assert_eq!(
+        executor.deployments[0].model_id,
+        executor.deployments[1].model_id
+    );
+    executor.deployments[1].weight = 1;
+    let mut insecure = ProxiedClient::outbound_for_deployment(
+        &executor.client.policy,
+        &config,
+        &config.model_list[0],
+        &environment,
+    )
+    .unwrap();
+    insecure.limits = submission_limits();
+    let state = production_routes(
+        config,
+        None,
+        &Arc::default(),
+        Some(insecure),
+        (executor, environment),
+    );
+    let verify = reject_untrusted_connections(&listener, reset_first);
+    let request = post_json(state, SPEECH, SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, verify))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+async fn reject_untrusted_connections(listener: &TcpListener, reset_first: bool) {
+    let acceptor = speech_tls(b"http/1.1");
+    let (initial, _peer) = listener.accept().await.unwrap();
+    if reset_first {
+        initial.set_zero_linger().unwrap();
+        drop(initial);
+    } else {
+        acceptor.accept(initial).await.unwrap_err();
+    }
+    let (retry, _remote) = listener.accept().await.unwrap();
+    acceptor.accept(retry).await.unwrap_err();
+}
+
 #[tokio::test]
 async fn speech_http2_stream_reset() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -653,8 +754,9 @@ async fn speech_http2_stream_reset() {
 }
 
 const TASK_HOST: &str = "api.dev.runwayml.com";
+const LOWER_VERSION: &str = r#"{"x-runway-version":"2029-01-01"}"#;
 
-async fn runway_poll(proxy: &TcpListener) -> TlsStream<TcpStream> {
+async fn runway_poll(proxy: &TcpListener, version: &str) -> TlsStream<TcpStream> {
     let (mut socket, _peer) = proxy.accept().await.unwrap();
     let tunnel = receive(&mut socket).await;
     assert!(tunnel.starts_with(&format!("CONNECT {TASK_HOST}:443 HTTP/1.1")));
@@ -666,7 +768,7 @@ async fn runway_poll(proxy: &TcpListener) -> TlsStream<TcpStream> {
     let request = receive(&mut tls).await;
     assert!(request.starts_with("GET /v1/tasks/job HTTP/1.1"));
     assert!(request.contains("authorization: Bearer deployed"));
-    assert!(request.contains("x-runway-version: 2029-01-01, 2024-11-06"));
+    assert!(request.contains(&format!("x-runway-version: {version}\r\n")));
     tls
 }
 
@@ -677,8 +779,8 @@ enum TaskFailure {
     Failed,
 }
 
-async fn runway_response(proxy: &TcpListener, stage: TaskFailure) {
-    let mut poll = runway_poll(proxy).await;
+async fn runway_response(proxy: &TcpListener, stage: TaskFailure, version: &str) {
+    let mut poll = runway_poll(proxy, version).await;
     if matches!(stage, TaskFailure::Failed) {
         let body = r#"{"status":"FAILED","failure":"No deployments available"}"#;
         poll.write_all(&reply("200 OK", &[], body)).await.unwrap();
@@ -703,11 +805,28 @@ async fn runway_response(proxy: &TcpListener, stage: TaskFailure) {
 }
 
 #[rstest]
-#[case::poll(TaskFailure::Poll, 408)]
-#[case::artifact(TaskFailure::Artifact, 408)]
-#[case::failed(TaskFailure::Failed, 429)]
+#[case::poll(TaskFailure::Poll, 408, LOWER_VERSION, "2029-01-01, 2024-11-06")]
+#[case::artifact(TaskFailure::Artifact, 408, LOWER_VERSION, "2029-01-01, 2024-11-06")]
+#[case::failed(TaskFailure::Failed, 429, LOWER_VERSION, "2029-01-01, 2024-11-06")]
+#[case::lower_first(
+    TaskFailure::Failed,
+    429,
+    r#"{"x-runway-version":"2029-01-01","X-Runway-Version":"2028-04-04"}"#,
+    "2029-01-01, 2028-04-04"
+)]
+#[case::canonical_first(
+    TaskFailure::Failed,
+    429,
+    r#"{"X-Runway-Version":"2028-04-04","x-runway-version":"2029-01-01"}"#,
+    "2028-04-04, 2029-01-01"
+)]
 #[tokio::test]
-async fn speech_tls_task_errors(#[case] stage: TaskFailure, #[case] status: u16) {
+async fn speech_tls_task_errors(
+    #[case] stage: TaskFailure,
+    #[case] status: u16,
+    #[case] headers: &str,
+    #[case] version: &str,
+) {
     let task = reply("200 OK", &[], r#"{"id":"job"}"#);
     let server = serve_each(vec![task]).unwrap();
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -719,12 +838,11 @@ async fn speech_tls_task_errors(#[case] stage: TaskFailure, #[case] status: u16)
     let mut state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let hooks = FakeHooks::new();
     state.hooks = Arc::<FakeHooks>::clone(&hooks);
-    let body =
-        r#"{"model":"tts","input":"hello","extra_headers":{"x-runway-version":"2029-01-01"}}"#;
-    let request = post_json(state, SPEECH, body);
+    let body = format!(r#"{{"model":"tts","input":"hello","extra_headers":{headers}}}"#);
+    let request = post_json(state, SPEECH, &body);
     let (response, ()) = timeout(
         Duration::from_secs(6),
-        join(request, runway_response(&proxy, stage)),
+        join(request, runway_response(&proxy, stage, version)),
     )
     .await
     .unwrap();
@@ -733,7 +851,7 @@ async fn speech_tls_task_errors(#[case] stage: TaskFailure, #[case] status: u16)
     assert!(
         calls[0]
             .head
-            .contains("x-runway-version: 2029-01-01, 2024-11-06")
+            .contains(&format!("x-runway-version: {version}\r\n"))
     );
     let AudioFailure::Other(failure) = hooks.only_failure() else {
         panic!("expected the speech provider error")

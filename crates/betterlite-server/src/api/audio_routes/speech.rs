@@ -183,8 +183,8 @@ fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFa
 where
     T: DeserializeOwned,
 {
-    serde_json::to_value(data.get(name))
-        .and_then(serde_json::from_value)
+    serde_json::to_vec(&data.get(name))
+        .and_then(|encoded| serde_json::from_slice(&encoded))
         .map_err(|_invalid| {
             AudioFailure::Other(generic_failure(
                 format!("the speech request has an invalid {name}"),

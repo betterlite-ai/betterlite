@@ -622,6 +622,53 @@ async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
 }
 
 #[tokio::test]
+async fn speech_httpx_proxy_refusal() {
+    let refused = RefusedPort::bind().unwrap();
+    let proxy = serve(reply("200 OK", &[], CREATE), Duration::ZERO).unwrap();
+    let initial = with_proxy(&refused.address.to_string());
+    let transport = SpeechClients {
+        shared: &initial,
+        tasks: &initial,
+        deployment: Some("voice"),
+        httpx: true,
+        fresh: || ready(Some(with_proxy(&proxy.address.to_string()))),
+    };
+    let url = Url::parse("http://speech.test/v1/text_to_speech").unwrap();
+    let response = submit_speech(&transport, url).await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        proxy.finish().unwrap().line,
+        "POST http://speech.test/v1/text_to_speech HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn speech_httpx_connect_rejection() {
+    let proxy = serve(
+        reply("407 Proxy Authentication Required", &[], ""),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let initial = with_proxy(&proxy.address.to_string());
+    let transport = SpeechClients {
+        shared: &initial,
+        tasks: &initial,
+        deployment: Some("voice"),
+        httpx: true,
+        fresh: || -> Ready<Option<ProxiedClient>> {
+            panic!("a rejected CONNECT must end the submission")
+        },
+    };
+    let url = Url::parse("https://speech.test/v1/text_to_speech").unwrap();
+    let response = submit_speech(&transport, url).await;
+    assert!(matches!(response, Err(TransportError::Connect(_))));
+    assert_eq!(
+        proxy.finish().unwrap().line,
+        "CONNECT speech.test:443 HTTP/1.1"
+    );
+}
+
+#[tokio::test]
 async fn speech_retry_exhausted() {
     let refused = RefusedPort::bind().unwrap();
     let proxy = RefusedPort::bind().unwrap();

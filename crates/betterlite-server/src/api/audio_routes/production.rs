@@ -21,9 +21,7 @@ use super::calls::{
 };
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::routing::simple_shuffle::pick_deployment;
-use crate::state::ServerState;
 use async_trait::async_trait;
-use betterlite_config::sections::speech_call::DeploymentOptions;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -66,7 +64,13 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, mut call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
-        if let Some(defaults) = state.and_then(|server| speech_defaults(server, deployment)) {
+        let index = executor
+            .deployments
+            .iter()
+            .position(|entry| ptr::addr_eq(entry, deployment));
+        if let Some(defaults) =
+            state.and_then(|server| server.config.sections.speech_call.deployments.get(index?))
+        {
             call.inherit(defaults)?;
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
@@ -97,7 +101,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             });
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
-        speech::speech(server, call, deployment).await
+        speech::speech(server, call, deployment, index).await
     }
     async fn transcription(
         &self,
@@ -114,18 +118,6 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         Ok(served)
     }
 }
-fn speech_defaults<'config>(
-    state: &'config ServerState,
-    deployment: &ChatDeployment,
-) -> Option<&'config DeploymentOptions> {
-    let index = state
-        .executor
-        .deployments
-        .iter()
-        .position(|entry| ptr::addr_eq(entry, deployment))?;
-    state.config.sections.speech_call.deployments.get(index)
-}
-
 impl<Context> ProductionCalls<Context> {
     // the provider call atranscription makes for the picked deployment; the bound stays on this private method, as AudioContext is private to production
     async fn provider_transcription(
