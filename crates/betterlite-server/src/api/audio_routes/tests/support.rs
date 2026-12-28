@@ -380,6 +380,7 @@ pub(super) struct SeenCall {
     pub(super) data: JsonObject,
 }
 
+#[derive(Default)]
 pub(super) struct FakeHooks {
     pre_call_failure: Mutex<Option<AudioFailure>>,
     answer: Mutex<Option<HeaderMap>>,
@@ -389,12 +390,7 @@ pub(super) struct FakeHooks {
 
 impl FakeHooks {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            pre_call_failure: Mutex::new(None),
-            answer: Mutex::new(None),
-            seen: Mutex::new(Vec::new()),
-            failures: Mutex::default(),
-        })
+        Arc::default()
     }
 
     pub(super) fn only_failure(&self) -> AudioFailure {
