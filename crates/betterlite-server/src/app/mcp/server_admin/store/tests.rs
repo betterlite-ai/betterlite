@@ -1,15 +1,20 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::mcp::table_access::rows::{RowFields, ServerUpdate};
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_server_encoding::request::FieldsSet;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::server_payload::request::{NewMCPServerRequest, UpdateMCPServerRequest};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -17,12 +22,16 @@ use betterlite_server_base::auth_context::testing::caller_through_key_stage;
 use betterlite_server_mcp::mcp::server_admin::ports::{
     McpServerStore as _, McpTokenMaintenance as _,
 };
-use betterlite_server_mcp::mcp::server_writes::ServerWriteError;
+use betterlite_server_mcp::mcp::server_writes::store::PostgresServerWrites;
+use betterlite_server_mcp::mcp::server_writes::{
+    ChildTable, ServerWriteError, ServerWriteStore as _,
+};
+use chrono::DateTime;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::Store;
+use super::{CheckedWrites, Store, check_credentials};
 use crate::app::mcp::server_admin::tests::{CREATE, SERVER, config, database_state, send};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{router, state_for};
@@ -343,6 +352,20 @@ async fn credential_json_wrapper_counts_toward_the_next_edit_limit(#[case] lengt
     assert!(message.contains(r#""loc":["body","credentials"]"#));
     send(&app, "PUT", SERVER, &update(1), StatusCode::ACCEPTED).await;
     db.close().await;
+}
+
+#[test]
+fn credential_blob_accepts_the_exact_storage_limit() {
+    let wrapper = JsonValue::String(r#"{"client_secret":""}"#.to_owned());
+    let overhead = serde_json::to_vec(&wrapper).unwrap().len();
+    let secret = "x".repeat(MAX_STORED_BYTES.checked_sub(overhead).unwrap());
+    let blob = JsonValue::String(format!(r#"{{"client_secret":"{secret}"}}"#));
+    assert_eq!(serde_json::to_vec(&blob).unwrap().len(), MAX_STORED_BYTES);
+    check_credentials(&ServerUpdate {
+        server_id: "docs".to_owned(),
+        data: RowFields(BTreeMap::from([("credentials", blob)])),
+    })
+    .unwrap();
 }
 
 #[rstest]
@@ -777,6 +800,37 @@ async fn absent_database_errors_keep_their_source() {
             DbError::NoDbConnected
         )))
     ));
+}
+
+#[tokio::test]
+async fn checked_writes_forward_database_failures() {
+    let offline = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let writes = CheckedWrites(PostgresServerWrites {
+        client: offline.client(),
+        publish: redis_config_change_publisher(None),
+    });
+    let errors = [
+        writes.find_drafts().await.unwrap_err(),
+        writes
+            .find_draft_updated_since("docs", DateTime::UNIX_EPOCH)
+            .await
+            .unwrap_err(),
+        writes
+            .create_server(RowFields::texts(&[("server_id", "docs")]))
+            .await
+            .unwrap_err(),
+        writes.delete_server("docs").await.unwrap_err(),
+        writes.credential_user_ids("docs").await.unwrap_err(),
+        writes
+            .delete_children(ChildTable::Credential, "docs")
+            .await
+            .unwrap_err(),
+    ];
+    assert!(errors.iter().all(|error| matches!(
+        error,
+        McpTableError::Database(DbError::NoDbConnected)
+            | McpTableError::Table(TableError::Database(DbError::NoDbConnected))
+    )));
 }
 
 #[tokio::test]
