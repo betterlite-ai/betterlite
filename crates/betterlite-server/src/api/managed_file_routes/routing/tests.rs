@@ -30,13 +30,11 @@ async fn catalog_grants_and_secrets() {
       allow_legacy_cloud_file_ids: true
 ",
     );
-    let original = server.shared.router.get().unwrap().catalog_snapshot();
     let catalog = DeleteCatalog {
         view: ConfigCatalog {
             router: server.shared.router.get().unwrap(),
         },
         server: &server,
-        original: Some(&original),
         provider: Some("azure"),
         trusted: OnceLock::new(),
     };
@@ -94,11 +92,9 @@ credential_list:
 ",
     );
     let router = server.shared.router.get().unwrap();
-    let original = router.catalog_snapshot();
     let catalog = DeleteCatalog {
         view: ConfigCatalog { router },
         server: &server,
-        original: Some(&original),
         provider: None,
         trusted: OnceLock::new(),
     };

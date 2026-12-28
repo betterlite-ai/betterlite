@@ -2,8 +2,6 @@
 
 use axum::Router;
 use axum::http::StatusCode;
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_models::decisions::Json;
@@ -12,17 +10,28 @@ use std::sync::Arc;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::{BTreeMap, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream};
-use crate::routes::tests::state_in;
+use super::{
+    BTreeMap, OK, answer_of, delete, deployment, gateway, gateway_in, router, seen_lines, upstream,
+};
 
 #[rstest]
-#[case::provider("/bedrock/v1/files/s3://shared/litellm-bedrock-files/f", true)]
-#[case::wrong_provider("/bedrock/v1/files/s3://model-only/litellm-bedrock-files/f", false)]
-#[case::model("/files/s3://model-only/litellm-bedrock-files/f?model=m", true)]
-#[case::wrong_model("/files/s3://shared/litellm-bedrock-files/f?model=m", false)]
-#[case::legacy("/files/s3://model-only/archive/f?model=m", false)]
+#[case::provider("/bedrock/v1/files/s3://shared/litellm-bedrock-files/f", true, false)]
+#[case::wrong_provider(
+    "/bedrock/v1/files/s3://model-only/litellm-bedrock-files/f",
+    false,
+    false
+)]
+#[case::model("/files/s3://model-only/litellm-bedrock-files/f?model=m", true, false)]
+#[case::wrong_model("/files/s3://shared/litellm-bedrock-files/f?model=m", false, false)]
+#[case::legacy("/files/s3://model-only/archive/f?model=m", false, false)]
+#[case::named_null("/files/s3://shared/litellm-bedrock-files/f?model=m", true, true)]
+#[case::named_null_rejects_inline(
+    "/files/s3://model-only/litellm-bedrock-files/f?model=m",
+    false,
+    true
+)]
 #[tokio::test]
-async fn storage_authority(#[case] path: &str, #[case] accepted: bool) {
+async fn storage_authority(#[case] path: &str, #[case] accepted: bool, #[case] clear: bool) {
     let (base, seen, _tasks) = upstream(StatusCode::NO_CONTENT, "").await;
     let endpoint = base.trim_end_matches("/v1");
     let models = deployment("m", "d", &base).replace(
@@ -38,21 +47,18 @@ async fn storage_authority(#[case] path: &str, #[case] accepted: bool) {
         ),
     );
     let environment = BTreeMap::from([("AWS_S3_BUCKET_NAME".to_owned(), "shared".to_owned())]);
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(&format!(
-        "general_settings: {{master_key: sk-test}}\n{models}"
-    ))
-    .unwrap();
-    let state = state_in(&config, environment);
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&config, false, RouterConstruction::default())
-            .unwrap()
-    );
+    let settings = if clear {
+        let named = models.replace(
+            "bedrock/files",
+            "bedrock/files\n      litellm_credential_name: clear",
+        );
+        format!(
+            "{named}credential_list:\n  - credential_name: clear\n    credential_info: {{}}\n    credential_values: {{s3_bucket_name: null}}\n"
+        )
+    } else {
+        models
+    };
+    let state = gateway_in(&settings, environment);
     let app = router(state, Router::new(), Router::new());
     let (status, body) = answer_of(app.oneshot(delete(path)).await.unwrap()).await;
     if accepted {
@@ -116,10 +122,13 @@ async fn assume_role_session_tags() {
       aws_sts_endpoint: {base}
       aws_session_name: file-deletion
       aws_role_name: arn:aws:iam::123456789012:role/deleter
-      aws_session_tags: [{{Key: team, Value: files}}]"
+      aws_session_tags: [{{Key: team, Value: os.environ/TEAM}}]"
         ),
     );
-    let (state, _) = gateway(&models);
+    let state = gateway_in(
+        &models,
+        BTreeMap::from([("TEAM".to_owned(), "files".to_owned())]),
+    );
     let app = router(state, Router::new(), Router::new());
     let request = delete("/files/s3://allowed/litellm-bedrock-files/f?model=m");
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
@@ -134,4 +143,37 @@ async fn assume_role_session_tags() {
     assert!(sts.body.contains("Tags.member.1.Key=team"));
     assert!(sts.body.contains("Tags.member.1.Value=files"));
     assert!(s3.head.contains("Credential=assumed/"));
+}
+
+#[tokio::test]
+async fn inactive_first_deployment() {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let first = deployment("m", "inactive", "http://127.0.0.1:1/v1")
+        .replace(
+            "openai/gpt-4o",
+            "openai/gpt-4o\n      litellm_credential_name: production",
+        )
+        .replace(
+            "id: inactive",
+            "id: inactive\n      supported_environments: [production]",
+        );
+    let active = deployment("m", "active", &base);
+    let second = active.trim_start_matches("model_list:\n");
+    let settings = format!(
+        "{first}{second}credential_list:\n  - credential_name: production\n    credential_info: {{}}\n    credential_values: {{api_base: 'http://127.0.0.1:2/v1', api_key: sk-production}}\n"
+    );
+    let state = gateway_in(
+        &settings,
+        BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "development".to_owned())]),
+    );
+    let live = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(live.models.len(), 1);
+    assert_eq!(live.models.first().unwrap().id(), Some("active"));
+    let app = router(state, Router::new(), Router::new());
+    let response = app.oneshot(delete("/files/f?model=m")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        seen_lines(&seen),
+        ["DELETE /v1/files/f Bearer sk-batch-read"]
+    );
 }

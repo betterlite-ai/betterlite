@@ -10,13 +10,17 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
 use betterlite_openai::files::records::{FileDeleted, FileKind};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
+use serde::Deserialize;
 use tokio::task::yield_now;
 use tower::ServiceExt as _;
 use tracing::{Level, subscriber};
@@ -24,7 +28,7 @@ use tracing::{Level, subscriber};
 use super::native::native_name;
 use super::reply::{self, Deleted};
 use super::{DeleteState, routes};
-use crate::api::batch_create_route::tests::{answer_of, routed_state, seen_lines, upstream};
+use crate::api::batch_create_route::tests::{answer_of, seen_lines, upstream};
 use crate::api::batch_read_routes::tests::{deployment, openai_fallback};
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::request_intake::IntakeFailure;
@@ -38,7 +42,7 @@ use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
 use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
 mod family;
@@ -49,18 +53,40 @@ pub(super) const OK: &str = r#"{"id":"f","object":"file","deleted":true}"#;
 const MASTER: &str = "Bearer sk-test";
 const LEGACY: &str = "bGl0ZWxsbV9wcm94eTpm";
 
-pub(super) fn gateway(settings: &str) -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
+fn gateway_in(settings: &str, environment: BTreeMap<String, String>) -> Arc<ServerState> {
     let source = format!("general_settings: {{master_key: sk-test}}\n{settings}");
     let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+        lookup: environment.clone(),
     }
     .load(&source)
     .unwrap();
-    let state = if config.model_list.is_empty() {
-        state_for(&config)
-    } else {
-        routed_state(&config)
-    };
+    let state = state_in(&config, environment);
+    if !config.model_list.is_empty() {
+        let shared = &state.shared;
+        let construction =
+            RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+        let mut parts = RouterParts::from_config(&config, false, construction);
+        // Startup supplies resolved model entries, including the provider-specific credential fields.
+        let resolved = shared
+            .environment
+            .iter()
+            .fold(source, |yaml, (key, value)| {
+                yaml.replace(&format!("os.environ/{key}"), value)
+            });
+        let deployments: Deployments = serde_saphyr::from_str(&resolved).unwrap();
+        parts.entries = deployments.model_list;
+        assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
+    }
+    state
+}
+
+pub(super) fn gateway(settings: &str) -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
+    let state = gateway_in(settings, BTreeMap::new());
     let hooks = Arc::new(RecordingProxyHooks::default());
     let service = Arc::clone(&hooks);
     install_hooks_service(&state.shared.proxy_logging, service);
@@ -201,7 +227,6 @@ async fn delete_managed_gate(#[case] id: &str, #[case] required: bool, #[case] s
         r#"{"user_role":"proxy_admin_viewer","api_key":"sk-viewer"}"#,
     ));
     let response = routes(DeleteState {
-        original: None,
         step: pre_call_step(&state),
         server: state,
     })
@@ -229,7 +254,6 @@ async fn forbidden_encoded_model() {
         r#"{"api_key":"sk-team","models":["other"]}"#,
     ));
     let response = routes(DeleteState {
-        original: None,
         step: pre_call_step(&state),
         server: state,
     })
@@ -418,7 +442,6 @@ async fn pre_call_denial_stops_delete() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let (state, hooks) = gateway(&openai_fallback(&base));
     let app = routes(DeleteState {
-        original: None,
         server: state,
         step: Arc::new(Denied),
     });
@@ -597,13 +620,23 @@ async fn debug_log_names_original_id() {
         .finish();
     let _guard = subscriber::set_default(subscriber);
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
-    let (state, _) = gateway(&deployment("m", "d", &base));
+    let models = deployment("m", "d", &base).replace(
+        "openai/gpt-4o",
+        "openai/gpt-4o\n      litellm_credential_name: missing",
+    );
+    let (state, _) = gateway(&models);
     let app = router(state, Router::new(), Router::new());
     let id = encode_file_id_with_model("f", "m", RoutingIdType::File);
     let response = app.oneshot(delete(&format!("/files/{id}"))).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(seen_lines(&seen).len(), 1);
     let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let warning = output
+        .lines()
+        .find(|line| line.contains("Credential 'missing' not found in credential_list"))
+        .unwrap();
+    assert!(warning.contains("WARN"));
+    assert!(!warning.contains("sk-batch-read"));
     assert!(
         output.contains("Deleted file using model: m, original_id: f"),
         "{output}"

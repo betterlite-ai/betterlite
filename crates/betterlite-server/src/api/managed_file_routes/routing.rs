@@ -1,8 +1,6 @@
-use std::ptr::addr_eq;
 use std::sync::OnceLock;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_auth::auth_model_lists::parameters::CREDENTIAL_FIELDS;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
@@ -19,15 +17,12 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::decisions::Json::Text;
-use betterlite_reporting::safe_proxy_config::ConfigValue::{List, Object, Text as Setting};
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{
-    Call, DeploymentCatalog, Failure, Fields, ServerState, envelope, last_query_value, refused,
-};
+use super::{Call, Failure, Fields, ServerState, envelope, last_query_value, refused};
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, failed};
 use crate::api::vector_file_resolution::header_text;
@@ -43,7 +38,6 @@ pub(super) async fn resolve(
     let installed = server.shared.router.get().map(|router| DeleteCatalog {
         view: ConfigCatalog { router },
         server,
-        original: call.state.original.as_deref(),
         provider: None,
         trusted: OnceLock::new(),
     });
@@ -68,7 +62,6 @@ pub(super) async fn resolve(
 struct DeleteCatalog<'call> {
     view: ConfigCatalog,
     server: &'call ServerState,
-    original: Option<&'call DeploymentCatalog>,
     provider: Option<&'call str>,
     // The catalog returns only hook-safe fields. The first matching deployment supplies the private snapshot.
     trusted: OnceLock<TrustedCredentials>,
@@ -103,8 +96,7 @@ impl CredentialSource for DeleteCatalog<'_> {
         else {
             return Ok(None);
         };
-        let row = selected.deployment;
-        let params = &row.litellm_params;
+        let params = &selected.deployment.litellm_params;
         let name = selected.model;
         let (prefix, _) = name.split_once('/').unwrap_or(("openai", ""));
         let provider = text_of(params, "custom_llm_provider").unwrap_or_else(|| prefix.to_owned());
@@ -112,16 +104,7 @@ impl CredentialSource for DeleteCatalog<'_> {
             return Ok(None);
         }
         let mut trusted = project(params)?;
-        let mut credential = text_of(params, "litellm_credential_name");
-        if let Some(initial) = self.original
-            && addr_eq(initial, catalog.as_ref())
-            && let Some(index) = row.id().and_then(|id| catalog.id_index.get(id))
-        {
-            self.configure(*index, &mut trusted)?;
-            let info = &self.server.config.sections.model_info_v1.deployments;
-            credential = credential.or_else(|| info.get(*index)?.litellm_credential_name.clone());
-        }
-        self.overlay(credential, &mut trusted);
+        self.overlay(text_of(params, "litellm_credential_name"), &mut trusted);
         let mut fields = Fields::from([
             ("model".to_owned(), Text(name)),
             ("custom_llm_provider".to_owned(), Text(provider)),
@@ -154,9 +137,13 @@ impl DeleteCatalog<'_> {
     fn overlay(&self, name: Option<String>, trusted: &mut TrustedCredentials) {
         if let Some(key) = name {
             let entries = self.server.shared.credentials.get_credential_values(&key);
+            if entries.0.is_empty() {
+                tracing::warn!("Credential '{key}' not found in credential_list");
+            }
             for (field, value) in entries.0 {
                 let raw = value.expose_json();
                 if raw.is_null() {
+                    trusted.values.remove(&field);
                     continue;
                 }
                 let text = raw.as_str().map_or_else(|| raw.to_string(), str::to_owned);
@@ -168,37 +155,6 @@ impl DeleteCatalog<'_> {
             trusted.values.remove("s3_output_bucket_name");
             trusted.values.remove("allow_legacy_cloud_file_ids");
         }
-    }
-
-    // RouterParts keeps only common client fields. Supplement that initial snapshot with the declared credential fields.
-    fn configure(&self, index: usize, auth: &mut TrustedCredentials) -> Result<(), ProxyException> {
-        let config = &self.server.config;
-        let environment = &self.server.shared.environment;
-        let values = &mut auth.values;
-        if let Some(List(models)) = config.document.values.get("model_list")
-            && let Some(Object(row)) = models.get(index)
-            && let Some(Object(params)) = row.get("litellm_params")
-        {
-            for field in CREDENTIAL_FIELDS {
-                if let Some(Setting(text)) = params.get(field)
-                    && !values.contains_key(field)
-                {
-                    let value = match text.strip_prefix("os.environ/") {
-                        Some(key) => environment.get(key).ok_or_else(|| failed(&field))?,
-                        None => text,
-                    };
-                    values.insert(field.to_owned(), SecretString::from(value.as_str()));
-                }
-            }
-        }
-        let aws = &config.sections.bedrock_settings.deployments;
-        if let Some(settings) = aws.get(index)
-            && let Some(tags) = &settings.session_tags
-        {
-            let list = serde_json::to_string(tags).map_err(|error| failed(&error))?;
-            values.insert("aws_session_tags".to_owned(), SecretString::from(list));
-        }
-        Ok(())
     }
 }
 

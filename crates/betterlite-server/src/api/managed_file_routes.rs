@@ -17,7 +17,6 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use serde::Deserialize;
 
 use self::reply::{envelope, refused};
@@ -39,7 +38,6 @@ mod routing;
 mod tests;
 
 pub(crate) struct DeleteState {
-    pub(crate) original: Option<Arc<DeploymentCatalog>>,
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
