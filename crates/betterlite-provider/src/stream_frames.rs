@@ -159,7 +159,9 @@ where
 }
 
 fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
-    let counted = reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
+    let counted = matches!(frames.wrapper.usage_delivery, UsageDelivery::ClosingTotal)
+        .then(|| reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks))
+        .flatten();
     match chat_chunk(
         counted.as_ref().unwrap_or(chunk),
         &frames.model,

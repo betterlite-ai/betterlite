@@ -45,6 +45,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::chat_request;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_request::CompletionRequest;
+use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_provider::operation::{ChatOperation, OperationResult};
 use betterlite_provider::prepared::{PreparedRequest, Upstream};
 use betterlite_provider::provider::Adapter as _;
@@ -53,6 +54,7 @@ use betterlite_provider::provider::subscription::{
 };
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
     StreamSetup, StreamWrapper, UsageDelivery,
 };
@@ -297,6 +299,32 @@ fn no_synthetic_usage() {
         Some("stop")
     );
     assert!(wrapper.finish().is_none());
+}
+
+#[test]
+fn metadata_only_chunks_keep_bounded_history() {
+    let setup = StreamSetup {
+        model: "custom-model".to_owned(),
+        stream_options: None,
+        merge_reasoning_in_choices: false,
+        is_function_call: false,
+        base_hidden_params: BTreeMap::new(),
+        repeated_chunk_limit: 100,
+        now: system_instant,
+        next_id: Uuid::new_v4,
+    };
+    let mut wrapper = StreamWrapper::new("custom", setup);
+    wrapper.usage_delivery = UsageDelivery::AsReported;
+    let generic = serde_json::from_str(
+        r#"{"text":"","is_finished":false,"finish_reason":"","provider_specific_fields":{"trace":"metadata"}}"#,
+    )
+    .unwrap();
+    let input = ProviderChunk::Generic(Box::new(generic));
+    for _ in 0..128_usize {
+        let chunk = wrapper.push(&input).unwrap().unwrap();
+        assert!(chat_chunk(&chunk, "custom-model", true).unwrap().is_none());
+    }
+    assert_eq!(wrapper.shaper.chunks.len(), 2);
 }
 
 #[tokio::test]

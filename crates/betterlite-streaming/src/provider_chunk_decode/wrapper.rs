@@ -92,7 +92,11 @@ impl StreamWrapper {
             if let Some(record) = shaped {
                 self.shaper.chunks.push(record);
             }
-            return Ok(self.shaper.chunks.get(next).cloned());
+            let delivered = self.shaper.chunks.get(next).cloned();
+            // Repetition detection only reads the last two shaped records.
+            let excess = self.shaper.chunks.len().saturating_sub(2);
+            drop(self.shaper.chunks.drain(..excess));
+            return Ok(delivered);
         }
         let Some(transformed) = shaped else {
             return Ok(None);
