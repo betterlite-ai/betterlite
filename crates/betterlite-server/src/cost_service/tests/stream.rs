@@ -379,7 +379,7 @@ fn subscription_request(member: Subscription) -> PreparedRequest {
 #[tokio::test]
 async fn hidden_subscription_usage(
     #[case] fields: &str,
-    #[case] reasoning_tokens: u64,
+    #[case] reasoning_tokens: i64,
     #[case] expected: Decimal,
 ) {
     let reported = USAGE.replace(
@@ -627,13 +627,12 @@ fn assert_custom_tier(text: &str, tier: &CustomTier) {
         assert_eq!(delta.content.as_deref().unwrap_or_default(), "");
     }
     let fields = choice.provider_fields().unwrap();
-    assert_eq!(
-        fields.get("service_tier").unwrap().as_str(),
-        Some("default")
-    );
+    let served_tier = fields.get("service_tier").unwrap();
+    assert_eq!(served_tier.as_str(), Some("default"));
     if matches!(tier, CustomTier::LeadingWithError) {
         assert_eq!(fields.get("error"), Some(&JsonValue::Bool(false)));
-    } else if matches!(tier, CustomTier::Leading) {
+    }
+    if matches!(tier, CustomTier::Leading) {
         assert_eq!(fields.get("citation").unwrap().as_str(), Some("source"));
     }
 }

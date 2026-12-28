@@ -589,14 +589,14 @@ async fn same_id_uses_selected_slot(#[case] slot: usize, #[case] expected: i32) 
     );
     // Replay the shuffle that chose this row, keeping both the generated IDs and the weights identical.
     let target = rows.get(slot).unwrap();
-    let replay = (0..64_usize)
-        .find_map(|_| {
-            let before = executor.random.lock().unwrap().clone();
+    let seed = (0..64_u64)
+        .find(|seed| {
+            *executor.random.lock().unwrap() = StdRng::seed_from_u64(*seed);
             let picked = pick_deployment(executor, "chat").unwrap();
-            ptr::addr_eq(picked, target).then_some(before)
+            ptr::addr_eq(picked, target)
         })
         .unwrap();
-    *executor.random.lock().unwrap() = replay;
+    *executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .body(Body::from(WITH_USAGE))

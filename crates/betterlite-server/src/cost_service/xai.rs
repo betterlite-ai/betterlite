@@ -90,16 +90,19 @@ impl XaiPricing<'_> {
 }
 
 impl ProviderPricePolicy for XaiPricing<'_> {
-    fn token_cost(&self, input: &TokenPriceRequest<'_>) -> Result<GenericCostResult, PolicyError> {
+    fn token_cost(
+        &self,
+        request: &TokenPriceRequest<'_>,
+    ) -> Result<GenericCostResult, PolicyError> {
         // The prepared usage has already dropped the provider quote for custom pricing.
         let usage = XaiUsage {
-            tokens: input.usage.clone(),
-            cost: input.usage.numeric_extras.get("cost").copied(),
+            tokens: request.usage.clone(),
+            cost: request.usage.numeric_extras.get("cost").copied(),
             cost_in_usd_ticks: None,
             server_side_tool_usage_details: None,
         };
-        let delegate = XaiTokens(self, input);
-        let (prompt_cost, completion_cost) = cost_per_token(&delegate, input.model, &usage)
+        let delegate = XaiTokens(self, request);
+        let (prompt_cost, completion_cost) = cost_per_token(&delegate, request.model, &usage)
             .map_err(|error| match error {
                 XaiUsageError::Overflow => PolicyError::Overflow,
                 XaiUsageError::Pricing(cause) => self.policy_error(cause),
@@ -117,13 +120,13 @@ impl GenericTokenPricing for XaiTokens<'_> {
     fn generic_cost_per_token(
         &self,
         model: &str,
-        provider: &str,
+        custom_llm_provider: &str,
         usage: &CostUsage,
     ) -> Result<GenericCostResult, TokenCostError> {
         let Self(policy, request) = self;
         let input = GenericCostRequest {
             model,
-            custom_llm_provider: Some(provider),
+            custom_llm_provider: Some(custom_llm_provider),
             usage,
             prompt_extras: request.prompt_extras,
             supplied_pricing: None,

@@ -29,7 +29,7 @@ use rust_decimal::Decimal;
 
 use super::{logging::ChatRequestLogging, snapshot::ChunkLog};
 use crate::cost_service::deployment::CUSTOM_LLM_PROVIDER;
-use crate::cost_service::stream_billing::Charge;
+use crate::cost_service::stream_billing::{Charge, cost, record_charge};
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::sse_data_generator::types::StreamSnapshot as _;
@@ -219,7 +219,9 @@ impl StreamBilling {
             Ok(reply) => reply,
             Err(error) => {
                 tracing::warn!(%error, "assembling usage without streamed content");
-                chunks.iter_mut().for_each(|record| record.choices.clear());
+                for record in &mut chunks {
+                    record.choices.clear();
+                }
                 assemble(&chunks, None, now, counter, None).await.ok()?
             }
         };
@@ -228,7 +230,7 @@ impl StreamBilling {
         };
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
-        let charge = self.cost(&reply, &usage, now).await;
+        let charge = cost(self, &reply, &usage, now).await;
         let stamped = reply
             .usage
             .cost
@@ -238,7 +240,7 @@ impl StreamBilling {
         }
         let mut body = closing_usage(chunks.pop()?, *reply, model, usage)?;
         records().clear();
-        let spend = self.record_charge(charge.as_ref());
+        let spend = record_charge(&self.logging, charge.as_ref());
         if provider == Some(XAI_PROVIDER) {
             let provider_key = CUSTOM_LLM_PROVIDER.to_owned();
             let hidden = JsonObject::from([(provider_key, Json::Text(XAI_PROVIDER.to_owned()))]);
