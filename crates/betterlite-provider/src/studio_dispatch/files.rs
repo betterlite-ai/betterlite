@@ -13,18 +13,18 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::api::file_type_records::UploadData;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::files::records::{FileDeleted, FileObject, FileUpload};
-use betterlite_prompts::media_metadata::{FileBody, FileData};
+use betterlite_openai::files::records::{FileDeleted, FileObject};
+use betterlite_prompts::media_metadata::FileData;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_files::RequestParams;
 use betterlite_vertex::studio_files::error::StudioFilesError;
 use betterlite_vertex::studio_files::metadata::{
-    METADATA_BODY_LIMIT, MetadataShape, decode_studio_file_metadata,
+    METADATA_BODY_LIMIT, MetadataShape, decode_studio_file_metadata as metadata,
 };
 use betterlite_vertex::studio_files::plan::{
     complete_upload_url, create_file_plan, validate_environment,
 };
-use betterlite_vertex::studio_files::urls::{decode_delete_response, target};
+use betterlite_vertex::studio_files::urls::{decode_delete_response as deleted, target};
 use http::{HeaderMap, HeaderValue, Method};
 use thiserror::Error;
 use url::Url;
@@ -82,23 +82,14 @@ impl StudioFileError {
 impl StudioFiles<'_> {
     pub async fn upload(
         &self,
-        file: FileUpload,
+        file: &FileData,
         params: &RequestParams,
         now: i64,
         local: &LocalTimeContext,
     ) -> Result<FileObject, StudioFileError> {
-        let start = complete_upload_url(
-            params.api_base.as_deref(),
-            params.api_key.as_ref(),
-            params,
-            self.settings,
-        )?;
-        let data = FileData::Tuple3 {
-            filename: file.filename,
-            content: FileBody::Bytes(file.data),
-            content_type: file.content_type,
-        };
-        let plan = create_file_plan(Some(&data), &start, now)?;
+        let base = params.api_base.as_deref();
+        let start = complete_upload_url(base, None, params, self.settings)?;
+        let plan = create_file_plan(Some(file), &start, now)?;
         let initial = plan.initial_request;
         let url = Url::parse(&initial.url)?;
         let auth = validate_environment(&initial.headers, params.api_key.as_ref(), self.settings)?;
@@ -118,11 +109,7 @@ impl StudioFiles<'_> {
         let result = self
             .send(Method::POST, session, header_map(&upload.headers)?, payload)
             .await?;
-        Ok(decode_studio_file_metadata(
-            &result.body,
-            MetadataShape::Create,
-            local,
-        )?)
+        Ok(metadata(&result.body, MetadataShape::Create, local)?)
     }
 
     pub async fn read(
@@ -136,11 +123,7 @@ impl StudioFiles<'_> {
         };
         let address = target(file_id, params, self.settings, true)?;
         let reply = self.resource(Method::GET, &address.url, params).await?;
-        Ok(decode_studio_file_metadata(
-            &reply.body,
-            MetadataShape::Retrieve,
-            local,
-        )?)
+        Ok(metadata(&reply.body, MetadataShape::Retrieve, local)?)
     }
 
     pub async fn delete(
@@ -150,11 +133,7 @@ impl StudioFiles<'_> {
     ) -> Result<FileDeleted, StudioFileError> {
         let address = target(file_id, params, self.settings, false)?;
         let reply = self.resource(Method::DELETE, &address.url, params).await?;
-        Ok(decode_delete_response(
-            reply.status,
-            Some(&address.url),
-            &reply.body,
-        )?)
+        Ok(deleted(reply.status, Some(&address.url), &reply.body)?)
     }
 
     async fn resource(
@@ -164,13 +143,9 @@ impl StudioFiles<'_> {
         params: &RequestParams,
     ) -> Result<UpstreamResponse, StudioFileError> {
         let auth = validate_environment(&BTreeMap::new(), params.api_key.as_ref(), self.settings)?;
-        self.send(
-            method,
-            Url::parse(url)?,
-            headers::header_map(&auth)?,
-            RequestBody::Empty,
-        )
-        .await
+        let headers = headers::header_map(&auth)?;
+        self.send(method, Url::parse(url)?, headers, RequestBody::Empty)
+            .await
     }
 
     async fn send(

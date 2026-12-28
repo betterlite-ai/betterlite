@@ -36,6 +36,9 @@ mod opened;
 use self::environment::{environment_variables, resource_settings};
 use self::opened::opened;
 
+pub(in crate::api) struct NoCache;
+pub(in crate::api) struct NoMaterializer;
+
 pub(crate) struct ProductionOpener {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,

@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse as _;
 use betterlite_core::api::file_provider_read::target::ReadOperation;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use betterlite_openai::files::records::FileUpload;
+use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_provider::studio_dispatch::files::StudioFiles;
 use betterlite_vertex::studio_files::RequestParams;
 use futures_util::stream;
@@ -29,10 +29,10 @@ use super::{answer_of, delete, family, gateway};
 
 const META: &str = r#"{"uri":"files/f","displayName":"note.txt","sizeBytes":"3","createTime":"2026-03-01T10:00:00.000Z"}"#;
 
-fn file() -> FileUpload {
-    FileUpload {
+fn file() -> FileData {
+    FileData::Tuple3 {
         filename: Some("note.txt".to_owned()),
-        data: b"abc".to_vec(),
+        content: FileBody::Bytes(b"abc".to_vec()),
         content_type: Some("text/plain".to_owned()),
     }
 }
@@ -104,7 +104,7 @@ async fn studio_resumable(
         timeout: FineTuningTimeout::Seconds(10.0),
     };
     let args = params(base);
-    let result = client.upload(file(), &args, 0, &local).await;
+    let result = client.upload(&file(), &args, 0, &local).await;
     let (start, headers, body, start_method) = received.try_recv().unwrap();
     assert_eq!(start_method, Method::POST);
     assert_eq!(start, "/upload/v1beta/files");
@@ -246,7 +246,7 @@ async fn cancellation_closes_start_response(#[case] through_route: bool) {
                 timeout: FineTuningTimeout::Seconds(10.0),
             };
             let _file = client
-                .upload(file(), &params(base), 0, &local)
+                .upload(&file(), &params(base), 0, &local)
                 .await
                 .unwrap();
         }

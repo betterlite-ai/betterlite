@@ -4,9 +4,7 @@ use std::time::SystemTime;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::file_content_stream::target::{
-    ContentOperation, ContentReply, GenericContent,
-};
+use betterlite_core::api::file_content_stream::target::{ContentOperation, ContentReply};
 use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer, ReadOperation};
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_core::dispatch::error::DispatchError;
@@ -29,11 +27,13 @@ use chrono::{DateTime, FixedOffset, Utc};
 use jiff::tz::TimeZone;
 use uuid::Uuid;
 
-pub(in crate::api) const fn supported(provider: Provider, content: bool) -> bool {
+pub(in crate::api) const fn native_name(provider: Provider, content: bool) -> Option<&'static str> {
+    use Provider::{Anthropic, Bedrock, GoogleAiStudio, Manus, Mistral, VertexAi, Xai};
     match provider {
-        Provider::GoogleAiStudio => !content,
-        Provider::Mistral | Provider::Xai => true,
-        Provider::Bedrock | Provider::VertexAi | Provider::Anthropic | Provider::Manus => false,
+        GoogleAiStudio if !content => Some("gemini"),
+        Mistral => Some("mistral"),
+        Xai => Some("xai"),
+        GoogleAiStudio | Bedrock | VertexAi | Anthropic | Manus => None,
     }
 }
 
@@ -61,42 +61,27 @@ pub(in crate::api) struct NativeFiles<'call> {
     pub(in crate::api) timeout: FineTuningTimeout,
 }
 
-pub(in crate::api) async fn content(
-    config: &Config,
-    client: &ProxiedClient,
-    runtime: Runtime,
-    content: GenericContent<'_, Provider, ()>,
-    operation: ContentOperation<'_>,
-) -> Result<ContentReply, AdapterError> {
-    let ContentOperation::Buffered { request } = operation else {
-        return Err(AdapterError::Reply);
-    };
-    let files = NativeFiles {
-        config,
-        client,
-        runtime,
-        provider: content.config,
-        params: RequestParams {
-            api_key: content.params.api_key,
-            api_base: content.params.api_base,
-        },
-        timeout: content.mode.timeout,
-    };
-    let response = files
-        .execute(Action::ReadContent(request.file_id.clone()))
-        .await?;
-    let Reply::Bytes(body) = response.body else {
-        return Err(AdapterError::Reply);
-    };
-    let binary = BinaryContent::from_response(UpstreamResponse {
-        status: response.status,
-        headers: response.headers,
-        body,
-    });
-    Ok(ContentReply::Buffered(Box::new(binary)))
-}
-
 impl NativeFiles<'_> {
+    pub(in crate::api) async fn content(
+        &self,
+        operation: ContentOperation<'_>,
+    ) -> Result<ContentReply, AdapterError> {
+        let ContentOperation::Buffered { request } = operation else {
+            return Err(AdapterError::Reply);
+        };
+        let action = Action::ReadContent(request.file_id.clone());
+        let response = self.execute(action).await?;
+        let Reply::Bytes(body) = response.body else {
+            return Err(AdapterError::Reply);
+        };
+        let binary = BinaryContent::from_response(UpstreamResponse {
+            status: response.status,
+            headers: response.headers,
+            body,
+        });
+        Ok(ContentReply::Buffered(Box::new(binary)))
+    }
+
     fn studio(&self) -> Option<(StudioFiles<'_>, LocalTimeContext)> {
         if self.provider != Provider::GoogleAiStudio {
             return None;
@@ -116,20 +101,20 @@ impl NativeFiles<'_> {
         &self,
         data: FileCreate,
     ) -> Result<FileObject, AdapterError> {
+        let file = FileData::Tuple3 {
+            filename: data.file.filename,
+            content: FileBody::Bytes(data.file.data),
+            content_type: data.file.content_type,
+        };
         if let Some((studio, local)) = self.studio() {
             let now = DateTime::<Utc>::from((self.runtime.now)()).timestamp();
-            return Ok(studio.upload(data.file, &self.params, now, &local).await?);
+            return Ok(studio.upload(&file, &self.params, now, &local).await?);
         }
         let upload = FileUploadRequest {
-            file: FileData::Tuple3 {
-                filename: data.file.filename,
-                content: FileBody::Bytes(data.file.data),
-                content_type: data.file.content_type,
-            },
+            file,
             purpose: Some(data.purpose.wire_name().to_owned()),
         };
-        let response = self.execute(Action::Upload(upload)).await?;
-        let Reply::File(record) = response.body else {
+        let Reply::File(record) = self.execute(Action::Upload(upload)).await?.body else {
             return Err(AdapterError::Reply);
         };
         Ok(*record)
@@ -160,8 +145,7 @@ impl NativeFiles<'_> {
         if let Some((studio, _local)) = self.studio() {
             return Ok(studio.delete(id, &self.params).await?);
         }
-        let response = self.execute(Action::Delete(id.to_owned())).await?;
-        let Reply::Deleted(result) = response.body else {
+        let Reply::Deleted(result) = self.execute(Action::Delete(id.to_owned())).await?.body else {
             return Err(AdapterError::Reply);
         };
         Ok(result)
@@ -214,17 +198,8 @@ pub(super) fn deployment(
     params: &RequestParams,
     deadline: FineTuningTimeout,
 ) -> Result<ChatDeployment, AdapterError> {
-    let provider = match config {
-        Provider::Xai => "xai",
-        Provider::Mistral => "mistral",
-        Provider::GoogleAiStudio
-        | Provider::VertexAi
-        | Provider::Bedrock
-        | Provider::Manus
-        | Provider::Anthropic => {
-            return Err(AdapterError::Unsupported(config.class_name()));
-        }
-    };
+    let provider =
+        native_name(config, true).ok_or_else(|| AdapterError::Unsupported(config.class_name()))?;
     let timeout = match deadline {
         FineTuningTimeout::Seconds(value) => Some(value),
         FineTuningTimeout::Structured(values) => values.read,

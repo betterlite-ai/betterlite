@@ -40,9 +40,10 @@ use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
 
 mod family;
+mod storage;
 mod studio;
 
-const OK: &str = r#"{"id":"f","object":"file","deleted":true}"#;
+pub(super) const OK: &str = r#"{"id":"f","object":"file","deleted":true}"#;
 const MASTER: &str = "Bearer sk-test";
 const LEGACY: &str = "bGl0ZWxsbV9wcm94eTpm";
 
@@ -198,6 +199,7 @@ async fn delete_managed_gate(#[case] id: &str, #[case] required: bool, #[case] s
         r#"{"user_role":"proxy_admin_viewer","api_key":"sk-viewer"}"#,
     ));
     let response = routes(DeleteState {
+        original: None,
         step: pre_call_step(&state),
         server: state,
     })
@@ -225,6 +227,7 @@ async fn forbidden_encoded_model() {
         r#"{"api_key":"sk-team","models":["other"]}"#,
     ));
     let response = routes(DeleteState {
+        original: None,
         step: pre_call_step(&state),
         server: state,
     })
@@ -413,6 +416,7 @@ async fn pre_call_denial_stops_delete() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let (state, hooks) = gateway(&openai_fallback(&base));
     let app = routes(DeleteState {
+        original: None,
         server: state,
         step: Arc::new(Denied),
     });
@@ -644,19 +648,22 @@ async fn azure_ad_only_delete() {
 
 #[test]
 fn native_capabilities() {
-    use super::native::supported;
+    use super::native::native_name;
     use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
     for content in [true, false] {
-        assert!(supported(Provider::Mistral, content));
-        assert!(supported(Provider::Xai, content));
-        assert_eq!(supported(Provider::GoogleAiStudio, content), !content);
+        assert_eq!(native_name(Provider::Mistral, content), Some("mistral"));
+        assert_eq!(native_name(Provider::Xai, content), Some("xai"));
+        assert_eq!(
+            native_name(Provider::GoogleAiStudio, content),
+            (!content).then_some("gemini")
+        );
         for provider in [
             Provider::VertexAi,
             Provider::Bedrock,
             Provider::Anthropic,
             Provider::Manus,
         ] {
-            assert!(!supported(provider, content));
+            assert_eq!(native_name(provider, content), None);
         }
     }
 }

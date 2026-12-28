@@ -36,7 +36,9 @@ use betterlite_provider::api::file_provider_selection::{
 };
 use chrono::{DateTime, FixedOffset};
 
-use crate::api::managed_file_routes::native;
+use super::open::{NoCache, NoMaterializer};
+use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use betterlite_vertex::studio_files::RequestParams;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DispatchError {
@@ -84,16 +86,19 @@ impl FileContentDispatch for ContentDispatch {
             ContentTarget::Azure(content) => {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
             }
-            ContentTarget::Generic(content) if native::supported(content.config, true) => {
-                return Ok(native::content(
-                    &self.config,
-                    &self.client,
-                    native::SYSTEM,
-                    *content,
-                    operation,
-                )
-                .await
-                .map_err(FilesError::from)?);
+            ContentTarget::Generic(content) if native_name(content.config, true).is_some() => {
+                let files = NativeFiles {
+                    config: &self.config,
+                    client: &self.client,
+                    runtime: SYSTEM,
+                    provider: content.config,
+                    params: RequestParams {
+                        api_key: content.params.api_key,
+                        api_base: content.params.api_base,
+                    },
+                    timeout: content.mode.timeout,
+                };
+                return Ok(files.content(operation).await.map_err(FilesError::from)?);
             }
             ContentTarget::Generic(content) => {
                 return Err(DispatchError::Unbuilt {
@@ -214,8 +219,6 @@ fn open_azure(
     .open()
 }
 
-struct NoCache;
-
 impl ClientCache for NoCache {
     fn get(&self, _identity: &ClientIdentity) -> Option<ClientKind> {
         None
@@ -223,8 +226,6 @@ impl ClientCache for NoCache {
 
     fn set(&mut self, _identity: ClientIdentity, _kind: ClientKind, _owned: bool) {}
 }
-
-struct NoMaterializer;
 
 impl ClientMaterializer for NoMaterializer {
     fn materialize(
