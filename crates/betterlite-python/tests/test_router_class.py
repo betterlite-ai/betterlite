@@ -34,6 +34,7 @@ from betterlite._native import NativeError, NativeRouterEndpoints
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
+from betterlite.exceptions import InternalServerError
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
 from betterlite.types.utils import EmbeddingResponse, ModelResponse
@@ -162,6 +163,25 @@ def test_build_completion(provider: CompletionServer, *, inherited: bool) -> Non
     assert [call["body"].get("model") for call in provider.calls] == [BROKEN_MODEL, GOOD_MODEL]
     assert reply(answer).model == GOOD_MODEL
     assert (router.fallbacks, router.num_retries) == (fallbacks, 0)
+
+
+@pytest.mark.parametrize(("retries", "attempts"), [(None, 1), (1, 2)])
+def test_build_retry_defaults(
+    provider: CompletionServer, retries: int | None, attempts: int,
+) -> None:
+    entry = deployment("primary", f"openai/{BROKEN_MODEL}", provider.url, GOOD_KEY)
+    if retries is not None:
+        params = JSON_OBJECT.validate_python(entry["litellm_params"])
+        entry["litellm_params"] = {**params, "num_retries": retries}
+    router = Router([entry], num_retries=0, disable_cooldowns=True)
+    with pytest.raises(InternalServerError) as failure:
+        asyncio.run(router.acompletion(
+            "primary", [{"role": "user", "content": "echo"}], disable_fallbacks=True,
+        ))
+    assert [call["body"].get("model") for call in provider.calls] == [BROKEN_MODEL] * attempts
+    if retries is not None:
+        assert failure.value.num_retries == retries
+        assert failure.value.max_retries == retries
 
 
 def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPatch) -> None:
