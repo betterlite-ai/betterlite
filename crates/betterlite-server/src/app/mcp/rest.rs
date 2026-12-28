@@ -1,4 +1,5 @@
 mod preview;
+pub mod tools;
 
 use std::sync::Arc;
 
