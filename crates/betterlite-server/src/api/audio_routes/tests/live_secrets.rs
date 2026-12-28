@@ -29,7 +29,7 @@ fn routes(base: &str, hosted: Option<&str>, reader: &Arc<RecordingReader>) -> Au
     litellm_params: {{model: openai/tts-1, api_base: '{base}/v1', timeout: 5}}
   - model_name: whisper
     litellm_params: {{model: openai/whisper-1, api_base: '{base}/v1', timeout: 5}}
-environment_variables: {{OPENAI_API_KEY: local}}"
+environment_variables: {{OPENAI_API_KEY: local, OPENAI_BASE_URL: '{base}/fallback/v1'}}"
     );
     let config = config_with(&source, &[(KEY, "startup")]);
     configured_routes(config, hosted, reader, None)
@@ -162,7 +162,8 @@ async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
     let source = format!(
         "model_list:
   - model_name: whisper
-    litellm_params: {{model: openai/whisper-1, api_base: '{base}/v1', api_key: deployed, timeout: 5}}"
+    litellm_params: {{model: openai/whisper-1, api_base: '{base}/v1', api_key: deployed, timeout: 5}}
+environment_variables: {{OPENAI_BASE_URL: '{base}/fallback/v1'}}"
     );
     let config = config_with(&source, &[]);
     let state = configured_routes(config, None, &reader, None);
@@ -180,13 +181,18 @@ async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
 }
 
 #[rstest]
-#[case::organization(r#""organization":"org-test""#, &[KEY, PROJECT])]
-#[case::project(r#""project":"proj-test""#, &[KEY, ORGANIZATION])]
-#[case::both(r#""organization":"org-test","project":"proj-test""#, &[KEY])]
-#[case::empty(r#""organization":"","project":"""#, &[KEY, ORGANIZATION, PROJECT])]
-#[case::null(r#""organization":null,"project":null"#, &[KEY, ORGANIZATION, PROJECT])]
+#[case::organization(r#""organization":"org-test""#, &[KEY, PROJECT], "Bearer managed")]
+#[case::project(r#""project":"proj-test""#, &[KEY, ORGANIZATION], "Bearer managed")]
+#[case::both(r#""organization":"org-test","project":"proj-test""#, &[KEY], "Bearer managed")]
+#[case::explicit(r#""api_key":"caller","organization":"org-test","project":"proj-test""#, &[], "Bearer caller")]
+#[case::empty(r#""organization":"","project":"""#, &[KEY, ORGANIZATION, PROJECT], "Bearer managed")]
+#[case::null(r#""organization":null,"project":null"#, &[KEY, ORGANIZATION, PROJECT], "Bearer managed")]
 #[tokio::test]
-async fn live_speech_reads_only_unsupplied_scopes(#[case] fields: &str, #[case] expected: &[&str]) {
+async fn live_speech_reads_only_unsupplied_scopes(
+    #[case] fields: &str,
+    #[case] expected: &[&str],
+    #[case] authorization: &str,
+) {
     let upstream = Upstream {
         calls: Arc::default(),
         status: StatusCode::OK,
@@ -204,7 +210,7 @@ async fn live_speech_reads_only_unsupplied_scopes(#[case] fields: &str, #[case] 
     server.shutdown().await;
     assert_eq!(reader.reads.lock().unwrap().as_slice(), expected);
     let calls = upstream.calls.lock().unwrap();
-    assert_eq!(calls[0].headers["authorization"], "Bearer managed");
+    assert_eq!(calls[0].headers["authorization"], authorization);
     assert!(!calls[0].headers.contains_key("openai-organization"));
     assert!(!calls[0].headers.contains_key("openai-project"));
 }
