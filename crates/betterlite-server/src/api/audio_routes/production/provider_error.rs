@@ -58,7 +58,10 @@ pub(crate) async fn nullable_type(response: Response) -> Response {
     Response::from_parts(parts, Json(envelope).into_response().into_body())
 }
 
-pub(crate) fn client_failure<T: Display>(source: T) -> AudioFailure {
+pub(crate) fn client_failure<T>(source: T) -> AudioFailure
+where
+    T: Display,
+{
     let message = "could not initialize the speech client";
     tracing::warn!("{message}: {source}");
     AudioFailure::Other(generic_failure(message.to_owned(), None, None, None, None))

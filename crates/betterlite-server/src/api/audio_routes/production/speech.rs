@@ -84,16 +84,20 @@ pub(super) async fn speech(
     Ok(served(audio, deployment))
 }
 
-async fn invoke<O: SpeechOperations + Sync>(
+async fn invoke<O>(
     state: &ServerState,
     target: Option<&str>,
     request: SpeechCall,
     context: &ResolutionContext<'_>,
     operations: &O,
-) -> Result<BinaryContent, AudioFailure> {
+) -> Result<BinaryContent, AudioFailure>
+where
+    O: SpeechOperations,
+{
+    let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
     let dispatch = SpeechDispatch {
-        settings: &state.config.sections.speech_call,
+        settings,
         resolution: context,
         transport: &state.shared.client,
         completions: &NoCompletions,
@@ -106,10 +110,8 @@ async fn invoke<O: SpeechOperations + Sync>(
     })?;
     let redactor = &state.executor.redactor;
     if target.is_none() {
-        return dispatch
-            .speech(&request, &mut logging, redactor)
-            .await
-            .map_err(failure);
+        let response = dispatch.speech(&request, &mut logging, redactor).await;
+        return response.map_err(failure);
     }
     let service = AsyncSpeech {
         invoker: &dispatch,
@@ -248,10 +250,8 @@ impl Submission {
     }
 
     async fn client(&self, state: &ServerState) -> Result<ProxiedClient, AudioFailure> {
-        // A retry must retain the deployment's verification settings even if the global policy is weaker.
-        let tls = self.tls.clone();
         let policy = Arc::clone(&self.policy);
-        build_client(state, tls, self.limits, policy).await
+        build_client(state, self.tls.clone(), self.limits, policy).await
     }
 }
 
