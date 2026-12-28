@@ -11,7 +11,9 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
+use betterlite_provider::provider::embedding::Adapter;
 use futures_util::future::join;
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
@@ -798,4 +800,59 @@ async fn sagemaker_decodes_token_lists() {
     .await;
     check_reply(&answer, (1, 0, 1));
     check_body(&received.unwrap().1, r#"{"inputs":["hello"]}"#);
+}
+
+#[tokio::test]
+async fn bedrock_batch_at_both_limits_reaches_the_provider() {
+    // At 2048 items, the input JSON consumes five bytes per item including the array delimiters.
+    let mut items = vec!["a".to_owned(); 2048];
+    items[0] = "a".repeat(2048);
+    let inputs = serde_json::to_string(&items).unwrap();
+    let extra = "a".repeat(8174);
+    let options = format!(r#"{{"custom":"{extra}"}}"#);
+    assert_eq!(inputs.len() + items.len() * options.len(), 0x0100_0000);
+    let body = format!(r#"{{"model":"emb","input":{inputs},"custom":"{extra}"}}"#);
+    let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, api_key: own",
+        service.address
+    );
+    let answer = post(
+        gateway(&params, "", BTreeMap::new(), None),
+        &body,
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await;
+    assert_failure(&answer, "429", "throttling_error");
+    assert!(service.finish().unwrap().body.contains(&inputs));
+}
+
+#[rstest]
+#[case::sage("sagemaker/hf", "aws_region_name: us-east-1")]
+#[case::foundry("azure_ai/embed", "azure_ad_token: token")]
+fn explicit_embedding_deployment_ids_survive_credential_binding(
+    #[case] model: &str,
+    #[case] auth: &str,
+) {
+    let source = format!(
+        "model_list:\n  - model_name: emb\n    model_info: {{id: pinned}}\n    litellm_params: {{model: {model}, {auth}}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
+    assert_eq!(executor.deployments[0].model_id, "pinned");
+    assert!(executor.client.deployments.contains_key("pinned"));
+}
+
+#[test]
+fn unknown_unqualified_embeddings_do_not_select_bedrock() {
+    let executor = super::embedding_executor();
+    let mut row = executor.deployments[0].clone();
+    row.provider = Provider::Unsupported {
+        model: "absent-from-the-catalog".to_owned(),
+    };
+    assert!(Adapter::select(&row, &executor).is_none());
 }
