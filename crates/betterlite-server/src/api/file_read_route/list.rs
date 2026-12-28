@@ -24,6 +24,7 @@ use super::flow::{self, Failure, Flow, Start};
 use super::ports::{FileReadFailure, FileReadState, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
+use crate::api::managed_file_routes::validate_provider_path;
 use crate::pre_call::route_type::RouteType;
 
 pub(super) trait FileListCatalog: CredentialCatalog + Send + Sync + 'static {}
@@ -164,6 +165,8 @@ where
             TargetSelection::One(target) => Ok(CredentialTarget::Model(target)),
             TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
             TargetSelection::Missing => {
+                validate_provider_path(provider_path)
+                    .map_err(|error| Failure::Refused(FileReadFailure::Proxy(error)))?;
                 let provider = self
                     .provider(provider_path, query, None)?
                     .unwrap_or_else(|| String::from("openai"));

@@ -136,7 +136,28 @@ async fn composed_file_lifecycle(
 #[tokio::test]
 async fn invalid_file_list(#[case] provider: &str, #[case] model: &str, #[case] path: &str) {
     let app = file_app(provider, model, "http://127.0.0.1:1");
-    let (status, body) = answer_of(app.oneshot(get(path)).await.unwrap()).await;
+    assert_invalid_request(app, get(path)).await;
+}
+
+#[rstest]
+#[case::delete(delete("/unknown-provider/v1/files/f"))]
+#[case::retrieve(get("/unknown-provider/v1/files/f"))]
+#[case::content(get("/unknown-provider/v1/files/f/content"))]
+#[case::list(get("/unknown-provider/v1/files"))]
+#[case::upload({
+    let mut request = upload("openai", "assistants");
+    *request.uri_mut() = "/unknown-provider/v1/files".parse().unwrap();
+    request
+})]
+#[tokio::test]
+async fn unknown_provider_in_path(#[case] request: Request<Body>) {
+    let (state, _) = gateway("files_settings: []");
+    let app = router(state, Router::new(), Router::new());
+    assert_invalid_request(app, request).await;
+}
+
+async fn assert_invalid_request(app: Router, request: Request<Body>) {
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(
         body.pointer("/error/type").unwrap(),

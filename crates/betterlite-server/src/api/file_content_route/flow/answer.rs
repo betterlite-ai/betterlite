@@ -12,10 +12,11 @@ use tokio_util::task::TaskTracker;
 
 use super::super::open::text;
 use super::super::ports::{BufferedReply, ContentHooks, OpenCall, OpenFailure, OpenedContent};
-use super::super::reply::{buffered_response, envelope_response};
+use super::super::reply::{buffered_response, envelope_response, exception_envelope};
 use super::super::state::FileContentState;
 use super::stream;
 use super::{Chosen, ContentRequest};
+use crate::api::managed_file_routes::validate_provider_path;
 use crate::api::vector_file_resolution::Caller;
 
 const EXCEPTION_TEMPLATE: &str =
@@ -40,6 +41,12 @@ where
             }
         }
     } else {
+        if text(data, "custom_llm_provider").is_none()
+            && let Err(error) = validate_provider_path(request.path_provider)
+        {
+            let envelope = exception_envelope(&error);
+            return refuse(state.hooks.as_ref(), caller, data, envelope).await;
+        }
         (
             request.file_id.to_owned(),
             chosen.provider.to_owned(),

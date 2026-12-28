@@ -10,6 +10,7 @@ use crate::pre_call::step_port::{PreCall, PreCallInput};
 use crate::{pre_call::route_type::RouteType, state::ServerState};
 use axum::extract::{Path, Request, State};
 use axum::{Router, body::Body, http::request::Parts, response::Response, routing::delete};
+use betterlite_auth::auth_model_lists::providers::is_declared_provider;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -47,6 +48,15 @@ struct Call<'request> {
     data: Object,
 }
 type Failure = Box<ProxyException>;
+
+pub(super) fn validate_provider_path(provider: Option<&str>) -> Result<(), Failure> {
+    if let Some(name) = provider
+        && !is_declared_provider(name)
+    {
+        return Err(refused(400, &format!("Unknown file provider '{name}'")));
+    }
+    Ok(())
+}
 
 pub(crate) fn routes(shared: DeleteState) -> Router {
     Router::new()
@@ -88,6 +98,9 @@ impl Call<'_> {
         let provider = self.provider(body).await?;
         let mut fields = self.prepare(intake).await?;
         let (target, outcome) = routing::resolve(self, &mut fields, &provider).await?;
+        if outcome.credentials.is_none() {
+            validate_provider_path(self.path.provider.as_deref())?;
+        }
         self.data = transcode(&fields).map_err(|error| refused(500, &error))?;
         let result = dispatch::execute(self.state, native::SYSTEM, target, &fields).await?;
         if let Some(model) = outcome.model {

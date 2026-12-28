@@ -5,6 +5,7 @@ mod hooks;
 mod provider;
 mod tests;
 use self::form::Form;
+use super::managed_file_routes::validate_provider_path;
 use super::proxy_endpoint_support::is_known_model;
 use super::request_intake::IntakeCaller;
 use super::vector_file_resolution::KeyFacts;
@@ -19,6 +20,7 @@ use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::api::file_azure_storage::Settings as AzureSettings;
+use betterlite_core::api::file_upload_options::FileCreationParams;
 use betterlite_core::api::file_upload_route::batch::first_model;
 use betterlite_core::api::file_upload_route::validation::{
     self, Failure as Validation, validate_batch,
@@ -97,7 +99,6 @@ async fn run<'call>(
     if form.passthrough {
         call.passthrough(form.purpose, &checked.params)?;
     }
-
     if form.purpose == "batch" {
         let limits = &call.server.config.sections.file_upload_validation;
         let limit = limits.max_batch_file_size_mb;
@@ -117,12 +118,13 @@ async fn run<'call>(
     let (source, model) = balance(call.server, checked.file).await?;
     checked.file = source;
     let facts: KeyFacts = transcode(call.key).map_err(internal)?;
-    let enforced = facts
-        .team_metadata
-        .as_ref()
-        .and_then(|bag| bag.get("enforced_file_expires_after"));
+    let team = facts.team_metadata.as_ref();
+    let enforced = team.and_then(|bag| bag.get("enforced_file_expires_after"));
     let expires = expiry::enforce(enforced, client)?;
     tracing::debug!("create_file expires_after: {expires:?}");
+    if model.is_none() && checked.params == FileCreationParams::default() {
+        validate_provider_path(path).map_err(Failure::Proxy)?;
+    }
     let created = dispatch(call, checked, &provider, model.as_deref(), expires).await?;
     hooks::success(call, created, scan.report.as_ref()).await
 }
