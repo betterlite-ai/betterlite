@@ -75,13 +75,17 @@ fn provider_hop<'hop>(
     Some(ChainHop { failed, chain })
 }
 
-async fn retry_weighted<S: HopSource + Send, R: Rng + Send>(
+async fn retry_weighted<S, R>(
     successors: &mut Successors,
     source: &mut S,
     walk: &mut Walk<'_, '_>,
     hop: ChainHop<'_, Vec<FallbackTarget>>,
     random: &mut R,
-) -> Result<Response, FallbackError> {
+) -> Result<Response, FallbackError>
+where
+    S: HopSource + Send,
+    R: Rng + Send,
+{
     // Only a fresh request gets a separate attempt set for its same-group retry.
     let mut fresh;
     let state = if walk.state.in_fallback

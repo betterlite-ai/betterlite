@@ -91,7 +91,10 @@ fn first_deployment(router: &ProxyRouter) -> Deployment {
     let snapshot = router.catalog_snapshot();
     sdk_deployment(snapshot.models.first().unwrap())
 }
-fn adapter<R: RouterSource + 'static>(router: R) -> RoutingAdapter {
+fn adapter<R>(router: R) -> RoutingAdapter
+where
+    R: RouterSource + 'static,
+{
     let source = Arc::new(router);
     let config = Arc::new(routes::plain_config());
     RoutingAdapter { source, config }

@@ -143,11 +143,12 @@ impl Successors {
         request: &JsonMap,
         indexes: &RouterIndexes,
     ) -> Result<Vec<DeploymentSpec>, FallbackError> {
-        let team_id = if let Some(Json::Object(metadata)) = request.get("metadata") {
+        let team_id = request.get("metadata").and_then(|value| {
+            let Json::Object(metadata) = value else {
+                return None;
+            };
             text(metadata, "user_api_key_team_id")
-        } else {
-            None
-        };
+        });
         self.source
             .router
             .catalog_queries(&self.source.snapshot, indexes)
