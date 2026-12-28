@@ -2,8 +2,12 @@
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
 use pyo3::prelude::*;
 use rstest::rstest;
+use std::sync::Arc;
 
 use super::NativeRouterCatalog;
 use crate::completion::error::NativeError;
@@ -141,5 +145,134 @@ fn catalog_bad_input(#[case] method: &str, #[case] input: &str) {
             values(&payload).get("type"),
             Some(&parse(r#""ValueError""#))
         );
+    });
+}
+
+#[test]
+fn catalog_aliases_and_groups() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        let edits = r#"[["model_group_alias",{"nick":"red","secret":{"model":"red","hidden":true}}],["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]]]"#;
+        catalog.update_settings(edits).unwrap();
+        assert_eq!(
+            catalog.model_names("null").unwrap(),
+            r#"["nick","pool","red"]"#
+        );
+        let settings = values(&catalog.get_settings().unwrap());
+        assert_eq!(
+            settings.get("routing_groups"),
+            Some(&parse(
+                r#"[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle","routing_strategy_args":null}]"#
+            ))
+        );
+        let red = catalog.deployment(r#""a""#).unwrap();
+        let grouped = catalog
+            .available_deployment(py, r#"{"model":"pool"}"#)
+            .unwrap();
+        let aliased = catalog
+            .available_deployment(py, r#"{"model":"nick"}"#)
+            .unwrap();
+        assert_eq!(grouped, red);
+        assert_eq!(aliased, red);
+        catalog
+            .update_settings(r#"[["routing_groups",null],["model_group_alias",{}]]"#)
+            .unwrap();
+        assert_eq!(catalog.model_names("null").unwrap(), r#"["red"]"#);
+        let error = catalog
+            .available_deployment(py, r#"{"model":"pool"}"#)
+            .unwrap_err();
+        assert!(error.is_instance_of::<NativeError>(py));
+    });
+}
+
+#[test]
+fn catalog_selectors() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        catalog.update_settings(r#"[["routing_strategy","latency-based-routing"],["routing_strategy_args",{"ttl":42}]]"#).unwrap();
+        let settings = values(&catalog.get_settings().unwrap());
+        let Some(Json::Text(args)) = settings.get("routing_strategy_args") else {
+            panic!("expected latency args");
+        };
+        assert_eq!(values(args).get("ttl"), Some(&parse("42.0")));
+        catalog
+            .update_settings(r#"[["routing_strategy_args",{"ttl":123,"max_latency_list_size":2}]]"#)
+            .unwrap();
+        let next = values(&catalog.get_settings().unwrap());
+        let Some(Json::Text(revised)) = next.get("routing_strategy_args") else {
+            panic!("expected updated latency args");
+        };
+        assert_eq!(values(revised).get("ttl"), Some(&parse("123.0")));
+        assert_eq!(
+            values(revised).get("max_latency_list_size"),
+            Some(&parse("2"))
+        );
+        catalog.update_settings(r#"[["routing_strategy_args",{"ttl":24}],["routing_strategy","usage-based-routing-v2"]]"#).unwrap();
+        let selected = catalog.target.dispatch.state().selector.unwrap();
+        assert_eq!(
+            selected.args,
+            SelectorArgs::Usage(UsageArgs { ttl_seconds: 24 })
+        );
+    });
+}
+
+#[test]
+fn catalog_lar1() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","type":"cloud-smart"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"b","type":"deep"}}]"#;
+        catalog.set_model_list(rows).unwrap();
+        catalog.update_settings(r#"[["routing_strategy","lar1"],["routing_strategy_args",{"confidence_threshold_high":0.9}]]"#).unwrap();
+        let request = r#"{"model":"red","request_kwargs":{"metadata":{"confidence":0.8}}}"#;
+        assert_eq!(
+            catalog.available_deployment(py, request).unwrap(),
+            catalog.deployment(r#""a""#).unwrap()
+        );
+        catalog
+            .update_settings(r#"[["routing_strategy_args",{"confidence_threshold_high":0.6}]]"#)
+            .unwrap();
+        assert_eq!(
+            catalog.available_deployment(py, request).unwrap(),
+            catalog.deployment(r#""b""#).unwrap()
+        );
+    });
+}
+
+#[test]
+fn catalog_registration() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        let shared = &catalog.target.router;
+        let before = shared.live_snapshot();
+        let info = DiscoveredDeploymentModelInfo {
+            catalog: shared.catalog_snapshot(),
+            index: 0,
+            limits: TokenLimits::default(),
+        };
+        shared.discovery.store("a", info.clone());
+        catalog.add_deployment(ROW).unwrap();
+        let registered = shared.live_snapshot();
+        assert!(!Arc::ptr_eq(&before, &registered));
+        assert!(shared.discovery.get("a").is_some());
+        assert_eq!(catalog.add_deployment(ROW).unwrap(), "null");
+        assert!(Arc::ptr_eq(&registered, &shared.live_snapshot()));
+        catalog.delete_deployment(r#""a""#).unwrap();
+        assert!(Arc::ptr_eq(&registered, &shared.live_snapshot()));
+        assert!(shared.discovery.get("a").is_none());
+        shared.discovery.store("b", info);
+        catalog.set_model_list(&format!("[{ROW}]")).unwrap();
+        assert!(shared.discovery.get("b").is_none());
+        let attributes: (Vec<JsonObject>, Vec<String>) =
+            serde_json::from_str(&catalog.attributes().unwrap()).unwrap();
+        assert_eq!(attributes.1, ["blue"]);
+        assert_eq!(attributes.0[0].get("tag"), Some(&parse(r#""pool""#)));
     });
 }
