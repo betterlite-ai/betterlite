@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod health;
 mod node;
 
 use std::pin::pin;
@@ -39,8 +40,8 @@ use tracing::Level;
 
 use self::node::redis_node;
 use super::support::{
-    PingFailures, PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs,
-    environment, messages, params, settings, wiring,
+    PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs, environment, messages,
+    params, settings, wiring,
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
@@ -253,38 +254,6 @@ async fn live_usage_preserves_the_override_error_before_lazy_client_reads() {
         reader.reads.lock().unwrap().as_slice(),
         ["REDIS_CLUSTER_NODES"]
     );
-}
-
-#[tokio::test]
-async fn live_startup_hides_the_manager_service_name_on_failed_sentinel_discovery() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
-    let config = params(&format!(r#"{{"sentinel_nodes":[["127.0.0.1",{port}]]}}"#));
-    let service = "private-sentinel-service";
-    let key = "REDIS_SERVICE_NAME";
-    let reader = manager(&[(key, service)]);
-    let secrets = live_with_reader(reader, Some(vec![key.to_owned()]), Arc::default());
-    let failures = Arc::new(PingFailures::default());
-    let mut wire = wiring();
-    wire.hooks = Arc::<PingFailures>::clone(&failures);
-    let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
-    let cache = result.unwrap();
-    assert_eq!(
-        cache.transport.settings.service_name.as_deref(),
-        Some(service)
-    );
-    let diagnostic = "Redis startup connection failed (NoSentinelMaster)";
-    assert_eq!(
-        failures.0.lock().unwrap().as_slice(),
-        [
-            ("async_ping", diagnostic.to_owned()),
-            ("redis_sync_ping", diagnostic.to_owned()),
-        ]
-    );
-    let errors = messages(&lines, Level::ERROR);
-    assert_eq!(errors.len(), 2);
-    assert!(errors.iter().all(|message| message.contains(diagnostic)));
-    assert!(lines.iter().all(|line| !line.message.contains(service)));
 }
 
 #[tokio::test]
@@ -558,6 +527,12 @@ async fn live_standalone_health_failure_keeps_the_configured_client() {
     let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
     let cache = result.unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
+    let diagnostics = messages(&lines, Level::ERROR);
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.iter().all(
+        |message| message.contains("Redis startup connection failed")
+            && !message.contains("NoSentinelMaster")
+    ));
     assert!(lines.iter().any(|line| {
         line.level == Level::ERROR
             && line

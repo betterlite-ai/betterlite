@@ -14,6 +14,11 @@ deviations:
       never provided. Parser and client errors can include those values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L436-L437
   - what: >-
+      Redis startup connection failures use safe diagnostics in service events
+      and logs. Later discovery failures mask the Sentinel service name.
+    why: A connection error can contain a value read from the secret manager.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L676-L730
+  - what: >-
       Slow replies to Redis connection setup commands such as AUTH and SELECT
       can exhaust socket_connect_timeout even when socket_timeout is longer.
     why: >-

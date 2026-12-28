@@ -1,8 +1,9 @@
 use std::io;
 use std::sync::Arc;
 
-use redis::{ErrorKind, RedisError, cmd};
+use redis::{RedisError, cmd};
 use secrecy::ExposeSecret;
+use tokio::time::timeout;
 
 use super::RedisCache;
 use super::error::RedisCacheError;
@@ -25,40 +26,11 @@ use crate::redis_connection_settings::resolve::resolve_redis_kwargs;
 use crate::redis_connection_settings::target::resolve_target;
 use crate::redis_counters::RedisCounters;
 use crate::redis_live_client::connection_info::timeouts;
-use crate::redis_live_client::{LiveClientError, LiveClientFactory};
+use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 
 // litellm's RedisCache.__init__ defaults socket_timeout to 5.0 seconds
 const SOCKET_TIMEOUT_SECONDS: f64 = 5.0;
 const UNKNOWN_VERSION: &str = "Unknown";
-
-// Startup hooks can format or inspect the error, so never give them the manager's values.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StartupFailure {
-    #[error("Redis startup connection failed ({0:?})")]
-    Redis(ErrorKind),
-    #[error("Redis startup connection failed ({0})")]
-    Client(&'static str),
-}
-
-impl From<&ClientReuseError> for StartupFailure {
-    fn from(error: &ClientReuseError) -> Self {
-        match error {
-            ClientReuseError::Live(live) => match live {
-                LiveClientError::NoSentinelMaster { .. } => Self::Client("NoSentinelMaster"),
-                LiveClientError::Redis(source) => Self::Redis(source.kind()),
-                LiveClientError::InvalidSetting { .. } => Self::Client("InvalidSetting"),
-                LiveClientError::CredentialSourceMissing => Self::Client("CredentialSourceMissing"),
-                LiveClientError::Credential(_) => Self::Client("Credential"),
-                LiveClientError::TlsFile { .. } => Self::Client("TlsFile"),
-                LiveClientError::Join(_) => Self::Client("Join"),
-            },
-            ClientReuseError::Factory(_) => Self::Client("Factory"),
-            ClientReuseError::Timeout(_) => Self::Client("Timeout"),
-            ClientReuseError::NoPubSubNode => Self::Client("NoPubSubNode"),
-            ClientReuseError::ClusterPubSub => Self::Client("ClusterPubSub"),
-        }
-    }
-}
 
 pub struct RedisCacheOptions {
     pub overrides: RedisOverrides,
@@ -217,4 +189,35 @@ async fn read_version(transport: &RedisTransport) -> Result<RedisVersionValue, R
             RedisVersionValue::Text(UNKNOWN_VERSION.to_owned())
         }
     })
+}
+
+pub(crate) async fn startup_client(
+    transport: &RedisTransport,
+) -> Result<LiveAsyncClient, ClientReuseError> {
+    let opening = transport.async_client();
+    match transport.async_record {
+        RedisClient::Direct(_) | RedisClient::Url(_) => {
+            let settings = &transport.settings;
+            let limits = timeouts(settings.socket_timeout, settings.socket_connect_timeout)?;
+            timeout(limits.connect, opening).await?
+        }
+        // Discovery can require several connections and commands, each with its own timeout.
+        RedisClient::Cluster(_) | RedisClient::Sentinel(_) => opening.await,
+    }
+}
+
+// Hooks can inspect the cause, so give both a source-free diagnostic.
+pub(crate) const fn startup_failure(source: &ClientReuseError) -> RedisAdminError {
+    if let ClientReuseError::Live(LiveClientError::NoSentinelMaster { .. }) = source {
+        RedisAdminError::SentinelDiscovery
+    } else {
+        RedisAdminError::StartupConnection
+    }
+}
+
+// A later PING can trigger discovery again on either a new or a reused client.
+pub(crate) fn redact_service_name(error: &mut LiveClientError) {
+    if let LiveClientError::NoSentinelMaster { service_name } = error {
+        "[REDACTED]".clone_into(service_name);
+    }
 }

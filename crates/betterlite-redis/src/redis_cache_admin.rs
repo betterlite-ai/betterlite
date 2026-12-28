@@ -4,7 +4,6 @@ pub mod info_parse;
 
 mod tests;
 
-use std::error::Error;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +11,6 @@ use std::time::{Duration, Instant};
 use futures_util::future::join;
 use indexmap::IndexMap;
 use redis::{RedisError, Value, cmd, from_redis_value};
-use tokio::time::timeout;
 
 use self::connection_test::{ConnectionTestResult, connection_test_result, fresh_connection_ping};
 use self::health::{ASYNC_PING, ping_commands};
@@ -21,8 +19,7 @@ use self::info_parse::{
 };
 use crate::cache_primitives::namespace::check_and_fix_namespace;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
-use crate::redis_cache::connect::StartupFailure;
-use crate::redis_client_factories::RedisClient;
+use crate::redis_cache::connect::{redact_service_name, startup_client, startup_failure};
 use crate::redis_client_reuse::breaker::BreakerOpen;
 use crate::redis_client_reuse::breaker_gate::BreakerGate;
 use crate::redis_client_reuse::error::ClientReuseError;
@@ -31,7 +28,6 @@ use crate::redis_client_reuse::service_hooks::ServiceHooks;
 use crate::redis_client_reuse::store::RedisClientStore;
 use crate::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
-use crate::redis_live_client::connection_info::timeouts;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 
 const SYNC_PING: &str = "sync_ping";
@@ -124,7 +120,7 @@ impl RedisCacheAdmin {
         call_type: &'static str,
         started: Instant,
         caller: Option<&str>,
-        error: &(dyn Error + Send + Sync),
+        error: &RedisAdminError,
     ) {
         let event = ServiceEvent {
             call_type,
@@ -135,47 +131,31 @@ impl RedisCacheAdmin {
         tracing::error!("LiteLLM Redis Cache PING: - Got exception from REDIS : {error}");
     }
 
-    async fn startup_client(&self) -> Result<LiveAsyncClient, ClientReuseError> {
-        let opening = self.transport.async_client();
-        match self.transport.async_record {
-            RedisClient::Direct(_) | RedisClient::Url(_) => {
-                let limits = timeouts(
-                    self.settings.socket_timeout,
-                    self.settings.socket_connect_timeout,
-                )?;
-                timeout(limits.connect, opening).await?
-            }
-            // Discovery can require several connections and commands, each with its own timeout.
-            RedisClient::Cluster(_) | RedisClient::Sentinel(_) => opening.await,
-        }
-    }
-
     pub async fn setup_health_pings(&self) {
         let started = Instant::now();
-        match self.startup_client().await {
+        let reply = match startup_client(&self.transport).await {
             Ok(client) => {
                 let ping = ping_commands(&client, self.hooks.as_ref(), None);
-                let (_ping, reply) = join(ping, client.ping()).await;
-                if let Err(source) = reply {
-                    self.record_sync_failure(&RedisAdminError::from(source));
-                }
+                let (_ping, sync) = join(ping, client.ping()).await;
+                sync.map_err(RedisAdminError::from)
             }
             Err(source) => {
-                let failure = StartupFailure::from(&source);
-                self.record_ping_failure(ASYNC_PING, started, None, &failure);
-                self.record_sync_failure(&failure);
+                let error = startup_failure(&source);
+                self.record_ping_failure(ASYNC_PING, started, None, &error);
+                Err(error)
             }
-        }
-    }
-
-    fn record_sync_failure(&self, error: &(dyn Error + Send + Sync)) {
-        tracing::error!(error = %error, "Error connecting to Sync Redis client");
-        let event = ServiceEvent {
-            call_type: SYNC_STARTUP_PING,
-            duration: Duration::ZERO,
-            key: None,
         };
-        self.hooks.failure(&event, error);
+        if let Err(error) = reply {
+            tracing::error!(error = %error, "Error connecting to Sync Redis client");
+            self.hooks.failure(
+                &ServiceEvent {
+                    call_type: SYNC_STARTUP_PING,
+                    duration: Duration::ZERO,
+                    key: None,
+                },
+                &error,
+            );
+        }
     }
 
     pub async fn delete_cache_keys(&self, keys: &[String]) -> Result<(), RedisAdminError> {
@@ -288,12 +268,32 @@ impl RedisCacheAdmin {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RedisAdminError {
+    #[error("Redis startup connection failed")]
+    StartupConnection,
+    #[error("Redis startup connection failed (NoSentinelMaster)")]
+    SentinelDiscovery,
     #[error(transparent)]
-    ClientReuse(#[from] ClientReuseError),
+    ClientReuse(ClientReuseError),
     #[error(transparent)]
-    LiveClient(#[from] LiveClientError),
+    LiveClient(LiveClientError),
     #[error(transparent)]
     ClientList(#[from] ClientListError),
     #[error(transparent)]
     Breaker(#[from] BreakerOpen),
+}
+
+impl From<ClientReuseError> for RedisAdminError {
+    fn from(mut source: ClientReuseError) -> Self {
+        if let ClientReuseError::Live(live) = &mut source {
+            redact_service_name(live);
+        }
+        Self::ClientReuse(source)
+    }
+}
+
+impl From<LiveClientError> for RedisAdminError {
+    fn from(mut source: LiveClientError) -> Self {
+        redact_service_name(&mut source);
+        Self::LiveClient(source)
+    }
 }
