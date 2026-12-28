@@ -126,7 +126,7 @@ impl Errors {
 pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redactor) -> GenericError {
     if let GenericError::Failed(failure) = &err
         && let FailureCause::Class(class) = &failure.cause
-        && let (ErrorClass::Unclassified(raw) | ErrorClass::InternalServer(raw)) = class
+        && let ErrorClass::Unclassified(raw) | ErrorClass::InternalServer(raw) = class
         && raw.provider.as_deref() == Some(TEXT_COMPLETION_PROVIDER)
         && let Some(model) = &raw.model
     {

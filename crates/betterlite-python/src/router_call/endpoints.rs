@@ -109,8 +109,10 @@ impl NativeRouterEndpoints {
         call_type: &str,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
-        py.detach(|| slf.get().0.parse(call_type, request).map_err(PyErr::from))
-            .and_then(|parsed| future_into_py(py, async move { slf.get().0.run(parsed).await }))
+        future_into_py(py, {
+            let parsed = py.detach(|| slf.get().0.parse(call_type, request))?;
+            async move { slf.get().0.run(parsed).await }
+        })
     }
 }
 #[cfg_attr(test, mutants::skip)]

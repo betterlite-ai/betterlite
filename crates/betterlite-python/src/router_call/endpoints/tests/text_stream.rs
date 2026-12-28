@@ -436,7 +436,9 @@ fn endpoint_text_stream_connect(#[case] name: &str, #[case] kind: &str) {
 
 fn collected_text(name: &str, args: RequestMap) -> Result<Box<Json>, GenericError> {
     let GenericOutcome::Stream(stream) = dispatch(name, args)? else {
-        panic!("the executor must return before text iteration")
+        return Err(GenericError::from(plain_error(
+            "expected a live text stream",
+        )));
     };
     let answer = AsyncAnswer::Stream(Box::new(JsonStream(stream)));
     get_runtime().block_on(JsonStream::collect_text(answer))
@@ -496,7 +498,7 @@ fn text_usage_after_full_buffer() {
     let usage = object_field(records.first().unwrap(), "usage").unwrap();
     assert_eq!(
         object_field(usage, "total_tokens"),
-        Some(&Json::Number(Number::from(12)))
+        Some(&Json::Number(Number::from(12_i64)))
     );
     server.finish().unwrap();
 }
