@@ -12,6 +12,7 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secret_managers::secret_lookup::{SecretValue, text_to_bool};
 use betterlite_server_management::{
+    config_override_support::environment::RuntimeEnvironment,
     jobs::ptu::attribution::PtuAttribution,
     ui_settings_routes::{
         cache::DualUiSettingsCache,
@@ -43,11 +44,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::shared_ports::audit::ConfigAuditLog;
-use crate::state::ServerState;
-use crate::state::audit_sink::Parts;
-use crate::state::auth_request_policy::LivePolicy;
-use crate::state::shared::Shared;
-use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
+use crate::state::{
+    ServerState, audit_sink::Parts, auth_request_policy::LivePolicy, shared::Shared,
+};
 
 pub(super) fn flags(state: &ServerState) -> UiSettingsRoutesState {
     let shared = &state.shared;
@@ -55,17 +54,14 @@ pub(super) fn flags(state: &ServerState) -> UiSettingsRoutesState {
         .routed_db
         .clone()
         .map(|stores| -> Arc<dyn UiSettingsStore> { Arc::new(UiStore(stores)) });
+    let environment = &shared.environment;
     UiSettingsRoutesState {
         store,
         config: Arc::<LivePolicy>::clone(&state.settings.policy),
         cache: Arc::<Shared>::clone(shared),
         audit: Arc::<Parts>::clone(&shared.audit),
         ptu: Arc::new(LiveAttribution {
-            configured: AtomicBool::new(
-                shared
-                    .environment
-                    .contains_key(PTU_COST_ATTRIBUTION_ENV_VAR),
-            ),
+            configured: AtomicBool::new(environment.contains_key(PTU_COST_ATTRIBUTION_ENV_VAR)),
             shared: Arc::clone(shared),
         }),
     }
@@ -220,10 +216,8 @@ impl UiSettingsCache for Shared {
             GeneralSettingsTarget::Store(&mut live.general_settings),
         );
         // A reload can still be resolving references in other rows.
-        self.config_sync
-            .policy
-            .general()
-            .apply_db_row(DbRow::UiSettings, flags);
+        let policy = &self.config_sync.policy;
+        policy.general().apply_db_row(DbRow::UiSettings, flags);
         drop(live);
         DualUiSettingsCache {
             cache: Arc::clone(&self.cache),
