@@ -13,13 +13,14 @@ use betterlite_core::api::videos_http_transport::video_config::{
     VideoReply, VideoRequestContext,
 };
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::content::content_request;
 use betterlite_openai::videos::create::{create_request, create_response};
 use betterlite_openai::videos::error::VideoError;
 
-use super::Provider;
+use super::{Provider, media};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TransformError {
@@ -40,7 +41,15 @@ impl VideoGenerationConfig for Provider<'_> {
         _model: &str,
         _drop_params: bool,
     ) -> Params {
-        openai_video_params(options)
+        let mut params = openai_video_params(options);
+        // Binary references already travel with the upload, but text has to cross the parameter map.
+        if let Some(MediaBody::Text(reference)) = options.input_reference.as_ref().map(media) {
+            params.insert(
+                "input_reference".to_owned(),
+                Json::Text(reference.to_owned()),
+            );
+        }
+        params
     }
 }
 
@@ -60,10 +69,13 @@ impl VideoHttpConfig for Provider<'_> {
         options: &Params,
         context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), TransformError> {
-        let reference = self
-            .upload
-            .as_ref()
-            .map(|upload| MediaBody::Bytes(&upload.bytes));
+        let reference = if let Some(Json::Text(text)) = options.get("input_reference") {
+            Some(MediaBody::Text(text))
+        } else {
+            self.upload
+                .as_ref()
+                .map(|upload| MediaBody::Bytes(&upload.bytes))
+        };
         let form = create_request(
             model,
             prompt,

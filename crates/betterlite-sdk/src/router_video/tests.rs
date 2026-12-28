@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::client::{EditLog, Provider, VideoClient};
+use super::client::{EditLog, Fields, Provider, VideoClient};
 use crate::call_wrapper::ports::WrapperClock as _;
 use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
 use betterlite_config::proxy::ProxyPolicy;
@@ -32,6 +32,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -391,6 +392,18 @@ async fn executor_calls_keep_a_text_input_reference() {
     assert!(call.uploads.is_empty());
     let expected = options(&[("prompt", "a cat"), ("input_reference", reference)]);
     assert_eq!(call.fields, expected);
+
+    let received = provider_request(
+        "avideo_generation",
+        OBJECT,
+        &[
+            ("prompt", text("a cat")),
+            ("input_reference", text(reference)),
+        ],
+    )
+    .await;
+    assert!(received.body.contains("input_reference.png"));
+    assert!(received.body.contains(reference));
 }
 
 #[rstest]
@@ -570,6 +583,40 @@ const OBJECT: &str = r#"{"object":"video","id":"video_1","status":"completed","c
 const CHARACTER: &str = r#"{"object":"character","id":"char_1","name":"hero","created_at":1}"#;
 
 #[rstest]
+#[case::absent(None, 600)]
+#[case::null(Some(JsonValue::Null), 600)]
+#[case::explicit(Some(JsonValue::from(15_u64)), 15)]
+#[case::zero(Some(JsonValue::from(0_u64)), 0)]
+fn executor_calls_generation_options(#[case] timeout: Option<JsonValue>, #[case] seconds: u64) {
+    let sdk = provider_client();
+    let provider = Provider {
+        sdk: &sdk,
+        upload: None,
+    };
+    let mut fields = options(&[("prompt", "dawn"), ("user", "author"), ("tag", "keep")]);
+    if let Some(value) = timeout {
+        fields.insert("timeout".to_owned(), value);
+    }
+    let generation = Fields(fields).generation_request(&provider).unwrap();
+    assert_eq!(generation.prompt, "dawn");
+    assert_eq!(generation.user.as_deref(), Some("author"));
+    assert_eq!(generation.kwargs, request(&[("tag", text("keep"))]));
+    assert_eq!(
+        Duration::try_from_secs_f64(generation.timeout.unwrap()).unwrap(),
+        Duration::from_secs(seconds)
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn executor_calls_generation_without_reference() {
+    let received = provider_request("avideo_generation", OBJECT, &[("prompt", text("rain"))]).await;
+    assert!(received.head.contains("multipart/form-data"));
+    assert!(received.body.contains("rain"));
+    assert!(!received.body.contains("input_reference"));
+}
+
+#[rstest]
 #[case::generation("avideo_generation", "POST /v1/videos", OBJECT, &[("prompt", text("cat")), ("size", text("1280x720")), ("seconds", serde_json::from_str("4").unwrap()), ("input_reference", file("cat.png", Some("image/png"), "YWJj"))], &["cat.png", "abc", "1280x720", "seconds", "\r\n4\r\n"])]
 #[case::list("avideo_list", "GET /v1/videos?limit=3", r#"{"data":[]}"#, &[("limit", serde_json::from_str("3").unwrap())], &[])]
 #[case::status("avideo_status", "GET /v1/videos/video_1", OBJECT, &[("video_id", text("video_1"))], &[])]
@@ -587,6 +634,16 @@ async fn executor_calls_provider(
     #[case] fields: &[(&str, Json)],
     #[case] parts: &[&str],
 ) {
+    let received = provider_request(name, body, fields).await;
+    assert_eq!(received.line, format!("{target} HTTP/1.1"));
+    assert!(
+        parts.iter().all(|part| received.body.contains(*part)),
+        "expected {parts:?} in {}",
+        received.body
+    );
+}
+
+async fn provider_request(name: &str, body: &str, fields: &[(&str, Json)]) -> Request {
     let registered = GenericExecutors::new(video_executors(provider_client().entries())).unwrap();
     let executor = registered.executor(name).unwrap();
     let answer = reply("200 OK", &[("content-type", "application/json")], body);
@@ -608,14 +665,9 @@ async fn executor_calls_provider(
         .await
         .unwrap();
     let received = server.finish().unwrap();
-    assert_eq!(received.line, format!("{target} HTTP/1.1"));
     assert!(received.head.contains("Bearer router-key"));
-    assert!(
-        parts.iter().all(|part| received.body.contains(*part)),
-        "expected {parts:?} in {}",
-        received.body
-    );
     check_reply(name, reply_of(outcome), body);
+    received
 }
 
 fn check_reply(name: &str, answer: VideoReply, body: &str) {

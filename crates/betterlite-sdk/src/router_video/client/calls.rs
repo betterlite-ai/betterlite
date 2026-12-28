@@ -15,35 +15,34 @@ use betterlite_core::api::video_status_call::error::VideoStatusCallError;
 use betterlite_core::api::video_status_call::{VideoStatusCaller, VideoStatusRequest};
 use betterlite_core::api::video_status_transport::error::StatusConverter;
 use betterlite_core::api::video_status_transport::handler::VideoStatusHandler;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
 
-use super::{Answer, Session, json};
+use super::{Answer, Fields, Provider, Session, json};
 use crate::call_wrapper::error::plain_error;
 
-// These three request types have the same provider options and a different set of named arguments.
-macro_rules! request {
-    ($ty:ident, $fields:expr, $($key:ident: $value:expr),+ $(,)?) => {
-        $ty {
-            $($key: $value,)+
-            custom_llm_provider: $fields.take("custom_llm_provider")?,
-            extra_headers: $fields.take("extra_headers")?,
-            extra_body: $fields.take("extra_body")?,
-            extra_query: $fields.take("extra_query")?,
-            kwargs: $fields.kwargs()?,
-        }
-    };
-}
-
-macro_rules! caller {
-    ($session:ident, $ty:ident, $handler:expr $(, $key:ident: $value:expr)? $(,)?) => {
-        $ty {
+// Status and content use separate SDK types with the same lookup arguments except for variant.
+macro_rules! retrieve {
+    ($session:ident, $request:ident, $caller:ident, $handler:expr, $call:ident $(, $key:ident: $value:expr)? $(,)?) => {{
+        let request = $request {
+            video_id: $session.fields.required("video_id")?,
+            $($key: $value,)?
+            timeout: $session.fields.duration()?,
+            custom_llm_provider: $session.fields.take("custom_llm_provider")?,
+            extra_headers: $session.fields.take("extra_headers")?,
+            extra_body: $session.fields.take("extra_body")?,
+            extra_query: $session.fields.take("extra_query")?,
+            kwargs: $session.fields.kwargs()?,
+        };
+        let caller = $caller {
             providers: $session.provider,
             handler: $handler,
             redactor: $session.sdk.redactor.as_ref().clone(),
             request_timeout: $session.timeout,
-            $($key: $value,)?
-        }
-    };
+        };
+        let state = $session.logging.get_mut().unwrap_or_else(PoisonError::into_inner);
+        caller.$call(request, None, state).await
+    }};
 }
 
 macro_rules! page_call {
@@ -61,7 +60,7 @@ macro_rules! page_call {
             litellm_metadata: $session.fields.take("litellm_metadata")?,
             litellm_call_id: $session.fields.take("litellm_call_id")?,
             user: $session.fields.take("user")?,
-            timeout: $session.fields.take("timeout")?,
+            timeout: Some($session.fields.timeout_seconds()?),
             extra: $session.fields.kwargs()?,
         };
         let deps = VideoCallDeps {
@@ -77,20 +76,38 @@ macro_rules! page_call {
     }};
 }
 
+impl Fields {
+    pub(in crate::router_video) fn generation_request(
+        mut self,
+        provider: &Provider<'_>,
+    ) -> Result<VideoGenerationRequest, ErrorClass> {
+        Ok(VideoGenerationRequest {
+            prompt: self.required("prompt")?,
+            model: self.take("model")?,
+            seconds: self.seconds()?,
+            size: self.take("size")?,
+            user: self.take("user")?,
+            timeout: Some(self.timeout_seconds()?),
+            input_reference: self.media("input_reference", provider)?,
+            custom_llm_provider: self.take("custom_llm_provider")?,
+            extra_headers: self.take("extra_headers")?,
+            extra_body: self.take("extra_body")?,
+            extra_query: self.take("extra_query")?,
+            kwargs: self.kwargs()?,
+        })
+    }
+}
+
 impl Session<'_> {
     pub(super) async fn generation(mut self) -> Answer {
-        let request = request!(VideoGenerationRequest, self.fields,
-            prompt: self.fields.required("prompt")?,
-            model: self.fields.take("model")?,
-            seconds: self.fields.seconds()?,
-            size: self.fields.take("size")?,
-            user: self.fields.take("user")?,
-            timeout: self.fields.take("timeout")?,
-            input_reference: self.fields.media("input_reference", &self.provider)?,
-        );
-        let caller = caller!(self, VideoGenerationCaller, TransportGenerationHandler,
+        let request = self.fields.generation_request(&self.provider)?;
+        let caller = VideoGenerationCaller {
+            providers: self.provider,
+            handler: TransportGenerationHandler,
+            redactor: self.sdk.redactor.as_ref().clone(),
+            request_timeout: self.timeout,
             drop_params: self.sdk.drop_params,
-        );
+        };
         let log = LogContext {
             state: self
                 .logging
@@ -108,19 +125,12 @@ impl Session<'_> {
     }
 
     pub(super) async fn retrieve(mut self, download: bool) -> Answer {
-        let id = self.fields.required("video_id")?;
-        let state = self
-            .logging
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
         if download {
-            let request = request!(VideoContentRequest, self.fields,
-                video_id: id,
+            let content = retrieve!(self, VideoContentRequest, VideoContentCaller,
+                ContentTransportHandler, avideo_content,
                 variant: self.fields.take("variant")?,
-                timeout: self.fields.duration()?,
             );
-            let caller = caller!(self, VideoContentCaller, ContentTransportHandler);
-            return match caller.avideo_content(request, None, state).await {
+            return match content {
                 Ok(bytes) => Ok(VideoReply::Bytes(bytes)),
                 Err(
                     VideoContentCallError::Mapped { class, .. }
@@ -129,17 +139,18 @@ impl Session<'_> {
                 Err(error) => Err(plain_error(&error.to_string())),
             };
         }
-        let request = request!(VideoStatusRequest, self.fields,
-            video_id: id,
-            timeout: self.fields.duration()?,
-        );
         let handler = VideoStatusHandler {
             factories: self.sdk,
             logging: &self.env,
             converter: &StatusConverter,
         };
-        let caller = caller!(self, VideoStatusCaller, handler);
-        match caller.avideo_status(request, None, state).await {
+        match retrieve!(
+            self,
+            VideoStatusRequest,
+            VideoStatusCaller,
+            handler,
+            avideo_status
+        ) {
             Ok(object) => json(&object),
             Err(VideoStatusCallError::Mapped { class, .. }) => Err(class),
             Err(error) => Err(plain_error(&error.to_string())),

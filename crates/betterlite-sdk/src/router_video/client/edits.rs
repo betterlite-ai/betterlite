@@ -41,7 +41,7 @@ macro_rules! character {
             extra_query: $session.fields.take("extra_query")?,
             mock_response: $session.fields.take("mock_response")?,
             litellm_call_id: $session.fields.take("litellm_call_id")?,
-            timeout: $session.fields.take("timeout")?,
+            timeout: Some($session.fields.timeout_seconds()?),
             is_async: true,
             extra: $session.fields.kwargs()?,
         };

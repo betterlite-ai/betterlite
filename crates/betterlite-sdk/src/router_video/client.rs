@@ -11,6 +11,7 @@ use betterlite_config::sections::resource_sdk_settings::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
+use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_router_calls::types::{
     VideoCallArgs, VideoCallKind, VideoReply, VideoUpload,
 };
@@ -157,7 +158,7 @@ impl Entry {
 }
 
 // Pull only the named arguments for this signature. The rest travel as kwargs, including deployment settings.
-struct Fields(VideoOptions);
+pub(super) struct Fields(pub(super) VideoOptions);
 
 impl Fields {
     fn take<T: DeserializeOwned>(&mut self, key: &'static str) -> Result<Option<T>, ErrorClass> {
@@ -182,6 +183,12 @@ impl Fields {
             .map(Duration::try_from_secs_f64)
             .transpose()
             .map_err(|_| invalid("timeout"))
+    }
+
+    // The SDK treats None as the configured timeout, while these signatures default to 600.
+    fn timeout_seconds(&mut self) -> Result<f64, ErrorClass> {
+        self.take("timeout")
+            .map(|value| value.unwrap_or(DEFAULT_TIMEOUT_SECONDS))
     }
 
     fn seconds(&mut self) -> Result<Option<String>, ErrorClass> {
