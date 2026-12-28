@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::container_ownership::ContainerOwnership;
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -56,12 +57,7 @@ async fn forwarding_denial() {
     assert!(fixture.processing.failures().is_empty());
 }
 
-#[rstest]
-#[case::access(caller("alice"))]
-#[case::forwarding(master_caller())]
-#[tokio::test]
-async fn lookup_outage(#[case] identity: AuthContext) {
-    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+async fn lookup_response(stores: RoutedStores, identity: AuthContext) -> (StatusCode, JsonValue) {
     let state = state_over(&master_key_config(), Some(stores));
     let app = ContainerFileRoutes::routes(&state);
     let call = Request::get(ITEM)
@@ -69,11 +65,83 @@ async fn lookup_outage(#[case] identity: AuthContext) {
         .extension(identity)
         .body(Body::empty())
         .unwrap();
-    let (status, body) = answer_of(app.oneshot(call).await.unwrap()).await;
+    answer_of(app.oneshot(call).await.unwrap()).await
+}
+
+fn assert_outage(status: StatusCode, body: &JsonValue) {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["message"], TRANSIENT_MESSAGE);
     assert_eq!(body["error"]["type"], "no_db_connection");
     assert_eq!(body["error"]["code"], "503");
     assert_eq!(body["error"]["param"], "None");
+}
+
+#[rstest]
+#[case::access(caller("alice"))]
+#[case::forwarding(master_caller())]
+#[tokio::test]
+async fn lookup_outage(#[case] identity: AuthContext) {
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let (status, body) = lookup_response(stores, identity).await;
+    assert_outage(status, &body);
+}
+
+#[rstest]
+#[case::statement_timeout(
+    "57014",
+    "canceling statement due to statement timeout",
+    StatusCode::SERVICE_UNAVAILABLE
+)]
+#[case::lock_timeout(
+    "55P03",
+    "canceling statement due to lock timeout",
+    StatusCode::SERVICE_UNAVAILABLE
+)]
+#[case::stale_plan(
+    "0A000",
+    "cached plan must not change result type",
+    StatusCode::SERVICE_UNAVAILABLE
+)]
+#[case::user_cancel(
+    "57014",
+    "canceling statement due to user request",
+    StatusCode::INTERNAL_SERVER_ERROR
+)]
+#[case::nowait(
+    "55P03",
+    "could not obtain lock on row",
+    StatusCode::INTERNAL_SERVER_ERROR
+)]
+#[case::unsupported("0A000", "feature not supported", StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn lookup_diagnostics(
+    #[case] code: &str,
+    #[case] diagnostic: &str,
+    #[case] expected: StatusCode,
+    // Admins bypass the owner check and hit the stored ID lookup for forwarding.
+    #[values(caller("alice"), master_caller())] identity: AuthContext,
+) {
+    let pair = ReplicaPair::open().await;
+    let fault = format!(
+        r#"
+        ALTER TABLE "LiteLLM_ManagedObjectTable" RENAME TO saved_objects;
+        CREATE FUNCTION failed_lookup() RETURNS SETOF saved_objects LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION USING ERRCODE = '{code}', MESSAGE = '{diagnostic}';
+        END; $$;
+        CREATE VIEW "LiteLLM_ManagedObjectTable" AS SELECT * FROM failed_lookup();
+        "#
+    );
+    pair.seed(&fault).await;
+    let (status, body) = lookup_response(pair.stores.clone(), identity).await;
+    pair.close().await;
+    assert_eq!(status, expected, "{body}");
+    if expected == StatusCode::SERVICE_UNAVAILABLE {
+        assert_outage(status, &body);
+    } else {
+        assert_eq!(body["error"]["message"], "Internal server error");
+        assert_eq!(body["error"]["type"], "internal_server_error");
+    }
 }
 
 #[tokio::test]
