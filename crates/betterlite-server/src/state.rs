@@ -77,42 +77,21 @@ use crate::app::admin::config::settings::SettingsSlot;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
-use crate::server::chat_setup::entry::RowError;
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding;
 use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
-use betterlite_config::sections::{bedrock_settings, mock_response};
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
-use secrecy::SecretString;
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-
-pub(crate) struct Embeddings {
-    pub(crate) executor: Arc<ChatExecutor>,
-    pub(crate) workers: Workers,
-    pub(crate) rows: Vec<Option<EmbeddingSettings>>,
-    pub(crate) groups: BTreeMap<String, Vec<RowError>>,
-}
-
-pub(crate) struct EmbeddingSettings {
-    pub(crate) verify: Option<bool>,
-    pub(crate) mock: Option<mock_response::MockResponse>,
-    pub(crate) aws: bedrock_settings::AwsSettings,
-    pub(crate) token: Option<SecretString>,
-}
 
 pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
-    pub(crate) embeddings: Box<Embeddings>,
     pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
     pub routing_budgets: Arc<routing_budgets::Slot>,
@@ -209,7 +188,6 @@ impl ServerState {
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
-            embeddings: embedding::setup(config, &executor, &shared),
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),
@@ -313,7 +291,7 @@ impl ServerState {
     #[must_use]
     pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
         Runtimes {
-            anthropic: self.anthropic_runtime.runtime.as_ref().ok(),
+            anthropic: None,
             regional: self.regional_runtime.runtime.as_ref().ok(),
             self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
             subscription: Some(&self.subscription_runtime),
@@ -322,43 +300,5 @@ impl ServerState {
             legacy: Some(&self.shared.legacy_providers),
             system_messages_first: false,
         }
-    }
-}
-
-impl EmbeddingSettings {
-    pub(crate) fn configured(config: &Config, index: usize) -> Option<Self> {
-        let sections = &config.sections;
-        let azure = sections.azure_credentials.deployments.get(index)?;
-        Some(Self {
-            verify: config.model_list.get(index)?.litellm_params.ssl_verify,
-            mock: sections.mock_response.deployments.get(index)?.clone(),
-            aws: sections.bedrock_settings.deployments.get(index)?.clone(),
-            token: azure.azure_ad_token.clone(),
-        })
-    }
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct EmbeddingAdmission {
-    pub(crate) custom_llm_provider: Option<String>,
-    pub(crate) tag_regex: Option<Vec<String>>,
-    pub(crate) weight: Option<u32>,
-    pub(crate) mock_response: Option<mock_response::MockResponse>,
-}
-
-impl EmbeddingAdmission {
-    pub(crate) fn matches(&self, config: &Config, index: usize, id: Option<&str>) -> bool {
-        let sections = &config.sections;
-        let Some(entry) = config.model_list.get(index) else {
-            return false;
-        };
-        let tags = sections.tag_matchers.deployments.get(index);
-        let provider = sections.provider_resolution.deployments.get(index);
-        let declared = entry.model_info.id.as_deref();
-        declared.is_none_or(|value| Some(value) == id)
-            && entry.litellm_params.weight == self.weight
-            && provider == Some(&self.custom_llm_provider)
-            && tags.is_some_and(|tag| tag.tag_regex == self.tag_regex)
-            && sections.mock_response.deployments.get(index) == Some(&self.mock_response)
     }
 }
