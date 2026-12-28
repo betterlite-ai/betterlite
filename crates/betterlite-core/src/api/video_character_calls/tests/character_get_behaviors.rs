@@ -212,19 +212,17 @@ fn get_a_provider_betterlite_does_not_know_answers_400() {
 }
 
 #[test]
-fn get_edenai_is_unavailable_until_its_config_is_installed() {
+fn get_edenai_reaches_the_character_handler() {
     let mut fixture = Fixture::new();
     let mut call = full_get_call();
     call.custom_llm_provider = "edenai".to_owned();
-
-    let failure = fixture.get(&call).expect_err("B5838 installs the config");
-
-    assert_eq!(
-        failure.error.to_string(),
-        "no video config is installed for 'edenai'"
-    );
-    assert!(matches!(failure.class, ErrorClass::ApiConnection(_)));
-    assert!(fixture.handler.gets.is_empty());
+    let outcome = fixture
+        .get(&call)
+        .expect("the Eden video config is installed");
+    assert!(matches!(outcome, CharacterOutcome::Done(_)));
+    let seen = &fixture.handler.gets[0];
+    assert_eq!(seen.provider, "edenai");
+    assert_eq!(seen.logged.custom_llm_provider.as_deref(), Some("edenai"));
 }
 
 #[rstest]
