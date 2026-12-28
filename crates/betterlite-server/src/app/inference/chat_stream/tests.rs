@@ -12,6 +12,11 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, Uri};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::types::Config;
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
+use betterlite_core::api::responses_create::bridge::StampedResponse;
+use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_http::error::HttpError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -24,6 +29,7 @@ use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -41,16 +47,17 @@ use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::assembly::Charge;
+use super::assembly::{Charge, assembled_chunks};
 use super::end_of_stream::StreamEnd;
 use super::logging::ChatRequestLogging;
 use super::snapshot::{ChunkLog, chunk_log};
 use super::{ProxySlotRelease, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
+use crate::api::responses_routes::processing::priced;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::proxy_router::tests::router_over;
-use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
+use crate::routes::chat::streaming::items::{UpstreamItems, priced_items, upstream_items};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -83,15 +90,25 @@ pub(crate) fn config(upstream: &str, extra: &str) -> String {
 }
 
 pub(crate) async fn booted(yaml: &str) -> (Router, Arc<ServerState>) {
-    let environment = BTreeMap::new();
     let config = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: BTreeMap::new(),
     }
     .load(yaml)
     .unwrap();
-    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(5)).unwrap();
-    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
-    application(&config, chat, shared, &TaskTracker::new())
+    boot_with_env(&config, BTreeMap::new()).await
+}
+
+async fn boot_with_env(
+    config: &Config,
+    environment: BTreeMap<String, String>,
+) -> (Router, Arc<ServerState>) {
+    let chat = chat_executor(config, &environment, StdRng::seed_from_u64(5)).unwrap();
+    let mut shared = shared_from_process(config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .environment
+        .extend(environment);
+    application(config, chat, shared, &TaskTracker::new())
         .await
         .unwrap()
 }
@@ -147,26 +164,37 @@ struct UsageFrame {
     usage: Option<Usage>,
 }
 
-fn usage_cost(text: &str) -> Option<Decimal> {
-    text.lines()
+fn final_usage(text: &str) -> Usage {
+    let mut records = text
+        .lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .filter(|data| *data != "[DONE]")
-        .find_map(|data| serde_json::from_str::<UsageFrame>(data).unwrap().usage)
-        .expect("a usage chunk")
-        .cost
+        .filter_map(|data| serde_json::from_str::<UsageFrame>(data).unwrap().usage);
+    let usage = records.next().expect("a usage chunk");
+    assert_eq!(records.next(), None, "{text}");
+    usage
 }
 
 // The router has the full model_info that a database sync would have registered, distinct from the YAML rates.
-async fn send(path: &str, body: &'static str, mime: &str, answer: &str) -> Response {
+async fn send(
+    path: &str,
+    body: &'static str,
+    mime: &str,
+    answer: &str,
+    defaults: &str,
+) -> Response {
     let fixture = reply("200 OK", &[("content-type", mime)], answer);
     let upstream = serve(fixture, Duration::ZERO).unwrap();
-    let rates = "      input_cost_per_token: 7\n      output_cost_per_token: 8\n    model_info: {id: priced}\n";
-    let (app, server) = booted(&config(&upstream.address.to_string(), rates)).await;
+    let rates = format!(
+        "{defaults}      input_cost_per_token: 7\n      output_cost_per_token: 8\n    model_info: {{id: priced}}\n  - model_name: other\n    litellm_params: {{model: openai/gpt-4o, api_key: sk-test}}\n    model_info: {{id: other}}\n"
+    );
+    let (app, server) = booted(&config(&upstream.address.to_string(), &rates)).await;
     let entries = serde_json::from_str(
-        r#"[{
+        r#"[{"model_name":"other","litellm_params":{"model":"openai/gpt-4o"},
+            "model_info":{"id":"other","input_cost_per_token":9,"output_cost_per_token":10}},{
         "model_name":"chat","litellm_params":{"model":"openai/gpt-4o-mini"},
         "model_info":{"id":"priced","input_cost_per_token":0.1,"output_cost_per_token":0.2,
-            "input_cost_per_token_priority":0.3,"output_cost_per_token_priority":0.4}
+            "output_cost_per_reasoning_token":0.5,"input_cost_per_token_priority":0.3,"output_cost_per_token_priority":0.4}
     }]"#,
     )
     .unwrap();
@@ -182,25 +210,27 @@ async fn send(path: &str, body: &'static str, mime: &str, answer: &str) -> Respo
     response
 }
 
-async fn chat_cost(usage: &str, request: &'static str) -> Option<Decimal> {
+async fn chat_usage(usage: &str, request: &'static str, defaults: &str) -> Usage {
     let frames = format!("{FIRST}{usage}{DONE}");
     let path = "/v1/chat/completions";
-    let response = send(path, request, "text/event-stream", &frames).await;
+    let response = send(path, request, "text/event-stream", &frames, defaults).await;
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = str::from_utf8(&bytes).unwrap();
     assert!(text.ends_with(DONE), "{text}");
-    usage_cost(text)
+    final_usage(text)
 }
 
 #[tokio::test]
 async fn chat_matches_responses_cost() {
     let answer = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-mini","output":[],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
     let request = r#"{"model":"chat","input":"hi"}"#;
-    let response = send("/v1/responses", request, "application/json", answer).await;
+    let response = send("/v1/responses", request, "application/json", answer, "").await;
     let header = response.headers().get("x-litellm-response-cost").unwrap();
     let cost: Decimal = header.to_str().unwrap().parse().unwrap();
     assert_eq!(cost, Decimal::new(8, 1));
-    let stream = chat_cost(&format!("{LAST}{USAGE}"), WITH_USAGE).await;
+    let stream = chat_usage(&format!("{LAST}{USAGE}"), WITH_USAGE, "")
+        .await
+        .cost;
     assert_eq!(stream, Some(cost));
 }
 
@@ -216,7 +246,10 @@ async fn chat_matches_responses_cost() {
 async fn deployment_usage_cost(#[case] field: &str, #[case] expected: Decimal) {
     let counts = format!(r#""total_tokens":5,{field}"#);
     let usage = format!("{LAST}{USAGE}").replace(r#""total_tokens":5"#, &counts);
-    assert_eq!(chat_cost(&usage, WITH_USAGE).await, Some(expected));
+    assert_eq!(
+        chat_usage(&usage, WITH_USAGE, "").await.cost,
+        Some(expected)
+    );
 }
 
 #[rstest]
@@ -226,7 +259,9 @@ async fn deployment_usage_cost(#[case] field: &str, #[case] expected: Decimal) {
 async fn priority_cost(#[case] tier: &str, #[case] expected: Decimal) {
     let request = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"service_tier":"priority","stream":true,"stream_options":{"include_usage":true}}"#;
     let last = LAST.replace(r#""created":7"#, &format!(r#""created":7{tier}"#));
-    let stream = chat_cost(&format!("{last}{USAGE}"), request).await;
+    let stream = chat_usage(&format!("{last}{USAGE}"), request, "")
+        .await
+        .cost;
     assert_eq!(stream, Some(expected));
 }
 
@@ -249,7 +284,72 @@ async fn priority_cost(#[case] tier: &str, #[case] expected: Decimal) {
 async fn stream_without_router(#[case] rates: &str, #[case] expected: Option<Decimal>) {
     let (status, text) = streamed(rates, WITH_USAGE, Tail::Immediate).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert_eq!(usage_cost(&text), expected);
+    assert_eq!(final_usage(&text).cost, expected);
+}
+
+#[rstest]
+#[case::split("", "", Decimal::new(8, 1))]
+#[case::early_zero(r#","cost":0"#, "", Decimal::ZERO)]
+#[case::early_charge(r#","cost":0.04"#, "", Decimal::new(4, 2))]
+#[case::last_report(r#","cost":0.04"#, r#","cost":0.17"#, Decimal::new(17, 2))]
+#[tokio::test]
+async fn split_usage(#[case] early: &str, #[case] late: &str, #[case] expected: Decimal) {
+    let prompt = USAGE.replace(
+        r#""completion_tokens":3,"total_tokens":5"#,
+        &format!(r#""completion_tokens":0,"total_tokens":2{early}"#),
+    );
+    let completion = USAGE
+        .replace(
+            r#""prompt_tokens":2"#,
+            &format!(r#""prompt_tokens":0{late}"#),
+        )
+        .replace(r#""total_tokens":5"#, r#""total_tokens":3"#);
+    let usage = chat_usage(&format!("{prompt}{LAST}{completion}"), WITH_USAGE, "").await;
+    assert_eq!(usage.prompt_tokens, 2);
+    assert_eq!(usage.completion_tokens, 3);
+    assert_eq!(usage.total_tokens, 5);
+    assert_eq!(usage.cost, Some(expected));
+}
+
+#[tokio::test]
+async fn split_cache_and_tools() {
+    let details = r#""completion_tokens":0,"prompt_tokens_details":{"cached_tokens":1},"server_tool_use":{"web_search_requests":2},"cost":0.07"#;
+    let prompt = USAGE.replace(r#""completion_tokens":3"#, details);
+    let completion = USAGE.replace(r#""prompt_tokens":2"#, r#""prompt_tokens":0"#);
+    let usage = chat_usage(&format!("{prompt}{LAST}{completion}"), WITH_USAGE, "").await;
+    assert_eq!(usage.prompt_tokens_details.unwrap().cached_tokens, Some(1));
+    assert_eq!(usage.server_tool_use.unwrap().web_search_requests, Some(2));
+    assert_eq!(usage.cost, Some(Decimal::new(7, 2)));
+}
+
+#[tokio::test]
+async fn estimated_usage_cost() {
+    let ending = LAST.replace("bye", "");
+    let usage = chat_usage(&ending, WITH_USAGE, "").await;
+    assert_eq!(usage.completion_tokens, 1);
+    assert!(usage.prompt_tokens > 0);
+    let prompt = Decimal::new(usage.prompt_tokens, 1);
+    assert_eq!(usage.cost, prompt.checked_add(Decimal::new(2, 1)));
+}
+
+#[tokio::test]
+async fn reasoning_cost() {
+    let reasoning = LAST.replace(r#""content":"bye""#, r#""reasoning_content":"think""#);
+    let usage = chat_usage(&format!("{reasoning}{USAGE}"), WITH_USAGE, "").await;
+    let details = usage.completion_tokens_details.unwrap();
+    assert_eq!(details.reasoning_tokens, Some(1));
+    assert_eq!(details.text_tokens, Some(2));
+    assert_eq!(usage.cost, Some(Decimal::new(11, 1)));
+}
+
+#[rstest]
+#[case::deployment(WITH_USAGE, Decimal::new(18, 1))]
+#[case::caller(r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"service_tier":"default","stream":true,"stream_options":{"include_usage":true}}"#, Decimal::new(8,1))]
+#[tokio::test]
+async fn deployment_tier(#[case] request: &'static str, #[case] expected: Decimal) {
+    let defaults = "      service_tier: priority\n";
+    let usage = chat_usage(&format!("{LAST}{USAGE}"), request, defaults).await;
+    assert_eq!(usage.cost, Some(expected));
 }
 
 enum Tail {
@@ -394,13 +494,13 @@ fn sse(frames: &[&str]) -> Vec<Result<Vec<u8>, HttpError>> {
         .collect()
 }
 
-fn items_over(
+fn item_source(
     state: &ServerState,
     upstream: Vec<Result<Vec<u8>, HttpError>>,
     log: &ChunkLog,
     tracker: &TaskTracker,
-) -> ItemStream {
-    let source = UpstreamItems {
+) -> UpstreamItems {
+    UpstreamItems {
         upstream: stream::iter(upstream).chain(stream::pending()).boxed(),
         model: "chat".to_owned(),
         include_usage: false,
@@ -418,8 +518,161 @@ fn items_over(
             cache: None,
             failure: None,
         },
-    };
+    }
+}
+
+fn items_over(
+    state: &ServerState,
+    upstream: Vec<Result<Vec<u8>, HttpError>>,
+    log: &ChunkLog,
+    tracker: &TaskTracker,
+) -> ItemStream {
+    let source = item_source(state, upstream, log, tracker);
     upstream_items(source, state.executor.deployments.first().unwrap())
+}
+
+async fn billed_stream(state: &Arc<ServerState>, slot: usize, headers: &HeaderMap) -> Usage {
+    let log = ChunkLog::default();
+    let mut source = item_source(
+        state,
+        sse(&[FIRST, LAST, USAGE, DONE]),
+        &log,
+        &TaskTracker::new(),
+    );
+    let deployment = state.executor.deployments.get(slot).unwrap();
+    source.hidden = hidden_params(deployment, headers);
+    source.include_usage = true;
+    let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
+    let items = priced_items(source, deployment, Arc::clone(state), &request, Some(slot));
+    let last = items.collect::<Vec<_>>().await.pop().unwrap().unwrap();
+    let StreamItem::Chunk(chunk) = last else {
+        panic!("missing usage chunk");
+    };
+    let frame: UsageFrame =
+        serde_json::from_slice(&serde_json::to_vec(&chunk.body).unwrap()).unwrap();
+    frame.usage.unwrap()
+}
+
+#[tokio::test]
+async fn same_id_uses_selected_slot() {
+    let first = config(
+        "127.0.0.1:1",
+        "      input_cost_per_token: 1\n      output_cost_per_token: 2\n",
+    );
+    let other = config(
+        "127.0.0.1:1",
+        "      input_cost_per_token: 3\n      output_cost_per_token: 4\n",
+    );
+    let second = other.strip_prefix("model_list:\n").unwrap();
+    let (_app, state) = booted(&format!("{first}{second}")).await;
+    let rows = &state.executor.deployments;
+    assert_eq!(
+        rows.first().unwrap().model_id,
+        rows.get(1).unwrap().model_id
+    );
+    let headers = HeaderMap::new();
+    let lower = billed_stream(&state, 0, &headers).await;
+    let higher = billed_stream(&state, 1, &headers).await;
+    assert_eq!(lower.cost, Some(Decimal::from(8_i32)));
+    assert_eq!(higher.cost, Some(Decimal::from(18_i32)));
+}
+
+#[tokio::test]
+async fn regional_cost_on_both_routes() {
+    let yaml =
+        config("eu.api.openai.com", "    model_info: {id: priced}\n").replace("http:", "https:");
+    let (_app, state) = booted(&yaml).await;
+    let entries = serde_json::from_str(
+        r#"[{
+        "model_name":"chat","litellm_params":{"model":"openai/gpt-4o-mini"},
+        "model_info":{"id":"priced","input_cost_per_token":0.1,"output_cost_per_token":0.2,
+            "regional_processing_uplift_multiplier_eu":1.1}
+    }]"#,
+    )
+    .unwrap();
+    assert!(
+        state
+            .shared
+            .router_views
+            .handle
+            .install(router_over(&state.config, entries))
+    );
+    let chat = billed_stream(&state, 0, &HeaderMap::new()).await;
+    let expected = Decimal::new(88, 2);
+    assert_eq!(chat.cost, Some(expected));
+    let answer = r#"{"id":"resp_a","created_at":7,"model":"gpt-4o-mini","output":[],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
+    let result = ResponsesResult::Responses(Box::new(StampedResponse {
+        response: serde_json::from_str(answer).unwrap(),
+        hidden: serde_json::from_str(r#"{"custom_llm_provider":"openai"}"#).unwrap(),
+    }));
+    let priced_result = priced(&state, result, Some(0), &Object::new()).await;
+    let ResponsesResult::Responses(stamped) = priced_result else {
+        panic!("expected a Responses answer");
+    };
+    assert_eq!(
+        stamped.hidden.get("response_cost"),
+        Some(&decimal_json(expected))
+    );
+}
+
+#[rstest]
+#[case::reserved("true", None, None)]
+#[case::explicit_false("true", Some("false"), None)]
+#[case::disabled("false", Some("true"), None)]
+#[case::spillover("true", Some("true"), Some(Decimal::new(21, 7)))]
+#[tokio::test]
+async fn ptu_charge(
+    #[case] enabled: &str,
+    #[case] spilled: Option<&'static str>,
+    #[case] expected: Option<Decimal>,
+) {
+    let yaml = config("test.openai.azure.com", "    model_info: {id: reserved}\n")
+        .replace("http:", "https:")
+        .replace("openai/gpt", "azure/gpt");
+    let environment =
+        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), enabled.to_owned())]);
+    let parsed = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let (_app, state) = boot_with_env(&parsed, environment).await;
+    let entries = serde_json::from_str(r#"[{
+        "model_name":"chat","litellm_params":{"model":"azure/gpt-4o-mini"},
+        "model_info":{"id":"reserved","input_cost_per_token":0,"output_cost_per_token":0,
+            "team_id":"owner","ptu_count":10,"cost_per_ptu_per_hour":2,"ptu_effective_from":"2026-01-01T00:00:00Z"}
+    }]"#).unwrap();
+    let router = router_over(&state.config, entries);
+    assert!(state.shared.router_views.handle.install(router));
+    let mut headers = HeaderMap::new();
+    if let Some(value) = spilled {
+        headers.insert("x-ms-is-spilled-over", HeaderValue::from_static(value));
+    }
+    assert_eq!(billed_stream(&state, 0, &headers).await.cost, expected);
+}
+
+#[tokio::test]
+async fn hidden_usage_is_billed() {
+    let prices = "      input_cost_per_token: 1\n      output_cost_per_token: 2\n";
+    let (_app, state) = booted(&config("127.0.0.1:1", prices)).await;
+    let log = ChunkLog::default();
+    let upstream = sse(&[FIRST, LAST, USAGE, DONE]);
+    let source = item_source(&state, upstream, &log, &TaskTracker::new());
+    let deployment = state.executor.deployments.first().unwrap();
+    let request = ChatRequest::parse(br#"{"model":"chat","messages":[],"stream":true}"#).unwrap();
+    let items = priced_items(source, deployment, Arc::clone(&state), &request, Some(0));
+    let client: Vec<_> = items.collect().await;
+    assert_eq!(client.len(), 2);
+    let stored = log.collected();
+    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let frame: UsageFrame =
+        serde_json::from_slice(&serde_json::to_vec(&assembled).unwrap()).unwrap();
+    let usage = frame.usage.unwrap();
+    assert_eq!(usage.total_tokens, 5);
+    assert_eq!(usage.cost, Some(Decimal::from(8_i32)));
 }
 
 #[tokio::test]
