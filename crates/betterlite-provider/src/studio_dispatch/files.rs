@@ -4,7 +4,6 @@ use std::time::{Duration, TryFromFloatSecsError};
 use betterlite_config::sections::studio_identity::Settings;
 use betterlite_core::api::file_http_upload::plan::encoded_body;
 use betterlite_core::api::file_provider_read::target::ReadOperation;
-use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::files::{SessionError, resumable_url};
@@ -68,7 +67,6 @@ impl StudioFileError {
     pub const fn status(&self) -> u16 {
         match self {
             Self::Provider(FilesError::Status(detail)) => detail.status,
-            Self::Leaf(StudioFilesError::DeleteFailed { status, .. }) => *status,
             Self::List => 400,
             Self::Leaf(_)
             | Self::Binding(_)
@@ -153,14 +151,11 @@ impl StudioFiles<'_> {
     pub async fn delete(
         &self,
         file_id: &str,
-        credentials: DeleteParams<'_>,
+        params: &RequestParams,
     ) -> Result<FileDeleted, StudioFileError> {
-        let params = RequestParams {
-            api_key: credentials.api_key.cloned(),
-            api_base: credentials.api_base.map(str::to_owned),
-        };
-        let address = target(file_id, &params, self.settings, false)?;
-        let reply = self.resource(Method::DELETE, &address.url, &params).await?;
+        let address = target(file_id, params, self.settings, false)?;
+        let reply = self.resource(Method::DELETE, &address.url, params).await?;
+        StatusError::check(reply.status, &reply.body)?;
         Ok(decode_delete_response(
             reply.status,
             Some(&address.url),

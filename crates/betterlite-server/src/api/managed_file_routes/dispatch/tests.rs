@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_models::controls::call_params::TrustedCredentials;
@@ -30,6 +30,7 @@ async fn vertex_uses_deployment_credentials() {
     let key = SecretString::from("key");
     let resource = Resource {
         server: &server,
+        now: || UNIX_EPOCH,
         id: "gs://bucket/litellm-vertex-files/f",
         params: DeleteParams {
             api_key: Some(&key),
@@ -66,6 +67,7 @@ async fn manus_uses_global_credentials() {
         gateway("litellm_settings: {api_base: 'https://mock.test/v1', api_key: sk-global}");
     let resource = Resource {
         server: &server,
+        now: || UNIX_EPOCH,
         id: "f",
         params: DeleteParams {
             api_key: None,

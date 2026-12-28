@@ -23,12 +23,9 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
-use betterlite_provider::studio_dispatch::files::StudioFiles;
 use betterlite_vertex::studio_files::RequestParams;
-use chrono::Utc;
-use uuid::Uuid;
 
-use super::native::NativeFiles;
+use super::native::{NativeFiles, Runtime};
 use super::reply::Deleted;
 use super::{Failure, Fields, ServerState, envelope, refused};
 
@@ -40,10 +37,11 @@ mod tests;
 
 use self::resources::Resource;
 
-struct Providers<'state>(&'state ServerState);
+struct Providers<'state>(&'state ServerState, Runtime);
 
 pub(super) async fn execute(
     server: &ServerState,
+    runtime: Runtime,
     target: Target,
     data: &Fields,
 ) -> Result<Deleted, Failure> {
@@ -51,11 +49,11 @@ pub(super) async fn execute(
     let tables = CatalogTables::new(Arc::clone(&shared.model_cost));
     let snapshot = tables.model_cost.load();
     let service = FileWrite {
-        providers: Providers(server),
+        providers: Providers(server, runtime),
         settings: ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings),
         resolution: &tables.context(&snapshot),
-        clock: || Utc::now().fixed_offset(),
-        call_ids: Uuid::new_v4,
+        clock: runtime.clock,
+        call_ids: runtime.id,
         secrets: shared.live_secrets.clone(),
     };
     let request = input(target, data);
@@ -131,7 +129,12 @@ impl FileWriteProviders for Providers<'_> {
             DeleteTarget::OpenAi { call, file_id } => {
                 self.openai(call, file_id).await.map_err(files_error)
             }
-            DeleteTarget::Azure { call, file_id, .. } => azure::delete(self.0, call, file_id).await,
+            DeleteTarget::Azure {
+                call,
+                file_id,
+                params,
+                ..
+            } => azure::delete(self.0, call, file_id, params).await,
             DeleteTarget::Config(call) => self.configured(call).await,
         }
     }
@@ -139,21 +142,13 @@ impl FileWriteProviders for Providers<'_> {
 
 impl Providers<'_> {
     async fn configured(&self, call: ConfigDelete<'_, Self>) -> Result<FileDeleted, Failure> {
-        let resource = Resource::for_delete(self.0, &call)?;
+        let resource = Resource::for_delete(self.0, self.1.now, &call)?;
         match call.config {
-            FileProviderConfig::GoogleAiStudio => {
-                let files = StudioFiles {
-                    client: &self.0.shared.client,
-                    settings: &self.0.config.sections.studio_identity,
-                    timeout: call.timeout,
-                };
-                files
-                    .delete(call.file_id, call.params)
-                    .await
-                    .map_err(|error| refused(error.status(), &error))
-            }
-            FileProviderConfig::Mistral | FileProviderConfig::Xai => {
+            FileProviderConfig::GoogleAiStudio
+            | FileProviderConfig::Mistral
+            | FileProviderConfig::Xai => {
                 let files = NativeFiles {
+                    runtime: self.1,
                     config: &self.0.config,
                     client: &self.0.shared.client,
                     provider: call.config,
@@ -163,7 +158,11 @@ impl Providers<'_> {
                     },
                     timeout: call.timeout,
                 };
-                files.delete(call.file_id).await.map_err(files_error)
+                files
+                    .delete(call.file_id)
+                    .await
+                    .map_err(FilesError::from)
+                    .map_err(files_error)
             }
             FileProviderConfig::VertexAi => cloud::vertex(&resource).await,
             FileProviderConfig::Bedrock => cloud::bedrock(&resource).await,
@@ -191,7 +190,7 @@ impl Providers<'_> {
         let client = files::select_client(files::get_openai_client(args, None, true)?, true)?;
         let api = FilesApi {
             transport: self.0.shared.client.clone(),
-            boundaries: Uuid::new_v4,
+            boundaries: self.1.id,
         };
         api.delete_file(&client, id).await
     }

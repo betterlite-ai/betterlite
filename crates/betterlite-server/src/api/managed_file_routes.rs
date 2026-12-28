@@ -104,7 +104,7 @@ impl Call<'_> {
         let mut fields = self.prepare(intake).await?;
         let (target, outcome) = routing::resolve(self, &mut fields, &provider).await?;
         self.data = transcode(&fields).map_err(|error| refused(500, &error))?;
-        let result = dispatch::execute(server, target, &fields).await?;
+        let result = dispatch::execute(server, native::SYSTEM, target, &fields).await?;
         if let Some(model) = outcome.model {
             if let Some(id) = outcome.original_file_id.filter(|value| !value.is_empty()) {
                 tracing::debug!("Deleted file using model: {model}, original_id: {id}");

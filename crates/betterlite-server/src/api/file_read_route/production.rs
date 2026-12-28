@@ -35,7 +35,7 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
-use crate::api::managed_file_routes::native::NativeFiles;
+use crate::api::managed_file_routes::native::{NativeFiles, SUPPORTED, SYSTEM};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::shared::Shared;
 
@@ -147,17 +147,13 @@ impl FileReadDispatch for ServerReadDispatch {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
             ReadTarget::Generic(read) => {
-                if !matches!(
-                    read.config,
-                    FileProviderConfig::GoogleAiStudio
-                        | FileProviderConfig::Xai
-                        | FileProviderConfig::Mistral
-                ) {
+                if !SUPPORTED.contains(&read.config) {
                     return Err(ServerReadError::Unbuilt {
                         config: read.config.class_name(),
                     });
                 }
                 let files = NativeFiles {
+                    runtime: SYSTEM,
                     config: &self.config,
                     client: &self.files.transport,
                     provider: read.config,
@@ -167,7 +163,7 @@ impl FileReadDispatch for ServerReadDispatch {
                     },
                     timeout: read.mode.timeout,
                 };
-                Ok(files.read(operation).await?)
+                Ok(files.read(operation).await.map_err(FilesError::from)?)
             }
         }
     }

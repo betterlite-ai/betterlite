@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_provider_write::DeleteParams;
@@ -13,8 +13,8 @@ use betterlite_openai::files::records::FileDeleted;
 use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, FileParams};
 use betterlite_provider::manus_files::ManusFilesConfig;
 use betterlite_provider::manus_files::reply::decode_deleted_file;
-use chrono::Utc;
-use http::Method;
+use chrono::{DateTime, Utc};
+use http::{HeaderMap, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{
@@ -26,11 +26,13 @@ pub(super) struct Resource<'call> {
     pub(super) id: &'call str,
     pub(super) params: DeleteParams<'call>,
     pub(super) deadline: Duration,
+    pub(super) now: fn() -> SystemTime,
 }
 
 impl<'call> Resource<'call> {
     pub(super) fn for_delete(
         server: &'call ServerState,
+        now: fn() -> SystemTime,
         call: &ConfigDelete<'call, Providers<'_>>,
     ) -> Result<Self, Failure> {
         let seconds = match call.timeout {
@@ -47,6 +49,7 @@ impl<'call> Resource<'call> {
             params: call.params.clone(),
             id: call.file_id,
             deadline,
+            now,
         })
     }
 
@@ -54,6 +57,7 @@ impl<'call> Resource<'call> {
         let shared = &self.server.shared;
         let settings =
             ResourceSdkSettings::from(&self.server.config.sections.resource_sdk_settings);
+        let now = self.now;
         ManusFilesConfig {
             globals: GlobalCredentials {
                 api_key: settings.api_key,
@@ -64,7 +68,7 @@ impl<'call> Resource<'call> {
             },
             secrets: shared.secrets.as_ref().clone(),
             environment: shared.environment.clone(),
-            clock: Box::new(|| Utc::now().timestamp()),
+            clock: Box::new(move || DateTime::<Utc>::from(now()).timestamp()),
         }
     }
 
@@ -82,16 +86,17 @@ impl<'call> Resource<'call> {
         config
             .validate_environment(&mut fields, self.params.api_key)
             .map_err(|error| refused(500, &error))?;
-        let body = self.checked_body(&url, fields).await?;
+        let headers = header_map(&fields).map_err(|error| refused(500, &error))?;
+        let body = self.checked_body(&url, headers).await?;
         decode_deleted_file(&body).map_err(|error| refused(500, &error))
     }
 
     pub(super) async fn checked_body(
         &self,
         url: &str,
-        fields: BTreeMap<String, String>,
+        headers: HeaderMap,
     ) -> Result<Vec<u8>, Failure> {
-        let reply = self.send(url, fields).await?;
+        let reply = self.send(url, headers).await?;
         StatusError::check(reply.status, &reply.body).map_err(files_error)?;
         Ok(reply.body)
     }
@@ -99,9 +104,8 @@ impl<'call> Resource<'call> {
     pub(super) async fn send(
         &self,
         url: &str,
-        fields: BTreeMap<String, String>,
+        mut headers: HeaderMap,
     ) -> Result<UpstreamResponse, Failure> {
-        let mut headers = header_map(&fields).map_err(|error| refused(500, &error))?;
         for value in headers.values_mut() {
             value.set_sensitive(true);
         }

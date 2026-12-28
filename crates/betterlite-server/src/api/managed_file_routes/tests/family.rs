@@ -125,3 +125,22 @@ async fn composed_file_lifecycle(
     assert!(list.line.starts_with("GET /v1/files "));
     assert!(remove.line.starts_with("DELETE /v1/files/f "));
 }
+
+#[rstest]
+#[case::purpose(
+    "mistral",
+    "mistral/mistral-small-latest",
+    "/mistral/v1/files?purpose=assistants"
+)]
+#[case::listing("gemini", "gemini/gemini-2.5-flash", "/gemini/v1/files")]
+#[tokio::test]
+async fn invalid_file_list(#[case] provider: &str, #[case] model: &str, #[case] path: &str) {
+    let app = file_app(provider, model, "http://127.0.0.1:1");
+    let (status, body) = answer_of(app.oneshot(get(path)).await.unwrap()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(body.pointer("/error/code").unwrap(), "400");
+}

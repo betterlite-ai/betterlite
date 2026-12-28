@@ -12,7 +12,6 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse as _;
 use betterlite_core::api::file_provider_read::target::ReadOperation;
-use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_openai::files::records::FileUpload;
 use betterlite_provider::studio_dispatch::files::StudioFiles;
@@ -67,7 +66,7 @@ async fn studio_mock(status: StatusCode, location: bool) -> (String, Requests, J
                     }
                     "/upload/v1beta/files" => status.into_response(),
                     "/bytes?id=7" => format!(r#"{{"file":{META}}}"#).into_response(),
-                    "/v1beta/files/f" if method == Method::DELETE => "{}".into_response(),
+                    "/v1beta/files/f" if method == Method::DELETE => (status, "{}").into_response(),
                     "/v1beta/files/f" => META.into_response(),
                     _ => StatusCode::NOT_FOUND.into_response(),
                 }
@@ -141,15 +140,7 @@ async fn studio_resumable(
         .unwrap();
     assert_eq!(read.id, "files/f");
     assert_eq!(received.try_recv().unwrap().0, "/v1beta/files/f");
-    let deletion = DeleteParams {
-        api_key: args.api_key.as_ref(),
-        api_base: args.api_base.as_deref(),
-        credentials: None,
-    };
-    assert_eq!(
-        client.delete("files/f", deletion).await.unwrap().id,
-        "files/f"
-    );
+    assert_eq!(client.delete("files/f", &args).await.unwrap().id, "files/f");
     assert_eq!(received.try_recv().unwrap().0, "/v1beta/files/f");
     client
         .read(ReadOperation::List { purpose: None }, &args, &local)
@@ -266,4 +257,18 @@ async fn cancellation_closes_start_response(#[case] through_route: bool) {
         .await
         .unwrap()
         .unwrap_err();
+}
+
+#[rstest]
+#[case::unexpected_success(StatusCode::NO_CONTENT, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::missing(StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)]
+#[tokio::test]
+async fn studio_delete_failure(#[case] upstream: StatusCode, #[case] expected: StatusCode) {
+    let (base, mut requests, _tasks) = studio_mock(upstream, false).await;
+    let request = delete("/gemini/v1/files/files/f");
+    let app = family::file_app("gemini", "gemini/gemini-2.5-flash", &base);
+    let (status, error) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, expected, "{error}");
+    assert_eq!(error.pointer("/error/code").unwrap(), expected.as_str());
+    assert_eq!(requests.try_recv().unwrap().3, Method::DELETE);
 }

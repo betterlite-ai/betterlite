@@ -6,4 +6,7 @@ deviations:
   - what: Gemini file bytes are sent only to a same-origin resumable session URL without user information.
     why: A compromised start response could otherwise send the uploaded file to another origin.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L158-L174
+  - what: Gemini file listing returns 400 instead of an unhandled NotImplementedError and 500.
+    why: The provider does not support listing. A client can correct the request by choosing a supported operation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L386-L392
 kept_bugs: []

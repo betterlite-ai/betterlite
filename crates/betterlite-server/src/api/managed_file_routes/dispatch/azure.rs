@@ -3,13 +3,16 @@ use betterlite_azure::azure_files::client::{
 };
 use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_azure::azure_files::{self, Operation, Reply};
+use betterlite_azure::azure_urls::AuthParams;
 use betterlite_azure::credentials::cache::RefreshProviderCache;
 use betterlite_azure::endpoints::get_client::ClientCache;
 use betterlite_azure::endpoints::projection::{
     ClientIdentity, ClientKind, ClientOutcome, LiteLlmParams, SessionKind,
 };
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
+use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_openai::files::records::FileDeleted;
+use secrecy::ExposeSecret as _;
 
 use super::{Failure, ProviderCall, ServerState, files_error, refused};
 
@@ -35,6 +38,7 @@ pub(super) async fn delete(
     server: &ServerState,
     call: ProviderCall,
     id: &str,
+    params: DeleteParams<'_>,
 ) -> Result<FileDeleted, Failure> {
     let settings = ClientSettings {
         api_base: call.api_base,
@@ -43,7 +47,7 @@ pub(super) async fn delete(
     };
     let client = Connection {
         settings,
-        params: LiteLlmParams::default(),
+        params: authentication(&params),
         is_async: true,
         supplied: None,
         provider: None,
@@ -66,5 +70,28 @@ pub(super) async fn delete(
         }
         Err(AzureFilesError::Files { source }) => Err(files_error(source)),
         Err(error) => Err(refused(500, &error)),
+    }
+}
+
+fn authentication(params: &DeleteParams<'_>) -> LiteLlmParams {
+    let secret = |name: &str| {
+        params
+            .credentials
+            .and_then(|trusted| trusted.values.get(name))
+            .cloned()
+    };
+    let text = |name: &str| secret(name).map(|value| value.expose_secret().to_owned());
+    LiteLlmParams {
+        azure_ad_token: secret("azure_ad_token"),
+        auth: AuthParams {
+            tenant_id: text("tenant_id"),
+            client_id: text("client_id"),
+            client_secret: secret("client_secret"),
+            azure_username: text("azure_username"),
+            azure_password: secret("azure_password"),
+            azure_scope: text("azure_scope"),
+        },
+        max_retries: None,
+        timeout: None,
     }
 }

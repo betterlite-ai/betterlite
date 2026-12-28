@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use betterlite_bedrock::request_policy::{Params, RequestValue};
 use betterlite_bedrock::s3_access::{
@@ -15,6 +14,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_core::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_openai::files::records::FileDeleted;
+use betterlite_vertex::google_count_tokens::transport::header_map;
 use betterlite_vertex::vertex_files::auth::{self, EnvironmentRequest};
 use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_files::records::deleted_file;
@@ -22,6 +22,7 @@ use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
 use betterlite_vertex::vertex_gcs_access::bucket::{
     BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
 };
+use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::resources::Resource;
@@ -84,7 +85,7 @@ pub(super) async fn vertex_headers(
     server: &ServerState,
     api_key: Option<&SecretString>,
     options: &ResourceSdkRequestOptions,
-) -> Result<BTreeMap<String, String>, Failure> {
+) -> Result<HeaderMap, Failure> {
     let settings = ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings);
     let secrets = &server.shared.live_secrets;
     let target = settings
@@ -106,10 +107,7 @@ pub(super) async fn vertex_headers(
     let headers = auth::validate_environment(request, &vertex_credential_cache(server))
         .await
         .map_err(|error| refused(500, &error))?;
-    Ok(headers
-        .into_iter()
-        .map(|(name, value)| (name, value.expose_secret().to_owned()))
-        .collect())
+    header_map(&headers).map_err(|error| refused(500, &error))
 }
 
 fn s3_parameters(resource: &Resource<'_>) -> Params {
@@ -142,7 +140,7 @@ pub(super) async fn bedrock(resource: &Resource<'_>) -> Result<FileDeleted, Fail
             environment_region: environment.get("AWS_REGION").map(String::as_str),
             session_region: None,
         },
-        now: SystemTime::now(),
+        now: (resource.now)(),
     };
     let signed = object_file_request(
         request,
@@ -174,14 +172,15 @@ async fn send_signed(
         let RequestValue::Text(text) = value else {
             return Err(refused(500, &"invalid S3 header"));
         };
-        headers.insert(name, text);
+        headers.insert(name, SecretString::from(text));
     }
-    let reply = resource.send(url, headers).await?;
-    let fields: Vec<_> = text_headers(&reply.headers);
+    let fields = header_map(&headers).map_err(|error| refused(500, &error))?;
+    let reply = resource.send(url, fields).await?;
+    let response_headers: Vec<_> = text_headers(&reply.headers);
     let raw = S3RawResponse {
         status: reply.status,
         body: &reply.body,
-        headers: &fields,
+        headers: &response_headers,
         request: S3ResponseRequest {
             method: "DELETE",
             url,

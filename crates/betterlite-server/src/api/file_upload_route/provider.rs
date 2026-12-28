@@ -1,5 +1,5 @@
 use super::{Failure, ServerState, internal};
-use crate::api::managed_file_routes::native::NativeFiles;
+use crate::api::managed_file_routes::native::{NativeFiles, SUPPORTED, SYSTEM};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
@@ -63,14 +63,7 @@ impl FileWriteProviders for Providers<'_> {
     type Error = Failure;
 
     fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
-        file_config_selection("", provider).filter(|config| {
-            matches!(
-                config,
-                FileProviderConfig::GoogleAiStudio
-                    | FileProviderConfig::Xai
-                    | FileProviderConfig::Mistral
-            )
-        })
+        file_config_selection("", provider).filter(|config| SUPPORTED.contains(config))
     }
 
     async fn upload(&self, target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
@@ -81,6 +74,7 @@ impl FileWriteProviders for Providers<'_> {
             }
             UploadTarget::Config(upload) => {
                 let files = NativeFiles {
+                    runtime: SYSTEM,
                     config: &self.0.config,
                     client: &self.0.shared.client,
                     provider: upload.config,
@@ -90,7 +84,11 @@ impl FileWriteProviders for Providers<'_> {
                     },
                     timeout: upload.timeout,
                 };
-                return files.upload(upload.data).await.map_err(files_error);
+                return files
+                    .upload(upload.data)
+                    .await
+                    .map_err(FilesError::from)
+                    .map_err(files_error);
             }
         };
         let args = ClientArgs {
