@@ -3,7 +3,10 @@ use super::{
     listing::{byok, raw, rows},
 };
 use crate::app::mcp::{identity::access::registry::snapshot, state::McpState};
+use crate::failure_hook::hook::FailureKey;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
+use crate::proxy_logging::state::{FailureCall, route_hooks::post_call_failure_hook};
 use async_trait::async_trait;
 use betterlite_core::api::{
     request_destination::RequestData,
@@ -25,6 +28,7 @@ use betterlite_mcp::{
     server_record::MCPServer,
     wire_compat::tool_outcome::WireCompat,
 };
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
@@ -33,12 +37,8 @@ use betterlite_server_mcp::mcp::{
     tool_call::{ToolCall, ToolCalls, credentials::OAuthRead, limits::CallLimits, resolve::Lookup},
 };
 use chrono::{DateTime, Utc};
-use std::{
-    convert::Infallible,
-    fmt::Display,
-    io,
-    sync::{Arc, PoisonError},
-};
+use std::sync::{Arc, PoisonError};
+use std::{convert::Infallible, fmt::Display, io};
 use uuid::Uuid;
 
 fn transport<E: Display>(error: E) -> ExecuteError {
@@ -160,7 +160,25 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         failure: &ExecuteError,
         _traceback_limit: i64,
     ) -> Result<(), ExecuteError> {
-        hooks::failure(self, call, context, failure).await
+        let auth = self.key.as_deref().ok_or(ExecuteError::Logging)?;
+        let mut data: JsonMap = convert(&call.data).map_err(hooks::rejected)?;
+        let key = FailureKey {
+            request_route: Some(call.route.to_owned()),
+            team_id: context.principal.team_id.clone(),
+            logged_key_metadata: JsonMap::new(),
+        };
+        let input = FailureCall {
+            request_data: &mut data,
+            error: &ProxyHookError::Other(failure.to_string()),
+            auth,
+            key,
+            error_type: None,
+            route: Some(call.route),
+            traceback: None,
+            logging: None,
+        };
+        let _answer = Box::pin(post_call_failure_hook(&self.hooks.logging, input)).await;
+        Ok(())
     }
 }
 

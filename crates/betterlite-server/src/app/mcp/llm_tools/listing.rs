@@ -123,13 +123,11 @@ impl Scope for Access<'_> {
         let Some(names) = grants.and_then(|tools| tools.get(id)) else {
             return Ok(allowed);
         };
-        Ok(Some(allowed.map_or_else(
-            || names.clone(),
-            |mut tools| {
-                tools.retain(|name| names.contains(name));
-                tools
-            },
-        )))
+        let Some(mut tools) = allowed else {
+            return Ok(Some(names.clone()));
+        };
+        tools.retain(|name| names.contains(name));
+        Ok(Some(tools))
     }
 }
 pub(super) struct Catalog<'a>(pub(super) &'a Listing);
@@ -208,14 +206,9 @@ async fn collect(
     let database = store.as_ref().map(|rows| DatabaseRead { rows, cipher });
     let resolve = |server: MCPServer, auth: Option<Auth>, _tokens| async move {
         let user = key_identity(auth.as_ref()?).user_id?;
-        area.tokens
-            .caches
-            .oauth
-            .fetch(user, &server.fields.server_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|token| token.access_token)
+        let tokens = &area.tokens.caches.oauth;
+        let stored = tokens.fetch(user, &server.fields.server_id).await;
+        stored.ok().flatten().map(|token| token.access_token)
     };
     let operations = Operations {
         credentials: StoredCredentials {
@@ -230,9 +223,8 @@ async fn collect(
         prefixes: registry.prefixes.clone(),
         timeout: upstream.listing.timeout,
     };
-    let catalog = Box::pin(operations.get_tools(request))
-        .await
-        .map_err(failed)?;
+    let pending = Box::pin(operations.get_tools(request));
+    let catalog = pending.await.map_err(failed)?;
     serde_json::to_value(catalog.tools)
         .and_then(serde_json::from_value)
         .map_err(failed)
