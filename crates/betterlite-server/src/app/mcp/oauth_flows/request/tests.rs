@@ -581,6 +581,7 @@ impl AuthFailureHook for CountFailures {
 #[case::body("/introspect", "token=opaque&client_id=browser", false)]
 #[case::query("/introspect?client_id=browser", "token=opaque", false)]
 #[case::rejected_jwt("/introspect", "token=opaque&client_id=browser", true)]
+#[case::jwt_query("/introspect?client_id=browser", "token=opaque", true)]
 #[tokio::test]
 async fn introspection_uses_the_failure_hook_replacement(
     #[case] path: &str,
@@ -824,8 +825,14 @@ async fn standard_auth(
     .await
 }
 
+#[rstest]
+#[case::accepted("/introspect", StatusCode::OK)]
+#[case::query_policy("/introspect?model_list=foo", StatusCode::UNAUTHORIZED)]
 #[tokio::test]
-async fn introspection_reuses_the_middleware_caller() {
+async fn introspection_reuses_the_middleware_caller(
+    #[case] path: &str,
+    #[case] expected: StatusCode,
+) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let mut state = state_for(&config);
@@ -833,14 +840,14 @@ async fn introspection_reuses_the_middleware_caller() {
     Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom =
         Some(Arc::<Counting>::clone(&counter));
     let router = app(&state).layer(from_fn_with_state(Arc::clone(&state), standard_auth));
-    let request = Request::post("/introspect")
+    let request = Request::post(path)
         .extension(Arc::clone(&state))
         .header(header::AUTHORIZATION, "Bearer sk-custom")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from("token=opaque"))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), expected);
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
 }
 

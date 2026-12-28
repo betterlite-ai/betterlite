@@ -44,6 +44,12 @@ pub(crate) struct RouteScope {
     pub root_path: Option<String>,
     pub app_root_path: Option<String>,
 }
+// A route dependency can populate path and query fields without changing the bounded HTTP body.
+#[derive(Clone)]
+pub(crate) struct PopulatedRequest {
+    pub route: String,
+    pub parsed: DeferredBody,
+}
 pub(crate) struct Denied {
     pub(crate) response: Box<Response>,
     pub(crate) failure: Option<Box<StageFailure>>,
@@ -117,7 +123,10 @@ async fn receive_request(
     let bytes = read_body(stream, limit)
         .await
         .map_err(|error| buffer_denied(&error, limit))?;
-    let parsed = parsed_body(state, &parts, &bytes).await?;
+    let parsed = match parts.extensions.get::<PopulatedRequest>() {
+        Some(populated) => populated.parsed.clone(),
+        None => parsed_body(state, &parts, &bytes).await?,
+    };
     Ok((parts, bytes, received, parsed))
 }
 fn mark_received(parts: &Parts, state: &ServerState) -> Received {
@@ -145,7 +154,7 @@ fn mark_received(parts: &Parts, state: &ServerState) -> Received {
     );
     received
 }
-async fn parsed_body(
+pub(crate) async fn parsed_body(
     state: &ServerState,
     parts: &Parts,
     bytes: &Bytes,
@@ -162,7 +171,7 @@ async fn parsed_body(
             failure: None,
         })
 }
-fn request_route(parts: &Parts) -> String {
+pub(crate) fn request_route(parts: &Parts) -> String {
     let decoded = decoded_route_path(parts.uri.path());
     let url_path = decoded.as_deref().unwrap_or_else(|| parts.uri.path());
     let scope = parts

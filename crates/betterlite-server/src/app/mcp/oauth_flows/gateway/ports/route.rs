@@ -1,24 +1,21 @@
 use super::{Access, Arc, AuthFailure, ServerState, errors::missing};
 use crate::auth::{
-    auth_errors::FailureContext, auth_identity::AuthContext, auth_key_lookup::authenticator_for,
-    failures::stage_failure_response, route_match::decoded_route_path,
+    auth_errors::FailureContext, auth_identity::AuthContext, failures::stage_failure_response,
 };
-use crate::virtual_key_auth::{Preflight, RouteScope, authorize, intake::Source, preflight};
+use crate::virtual_key_auth::{
+    PopulatedRequest, Preflight, authorize, parsed_body, preflight, request_route,
+};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::response::Response;
-use betterlite_auth::auth_errors::request_state::BodySource as _;
 use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
-use betterlite_auth::auth_route_patterns::canonical;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_destination::parameters::populate_request_parameters as populate;
-use betterlite_core::api::{api_boundaries::ApiLimits, request_body::normalize_media_type};
 use betterlite_error::{openai::body::OpenaiErrorBody, proxy_exception::ProxyException};
-use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth};
-use betterlite_server_mcp::mcp::oauth_routes::wire::{header_text, query_parameters};
-use form_urlencoded::Serializer;
-use http::{HeaderValue, Request, header, request::Parts};
+use betterlite_server_mcp::mcp::oauth_routes::wire::query_parameters;
+use http::{HeaderValue, Request, header};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 #[derive(Deserialize)]
@@ -85,92 +82,49 @@ impl Access {
         Ok(original)
     }
 }
-fn policy_route(parts: &Parts) -> String {
-    let path = parts.uri.path();
-    let decoded = decoded_route_path(path);
-    let mounted = parts.extensions.get::<RouteScope>();
-    let scope = Ok(mounted.map(|root| canonical::ScopeFields {
-        path: Some(&root.path),
-        root_path: root.root_path.as_deref(),
-        app_root_path: root.app_root_path.as_deref(),
-    }));
-    let url_path = decoded.as_deref().unwrap_or(path);
-    canonical::get_request_route(&canonical::RequestRouteSource { scope, url_path })
-}
-fn credentials(check: Preflight<'_>, json: Bytes, raw: Option<Bytes>) -> serde_json::Result<Body> {
-    if let Some(bytes) = raw {
-        return Ok(Body::from(bytes));
+async fn policy(
+    state: &Arc<ServerState>,
+    raw: Request<Bytes>,
+    data: &RequestData,
+) -> Result<Request<Body>, AuthFailure> {
+    let (mut parts, bytes) = raw.into_parts();
+    let route = request_route(&parts);
+    let mut parsed = match parsed_body(state, &parts, &bytes).await {
+        Ok(body) => body,
+        Err(refused) => return Err(rejection(*refused.response).await),
+    };
+    if parsed.parse_failure.is_some() {
+        parts.extensions.remove::<AuthContext>();
+    } else if route == "/introspect" {
+        let query = query_parameters(parts.uri.query());
+        parsed.body = populate(&parsed.body, data, &query, &route);
+        if parts.extensions.get::<UserAPIKeyAuth>().is_none() {
+            parts.extensions.remove::<AuthContext>();
+        }
+    } else {
+        parsed.body.clone_from(data);
+        parts.extensions.remove::<AuthContext>();
     }
-    let media = header_text(check.headers, "content-type").unwrap_or_default();
-    if normalize_media_type(&media) != "application/x-www-form-urlencoded" {
-        return Ok(Body::from(json));
-    }
-    let mut form = Serializer::new(String::new());
-    for (name, value) in check.body {
-        if let Json::Text(text) = value {
-            form.append_pair(name, text);
-        } else {
-            form.append_pair(name, &serde_json::to_string(value)?);
+    parts.extensions.insert(Arc::clone(state));
+    let populated = PopulatedRequest { route, parsed };
+    // The shared authorizer skips preflight for an admitted caller. Query fields still need the check.
+    if parts.extensions.get::<AuthContext>().is_some() {
+        let check = Preflight {
+            state,
+            route: &populated.route,
+            headers: &parts.headers,
+            body: &populated.parsed.body,
+            bytes: &bytes,
+        };
+        if let Err(failure) = preflight(check) {
+            parts.extensions.insert(populated);
+            let request = Request::from_parts(parts, Body::empty());
+            let hook = FailureContext::of(&request, None);
+            return Err(rejection(hook.respond(&failure, stage_failure_response).await).await);
         }
     }
-    Ok(Body::from(form.finish()))
-}
-type Prepared = Result<(Request<Body>, Option<FailureContext>), AuthFailure>;
-async fn policy(state: &Arc<ServerState>, raw: Request<Bytes>, data: &RequestData) -> Prepared {
-    let (mut parts, bytes) = raw.into_parts();
-    let route = policy_route(&parts);
-    parts.extensions.insert(Arc::clone(state));
-    if route != "/introspect" || parts.extensions.get::<UserAPIKeyAuth>().is_none() {
-        parts.extensions.remove::<AuthContext>();
-    }
-    let mut source = Source {
-        parts: &parts,
-        bytes: &bytes,
-        state,
-    };
-    let Ok(fields) = source.read_body().await else {
-        parts.extensions.remove::<AuthContext>();
-        return Ok((Request::from_parts(parts, Body::from(bytes)), None));
-    };
-    let body = (route == "/introspect")
-        .then(|| populate(&fields, data, &query_parameters(parts.uri.query()), &route));
-    let populated = body.as_ref().unwrap_or(data);
-    let invalid = |error: serde_json::Error| *missing(&error.to_string());
-    let json = Bytes::from(serde_json::to_vec(populated).map_err(invalid)?);
-    let mut view = Request::from_parts(parts.clone(), Body::empty());
-    *view.uri_mut() = route.parse().unwrap_or_else(|_| parts.uri.clone());
-    let context = FailureContext::of(&view, Some(&json));
-    let check = Preflight {
-        state,
-        route: &route,
-        headers: &parts.headers,
-        body: populated,
-        bytes: &bytes,
-    };
-    if let Err(failure) = preflight(check) {
-        return Err(rejection(context.respond(&failure, stage_failure_response).await).await);
-    }
-    let original = (&fields == populated).then(|| bytes.clone());
-    let payload = credentials(check, json, original).map_err(invalid)?;
-    let hook = prepare(&mut parts, bytes.len(), state).then_some(context);
-    Ok((Request::from_parts(parts, payload), hook))
-}
-fn prepare(parts: &mut Parts, size: usize, state: &ServerState) -> bool {
-    let headers = &mut parts.headers;
-    let limit = state.auth_request_policy.settings.max_request_size_mb;
-    let length = headers.get(header::CONTENT_LENGTH);
-    if limit.is_some() && length.is_none_or(HeaderValue::is_empty) {
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
-    }
-    let endpoint = parts.uri.path().rsplit('/').next();
-    if !matches!(endpoint, Some("authorize" | "token")) {
-        return false;
-    }
-    if let Some(keys) = authenticator_for(&parts.extensions) {
-        parts.extensions.insert(keys);
-    }
-    parts.extensions.remove::<Arc<ServerState>>();
-    true
+    parts.extensions.insert(populated);
+    Ok(Request::from_parts(parts, Body::from(bytes)))
 }
 impl RouteAuth for Access {
     async fn authenticate(
@@ -188,19 +142,12 @@ impl RouteAuth for Access {
             message: error.to_string(),
             param: None,
         })?;
-        let (input, context) = policy(&state, raw, request_data).await?;
+        let input = policy(&state, raw, request_data).await?;
         let master = state.config.general_settings.master_key.clone();
         let check = authorize(state, master, input, stage_failure_response);
         let checked = match Box::pin(check).await {
             Ok(authenticated) => authenticated,
-            Err(refused) => {
-                let response = if let (Some(hook), Some(failure)) = (context, refused.failure) {
-                    hook.respond(&failure, stage_failure_response).await
-                } else {
-                    *refused.response
-                };
-                return Err(rejection(response).await);
-            }
+            Err(refused) => return Err(rejection(*refused.response).await),
         };
         let token = checked.extensions().get::<UserAPIKeyAuth>();
         token.cloned().ok_or_else(unavailable)
