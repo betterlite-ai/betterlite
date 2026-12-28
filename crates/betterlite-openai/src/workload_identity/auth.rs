@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use subtle::ConstantTimeEq as _;
 use tokio::sync::Mutex as FlightMutex;
 
 use super::config::SdkWorkloadIdentity;
@@ -50,6 +51,15 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityAuth<T> {
             cached: Mutex::new(None),
             flight: FlightMutex::new(()),
         }
+    }
+
+    pub fn invalidate_token(&self, rejected: &SecretString) {
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        // A late 401 for a previous bearer must leave a completed refresh intact.
+        cached.take_if(|token| {
+            let current = token.access_token.expose_secret().as_bytes();
+            bool::from(current.ct_eq(rejected.expose_secret().as_bytes()))
+        });
     }
 
     pub async fn get_token(&self) -> Result<SecretString, WorkloadIdentityError> {

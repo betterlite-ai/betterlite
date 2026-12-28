@@ -1,15 +1,19 @@
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::OutboundRequest;
+use http::header::AUTHORIZATION;
 use lru::LruCache;
 
 use super::auth::{MonotonicClock, WorkloadIdentityAuth};
 use super::config::{OpenAiWorkloadIdentityConfig, SdkCapability};
 use super::error::WorkloadIdentityError;
-use super::transport::WorkloadIdentityTransport;
+use super::transport::{WorkloadIdentityTransport, replay_copy, send_authorized};
 
 // functools.lru_cache(maxsize=16)
 pub const AUTH_CACHE_ENTRIES: usize = 16;
+const PLACEHOLDER: &str = "Bearer workload-identity-auth";
 
 pub struct WorkloadIdentityCredentials<T> {
     auths: Mutex<LruCache<OpenAiWorkloadIdentityConfig, Arc<WorkloadIdentityAuth<T>>>>,
@@ -51,5 +55,35 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityCredentials<T> {
         ));
         let mut auths = self.auths.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(Arc::clone(auths.get_or_insert(config.clone(), || built)))
+    }
+
+    pub async fn send_with_auth_retry<P: WorkloadIdentityTransport>(
+        &self,
+        config: Option<&OpenAiWorkloadIdentityConfig>,
+        provider: &P,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, WorkloadIdentityError> {
+        let Some(identity) = config.filter(|_| {
+            request
+                .headers
+                .get_all(AUTHORIZATION)
+                .iter()
+                .eq([PLACEHOLDER])
+        }) else {
+            return provider
+                .send_buffered(request)
+                .await
+                .map_err(WorkloadIdentityError::Transport);
+        };
+        let auth = self.workload_identity_auth(identity)?;
+        let token = auth.get_token().await?;
+        let response = send_authorized(provider, replay_copy(&request), &token).await?;
+        if response.status != 401 {
+            return Ok(response);
+        }
+        drop(response);
+        auth.invalidate_token(&token);
+        let replacement = auth.get_token().await?;
+        send_authorized(provider, request, &replacement).await
     }
 }

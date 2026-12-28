@@ -1,12 +1,25 @@
 #![cfg(test)]
 
-use betterlite_http::proxy::UpstreamResponse;
-use http::{HeaderMap, HeaderValue};
-use rstest::rstest;
+use std::pin::pin;
+use std::sync::Arc;
+use std::time::Duration;
 
-use self::support::{Fixture, answer, token_reply};
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::multipart::MultipartPart;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
+use futures_util::FutureExt as _;
+use http::header::AUTHORIZATION;
+use http::{HeaderMap, HeaderValue, Method};
+use rstest::rstest;
+use tokio::sync::Barrier;
+use tokio::time::timeout;
+use url::Url;
+
+use self::support::{Fixture, Script, answer, token_reply};
 use super::error::WorkloadIdentityError;
 use super::exchange::token_from_response;
+use super::transport::replay_copy;
 
 mod support;
 
@@ -31,11 +44,16 @@ async fn oauth_exchange_fields(#[case] status: u16, #[case] name: &str) {
     );
     let fixture = Fixture::new(vec![answer(status, &body), token_reply("unused", "3600")]);
     let config = fixture.config("oauth", "subject");
+    let provider = Script::default();
     let WorkloadIdentityError::OAuth {
         status: actual,
         error,
         message,
-    } = fixture.bearer(&config).await.unwrap_err()
+    } = fixture
+        .credentials
+        .send_with_auth_retry(Some(&config), &provider, moderation())
+        .await
+        .unwrap_err()
     else {
         panic!("expected an OAuth failure");
     };
@@ -50,6 +68,7 @@ async fn oauth_exchange_fields(#[case] status: u16, #[case] name: &str) {
         format!(r#""{name}""#)
     );
     assert_eq!(fixture.script.sent(), 1);
+    assert_eq!(provider.sent(), 0);
 }
 
 #[tokio::test]
@@ -59,12 +78,22 @@ async fn expired_token_needs_retry() {
         token_reply("new", "3600"),
     ]);
     let config = fixture.config("expired", "subject");
+    let provider = Script::replying(vec![answer(200, "{}")]);
+    let send = || {
+        fixture
+            .credentials
+            .send_with_auth_retry(Some(&config), provider.as_ref(), moderation())
+    };
     assert!(matches!(
-        fixture.bearer(&config).await,
+        send().await,
         Err(WorkloadIdentityError::TokenUnusable)
     ));
     assert_eq!(fixture.script.sent(), 1);
-    assert_eq!(fixture.token(&config).await, "new");
+    assert_eq!(provider.sent(), 0);
+    assert_eq!(send().await.unwrap().status, 200);
+    let sent = provider.take();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].headers[AUTHORIZATION], "Bearer new");
     assert_eq!(fixture.script.sent(), 2);
 }
 
@@ -88,4 +117,187 @@ fn oauth_response_metadata() {
     assert_eq!(error.param, None);
     assert_eq!(error.code.as_deref(), Some("code-only"));
     assert_eq!(message, "OAuth authentication error.");
+}
+
+const PLACEHOLDER: &str = "Bearer workload-identity-auth";
+
+fn moderation() -> OutboundRequest {
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, HeaderValue::from_static(PLACEHOLDER));
+    headers.insert("x-stainless-retry-count", HeaderValue::from_static("0"));
+    OutboundRequest {
+        method: Method::POST,
+        url: Url::parse("https://api.openai.com/v1/moderations").unwrap(),
+        query: vec![("trace".to_owned(), "on".to_owned())],
+        headers,
+        body: RequestBody::Json(br#"{"input":"hi"}"#.to_vec()),
+        deadline: Duration::from_secs(30),
+    }
+}
+
+#[rstest]
+#[case::accepted(200)]
+#[case::still_unauthorized(401)]
+#[tokio::test]
+async fn replay_once(#[case] status: u16) {
+    let fixture = Fixture::new(vec![
+        token_reply("old", "3600"),
+        token_reply("other", "3600"),
+        token_reply("new", "3600"),
+    ]);
+    let config = fixture.config("one", "subject");
+    let other = fixture.config("two", "other-subject");
+    let first = fixture.credentials.workload_identity_auth(&config).unwrap();
+    assert_eq!(fixture.token(&config).await, "old");
+    assert_eq!(fixture.token(&other).await, "other");
+    let provider = Script::replying(vec![answer(401, "{}"), answer(status, "{}")]);
+    let response = fixture
+        .credentials
+        .send_with_auth_retry(Some(&config), provider.as_ref(), moderation())
+        .await
+        .unwrap();
+    assert_eq!(response.status, status);
+    let mut sent = provider.take();
+    let [initial, replay] = sent.as_mut_slice() else {
+        panic!("expected exactly one replay");
+    };
+    assert_eq!(initial.headers[AUTHORIZATION], "Bearer old");
+    assert_eq!(replay.headers[AUTHORIZATION], "Bearer new");
+    assert!(replay.headers[AUTHORIZATION].is_sensitive());
+    initial.headers.remove(AUTHORIZATION);
+    replay.headers.remove(AUTHORIZATION);
+    assert_eq!(initial, replay);
+    let later = fixture.credentials.workload_identity_auth(&config).unwrap();
+    assert!(Arc::ptr_eq(&first, &later));
+    assert_eq!(fixture.token(&other).await, "other");
+    assert_eq!(fixture.token(&config).await, "new");
+    assert_eq!(fixture.script.sent(), 3);
+}
+
+#[rstest]
+#[case::empty(RequestBody::Empty)]
+#[case::bytes(RequestBody::Bytes {
+    content_type: HeaderValue::from_static("text/plain"),
+    data: b"content".to_vec(),
+})]
+#[case::multipart(RequestBody::Multipart {
+    boundary: "unique".to_owned(),
+    parts: vec![MultipartPart {
+        name: "input".to_owned(),
+        file_name: None,
+        content_type: None,
+        data: b"text".to_vec(),
+    }],
+})]
+fn replay_body(#[case] body: RequestBody) {
+    let mut original = moderation();
+    original.body = body;
+    let copy = replay_copy(&original).into_http().unwrap();
+    let encoded = original.into_http().unwrap();
+    assert_eq!(encoded.headers(), copy.headers());
+    assert_eq!(encoded.body(), copy.body());
+}
+
+#[rstest]
+#[case::success(true, &[PLACEHOLDER], 200, 1)]
+#[case::forbidden(true, &[PLACEHOLDER], 403, 1)]
+#[case::static_key(true, &["Bearer explicit"], 401, 0)]
+#[case::duplicate(true, &[PLACEHOLDER, "Basic explicit"], 401, 0)]
+#[case::no_header(true, &[], 401, 0)]
+#[case::no_identity(false, &[PLACEHOLDER], 401, 0)]
+#[tokio::test]
+async fn no_auth_replay(
+    #[case] enabled: bool,
+    #[case] headers: &[&'static str],
+    #[case] status: u16,
+    #[case] exchanges: usize,
+) {
+    let fixture = Fixture::new(vec![token_reply("fresh", "3600")]);
+    let config = fixture.config("one", "subject");
+    let provider = Script::replying(vec![answer(status, "{}")]);
+    let mut request = moderation();
+    request.headers.remove(AUTHORIZATION);
+    for value in headers {
+        request
+            .headers
+            .append(AUTHORIZATION, HeaderValue::from_static(value));
+    }
+    let response = fixture
+        .credentials
+        .send_with_auth_retry(enabled.then_some(&config), provider.as_ref(), request)
+        .await
+        .unwrap();
+    assert_eq!(response.status, status);
+    assert_eq!(fixture.script.sent(), exchanges);
+    let sent = provider.take();
+    assert_eq!(sent.len(), 1);
+    let expected = if exchanges == 0 {
+        headers
+    } else {
+        &["Bearer fresh"]
+    };
+    assert!(
+        sent[0]
+            .headers
+            .get_all(AUTHORIZATION)
+            .iter()
+            .eq(expected.iter().copied())
+    );
+}
+
+#[tokio::test]
+async fn invalid_bearer_stops_send() {
+    let fixture = Fixture::new(vec![token_reply(r"bad\nvalue", "3600")]);
+    let config = fixture.config("bad", "subject");
+    let provider = Script::default();
+    let result = fixture
+        .credentials
+        .send_with_auth_retry(Some(&config), &provider, moderation())
+        .await;
+    assert!(
+        matches!(result, Err(WorkloadIdentityError::Transport(TransportError::InvalidHeader { name, .. })) if name == "authorization")
+    );
+    assert_eq!(provider.sent(), 0);
+}
+
+#[tokio::test]
+async fn simultaneous_challenges() {
+    let fixture = Fixture::new(vec![token_reply("old", "3600"), token_reply("new", "3600")]);
+    let config = fixture.config("one", "subject");
+    let rejected = fixture.bearer(&config).await.unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    *fixture.script.pause_next.lock().unwrap() = Some(Arc::clone(&barrier));
+    let first = Script::replying(vec![answer(401, "{}"), answer(200, "{}")]);
+    let second = Script::replying(vec![answer(401, "{}"), answer(200, "{}")]);
+    let send = |provider| {
+        fixture
+            .credentials
+            .send_with_auth_retry(Some(&config), provider, moderation())
+    };
+    let leader = send(first.as_ref());
+    let follower = async {
+        let mut pending = pin!(send(second.as_ref()));
+        // The script yields before replying, so both calls have the old bearer before either 401.
+        assert!(pending.as_mut().now_or_never().is_none());
+        barrier.wait().await;
+        assert!(pending.as_mut().now_or_never().is_none());
+        assert_eq!(second.sent(), 1);
+        barrier.wait().await;
+        pending.await
+    };
+    let (left, right) = timeout(Duration::from_secs(5), async {
+        tokio::join!(leader, follower)
+    })
+    .await
+    .unwrap();
+    assert_eq!(left.unwrap().status, 200);
+    assert_eq!(right.unwrap().status, 200);
+    let first_sent = first.take();
+    assert_eq!(first_sent, second.take());
+    assert_eq!(first_sent[0].headers[AUTHORIZATION], "Bearer old");
+    assert_eq!(first_sent[1].headers[AUTHORIZATION], "Bearer new");
+    let auth = fixture.credentials.workload_identity_auth(&config).unwrap();
+    auth.invalidate_token(&rejected);
+    assert_eq!(fixture.token(&config).await, "new");
+    assert_eq!(fixture.script.sent(), 2);
 }
