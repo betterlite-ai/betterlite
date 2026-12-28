@@ -6,9 +6,10 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::runway::speech::response::task_limits;
+use betterlite_core::api::runway::tasks::poll::TaskTransport;
+use betterlite_core::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use betterlite_core::api::speech_call::call::SpeechCall;
 use betterlite_core::api::speech_call::error::{SpeechCallError, SpeechException, SpeechFailure};
-use betterlite_core::api::speech_call::operations::SpeechOperations;
 use betterlite_core::api::speech_call::service::SpeechDispatch;
 use betterlite_core::api::speech_call_plan::{AsyncSpeech, SpeechReturn};
 use betterlite_core::api::speech_chat_bridge::{
@@ -23,6 +24,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::speech::result::SpeechTransport;
 use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -55,9 +57,16 @@ pub(super) async fn speech(
     let (timeout, versions) = call.prepare_submission(state, deployment, index, target)?;
     let submission = Submission::resolve(state, index, context.environment, timeout)?;
     let request = request(call, &deployment.litellm_model, route, timeout.0)?;
-    let selected = target.map(|_| deployment);
+    let selected = target.map(|_| deployment.model_id.as_str());
+    let tls = &submission.tls;
+    let limits = submission.limits;
+    let policy = &submission.policy;
+    let connect = || build_client(state, tls.clone(), limits, Arc::clone(policy));
     let clients = SpeechClients {
-        shared: &submission.initial(state, selected).await?,
+        shared: &match submission.reusable(state, selected) {
+            Some(client) => client,
+            None => connect().await?,
+        },
         tasks: &match versions {
             Some(_) => task_client(state, context.environment, None).await?,
             None => state.shared.client.clone(),
@@ -65,44 +74,44 @@ pub(super) async fn speech(
         shared_poll: match route.poll_base {
             Some(base) => Some((
                 base,
-                task_client(state, context.environment, Some(&submission.tls)).await?,
+                task_client(state, context.environment, Some(tls)).await?,
             )),
             None => None,
         },
-        deployment: selected.map(|entry| entry.model_id.as_str()),
+        deployment: selected,
         httpx: submission.httpx,
         runway_versions: versions.as_deref().unwrap_or_default(),
-        fresh: || async { submission.client(state).await.ok() },
+        fresh: || async { connect().await.ok() },
     };
-    let operations = ProviderSpeechOperations {
-        transport: &clients,
-        settings: &sections.speech_call,
-        secrets: &state.shared.live_secrets,
-        credentials: Some(&state.shared.aws_credentials),
-    };
-    let audio = invoke(state, target, request, &context, &operations).await?;
+    let audio = invoke(state, target, request, &context, &clients).await?;
     Ok(served(audio, deployment))
 }
 
-async fn invoke<O>(
+async fn invoke<T>(
     state: &ServerState,
     target: Option<&str>,
     request: SpeechCall,
     context: &ResolutionContext<'_>,
-    operations: &O,
+    transport: &T,
 ) -> Result<BinaryContent, AudioFailure>
 where
-    O: SpeechOperations,
+    T: SpeechTransport + TaskTransport + ArtifactTransport,
 {
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
+    let operations = ProviderSpeechOperations {
+        transport,
+        settings,
+        secrets: &state.shared.live_secrets,
+        credentials: Some(&state.shared.aws_credentials),
+    };
     let dispatch = SpeechDispatch {
         settings,
         resolution: context,
         transport: &state.shared.client,
         completions: &NoCompletions,
         configs: &configs,
-        operations,
+        operations: &operations,
     };
     let model = target.unwrap_or(&request.model);
     let mut logging = call_logging(state, "speech", model).map_err(|error| {
@@ -223,35 +232,26 @@ impl Submission {
         })
     }
 
-    async fn initial(
-        &self,
-        state: &ServerState,
-        selected: Option<&ChatDeployment>,
-    ) -> Result<ProxiedClient, AudioFailure> {
+    fn reusable(&self, state: &ServerState, selected: Option<&str>) -> Option<ProxiedClient> {
         let shared = &state.shared.client;
-        let Some(deployment) = selected.filter(|_| !shared.network_mock) else {
-            return Ok(shared.clone());
+        let Some(id) = selected.filter(|_| !shared.network_mock) else {
+            return Some(shared.clone());
         };
         if !self.httpx
-            && let Some(client) = shared.deployments.get(&deployment.model_id)
+            && let Some(client) = shared.deployments.get(id)
             && client.limits.connect_timeout == self.limits.connect_timeout
             && client.limits.read_timeout == self.limits.read_timeout
             && state
                 .executor
                 .deployments
                 .iter()
-                .filter(|entry| entry.model_id == deployment.model_id)
+                .filter(|entry| entry.model_id == id)
                 .nth(1)
                 .is_none()
         {
-            return Ok(client.clone());
+            return Some(client.clone());
         }
-        self.client(state).await
-    }
-
-    async fn client(&self, state: &ServerState) -> Result<ProxiedClient, AudioFailure> {
-        let policy = Arc::clone(&self.policy);
-        build_client(state, self.tls.clone(), self.limits, policy).await
+        None
     }
 }
 
