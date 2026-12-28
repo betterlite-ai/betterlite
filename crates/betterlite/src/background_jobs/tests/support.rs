@@ -918,3 +918,60 @@ impl Harness {
         })
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn cleanup_uses_the_retention_changed_during_the_first_fallback_request() {
+    let mut setup = harness();
+    setup.slack_enabled = true;
+    let mut inputs = setup.inputs();
+    inputs.current_environment.lock().await.insert(
+        "PROMETHEUS_URL".to_owned(),
+        "http://prometheus.example".to_owned(),
+    );
+    let settings = Arc::clone(&setup.live_settings);
+    inputs.handles.fallback_stats = Arc::new(move |_lock| {
+        let current = Arc::clone(&settings);
+        Arc::new(move || -> BoxFuture<'static, ()> {
+            let live = Arc::clone(&current);
+            Box::pin(async move {
+                yield_now().await;
+                *live.lock().unwrap() = store(&[(
+                    "maximum_spend_logs_retention_period",
+                    JsonValue::String("7d".to_owned()),
+                )]);
+            })
+        })
+    });
+    let mut scheduler = recording(&setup);
+    register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
+        .await
+        .unwrap();
+    assert!(scheduler.inner.get_job("spend_log_cleanup_job").is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cleanup_rechecks_settings_after_ptu_setup() {
+    let setup = harness();
+    let mut inputs = setup.inputs();
+    let events = setup.events.clone();
+    inputs.current_general_settings = Arc::new(move || {
+        let current = if events.position("ptu:registration").is_some() {
+            store(&[(
+                "maximum_spend_logs_retention_period",
+                JsonValue::String("2d".to_owned()),
+            )])
+        } else {
+            store(&[])
+        };
+        Box::pin(ready(current))
+    });
+    let mut scheduler = recording(&setup);
+    register_on(&mut scheduler, &mut inputs, &mut FixedRng(0))
+        .await
+        .unwrap();
+    assert_before(
+        &setup.events,
+        "ptu:registration",
+        "insert:spend_log_cleanup_job",
+    );
+}
