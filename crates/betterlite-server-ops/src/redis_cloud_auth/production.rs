@@ -8,11 +8,16 @@ use betterlite_azure::azure_managed_identity::environment::ManagedIdentityEnviro
 use betterlite_azure::azure_managed_identity::runtime::FsTokenFiles;
 use betterlite_azure::oidc_exchange::transport::{Clock as OidcClock, Transport as OidcTransport};
 use betterlite_azure::oidc_exchange::{AzureOidcExchange, OidcExchangeError};
+use betterlite_config::loader::{ConfigError, EnvironmentLookup as ConfigLookup};
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
+use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
+use betterlite_redis::redis_connection_settings::secret_reads::{ReadProbe, read_through_manager};
 use betterlite_redis::redis_live_client::credentials::RedisCredentialSource;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_vertex::credential_sources::files::StdFiles as VertexFiles;
 use betterlite_vertex::credential_sources::sdk::{GoogleAuth, HttpPolicy};
 use thiserror::Error;
@@ -39,14 +44,33 @@ pub enum CloudRedisAuthSetupError {
     },
     #[error("the AWS default credential chain resolved no provider")]
     AwsCredentialsMissing,
+    #[error(transparent)]
+    Settings(#[from] RedisSettingsError),
+    #[error(transparent)]
+    Credentials(#[from] ConfigError),
 }
 
+// betterlite-config's lookup over the replay probe, so resolve_with sees the names the manager answered
+struct ProbeLookup<'probe, 'reads>(&'probe ReadProbe<'reads>);
+
+impl ConfigLookup for ProbeLookup<'_, '_> {
+    fn lookup(&self, name: &str) -> Option<String> {
+        self.0.lookup(name)
+    }
+}
+
+// _get_redis_client_logic picks GCP, Azure AD or ElastiCache IAM from names it reads through get_secret, so the choice replays over the manager
 pub async fn production_cloud_redis_auth(
     config: &Config,
     environment: &BTreeMap<String, String>,
+    secrets: &LiveSecrets,
     http: ProxiedClient,
 ) -> Result<Option<Arc<dyn RedisCredentialSource>>, CloudRedisAuthSetupError> {
-    if config.sections.redis_credentials.provider.is_none() {
+    let section = &config.sections.redis_credentials;
+    let (_copy, resolved) =
+        read_through_manager(secrets, |probe| section.resolve_with(&ProbeLookup(probe))).await?;
+    let credentials = resolved?;
+    if credentials.provider.is_none() {
         return Ok(None);
     }
     let runtime = Handle::current();
@@ -69,7 +93,7 @@ pub async fn production_cloud_redis_auth(
         azure,
         aws,
     };
-    Ok(cloud_redis_auth(&config.sections.redis_credentials, &deps))
+    Ok(cloud_redis_auth(&credentials, &deps))
 }
 
 pub(crate) fn azure_grants(

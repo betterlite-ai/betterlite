@@ -67,10 +67,7 @@ impl EdenAiMessagesError {
     pub const fn status_code(&self) -> Option<u16> {
         match self {
             Self::MissingKey(error) => Some(error.status_code),
-            Self::Policy(
-                JsonMessagesPolicyError::BaseRequired | JsonMessagesPolicyError::Beta(_),
-            ) => None,
-            Self::Policy(JsonMessagesPolicyError::Transform(error)) => Some(error.status_code()),
+            Self::Policy(error) => error.status_code(),
             Self::Response(error) => Some(error.status_code()),
         }
     }
@@ -79,11 +76,8 @@ impl EdenAiMessagesError {
     pub const fn class_name(&self) -> &'static str {
         match self {
             Self::MissingKey(_) => "AuthenticationError",
-            Self::Policy(JsonMessagesPolicyError::BaseRequired) => "BadRequestError",
-            Self::Policy(JsonMessagesPolicyError::Beta(_)) => "BetaFilterError",
-            Self::Policy(JsonMessagesPolicyError::Transform(_)) | Self::Response(_) => {
-                "AnthropicError"
-            }
+            Self::Policy(error) => error.class_name(),
+            Self::Response(_) => "AnthropicError",
         }
     }
 }

@@ -26,7 +26,7 @@ use tower::ServiceExt as _;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -50,7 +50,7 @@ fn gateway(settings: &str, pool: Option<Pool>) -> Router {
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let mut resources = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
     )

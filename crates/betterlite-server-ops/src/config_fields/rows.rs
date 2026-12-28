@@ -54,7 +54,7 @@ impl TableConfigFieldRows {
         name: &str,
         ports: &TableRowPorts<'_>,
     ) -> Result<Option<JsonValue>, TableOpsError<Infallible>> {
-        let routing = self.stores.routing(&[CONFIG_ATTRIBUTE]);
+        let routing = self.stores.client().routing(&[CONFIG_ATTRIBUTE]);
         let database = self
             .stores
             .writer

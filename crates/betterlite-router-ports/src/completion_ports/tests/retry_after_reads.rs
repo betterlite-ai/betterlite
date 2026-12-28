@@ -97,6 +97,7 @@ async fn solo_walk(failures: Vec<RouterError>) -> Walked {
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
         include_fallback_errors: false,
+        caller: None,
     };
     let started = Instant::now();
     let answer = fallbacks_adapter(router).run(Box::new(run), handed).await;

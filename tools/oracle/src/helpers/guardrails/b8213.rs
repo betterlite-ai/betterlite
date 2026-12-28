@@ -4,12 +4,13 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_guardrails::generic_guardrail_contracts::{GuardrailInputType, GuardrailMessage};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::qualifire::QualifireGuardrail;
 use betterlite_guardrails::qualifire::convert::message_rows;
 use betterlite_guardrails::qualifire::error::QualifireError;
 use betterlite_guardrails::qualifire::init::QualifireArgs;
 use betterlite_http::proxy::base_builder;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 
@@ -19,7 +20,9 @@ use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::mock::MockProvider;
 use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 use std::slice;
-use tokio::runtime::Builder;
+use std::sync::Arc;
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) struct Op;
 
@@ -64,14 +67,6 @@ struct ChoiceMessage {
     content: Option<String>,
 }
 
-struct NoSecrets;
-
-impl SecretLookup for NoSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
-    }
-}
-
 impl Helper for Op {
     type Input = Call;
 
@@ -80,11 +75,11 @@ impl Helper for Op {
             .map_err(|error| failure("MockError", error.to_string()))?;
         let mock =
             MockProvider::start(script).map_err(|error| failure("MockError", error.to_string()))?;
-        let guardrail = build(input, &mock.base_url)?;
         let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| failure("OSError", error.to_string()))?;
+        let guardrail = build(input, &mock.base_url, &runtime)?;
         let (inputs, request_data, input_type) = prepare(input);
         let result = runtime.block_on(guardrail.apply_guardrail(inputs, &request_data, input_type));
         let calls = mock
@@ -111,7 +106,11 @@ impl Helper for Op {
     }
 }
 
-fn build(input: &Call, base: &str) -> Result<QualifireGuardrail, Box<HelperError>> {
+fn build(
+    input: &Call,
+    base: &str,
+    runtime: &Runtime,
+) -> Result<QualifireGuardrail, Box<HelperError>> {
     let settings = &input.settings;
     let args = QualifireArgs {
         api_key: settings.api_key.clone().map(SecretString::from),
@@ -133,7 +132,15 @@ fn build(input: &Call, base: &str) -> Result<QualifireGuardrail, Box<HelperError
     let client = base_builder()
         .build()
         .map_err(|error| failure("OSError", error.to_string()))?;
-    QualifireGuardrail::new(&args, &NoSecrets, &BTreeMap::new(), client)
+    // no manager and an empty map, as the case configures neither
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+    };
+    let environment = BTreeMap::<String, String>::new();
+    let built = QualifireGuardrail::new(&args, &secrets, &environment, client);
+    runtime
+        .block_on(built)
         .map_err(|error| failure("QualifireError", error.to_string()))
 }
 

@@ -18,8 +18,8 @@ impl Slot {
         let runtime = SelfHostedRuntime::new(
             config,
             shared.environment.clone(),
-            &Arc::new(shared.client.clone()),
-            &shared.bundled_catalog,
+            shared,
+            &shared.model_cost.load().catalog,
         )
         .map(Arc::new)
         .map_err(Arc::new);

@@ -21,6 +21,7 @@ use self::providers::OracleProviders;
 use super::OracleLimits;
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
+use super::file_provider_read::case_secrets;
 use super::result::Failure;
 use super::result::kinds::SdkResult;
 use super::vector_query_embedding::outbound_client;
@@ -192,6 +193,7 @@ impl CallKind for Call {
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
             call_ids: Uuid::new_v4,
+            secrets: case_secrets(env),
         };
         let mut steps = Vec::with_capacity(self.steps.len());
         for step in &self.steps {

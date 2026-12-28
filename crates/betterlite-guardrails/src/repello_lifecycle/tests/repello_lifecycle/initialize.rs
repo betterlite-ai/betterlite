@@ -9,22 +9,22 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::support::{decoded_params, empty_env, initialize, lookup, params};
 
-#[test]
-fn initialization_registers_the_guardrail_callback() {
+#[tokio::test]
+async fn initialization_registers_the_guardrail_callback() {
     let env = lookup(&[("ARGUS_API_KEY", "env-key")]);
-    let (result, registry) = initialize(&params(), &env);
+    let (result, registry) = initialize(&params(), &env).await;
     let guardrail = result.unwrap();
     assert_eq!(registry.callbacks.len(), 1);
     let registered: Arc<_> = Arc::clone(&registry.callbacks[0]);
     assert!(Arc::ptr_eq(&registered, &guardrail));
 }
 
-#[test]
-fn initialization_reads_every_litellm_parameter() {
+#[tokio::test]
+async fn initialization_reads_every_litellm_parameter() {
     let configured = decoded_params(
         r#"{"guardrail": "repello", "mode": "post_call", "asset_id": "asset-9", "api_key": "param-key", "api_base": "http://example.test", "unreachable_fallback": "fail_open", "default_on": true, "timeout": 5.0}"#,
     );
-    let (result, _registry) = initialize(&configured, &empty_env());
+    let (result, _registry) = initialize(&configured, &empty_env()).await;
     let guardrail = result.unwrap();
     assert_eq!(guardrail.settings.api_base, "http://example.test");
     assert_eq!(guardrail.settings.asset_id, "asset-9");
@@ -45,12 +45,12 @@ fn initialization_reads_every_litellm_parameter() {
     );
 }
 
-#[test]
-fn initialization_reports_a_missing_asset_id() {
+#[tokio::test]
+async fn initialization_reports_a_missing_asset_id() {
     let mut configured = params();
     configured.api_key = Some(SecretString::from(String::from("explicit")));
     configured.asset_id = None;
-    let (result, registry) = initialize(&configured, &empty_env());
+    let (result, registry) = initialize(&configured, &empty_env()).await;
     let Err(error) = result else {
         panic!("an absent asset id must be rejected");
     };
@@ -61,11 +61,11 @@ fn initialization_reports_a_missing_asset_id() {
     assert!(registry.callbacks.is_empty());
 }
 
-#[test]
-fn an_invalid_event_hook_is_reported_before_the_missing_key() {
+#[tokio::test]
+async fn an_invalid_event_hook_is_reported_before_the_missing_key() {
     let mut configured = params();
     configured.mode = LitellmParamsMode::One(String::from("nope"));
-    let (result, registry) = initialize(&configured, &empty_env());
+    let (result, registry) = initialize(&configured, &empty_env()).await;
     let Err(error) = result else {
         panic!("an invalid event hook must be rejected");
     };

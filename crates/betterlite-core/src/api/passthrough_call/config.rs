@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use betterlite_azure::passthrough::config::AzurePassthroughConfig;
 use betterlite_azure::passthrough::logging::{NoChatReplyProjection, NoChatStreamAssembly};
-use betterlite_config::sections::Section as _;
-use betterlite_config::sections::azure_provider_globals;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_foundry::passthrough::plan::FoundryPassthroughPlan;
 use betterlite_http::interactions::base::{ErrorClasses, ResponseHeaders};
@@ -24,6 +22,7 @@ use betterlite_openai::passthrough::transformation::{
 };
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_openai::watsonx_passthrough::WatsonxPassthroughConfig;
+use secrecy::SecretString;
 use thiserror::Error;
 use url::Url;
 
@@ -111,31 +110,37 @@ pub struct PassthroughCallConfig {
     pub request_data: Arc<Object>,
 }
 
-// B10044's reader of the AZURE_* variables, shared by the Azure URL arm and its key branch
+// the call map's AZURE_API_BASE and AZURE_API_KEY and its configured key, shared by the Azure URL arm and its key branch
 pub(crate) struct AzureGlobals {
     pub(crate) config: AzurePassthroughConfig,
-    pub(crate) environment: azure_provider_globals::Environment,
+    pub(crate) configured_key: Option<SecretString>,
 }
 
-pub(crate) fn azure_globals(
-    environment: &BTreeMap<String, String>,
-) -> Result<AzureGlobals, ConfigError> {
-    let settings = azure_provider_globals::Raw::default()
-        .convert(environment)
-        .map_err(|error| ConfigError::ValueError {
-            message: error.to_string(),
-        })?;
+// an empty value counts as unset, and AZURE_OPENAI_API_KEY ranks before AZURE_API_KEY as the configured key
+pub(crate) fn azure_globals(environment: &BTreeMap<String, String>) -> AzureGlobals {
+    let api_base = environment
+        .get("AZURE_API_BASE")
+        .filter(|text| !text.is_empty());
+    let api_key = environment
+        .get("AZURE_API_KEY")
+        .filter(|text| !text.is_empty());
+    let openai_key = environment
+        .get("AZURE_OPENAI_API_KEY")
+        .filter(|text| !text.is_empty());
+    let configured_key = openai_key
+        .or(api_key)
+        .map(|key| SecretString::from(key.as_str()));
     let config = AzurePassthroughConfig {
-        api_base_env: settings.environment.api_base.clone(),
-        api_key_env: settings.environment.api_key.clone(),
+        api_base_env: api_base.cloned(),
+        api_key_env: api_key.map(|key| SecretString::from(key.as_str())),
         model_call_details: None,
         chat_reply: NoChatReplyProjection,
         chat_stream: NoChatStreamAssembly,
     };
-    Ok(AzureGlobals {
+    AzureGlobals {
         config,
-        environment: settings.environment,
-    })
+        configured_key,
+    }
 }
 
 // the Foundry plan the azure_ai tag reads; get_llm_provider already applied AZURE_AI_API_BASE and AZURE_AI_API_KEY, so its env fields stay empty

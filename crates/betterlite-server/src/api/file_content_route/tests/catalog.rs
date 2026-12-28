@@ -7,6 +7,8 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use secrecy::ExposeSecret as _;
 
 use super::super::catalog::{ConfigCatalog, ContentGrants};
@@ -36,7 +38,10 @@ fn configured() -> ConfigCatalog {
     }
     .load(DEPLOYMENTS)
     .unwrap();
-    ConfigCatalog::from_config(&config, RouterConstruction::default())
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    ConfigCatalog {
+        router: Arc::new(ProxyRouter::build(parts).unwrap()),
+    }
 }
 
 #[test]
@@ -123,25 +128,23 @@ fn a_bare_model_name_defaults_to_openai() {
     );
 }
 
-// the configured api_key stays a SecretString in the catalog and reaches only the outbound credentials
+// the router keeps the resolved api_key, and neither the catalog rows nor the credential fields carry it
 #[test]
-fn configured_api_keys_stay_out_of_the_catalog() {
+fn configured_api_keys_stay_in_the_router() {
     let catalog = configured();
     assert_eq!(
-        catalog.router.as_ref().unwrap().catalog_snapshot().models[0]
+        catalog.router.catalog_snapshot().models[0]
             .litellm_params
             .get("api_key"),
-        None
+        Some(&Json::Text(String::from("sk-up")))
     );
-    assert_eq!(
-        catalog.router.as_ref().unwrap().catalog_snapshot().models[0]
-            .model_info
-            .get("api_key"),
-        None
-    );
-    assert!(catalog.secrets[0].is_some());
     let exposed = catalog.deployments().unwrap();
     assert_eq!(exposed[0].model_info.get("api_key"), None);
+    let credentials = catalog
+        .credentials_with_provider("dep-1", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(credentials.get("api_key"), None);
 }
 
 #[test]
@@ -166,10 +169,6 @@ fn deployments_carry_their_model_info() {
         deployments[1].model_info.get("id"),
         Some(Json::Text(_))
     ));
-    assert_eq!(
-        deployments[0].model_info.get("__betterlite_config_entry"),
-        None
-    );
 }
 
 #[test]
@@ -221,8 +220,8 @@ async fn an_unrestricted_key_can_call_the_model() {
 // a stale index is the router's own internal server error, not a missing model
 #[test]
 fn a_stale_catalog_row_is_a_500() {
-    let mut catalog = configured();
-    let router = catalog.router.as_mut().unwrap();
+    let catalog = configured();
+    let router = &catalog.router;
     let mut snapshot = router.catalog_snapshot().as_ref().clone();
     snapshot.models.clear();
     *router.catalog.write().unwrap() = Arc::new(snapshot);
@@ -257,7 +256,7 @@ async fn a_zero_recursion_limit_rejects_the_model() {
 #[test]
 fn access_groups_read_the_router_snapshot() {
     let catalog = configured();
-    let router = catalog.router.as_ref().unwrap();
+    let router = &catalog.router;
     let mut snapshot = router.catalog_snapshot().as_ref().clone();
     snapshot.models[0].model_info.insert(
         String::from("access_groups"),

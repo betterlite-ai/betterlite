@@ -15,4 +15,23 @@ deviations:
     why: >-
       The same security fix on the transcription branch.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8060-L8074
-kept_bugs: []
+  - what: >-
+      A text-completion-inception call whose key resolves to none (a deployment with its own api_base and no api_key)
+      fails with the SDK's missing api_key error before any request; LiteLLM hands None to the OpenAI client, which
+      then reads OPENAI_API_KEY and sends the OpenAI key to that base.
+    why: >-
+      Security fix: an OpenAI credential must not leave for a host that is not OpenAI, the rule
+      .development/decisions/2026-11-28-openai-fill.md sets and the rows above follow.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4074-L4083
+  - what: >-
+      Together rerank rejects max_chunks_per_doc with HTTP 400. LiteLLM's ValueError becomes an API connection error
+      with HTTP 500.
+    why: >-
+      The provider cannot handle this request field. It is rejected before the gateway opens an upstream connection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/rerank/handler.py#L50-L51
+kept_bugs:
+  - what: >-
+      Together rerank silently ignores max_tokens_per_doc and instruction on otherwise valid requests.
+    why: >-
+      Existing LiteLLM callers can supply either field and still get a rerank response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L287-L307

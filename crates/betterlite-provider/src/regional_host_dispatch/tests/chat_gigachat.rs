@@ -9,41 +9,19 @@ use crate::regional_host_dispatch::error::DispatchError;
 
 use super::support::{ChatFixture, ChatRecorder, chat_dispatch, headers, params, secret};
 
-// LiteLLM's five-step GigaChat chain, once get_llm_provider has put a GIGACHAT_API_KEY env into the passed key: request key, API key env, litellm.api_key, litellm.gigachat_key, credentials env
+// prepare is sync, so the arm keeps the passed key as it came and execute runs the key chain through the live reader
 #[rstest]
-#[case::request_key(
-    [Some("sk-request"), Some("sk-env"), Some("sk-global"), Some("sk-section"), Some("sk-cred")],
-    Some("sk-request")
-)]
-#[case::api_key_env_beats_the_globals(
-    [None, Some("sk-env"), Some("sk-global"), Some("sk-section"), Some("sk-cred")],
-    Some("sk-env")
-)]
-#[case::global_key(
-    [None, None, Some("sk-global"), Some("sk-section"), Some("sk-cred")],
-    Some("sk-global")
-)]
-#[case::section_key(
-    [None, None, None, Some("sk-section"), Some("sk-cred")],
-    Some("sk-section")
-)]
-#[case::credentials_env([None, None, None, None, Some("sk-cred")], Some("sk-cred"))]
-#[case::no_key([None, None, None, None, None], None)]
-fn gigachat_key_chain(#[case] sources: [Option<&str>; 5], #[case] expected: Option<&str>) {
-    let [
-        request_key,
-        api_key_env,
-        global_key,
-        section_key,
-        credentials_env,
-    ] = sources;
+#[case::passed_key(Some("sk-request"), Some("sk-request"))]
+#[case::no_passed_key(None, None)]
+fn gigachat_passes_the_passed_key_through(
+    #[case] passed: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
     let mut fixture = ChatFixture::baseline();
     fixture.provider = String::from("gigachat");
-    fixture.api_key = request_key.map(secret);
-    fixture.settings.api_key = global_key.map(secret);
-    fixture.settings.gigachat_key = section_key.map(secret);
-    fixture.settings.environment.gigachat_api_key = api_key_env.map(secret);
-    fixture.settings.environment.gigachat_credentials = credentials_env.map(secret);
+    fixture.api_key = passed.map(secret);
+    fixture.settings.api_key = Some(secret("sk-global"));
+    fixture.settings.gigachat_key = Some(secret("sk-section"));
     let handler = ChatRecorder::succeeding();
     let (outcome, _state) = chat_dispatch(ChatConfigTag::GigaChat, &fixture, &handler);
     outcome.expect("the gigachat arm answers");

@@ -1,0 +1,22 @@
+name: chat-config-ptu-reservation-without-id-skipped
+config: |
+  model_list:
+    - model_name: known-model
+      litellm_params: {model: openai/gpt-known-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+    - model_name: reserved-model
+      litellm_params: {model: openai/gpt-reserved-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {team_id: team-a, ptu_count: 2, cost_per_ptu_per_hour: 3.5, ptu_effective_from: "2026-01-01T00:00:00Z"}
+  router_settings: {num_retries: 0}
+env: {LITELLM_ENABLE_PTU_COST_ATTRIBUTION: "true"}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-ptu-without-id}
+  body: {model: reserved-model, messages: [{role: user, content: hi}]}
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

@@ -6,6 +6,7 @@ use betterlite_cache::replay::{
 };
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_core::api::messages_stream_restamp::replay::get_cached_stream_events;
 use betterlite_core::caching::lookup::json::cache_value_json;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -22,6 +23,7 @@ pub(crate) struct CachedAnswer {
 pub(crate) enum AnswerShape {
     Body(JsonObject),
     Chunks(Vec<JsonObject>),
+    Events(Vec<String>),
 }
 
 // the gateway's side of B4302's replay: cached dicts become the JSON the routes answer with
@@ -89,23 +91,27 @@ impl ReplayConversions for GatewayReplay {
         })
     }
 
-    // B125 wires the Responses API stream; the chat and embeddings routes never ask for one
+    // CachedResponsesAPIStreamingIterator replays the stored response, so the Responses route streams its synthetic events
     fn responses_stream(
         &self,
-        _response: CachedAnswer,
+        response: CachedAnswer,
         _call_type: CachingSupportedCallType,
     ) -> Result<CachedAnswer, ReplayError> {
-        Err(ReplayError::Shape {
-            expected: "Responses API stream",
-        })
+        Ok(response)
     }
 
-    // B125 wires the Anthropic Messages stream; a cached dict here is answered as it was stored
+    // convert_cached_anthropic_messages_result: stored stream events replay as B980's cached stream, any other dict goes out as stored
     fn anthropic_messages_stream(
         &self,
-        _cached: &CachedDict,
+        cached: &CachedDict,
     ) -> Result<Option<CachedAnswer>, ReplayError> {
-        Ok(None)
+        let events = get_cached_stream_events(cached).map_err(|_undecoded| ReplayError::Shape {
+            expected: "UTF-8 cached stream events",
+        })?;
+        Ok(events.map(|replayed| CachedAnswer {
+            shape: AnswerShape::Events(replayed),
+            hidden: JsonObject::new(),
+        }))
     }
 
     fn stream_wrapper(

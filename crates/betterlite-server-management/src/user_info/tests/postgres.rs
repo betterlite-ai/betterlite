@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -59,7 +62,7 @@ async fn postgres_reads_the_user_info_sources() {
     client.batch_execute(SEED).await.expect("the fixture rows");
     drop(client);
     let table = PostgresUserInfoStore {
-        store: store.clone(),
+        stores: RoutedStores::writer_only(Arc::new(store)),
     };
     let found = table
         .user("u1")

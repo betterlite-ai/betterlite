@@ -1,0 +1,22 @@
+# GET /api/plugins/auth-token checks LITELLM_SALT_KEY before the plugin name, so with no salt key set an authenticated
+# admin gets the 503 even for a registered plugin.
+name: plugin-routes-auth-token-without-salt-503
+config: |
+  general_settings:
+    master_key: oracle-master
+    plugins:
+      - name: docs
+        url: "http://plugin.test"
+env: {}
+request:
+  method: GET
+  path: /api/plugins/auth-token?plugin_name=docs
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -100,6 +100,7 @@ fn run_of(request: RequestMap, chains: [&str; 3]) -> FallbackRun {
         context_window_fallbacks: json(window),
         content_policy_fallbacks: json(policy),
         include_fallback_errors: false,
+        caller: None,
     }
 }
 

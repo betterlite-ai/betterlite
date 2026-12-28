@@ -11,6 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::OrganizationMembership;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -45,7 +46,7 @@ struct Environment {
 }
 
 struct Database {
-    store: Arc<PostgresStore>,
+    stores: RoutedStores,
     fixture: PostgresFixture,
 }
 
@@ -70,13 +71,14 @@ impl Database {
             .build()
             .expect("the database pool");
         Self {
-            store: Arc::new(PostgresStore { pool: Some(pool) }),
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore { pool: Some(pool) })),
             fixture,
         }
     }
 
     async fn execute(&self, sql: &str) {
-        self.store
+        self.stores
+            .writer
             .session()
             .await
             .unwrap()
@@ -86,8 +88,8 @@ impl Database {
     }
 
     async fn close(self) {
-        let Self { store, fixture } = self;
-        if let Some(pool) = store.pool.as_ref() {
+        let Self { stores, fixture } = self;
+        if let Some(pool) = stores.writer.pool.as_ref() {
             pool.close();
         }
         fixture.close_async().await.unwrap();
@@ -95,12 +97,12 @@ impl Database {
 }
 
 async fn count(database: &Database, sql: &str) -> i64 {
-    let client = database.store.session().await.unwrap();
+    let client = database.stores.writer.session().await.unwrap();
     client.query_one(sql, &[]).await.unwrap().get(0)
 }
 
 async fn membership_stamp(database: &Database, user_id: &str) -> String {
-    let client = database.store.session().await.unwrap();
+    let client = database.stores.writer.session().await.unwrap();
     let sql = format!(
         r#"SELECT to_char("updated_at", 'YYYY-MM-DD HH24:MI:SS.US') FROM "LiteLLM_OrganizationMembership" WHERE "user_id"='{user_id}'"#
     );
@@ -159,7 +161,7 @@ async fn add(
     caller: &MemberCaller,
     defaults: &MemberDefaults,
 ) -> Result<AddedMembers, MemberError> {
-    let table_store = PostgresMemberStore::new(database.store.as_ref());
+    let table_store = PostgresMemberStore::new(&database.stores);
     let access = AllowAccess;
     let context = AddContext {
         store: Some(&table_store),
@@ -175,9 +177,9 @@ async fn update(
     request: &OrganizationMemberUpdateRequest,
     caller: &MemberCaller,
 ) -> Result<OrganizationMembership, MemberError> {
-    let table_store = PostgresMemberStore::new(database.store.as_ref());
+    let table_store = PostgresMemberStore::new(&database.stores);
     let budget = DatabaseBudget {
-        store: database.store.as_ref(),
+        store: database.stores.writer.as_ref(),
     };
     let access = AllowAccess;
     let context = UpdateContext {
@@ -194,7 +196,7 @@ async fn delete(
     request: &OrganizationMemberDeleteRequest,
     caller: &MemberCaller,
 ) -> Result<DeletedMembership, MemberError> {
-    let tables = PostgresMemberStore::new(database.store.as_ref());
+    let tables = PostgresMemberStore::new(&database.stores);
     let context = DeleteContext {
         caller,
         access: &AllowAccess,
@@ -259,7 +261,7 @@ pub(super) async fn postgres_pinned_rows() {
         .await
         .unwrap();
     assert_eq!(added_new_user.users[0].user_id, "new-user");
-    let client = database.store.session().await.unwrap();
+    let client = database.stores.writer.session().await.unwrap();
     let new_user_row = client
         .query_one(
             r#"SELECT "user_role","user_email","max_budget","spend","models" FROM "LiteLLM_UserTable" WHERE "user_id"='new-user'"#,
@@ -609,7 +611,7 @@ pub(super) async fn postgres_failure_effects() {
     );
     let link_error = update(&database, &link_request, &caller).await.unwrap_err();
     assert!(matches!(link_error, MemberError::Storage(_)));
-    let client = database.store.session().await.unwrap();
+    let client = database.stores.writer.session().await.unwrap();
     let link_row = client
         .query_one(
             r#"SELECT "user_role","budget_id" FROM "LiteLLM_OrganizationMembership" WHERE "user_id"='c-user'"#,

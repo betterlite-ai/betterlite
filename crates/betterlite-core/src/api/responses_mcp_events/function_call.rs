@@ -5,7 +5,9 @@ use betterlite_openai::api::responses_objects::ResponseOutputItem;
 use betterlite_openai::api::responses_objects::sdk::unions::SdkOutput;
 use betterlite_openai::api::responses_shapes::GenericResponseOutputItem;
 
-fn is_empty_value(value: &Json) -> bool {
+// Python's truth test on a JSON value: null, false, zero and empty values fail it
+#[must_use]
+pub fn is_empty_value(value: &Json) -> bool {
     match value {
         Json::Null | Json::Bool(false) => true,
         Json::Bool(true) => false,

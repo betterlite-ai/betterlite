@@ -13,7 +13,7 @@ use axum::{Extension, Router};
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::finops::focus::{UsageData, UsageRow};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -284,8 +284,7 @@ fn state(database: Option<Arc<PostgresStore>>) -> ExportState {
     let environment = BTreeMap::new();
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap());
     let settings = VantageRoutesState::database(
-        database.clone(),
-        Availability::default(),
+        database.clone().map(RoutedStores::writer_only),
         CipherSettings {
             signing_key: Some(SecretString::from(
                 "a long secret for the local test database",

@@ -2,6 +2,7 @@ use std::time::TryFromFloatSecsError;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_models::guardrail_pricing::GuardrailPricingError;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use indexmap::IndexMap;
 use reqwest::StatusCode;
 use rust_decimal::Error as DecimalError;
@@ -58,6 +59,8 @@ pub enum PromptShieldError {
     Record(#[from] GuardrailRecordError),
     #[error(transparent)]
     Pricing(#[from] GuardrailPricingError),
+    #[error("Azure Prompt Shield: a secret could not be read")]
+    Secret(#[from] SecretLookupError),
 }
 
 impl PromptShieldError {
@@ -76,7 +79,8 @@ impl PromptShieldError {
             | Self::InvalidTimeout { .. }
             | Self::Base(_)
             | Self::Record(_)
-            | Self::Pricing(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::Pricing(_)
+            | Self::Secret(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -98,7 +102,8 @@ impl PromptShieldError {
             | Self::Transport(_)
             | Self::Base(_)
             | Self::Record(_)
-            | Self::Pricing(_) => None,
+            | Self::Pricing(_)
+            | Self::Secret(_) => None,
         }
     }
 }

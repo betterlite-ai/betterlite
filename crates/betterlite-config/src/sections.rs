@@ -125,8 +125,6 @@ pub mod cloud_storage;
 pub mod code_interpreter_interception;
 pub mod codestral_credentials;
 pub mod cohere_rerank_settings;
-pub mod cometapi_embedding_credentials;
-pub mod compatible_embedding_settings;
 pub mod compatible_image_credentials;
 pub mod compatible_provider_settings;
 pub mod compatible_providers_m_z;
@@ -170,7 +168,6 @@ pub mod database_urls;
 pub mod db_watchdog;
 pub mod deepinfra_settings;
 pub mod deepkeep_firewall;
-pub mod deepseek_identity;
 pub mod default_user_teams;
 pub mod deployment_affinity;
 pub mod deployment_catalog;
@@ -209,8 +206,6 @@ pub mod gdc_settings;
 pub mod gemini_cache_create;
 pub mod gemini_cache_prefix;
 pub mod generic_guardrail_api;
-pub mod gigachat_auth;
-pub mod gigachat_route;
 pub mod grayswan;
 pub mod guardrail_identity;
 pub mod guardrail_judge;
@@ -227,7 +222,6 @@ pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
 pub mod hook_callback_args;
-pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
 pub mod huggingface_hub;
@@ -464,7 +458,6 @@ pub mod vertex_image_credentials;
 #[path = "providers/vertex/images/vertex_image_identity_settings.rs"]
 pub mod vertex_image_identity_settings;
 pub mod vertex_schema_shaping;
-pub mod vigil_runtime;
 pub mod virtual_key_auth;
 pub mod voyage_credentials;
 pub mod websearch_request_hooks;
@@ -615,8 +608,8 @@ sections! {
     cato_lifecycle, cato_projections, central_auth_checks, chatgpt_headers, chatgpt_token_store,
     cisco_verdict_contracts, classifier_context, classifier_message_text, claude_gateway_oauth,
     claude_gateway_policy, claude_platform_inputs, claude_skill_write, cli_login_flow, clickhouse_spend_logging,
-    cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings, cometapi_embedding_credentials,
-    compatible_embedding_settings, compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
+    cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings,
+    compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
     complexity_adaptive_placement, complexity_config, complexity_placement,
     complexity_placement_gates, complexity_scoring, complexity_sessions, complexity_turn_overrides,
     component_contracts, compresr_writeback, compression_interception_state, content_category,
@@ -625,7 +618,7 @@ sections! {
     credential_list, current_spend, custom_auth, custom_dimensions, dashboard_assets, database_availability, database_diagnostics,
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
-    deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
+    default_user_teams, deployment_affinity, deployment_catalog,
     deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, deployment_request_params, detailed_timing,
     drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
     embedding_host_settings,
@@ -633,10 +626,10 @@ sections! {
     error_body_call_id, executed_batch_runner, fallback_budget, fallback_plans,
     file_upload_options, file_upload_routing, file_upload_validation, fine_tuning_provider_config, focus_export_schedule,
     foundry_credentials, foundry_image_edits, foundry_vector_stores, full_model_metadata,
-    gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
+    gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
     jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
@@ -675,7 +668,7 @@ sections! {
     two_solver_classifier, ui_discovery, ui_session_cleanup, ui_session_token, usage_routing, usage_routing_v2,
     usage_v2_accounting, user_delete, user_fields, user_info, user_update, user_url_policy,
     vector_context_shaping, vector_store_registry, verbose_hooks, vertex_credential_sources, vertex_embedding_dispatch,
-    vertex_gcs_settings, vertex_image_credentials, vertex_schema_shaping, vigil_runtime, virtual_key_auth, voyage_credentials,
+    vertex_gcs_settings, vertex_image_credentials, vertex_schema_shaping, virtual_key_auth, voyage_credentials,
     websearch_request_hooks, worker_options_reload, xai_identity, xai_oauth_settings, xecguard_runtime,
     config_param_cache, data_cloud_credentials, db_watchdog, enterprise_ml_credentials, fallback_errors, gateway_provider_keys, hosted_platform_keys, mcp_discovery, model_hub_credentials, prompts, public_skills_index, regional_host_keys, smtp_transport, weighted_failover,
 }

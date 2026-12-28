@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 
-mod iso;
+pub mod iso;
 
 pub enum BilledAt {
     Missing,

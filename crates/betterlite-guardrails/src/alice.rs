@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::config_models::GuardrailConfigModelIdentity;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -18,7 +19,6 @@ use crate::generic_guardrail_contracts::{GuardrailInputType, UnreachableFallback
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use crate::hook_initializers::secret_lookup::SecretLookup;
 use enforcement::{apply_replacements, blocked, has_selectable_input};
 use error::AliceError;
 use json_safe::CREDENTIAL_KEYS_TO_STRIP;
@@ -68,7 +68,7 @@ pub struct AliceGuardrail {
 impl AliceGuardrail {
     pub fn new(
         params: AliceGuardrailParams,
-        secrets: &dyn SecretLookup,
+        environment: &dyn EnvironmentLookup,
         client: reqwest::Client,
         timeout: Duration,
     ) -> Result<Self, AliceError> {
@@ -76,18 +76,18 @@ impl AliceGuardrail {
             .api_key
             .filter(|key| !key.expose_secret().is_empty())
             .or_else(|| {
-                secrets
-                    .get_secret_str("ALICE_API_KEY")
-                    .filter(|key| !key.expose_secret().is_empty())
+                environment
+                    .lookup("ALICE_API_KEY")
+                    .filter(|key| !key.is_empty())
+                    .map(SecretString::from)
             })
             .ok_or(AliceError::MissingSecrets)?;
         let base = params
             .api_base
             .filter(|base| !base.is_empty())
             .or_else(|| {
-                secrets
-                    .get_secret_str("ALICE_API_BASE")
-                    .map(|base| base.expose_secret().to_owned())
+                environment
+                    .lookup("ALICE_API_BASE")
                     .filter(|base| !base.is_empty())
             })
             .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());

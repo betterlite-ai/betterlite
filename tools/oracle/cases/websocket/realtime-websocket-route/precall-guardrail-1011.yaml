@@ -1,0 +1,39 @@
+kind: websocket
+name: precall-guardrail-1011
+path: /v1/realtime?model=realtime-a&guardrails=%20first,%20,second%20
+headers: {Authorization: Bearer sk-test}
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+no_upstream: true
+execution_seconds: 20
+env: {LITELLM_MASTER_KEY: sk-test}
+config: |
+  general_settings: {disable_model_info_refresh: true}
+  model_list:
+    - model_name: realtime-a
+      litellm_params: {model: openai/realtime-a, api_base: __WEBSOCKET_PROVIDER__, api_key: sk-provider}
+  guardrails:
+    - guardrail_name: first
+      litellm_params:
+        guardrail: aim
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: guard-key
+    - guardrail_name: second
+      litellm_params:
+        guardrail: aim
+        mode: pre_call
+        api_base: "{{upstream}}"
+        api_key: guard-key
+http:
+- status: 200
+  headers: {content-type: application/json}
+  body:
+    analysis_result: {policy_drill_down: {}}
+    required_action: {action_type: block_action, detection_message: blocked}
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"error","error":{"type":"guardrail_error","message":"blocked"}}'
+close: {initiator: provider, code: 1011, reason: Pre-call error}

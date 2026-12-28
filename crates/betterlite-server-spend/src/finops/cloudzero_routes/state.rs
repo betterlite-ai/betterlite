@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -23,15 +22,13 @@ impl CloudZeroRoutesState {
     // The production wiring behind betterlite's one pooled client and the shared stored cipher.
     #[must_use]
     pub fn proxied(
-        store: Arc<PostgresStore>,
-        availability: Availability,
+        stores: RoutedStores,
         cipher: CipherSettings,
         http: Arc<ProxiedClient>,
         environment: Arc<dyn EnvironmentLookup>,
     ) -> Self {
         let backend = DatabaseCloudZeroBackend {
-            store,
-            availability,
+            stores,
             cipher: Arc::new(DbCipher {
                 settings: cipher,
                 nonces: OsNonces,

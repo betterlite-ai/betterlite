@@ -1,8 +1,9 @@
 #![cfg(test)]
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
+use crate::server::listener::ListenerOptions;
 use crate::server::run;
 use crate::server::test_support::port_in_line;
 use crate::server::tests::run_with_listener;
@@ -123,12 +124,14 @@ fn inputs(mut config: Config, chat: ChatExecutor) -> ServerInputs {
         .sections
         .budget_admission_handoff
         .disable_budget_reservation = true;
+    let startup = StartupOutputs::in_memory(&chat.model_cost).unwrap();
     ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
         port: 0,
-        startup: StartupOutputs::in_memory().unwrap(),
+        listener: ListenerOptions::default(),
+        startup,
     }
 }
 

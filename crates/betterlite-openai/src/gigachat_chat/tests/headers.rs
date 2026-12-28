@@ -16,8 +16,6 @@ async fn the_token_becomes_the_authorization_header_next_to_the_json_headers() {
     let key = secret("api-key");
     let input = HeaderInput {
         api_key: Some(&key),
-        credentials: None,
-        fallback_key: None,
         caller_headers: &caller,
     };
     let result = validated(&input, &fixture).await.unwrap();
@@ -34,61 +32,16 @@ async fn the_token_becomes_the_authorization_header_next_to_the_json_headers() {
 }
 
 #[tokio::test]
-async fn the_api_key_wins_over_both_environment_values() {
-    let fixture = Fixture::issuing("token-1", &[]);
-    let caller = Headers::new();
-    let key = secret("api-key");
-    let credentials = secret("credentials");
-    let fallback = secret("fallback");
-    let input = HeaderInput {
-        api_key: Some(&key),
-        credentials: Some(&credentials),
-        fallback_key: Some(&fallback),
-        caller_headers: &caller,
-    };
-    validated(&input, &fixture).await.unwrap();
-    assert_eq!(
-        fixture.bearer.credentials(),
-        vec![Some(String::from("api-key"))]
-    );
-}
-
-#[tokio::test]
-async fn the_credentials_value_wins_over_the_api_key_value() {
-    let fixture = Fixture::issuing("token-1", &[]);
-    let caller = Headers::new();
-    let credentials = secret("credentials");
-    let fallback = secret("fallback");
-    let input = HeaderInput {
-        api_key: None,
-        credentials: Some(&credentials),
-        fallback_key: Some(&fallback),
-        caller_headers: &caller,
-    };
-    validated(&input, &fixture).await.unwrap();
-    assert_eq!(
-        fixture.bearer.credentials(),
-        vec![Some(String::from("credentials"))]
-    );
-}
-
-#[tokio::test]
-async fn an_empty_credential_counts_as_unset() {
+async fn an_empty_api_key_reaches_the_bearer_as_unset() {
     let fixture = Fixture::issuing("token-1", &[]);
     let caller = Headers::new();
     let empty = secret("");
-    let fallback = secret("fallback");
     let input = HeaderInput {
         api_key: Some(&empty),
-        credentials: Some(&empty),
-        fallback_key: Some(&fallback),
         caller_headers: &caller,
     };
     validated(&input, &fixture).await.unwrap();
-    assert_eq!(
-        fixture.bearer.credentials(),
-        vec![Some(String::from("fallback"))]
-    );
+    assert_eq!(fixture.bearer.credentials(), vec![None]);
 }
 
 #[tokio::test]
@@ -97,8 +50,6 @@ async fn without_any_credential_the_bearer_receives_none() {
     let caller = Headers::new();
     let input = HeaderInput {
         api_key: None,
-        credentials: None,
-        fallback_key: None,
         caller_headers: &caller,
     };
     validated(&input, &fixture).await.unwrap();
@@ -111,8 +62,6 @@ async fn a_token_failure_keeps_its_status_with_no_headers() {
     let caller = Headers::new();
     let input = HeaderInput {
         api_key: None,
-        credentials: None,
-        fallback_key: None,
         caller_headers: &caller,
     };
     let error = validated(&input, &fixture).await.unwrap_err();
@@ -126,8 +75,6 @@ async fn a_caller_header_with_the_same_name_loses_to_the_configured_value() {
     let caller = headers(r#"{"Content-Type": "text/plain", "content-type": "text/plain"}"#);
     let input = HeaderInput {
         api_key: None,
-        credentials: None,
-        fallback_key: None,
         caller_headers: &caller,
     };
     let result = validated(&input, &fixture).await.unwrap();

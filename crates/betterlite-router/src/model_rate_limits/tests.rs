@@ -24,6 +24,7 @@ fn runtime() -> Runtime {
 #[case::success_event_counts_tpm_usage("success_event_counts_tpm_usage")]
 #[case::success_event_skips_absent_fields("success_event_skips_absent_fields")]
 #[case::failure_event_refunds("failure_event_refunds")]
+#[case::success_reconcile_reaches_the_hook("success_reconcile_reaches_the_hook")]
 #[case::io_reservation_before_the_checks("io_reservation_before_the_checks")]
 #[case::rejection_without_io_limits_refunds_nothing("rejection_without_io_limits_refunds_nothing")]
 #[case::coexist_warning_logs_once("coexist_warning_logs_once")]
@@ -31,6 +32,7 @@ fn runtime() -> Runtime {
 #[case::sync_facade_counts_local_only("sync_facade_counts_local_only")]
 #[case::sync_success_event_counts_local_only("sync_success_event_counts_local_only")]
 #[case::sync_failure_event_refunds("sync_failure_event_refunds")]
+#[case::sync_success_reconcile_reaches_the_hook("sync_success_reconcile_reaches_the_hook")]
 #[case::rpm_rejection_carries_error_fields("rpm_rejection_carries_error_fields")]
 #[case::sync_facade_tpm_rejects_at_limit("sync_facade_tpm_rejects_at_limit")]
 fn model_rate_limits_behaviors(#[case] name: &str) {

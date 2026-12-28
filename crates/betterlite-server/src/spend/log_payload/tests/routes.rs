@@ -2,11 +2,25 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_db::database_faults::ErrorType;
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
+use betterlite_db::postgres_store::errors::{DbError, backend};
+use betterlite_db::team_repository::repository::TeamQueryError;
+use deadpool_postgres::{Manager, Pool, PoolError};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use tokio_postgres::NoTls;
 
 use super::support::{Answer, FakeKind, Fixture, admin, internal, json, seen, stored_row, viewer};
+use crate::management_admins::ports::TeamReadError;
+use crate::spend::log_payload::error::database_outage;
+use crate::spend::visibility::error::VisibilityError;
+use crate::state::auth_key_lookup::tests::database;
 
 const OWN_PAYLOAD: &str = r#"{"messages":"own","metadata":{"user_api_key_user_id":"alice"}}"#;
+const INTERNAL_ERROR: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+const UNAVAILABLE: &str = r#"{"error":{"message":"Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.","type":"no_db_connection","param":"None","code":"503"}}"#;
 const FOREIGN_PAYLOAD: &str =
     r#"{"messages":"foreign","metadata":{"user_api_key_user_id":"mallory"}}"#;
 const NO_DATABASE: &str = "Cannot authorize spend log access without a database connection. Connect a database or use a proxy admin key.";
@@ -66,6 +80,114 @@ async fn a_foreign_id_is_refused_before_its_dates_are_read() {
 }
 
 #[rstest]
+#[case::closed_pool(
+    VisibilityError::from(DbError::Pool { source: PoolFailure { driver: PoolError::Closed } }),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::team_query(
+    VisibilityError::Team(Box::new(TeamQueryError::from(DbError::NoDbConnected))),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::team_list(
+    VisibilityError::TeamList(Box::new(TeamReadError::Database(DbError::NoDbConnected))),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::data_error(
+    VisibilityError::from(DbError::CreateNull),
+    StatusCode::INTERNAL_SERVER_ERROR,
+    INTERNAL_ERROR
+)]
+#[tokio::test]
+async fn failed_payload_reads_use_the_shared_error_envelope(
+    #[case] error: VisibilityError,
+    #[case] status: StatusCode,
+    #[case] expected: &str,
+) {
+    let mut fixture = Fixture::new(Some(vec![stored_row("req-1", None, Some("alice"))]));
+    fixture.payload_error = Some(error);
+    let events = Arc::clone(&fixture.events);
+    let reply = fixture
+        .call("/spend/logs/ui/req-1", Some(&internal("alice")))
+        .await;
+    assert_eq!(seen(&events), ["owners req-1", "payload_rows req-1"]);
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.json(), json(expected));
+}
+
+#[rstest]
+#[case::statement_timeout(
+    "57014",
+    "canceling statement due to statement timeout",
+    Some((ErrorType::Read, "")),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::stale_plan(
+    "0A000",
+    "Cached Plan Must Not Change Result Type",
+    Some((ErrorType::RawQuery, "cached plan must not change result type")),
+    StatusCode::SERVICE_UNAVAILABLE,
+    UNAVAILABLE
+)]
+#[case::user_cancel(
+    "57014",
+    "canceling statement due to user request",
+    None,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    INTERNAL_ERROR
+)]
+#[case::unsupported_feature(
+    "0A000",
+    "unsupported operation",
+    None,
+    StatusCode::INTERNAL_SERVER_ERROR,
+    INTERNAL_ERROR
+)]
+#[tokio::test]
+async fn payload_reads_classify_and_redact_postgres_diagnostics(
+    #[case] code: &str,
+    #[case] diagnostic: &str,
+    #[case] expected_fault: Option<(ErrorType, &str)>,
+    #[case] status: StatusCode,
+    #[case] body: &str,
+) {
+    let postgres = database().await;
+    let settings = postgres.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(settings, NoTls))
+        .build()
+        .unwrap();
+    let sql = format!(
+        "DO $$ BEGIN RAISE EXCEPTION 'private row: {diagnostic}' USING ERRCODE = '{code}'; END; $$;"
+    );
+    let driver = pool
+        .get()
+        .await
+        .unwrap()
+        .batch_execute(&sql)
+        .await
+        .unwrap_err();
+    assert_eq!(driver.code().unwrap().code(), code);
+    let native = backend(driver);
+    let fault = database_outage(&native);
+    assert_eq!(
+        fault
+            .as_ref()
+            .map(|error| (error.error_type, error.message.as_str())),
+        expected_fault
+    );
+    let mut fixture = Fixture::new(Some(Vec::new()));
+    fixture.payload_error = Some(VisibilityError::from(native));
+    let reply = fixture.call("/spend/logs/ui/req-1", Some(&admin())).await;
+    assert_eq!(reply.status, status);
+    assert_eq!(reply.json(), json(body));
+    pool.close();
+    postgres.close_async().await.unwrap();
+}
+
+#[rstest]
 #[case::owner_with_bad_start(internal("alice"), "start_date=2025-01-01")]
 #[case::owner_with_bad_end(
     internal("alice"),
@@ -85,6 +207,7 @@ async fn an_authorized_bad_date_is_a_server_error(#[case] caller: Principal, #[c
         .call(&format!("/spend/logs/ui/req-1?{query}"), Some(&caller))
         .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.json(), json(INTERNAL_ERROR));
     assert!(
         seen(&events)
             .iter()
@@ -140,6 +263,7 @@ async fn a_failing_callback_is_a_server_error() {
         .call("/spend/logs/ui/req-1", Some(&internal("alice")))
         .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.json(), json(INTERNAL_ERROR));
 }
 
 #[tokio::test]

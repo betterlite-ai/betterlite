@@ -92,8 +92,6 @@ pub(crate) fn resolved_values(
     let context = EmbeddingContext {
         settings: DispatchSettings::from(&runtime.settings),
         environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
     };
     let request = dispatch_arm(provider_id(member), &call, &context)
         .ok_or_else(|| unsupported(member))?
@@ -123,8 +121,6 @@ pub(super) async fn execute(
     let context = EmbeddingContext {
         settings: DispatchSettings::from(&runtime.settings),
         environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
     };
     let request = dispatch_arm(provider_id(*member), call, &context)
         .ok_or_else(|| unsupported(*member))?

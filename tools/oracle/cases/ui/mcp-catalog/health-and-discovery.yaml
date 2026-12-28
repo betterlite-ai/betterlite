@@ -1,0 +1,94 @@
+# The servers page polls GET /v1/mcp/server/health?include_reachability=true, first without server_ids and then on
+# refresh with the ids repeated, and reads server_id and status per result. The create form reads the curated catalog
+# from GET /v1/mcp/discover with no filter (categories[] and servers[]) and the OpenAPI picker reads apis[] from GET
+# /v1/mcp/openapi-registry. Both catalogs are admin-view reads, so an internal user gets the 403 envelope.
+# billing_tools is a config server on the mock's MCP fixture path. It needs a bearer token and none is stored, so
+# each check is the reachability probe: one GET, answered 405 the way a streamable HTTP server with no GET stream
+# answers. That reads reachable with include_reachability and unknown without it. refunds_tools sits on a closed
+# port and ends unhealthy. There is no healthy row: that check's session closes right after the initialized
+# notification, so that POST may or may not reach the mock first and a script can't stay in step with it.
+# The first poll runs before refunds_tools exists: without server_ids the default mode collects the ids in a set,
+# so two rows could come back in either order.
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4707-L4782
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1306-L1371
+# https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3185-L3270
+name: ui-mcp-catalog-health-and-discovery
+config: |
+  general_settings: {master_key: oracle-master}
+  mcp_servers:
+    billing_tools:
+      url: "{{upstream}}/__mcp_fixture/billing"
+      transport: http
+      auth_type: bearer_token
+env: {ORACLE_CASE_GROUP: ui-mcp-catalog-health-and-discovery}
+upstream:
+  - &probe {status: 405, headers: {allow: POST}, events: []}
+  - *probe
+  - *probe
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: support-agent, user_email: agent@example.com}]
+    keys: [{token: sk-support, user_id: support-agent, role: internal_user}]
+steps:
+  # the first poll checks every server the caller can see, here only the config server and its probe
+  - request:
+      method: GET
+      path: "/v1/mcp/server/health?include_reachability=true"
+      headers: &admin {authorization: Bearer oracle-master, content-type: application/json}
+      body: null
+    captures: [{name: billing-id, source: {body: {pointer: /0/server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [accept], ignore: []}
+  - request:
+      method: POST
+      path: /v1/mcp/server
+      headers: *admin
+      body:
+        server_name: refunds_tools
+        alias: refunds_tools
+        description: Refund approvals
+        url: http://127.0.0.1:9/refunds
+        transport: http
+        auth_type: none
+        mcp_info: {server_name: refunds_tools, description: Refund approvals, mcp_server_cost_info: null, tool_allowlist_enforced: false}
+        mcp_access_groups: []
+        allowed_tools: []
+        tool_name_to_display_name: {}
+        tool_name_to_description: {}
+        allow_all_keys: false
+        available_on_public_internet: true
+        delegate_auth_to_upstream: false
+        oauth_passthrough: false
+        dcr_bridge: false
+        static_headers: {}
+        env_vars: []
+    captures: [{name: refunds-id, source: {body: {pointer: /server_id}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /server_id, why: &id each peer generates its own server uuid4},
+      {pointer: /created_at, why: &clock each peer stamps the row with its own database clock},
+      {pointer: /updated_at, why: *clock}]}
+  # the refresh repeats server_ids, one per server, and the results keep that order
+  - request:
+      method: GET
+      path: "/v1/mcp/server/health?include_reachability=true&server_ids={{capture:billing-id:query}}&server_ids={{capture:refunds-id:query}}"
+      headers: *admin
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /1/server_id, why: *id}]}
+  # a refresh for one server returns only that server and sends no probe
+  - request:
+      method: GET
+      path: "/v1/mcp/server/health?include_reachability=true&server_ids={{capture:refunds-id:query}}"
+      headers: *admin
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /0/server_id, why: *id}]}
+  # the page always sends the flag; the same probe without it reports the reachable server as unknown
+  - request: {method: GET, path: "/v1/mcp/server/health?server_ids={{capture:billing-id:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/discover, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/openapi-registry, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/discover, headers: &member {authorization: Bearer sk-support, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/mcp/openapi-registry, headers: *member, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

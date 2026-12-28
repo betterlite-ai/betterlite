@@ -1,0 +1,30 @@
+name: passthrough-vgw-routes-watsonx-version-kept
+# A version query parameter the caller sends is kept as it is and no default is added.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+env:
+  WATSONX_API_BASE: "{{upstream}}"
+  WATSONX_TOKEN: oracle-vgw-watsonx-token
+request:
+  method: POST
+  path: /watsonx/ml/v1/text/tokenization?version=2023-05-29
+  headers:
+    authorization: Bearer oracle-vgw-master
+    content-type: application/json
+  body:
+    model_id: ibm/granite-13b-instruct-v2
+    project_id: oracle-vgw-project
+    input: Say hello.
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model_id: ibm/granite-13b-instruct-v2
+      result:
+        token_count: 3
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []

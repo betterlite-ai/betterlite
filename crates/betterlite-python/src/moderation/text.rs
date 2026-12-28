@@ -6,13 +6,12 @@ use super::error::{
 };
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
-use betterlite_openai::text_completion_execution::{
-    CompletionCallAnswer, CompletionExecutor, CompletionSend,
-};
+use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{
     CompletionPrompt, CompletionRequest, PromptRefusal,
 };
@@ -24,6 +23,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
 use serde::Serialize;
+use std::fmt::Display;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -31,6 +31,32 @@ pub(crate) enum TextAnswer {
     Text { response: Box<CompletionResponse> },
     Chunks { chunks: Vec<String> },
     Chat { messages: Vec<Json> },
+}
+
+pub(crate) struct StreamBudget {
+    chunks: usize,
+    bytes: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the text stream exceeds the buffer limit of 4096 chunks or 16 MiB")]
+pub(crate) struct StreamLimit;
+
+impl Default for StreamBudget {
+    fn default() -> Self {
+        Self {
+            chunks: 4096,
+            bytes: TransportLimits::DEFAULT.body_bytes,
+        }
+    }
+}
+
+impl StreamBudget {
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), StreamLimit> {
+        self.chunks = self.chunks.checked_sub(1).ok_or(StreamLimit)?;
+        self.bytes = self.bytes.checked_sub(bytes).ok_or(StreamLimit)?;
+        Ok(())
+    }
 }
 
 pub(crate) async fn call(
@@ -89,34 +115,31 @@ async fn answer_for(
         .iter()
         .filter_map(|name| arguments.extra.get(*name))
         .any(|value| !matches!(value, Json::Null));
-    if answered || session.executor.endpoint(deployment).await == CompletionEndpoint::Chat {
+    if answered || session.executor.endpoint(deployment) == CompletionEndpoint::Chat {
         return chat_messages(arguments, answered, facts.provider)
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
-    sent_text(
-        &session.executor,
-        deployment,
-        arguments,
-        facts,
-        &session.redactor,
-    )
-    .await
+    sent_text(session, deployment, arguments, facts).await
 }
 
 async fn sent_text(
-    executor: &CompletionExecutor,
+    session: &TextSession,
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
-    redactor: &Redactor,
 ) -> Result<TextAnswer, CallFailure> {
+    let executor = &session.executor;
+    let redactor = &session.redactor;
     let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
     let mut transport = executor
-        .text_transport(deployment, &request, streamed)
+        .text_transport(deployment, &request, streamed, &session.agent_hosts)
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
+    transport
+        .optional_params
+        .extend(arguments.provider_options.clone());
     forward_parameters(&request, &mut transport);
     let mut logger = TracingCompletionLog;
     let answer = executor
@@ -156,9 +179,15 @@ async fn collect_stream(
     redactor: &Redactor,
 ) -> Result<Vec<String>, CallFailure> {
     let mut kept: Vec<StreamChunk> = Vec::new();
+    let mut budget = StreamBudget::default();
     while let Some(item) = stream.next().await {
         let chunk =
             item.map_err(|error| provider_failure(&RawSource::Stream(&error), facts, redactor))?;
+        let bytes =
+            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
+        budget
+            .charge(bytes.len())
+            .map_err(|limit| internal_failure(&limit, facts))?;
         if !chunk.choices.is_empty() {
             kept.push(chunk);
             continue;
@@ -172,15 +201,18 @@ async fn collect_stream(
     }
     let mut chunks = Vec::with_capacity(kept.len());
     for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| encode_failure(&source, facts))?;
+        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
         let text =
-            serde_json::to_string(&shaped).map_err(|source| encode_failure(&source, facts))?;
+            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
         chunks.push(text);
     }
     Ok(chunks)
 }
 
-fn encode_failure(source: &serde_json::Error, facts: &CallFacts<'_>) -> CallFailure {
+fn internal_failure<Source>(source: &Source, facts: &CallFacts<'_>) -> CallFailure
+where
+    Source: Display,
+{
     raised(
         Raised::InternalServer,
         source.to_string(),

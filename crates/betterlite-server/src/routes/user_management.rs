@@ -1,4 +1,4 @@
-use self::enrollment::RequestEnrollment;
+use self::enrollment::{RequestEnrollment, StoredDefaultTeams};
 use self::error::{RouteError, exception, status_code};
 use super::team_member_writes::NativeEnrollment;
 use crate::auth::auth_identity::AuthContext;
@@ -20,7 +20,6 @@ use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::audit_events::sink::AuditEventSink;
-use betterlite_server_management::default_user_teams::enrollment::ConfiguredDefaultTeams;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
@@ -42,7 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::task::TaskTracker;
 
 mod enrollment;
-mod error;
+pub(crate) mod error;
 mod generation;
 mod hook;
 mod input;
@@ -84,8 +83,8 @@ fn install_defaults(state: &Arc<ServerState>, adder: Arc<dyn TeamMemberAdder>) {
         cadence: Arc::clone(&current.cadence),
         db_cache_expiry: current.db_cache_expiry,
         budget_reset: Arc::clone(&current.budget_reset),
-        enrollment: Arc::new(ConfiguredDefaultTeams {
-            settings: state.config.sections.default_user_teams.clone(),
+        enrollment: Arc::new(StoredDefaultTeams {
+            defaults: Arc::clone(&state.creation_defaults),
             adder,
         }),
         tasks: current.tasks.clone(),
@@ -193,31 +192,27 @@ impl Effects<'_> {
         let caller = CreateCaller::from_auth(auth)
             .map_err(|error| CreateError::Effect(RouteError::Caller(error)))?;
         let config = &self.engine.server.config.sections;
+        // new_user reads litellm.default_internal_user_params per request, which a stored row sets
+        let defaults = self.engine.server.creation_defaults.users();
         let zones = TimeZoneDatabase::from_env();
         let now = Utc::now();
+        let store = self.stores.read_target();
         let enrollment = RequestEnrollment {
             inner: &self.engine.teams,
             proxy: Mutex::new(None),
         };
         let run = CreateRun {
             effects: self,
-            duplicates: Some(&PostgresDuplicateLookup {
-                store: self.stores.writer.as_ref(),
-            }),
-            team_rows: &PostgresUserTeams {
-                store: self.stores.writer.as_ref(),
-            },
+            duplicates: Some(&PostgresDuplicateLookup { store }),
+            team_rows: &PostgresUserTeams { store },
             team_adder: &enrollment,
             org_adder: self,
             auth,
             caller: &caller,
             settings: CreateSettings {
                 fields: &config.user_fields,
-                defaults: config
-                    .auth_user_lookup
-                    .default_internal_user_params
-                    .as_ref(),
-                teams: &config.default_user_teams,
+                defaults: defaults.params.as_ref(),
+                teams: &defaults.teams,
                 reset: &config.budget_reset,
                 clocks: ResetClocks {
                     reset_now: now,

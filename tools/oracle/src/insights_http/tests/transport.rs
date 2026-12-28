@@ -137,6 +137,7 @@ async fn scripted_count(fixture: &AnthropicFixture, mut sender: SendRequest<Full
         status: StatusCode::OK,
         content_type: "application/json",
         body: Bytes::from_static(COUNT_REPLY),
+        delay: Duration::ZERO,
     });
     sender.ready().await.unwrap();
     let request = origin_request(Method::POST, COUNT_PATH)

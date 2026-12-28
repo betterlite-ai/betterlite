@@ -179,7 +179,7 @@ fn optional_params(extras: &OpaqueParams) -> Result<OptionalParams, ScanVendorEr
         }
     })
 }
-pub(in crate::guardrail_dispatch) fn build(
+pub(in crate::guardrail_dispatch) async fn build(
     ports: &ClassPorts,
     args: &AzureArgs,
     base: &GuardrailBase,
@@ -198,7 +198,8 @@ pub(in crate::guardrail_dispatch) fn build(
                 async_handler: ports.client.client.clone(),
             };
             AzureHook::PromptShield(Box::new(
-                AzurePromptShieldGuardrail::new(params, &*ports.secrets)
+                AzurePromptShieldGuardrail::new(params, &ports.secrets)
+                    .await
                     .map_err(ScanVendorError::from)?,
             ))
         }

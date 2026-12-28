@@ -5,7 +5,6 @@ use crate::bytez_stream_call::BytezStreamCall;
 use crate::bytez_stream_call::error::BytezStreamError;
 use crate::bytez_stream_call::stream::BytezCustomStream;
 use crate::operation::OperationError;
-use betterlite_config::sections::compatible_provider_settings::{CompatibleIdentity, Settings};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::bytez_wire::messages::RawMessage;
 use betterlite_openai::bytez_wire::{environment, params, request};
@@ -17,7 +16,6 @@ pub struct BytezContext<'call> {
     pub messages: &'call [RawMessage],
     pub optional_params: &'call Object,
     pub api_key: Option<&'call SecretString>,
-    pub settings: &'call Settings,
     pub drop_params: bool,
 }
 
@@ -42,12 +40,10 @@ pub async fn stream<'call>(
             },
         )));
     }
-    let (_, key) =
-        context
-            .settings
-            .resolve_identity(CompatibleIdentity::Bytez, None, context.api_key);
-    let headers = environment::validate_environment(Headers::new(), context.messages, key.as_ref())
-        .map_err(BindingError::from)?;
+    // the credential stage already ran _complete_bytez's key chain, so the context's key is sent as it came
+    let headers =
+        environment::validate_environment(Headers::new(), context.messages, context.api_key)
+            .map_err(BindingError::from)?;
     call.headers = sensitive_headers(&headers)?;
     call.url = environment::complete_url(&call.model).map_err(BindingError::from)?;
     call.provider = String::from("bytez");

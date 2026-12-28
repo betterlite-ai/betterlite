@@ -8,6 +8,7 @@ use betterlite_db::queues::pod_lock::{
     LockCache, LockCacheError, LockScript, NoPodLockEventSink, PodLockManager,
 };
 use betterlite_server_management::jobs::ptu::PTU_ROLLUP_SCHEDULE;
+use betterlite_server_management::key_rotation::registration::SCHEDULER_ID;
 use betterlite_server_management::ui_session_cleanup::CLEANUP_JOB_NAME;
 use chrono::TimeDelta;
 use uuid::Uuid;
@@ -16,16 +17,11 @@ use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::ports::{
     SpendExportKind, SpendExportSetup, SpendLockManager, VantageSetup,
 };
-use crate::background_jobs::register::register_on;
-use crate::background_jobs::{
-    KEY_ROTATION_JOB_ID, PROMETHEUS_BUDGET_JOB_ID, SPEND_CAPTURE_CHECK_JOB_ID,
-};
-use crate::job_scheduler::SchedulerError;
+use crate::background_jobs::{PROMETHEUS_BUDGET_JOB_ID, SPEND_CAPTURE_CHECK_JOB_ID};
 use crate::scheduled_job_stagger::NextRunTime;
 
 use super::support::{
-    FixedRng, assert_before, capture_logs, harness, harness_with, origin, period, register,
-    registered, store,
+    assert_before, capture_logs, harness, harness_with, origin, period, register, registered, store,
 };
 
 #[derive(Default)]
@@ -261,78 +257,19 @@ async fn a_negative_prometheus_budget_interval_is_refused() {
     assert_eq!(-1, value);
 }
 
+// the server owns key rotation and the UI session cleanup, so the lifespan's scheduler holds neither
 #[tokio::test(start_paused = true)]
-async fn key_rotation_is_off_without_the_flag() {
-    let harness = harness();
-    let scheduler = registered(&harness, 0).await;
-    assert!(scheduler.inner.get_job(KEY_ROTATION_JOB_ID).is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn key_rotation_registers_with_the_default_interval() {
+async fn registration_schedules_neither_key_rotation_nor_ui_cleanup() {
     let mut harness = harness();
     harness
         .environment
         .insert("LITELLM_KEY_ROTATION_ENABLED".to_owned(), "true".to_owned());
-    let scheduler = registered(&harness, 0).await;
-    let spec = &scheduler.specs[KEY_ROTATION_JOB_ID];
-    assert!(!spec.replace_existing);
-    assert_eq!(None, spec.misfire_grace_seconds);
-    assert_eq!(Some(86_400), period(&scheduler, KEY_ROTATION_JOB_ID));
-}
-
-#[tokio::test(start_paused = true)]
-async fn key_rotation_uses_the_environment_interval() {
-    let mut harness = harness();
-    harness
-        .environment
-        .insert("LITELLM_KEY_ROTATION_ENABLED".to_owned(), "true".to_owned());
-    harness.environment.insert(
-        "LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS".to_owned(),
-        "120".to_owned(),
-    );
-    let scheduler = registered(&harness, 0).await;
-    assert_eq!(Some(120), period(&scheduler, KEY_ROTATION_JOB_ID));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_negative_key_rotation_interval_skips_the_job_and_keeps_starting() {
-    let mut harness = harness();
-    harness
-        .environment
-        .insert("LITELLM_KEY_ROTATION_ENABLED".to_owned(), "true".to_owned());
-    harness.environment.insert(
-        "LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS".to_owned(),
-        "-5".to_owned(),
-    );
-    let (logs, _guard) = capture_logs();
-    let scheduler = registered(&harness, 0).await;
-    assert!(scheduler.inner.get_job(KEY_ROTATION_JOB_ID).is_none());
-    assert!(
-        scheduler
-            .inner
-            .get_job(SPEND_CAPTURE_CHECK_JOB_ID)
-            .is_some()
-    );
-    assert!(harness.events.position("start").is_some());
-    assert!(logs.contents().contains(
-        "Failed to setup key rotation job: LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS=-5 is not a usable number of seconds"
-    ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_negative_ui_session_cleanup_interval_skips_the_job_and_keeps_starting() {
-    let mut harness = harness();
     harness.environment.insert(
         "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED".to_owned(),
         "true".to_owned(),
     );
-    harness.environment.insert(
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS".to_owned(),
-        "-1".to_owned(),
-    );
-    let (logs, _guard) = capture_logs();
     let scheduler = registered(&harness, 0).await;
+    assert!(scheduler.inner.get_job(SCHEDULER_ID).is_none());
     assert!(scheduler.inner.get_job(CLEANUP_JOB_NAME).is_none());
     assert!(
         scheduler
@@ -340,73 +277,6 @@ async fn a_negative_ui_session_cleanup_interval_skips_the_job_and_keeps_starting
             .get_job(SPEND_CAPTURE_CHECK_JOB_ID)
             .is_some()
     );
-    assert!(harness.events.position("start").is_some());
-    assert!(logs.contents().contains(
-        "Failed to setup expired UI session key cleanup job: LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS=-1 is not a usable number of seconds"
-    ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn key_rotation_is_off_with_an_explicit_false() {
-    let mut harness = harness();
-    harness.environment.insert(
-        "LITELLM_KEY_ROTATION_ENABLED".to_owned(),
-        "false".to_owned(),
-    );
-    let scheduler = registered(&harness, 0).await;
-    assert!(scheduler.inner.get_job(KEY_ROTATION_JOB_ID).is_none());
-    assert!(
-        scheduler
-            .inner
-            .get_job(SPEND_CAPTURE_CHECK_JOB_ID)
-            .is_some()
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn ui_session_cleanup_is_off_with_an_explicit_false() {
-    let mut harness = harness();
-    harness.environment.insert(
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED".to_owned(),
-        "false".to_owned(),
-    );
-    let scheduler = registered(&harness, 0).await;
-    assert!(scheduler.inner.get_job(CLEANUP_JOB_NAME).is_none());
-    assert!(
-        scheduler
-            .inner
-            .get_job(SPEND_CAPTURE_CHECK_JOB_ID)
-            .is_some()
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_ui_session_cleanup_job_uses_its_own_id_and_no_replacement() {
-    let mut harness = harness();
-    harness.environment.insert(
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED".to_owned(),
-        "true".to_owned(),
-    );
-    harness.environment.insert(
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS".to_owned(),
-        "120".to_owned(),
-    );
-    let scheduler = registered(&harness, 0).await;
-    let spec = &scheduler.specs[CLEANUP_JOB_NAME];
-    assert!(!spec.replace_existing);
-    assert_eq!(None, spec.misfire_grace_seconds);
-    assert_eq!(Some(120), period(&scheduler, CLEANUP_JOB_NAME));
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_ui_session_cleanup_job_uses_the_default_interval() {
-    let mut harness = harness();
-    harness.environment.insert(
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED".to_owned(),
-        "true".to_owned(),
-    );
-    let scheduler = registered(&harness, 0).await;
-    assert_eq!(Some(86_400), period(&scheduler, CLEANUP_JOB_NAME));
 }
 
 #[tokio::test(start_paused = true)]
@@ -506,20 +376,11 @@ async fn every_locking_job_shares_the_one_lock() {
         "PROMETHEUS_URL".to_owned(),
         "http://prometheus:9090".to_owned(),
     );
-    harness
-        .environment
-        .insert("LITELLM_KEY_ROTATION_ENABLED".to_owned(), "true".to_owned());
-    harness.environment.insert(
-        "LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED".to_owned(),
-        "true".to_owned(),
-    );
     let scheduler = registered(&harness, 0).await;
     let entries = harness.locks.entries();
     let names: Vec<&str> = entries.iter().map(|(name, _lock)| name.as_str()).collect();
     assert!(names.contains(&"budget_reset"));
     assert!(names.contains(&"fallback_stats"));
-    assert!(names.contains(&"key_rotation"));
-    assert!(names.contains(&"ui_session_cleanup"));
     assert!(
         entries
             .iter()
@@ -531,22 +392,4 @@ async fn every_locking_job_shares_the_one_lock() {
     let runs = harness.capture.runs();
     assert_eq!(1, runs.len());
     assert!(Arc::ptr_eq(&runs[0].1, &harness.lock));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_second_registration_rejects_a_job_without_replace_existing() {
-    let mut harness = harness();
-    harness
-        .environment
-        .insert("LITELLM_KEY_ROTATION_ENABLED".to_owned(), "true".to_owned());
-    let (mut scheduler, first) = register(&harness, 0).await;
-    first.unwrap();
-    let inputs = harness.inputs();
-    let mut rng = FixedRng(0);
-    let second = register_on(&mut scheduler, &inputs, &mut rng).await;
-    let Some(BackgroundJobError::Scheduler(SchedulerError::ConflictingId { id })) = second.err()
-    else {
-        panic!("expected a conflicting id error");
-    };
-    assert_eq!(KEY_ROTATION_JOB_ID, id);
 }

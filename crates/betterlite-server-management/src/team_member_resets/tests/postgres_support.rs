@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::BASELINE;
@@ -79,7 +80,11 @@ impl Harness {
     }
 
     pub(super) fn resets(&self) -> PostgresMemberResets {
-        PostgresMemberResets::new(Arc::new(self.store.clone()), 5.0_f64, TaskTracker::new())
+        PostgresMemberResets::new(
+            &RoutedStores::writer_only(Arc::new(self.store.clone())),
+            5.0_f64,
+            TaskTracker::new(),
+        )
     }
 
     async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {

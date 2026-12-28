@@ -83,9 +83,10 @@ macro_rules! router_completion {
                 &self,
                 $bound: &$call,
             ) -> Result<ClassifierReply, ClassifierCallError> {
-                let format: Json = serde_json::to_value($format)
-                    .and_then(serde_json::from_value)
-                    .map_err(ClassifierPortError::from)?;
+                // serde_json's Value sorts object keys in this workspace, and the text keeps the format's field order
+                let text = serde_json::to_string($format).map_err(ClassifierPortError::from)?;
+                let format: Json =
+                    serde_json::from_str(&text).map_err(ClassifierPortError::from)?;
                 let view = CallView {
                     model: &$bound.model,
                     messages: &$bound.messages,
@@ -117,6 +118,6 @@ router_completion!(
     CapabilityCompletion,
     CapabilityCall,
     call,
-    response_format(call.response_format),
+    &response_format(call.response_format),
     Some(call.max_output_tokens)
 );

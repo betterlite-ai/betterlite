@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 betterlite-env = { path = "../betterlite-env" }
 betterlite-redact = { path = "../betterlite-redact" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 hex.workspace = true
 indexmap = { version = "2.14.2", features = ["serde"] }
@@ -30,6 +31,7 @@ tracing.workspace = true
 url = "2.5.8"
 
 [dev-dependencies]
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 crc16 = "0.4.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

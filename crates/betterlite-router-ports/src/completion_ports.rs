@@ -1,3 +1,4 @@
+pub(crate) mod affinity_parts;
 pub mod api_base;
 mod chains;
 pub mod clients;

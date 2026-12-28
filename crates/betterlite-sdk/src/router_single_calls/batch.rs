@@ -38,7 +38,10 @@ pub(super) async fn batch_calls(
             let mut single = request.clone();
             single.insert(String::from(MODEL), Json::Text(model.clone()));
             single.insert(String::from(MESSAGES), messages.clone());
-            pending.push(async move { (calls.completion.acompletion(single).await, Some(index)) });
+            pending.push(async move {
+                let answer = calls.completion.acompletion(single, None, None).await;
+                (answer, Some(index))
+            });
         }
     }
     join_all(pending).await

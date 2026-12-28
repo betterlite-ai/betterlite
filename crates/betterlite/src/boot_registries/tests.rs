@@ -1,25 +1,34 @@
 #![cfg(test)]
 
+use std::fs;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
 
 use super::BootRegistries;
+use super::test_support::{loaded_config, mcp_registry};
 use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::non_llm::load_non_llm_configs;
 use crate::config_boot::test_support::config_from_yaml;
 
+fn empty_ports(agents: Arc<AgentRegistry>, vectors: Arc<VectorStores>) -> BootRegistries {
+    let config = loaded_config("{}");
+    let hooks = Arc::new(PythonHooks::new(None));
+    BootRegistries::new(agents, Vec::new(), mcp_registry(&config), hooks, vectors)
+}
+
 fn registries() -> (Arc<AgentRegistry>, BootRegistries) {
     let registry = Arc::new(AgentRegistry::default());
-    let ports = BootRegistries::new(Arc::clone(&registry), Arc::default());
+    let ports = empty_ports(Arc::clone(&registry), Arc::default());
     (registry, ports)
 }
 
 fn vector_registries() -> (Arc<VectorStores>, BootRegistries) {
     let vectors = Arc::new(VectorStores::default());
-    let ports = BootRegistries::new(Arc::new(AgentRegistry::default()), Arc::clone(&vectors));
+    let ports = empty_ports(Arc::new(AgentRegistry::default()), Arc::clone(&vectors));
     (vectors, ports)
 }
 
@@ -134,38 +143,6 @@ async fn boot_agents_empty_list_boots() {
     assert!(names(&registry).is_empty());
 }
 
-#[tokio::test]
-async fn boot_unbuilt_mcp_tools() {
-    let config = config_from_yaml("mcp_tools:\n  - name: one\n");
-    let (_registry, ports) = registries();
-    let error = load_non_llm_configs(&config, None, &ports)
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), "mcp_tools failed");
-    let (step, source) = step_of(error);
-    assert_eq!(step, "mcp_tools");
-    assert_eq!(
-        source,
-        "mcp_tools is set in the config, but its support is not built yet"
-    );
-}
-
-#[tokio::test]
-async fn boot_unbuilt_mcp_servers() {
-    let config = config_from_yaml("mcp_servers:\n  - server_name: one\n");
-    let (_registry, ports) = registries();
-    let error = load_non_llm_configs(&config, None, &ports)
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), "mcp_servers failed");
-    let (step, source) = step_of(error);
-    assert_eq!(step, "mcp_servers");
-    assert_eq!(
-        source,
-        "mcp_servers is set in the config, but its support is not built yet"
-    );
-}
-
 const ONE_STORE: &str = "vector_store_registry:\n  - vector_store_name: docs\n    litellm_params:\n      vector_store_id: vs-1\n      custom_llm_provider: openai\n      vector_store_description: team docs\n";
 
 #[tokio::test]
@@ -245,4 +222,130 @@ async fn boot_unbuilt_keys_left_empty() {
     let (registry, ports) = registries();
     load_non_llm_configs(&config, None, &ports).await.unwrap();
     assert!(names(&registry).is_empty());
+}
+
+const TWO_SERVERS: &str = "mcp_servers:\n  github:\n    url: https://mcp.example.com/mcp\n    transport: http\n  linear:\n    url: https://linear.example.com/mcp\n    transport: http\nlitellm_settings:\n  mcp_aliases:\n    gh: github\n";
+
+#[tokio::test]
+async fn mcp_servers_with_an_alias_land_in_the_registry() {
+    let loaded = loaded_config(TWO_SERVERS);
+    let mcp = mcp_registry(&loaded);
+    let ports = BootRegistries::new(
+        Arc::new(AgentRegistry::default()),
+        Vec::new(),
+        Arc::clone(&mcp),
+        Arc::new(PythonHooks::new(None)),
+        Arc::default(),
+    );
+    load_non_llm_configs(&config_from_yaml(TWO_SERVERS), None, &ports)
+        .await
+        .unwrap();
+    let held = mcp.servers.read().await;
+    let servers = held.get_registry();
+    assert_eq!(servers.len(), 2);
+    let names = mcp.config_servers.read().unwrap();
+    assert_eq!(names.len(), 2);
+    let github = &names[&servers[0].fields.server_id];
+    assert_eq!(github.fields.server_name.as_deref(), Some("github"));
+    assert_eq!(github.fields.alias.as_deref(), Some("gh"));
+    let linear = &names[&servers[1].fields.server_id];
+    assert_eq!(linear.fields.server_name.as_deref(), Some("linear"));
+    assert_eq!(linear.fields.alias, None);
+}
+
+#[tokio::test]
+async fn mcp_servers_list_is_refused_as_the_mcp_servers_step() {
+    let (_registry, ports) = registries();
+    let config = config_from_yaml("mcp_servers:\n  - server_name: one\n");
+    let error = load_non_llm_configs(&config, None, &ports)
+        .await
+        .unwrap_err();
+    let (step, source) = step_of(error);
+    assert_eq!(step, "mcp_servers");
+    assert!(
+        source.starts_with("mcp_servers must be a mapping"),
+        "{source}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_tools_import_their_handler_next_to_the_config_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.yaml");
+    let source = "def run():\n    return \"ran\"\n";
+    fs::write(directory.path().join("b9997_tools.py"), source).unwrap();
+    let yaml = "mcp_tools:\n  - name: first\n    description: runs\n    handler: b9997_tools.run\n";
+    fs::write(&config_path, yaml).unwrap();
+    let loaded = loaded_config(yaml);
+    let mcp = mcp_registry(&loaded);
+    let ports = BootRegistries::new(
+        Arc::new(AgentRegistry::default()),
+        loaded.sections.mcp_tools.entries.clone(),
+        Arc::clone(&mcp),
+        Arc::new(PythonHooks::new(Some(config_path.clone()))),
+        Arc::default(),
+    );
+    load_non_llm_configs(&config_from_yaml(yaml), Some(&config_path), &ports)
+        .await
+        .unwrap();
+    let names: Vec<String> = mcp
+        .tools
+        .list_tools(None)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(names, ["first"]);
+}
+
+#[tokio::test]
+async fn mcp_tools_import_failure_is_the_mcp_tools_step() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.yaml");
+    let yaml = "mcp_tools:\n  - {name: first, description: runs, handler: json.dumps}\n  - {name: missing, description: fails, handler: b9997_missing.run}\n  - {name: later, description: skipped, handler: json.loads}\n";
+    fs::write(&config_path, yaml).unwrap();
+    let loaded = loaded_config(yaml);
+    let ports = BootRegistries::new(
+        Arc::new(AgentRegistry::default()),
+        loaded.sections.mcp_tools.entries.clone(),
+        mcp_registry(&loaded),
+        Arc::new(PythonHooks::new(Some(config_path.clone()))),
+        Arc::default(),
+    );
+    let error = load_non_llm_configs(&config_from_yaml(yaml), Some(&config_path), &ports)
+        .await
+        .unwrap_err();
+    let (step, source) = step_of(error);
+    assert_eq!(step, "mcp_tools");
+    assert!(source.contains("b9997_missing.run"), "{source}");
+    let tools = ports.mcp.tools.list_tools(None);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "first");
+}
+
+#[tokio::test]
+async fn mcp_null_aliases_leave_the_server_unaliased() {
+    let (_agents, ports) = registries();
+    let config = config_from_yaml(
+        "mcp_servers:\n  docs: {url: https://docs.example.org/mcp, transport: http}\nlitellm_settings:\n  mcp_aliases: null\n",
+    );
+    load_non_llm_configs(&config, None, &ports).await.unwrap();
+    let held = ports.mcp.servers.read().await;
+    let servers = held.get_registry();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].fields.alias, None);
+}
+
+#[tokio::test]
+async fn mcp_bad_aliases_fail_the_servers_step() {
+    let (_agents, ports) = registries();
+    let config = config_from_yaml(
+        "mcp_servers:\n  docs: {url: https://docs.example.org/mcp, transport: http}\nlitellm_settings:\n  mcp_aliases: [help]\n",
+    );
+    let error = load_non_llm_configs(&config, None, &ports)
+        .await
+        .unwrap_err();
+    let (step, source) = step_of(error);
+    assert_eq!(step, "mcp_servers");
+    assert!(source.contains("litellm_settings.mcp_aliases"), "{source}");
+    assert!(ports.mcp.servers.read().await.get_registry().is_empty());
 }

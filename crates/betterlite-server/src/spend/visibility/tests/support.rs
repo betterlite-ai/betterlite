@@ -8,6 +8,7 @@ use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, NoDefaultTeams, PortError};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -167,7 +168,7 @@ pub(super) fn visibility(
 
 pub(super) fn postgres(seeded: &Seeded, users: Vec<LiteLLMUserTable>) -> SpendLogVisibility {
     let store = PostgresVisibility {
-        store: seeded.store.clone(),
+        stores: RoutedStores::writer_only(Arc::new(seeded.store.clone())),
     };
     visibility(Arc::new(store), users)
 }

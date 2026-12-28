@@ -13,6 +13,7 @@ use betterlite_server::health_shared::background::DeploymentSource;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use jiff::tz::TimeZoneDatabase;
 use rand::rngs::SysError;
 use secrecy::SecretString;
@@ -22,17 +23,18 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing_subscriber::{Registry, filter::Targets, reload};
 
-use crate::background_jobs::BackgroundJobInputs;
 use crate::lifespan::error::StepError;
 
 use self::router::SharedModelListCache;
 
 mod budget;
 mod health;
+mod model_cost;
 mod redis;
+mod roi;
 mod router;
 pub mod shutdown;
-mod shutdown_ports;
+pub(super) mod shutdown_ports;
 mod startup;
 mod startup_helpers;
 mod tests;
@@ -79,7 +81,6 @@ impl PromptDetectors {
 pub struct StartupResources {
     pub cache_targets: Option<Arc<CacheAttachTargets>>,
     pub cache_usage: Option<Arc<RedisCache>>,
-    pub background_jobs: Option<BackgroundJobInputs>,
     pub router: Option<Arc<RouterHandle>>,
     pub credentials: Option<CredentialSource>,
     pub health_results: Option<Arc<HealthResultsCache>>,
@@ -90,7 +91,6 @@ pub struct StartupResources {
 struct InstalledResources {
     cache_targets: Option<Arc<CacheAttachTargets>>,
     cache_usage: Option<Arc<RedisCache>>,
-    background_jobs: Option<BackgroundJobInputs>,
     router: Arc<RouterHandle>,
     credentials: CredentialSource,
     health_results: Arc<HealthResultsCache>,
@@ -111,6 +111,7 @@ pub struct ProductionStartup {
     detectors: RwLock<Arc<PromptDetectors>>,
     zones: Mutex<TimeZoneDatabase>,
     live: Mutex<SettingsStore>,
+    spend_runtime: SpendRuntimeSlot,
 }
 impl ProductionStartup {
     #[must_use]
@@ -118,7 +119,6 @@ impl ProductionStartup {
         let resources = InstalledResources {
             cache_targets: None,
             cache_usage: None,
-            background_jobs: None,
             router: Arc::new(RouterHandle::default()),
             credentials: Arc::new(CredentialSnapshot::default),
             health_results: Arc::new(HealthResultsCache::default()),
@@ -134,7 +134,14 @@ impl ProductionStartup {
             detectors: RwLock::default(),
             zones: Mutex::new(TimeZoneDatabase::bundled()),
             live: Mutex::new(SettingsStore::from(Section::GeneralSettings)),
+            spend_runtime: SpendRuntimeSlot::default(),
         }
+    }
+    // the slot production_parts also hands to stop's spend ports, so stop drains the runtime start installs
+    #[must_use]
+    pub fn with_spend_runtime(mut self, slot: SpendRuntimeSlot) -> Self {
+        self.spend_runtime = slot;
+        self
     }
     pub fn install_resources(&self, incoming: StartupResources) {
         let mut held = self
@@ -143,9 +150,6 @@ impl ProductionStartup {
             .unwrap_or_else(PoisonError::into_inner);
         held.cache_targets = incoming.cache_targets.or_else(|| held.cache_targets.take());
         held.cache_usage = incoming.cache_usage.or_else(|| held.cache_usage.take());
-        held.background_jobs = incoming
-            .background_jobs
-            .or_else(|| held.background_jobs.take());
         if let Some(router) = incoming.router {
             held.router = router;
         }

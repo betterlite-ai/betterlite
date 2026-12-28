@@ -10,11 +10,11 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use jiff::tz::TimeZoneDatabase;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +31,7 @@ pub struct CostInputs<'run> {
     pub environment: &'run BTreeMap<String, String>,
     pub bundled_catalog: &'run Arc<ModelCatalog>,
     pub http: &'run ProxiedClient,
+    pub overrides: &'run Arc<RuntimeOverrides>,
 }
 
 // The shared cost resource, built once from the bundled price map, the configured model names and the cost adjustments; the router attempt's metadata step holds the same service.
@@ -41,13 +42,15 @@ pub struct Slot {
 impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
+        let snapshot = shared.model_cost.load();
         Self {
             service: build_cost_service(
                 config,
                 CostInputs {
                     environment: &shared.environment,
-                    bundled_catalog: &shared.bundled_catalog,
+                    bundled_catalog: &snapshot.catalog,
                     http: &shared.http,
+                    overrides: &shared.config_sync.runtime_overrides,
                 },
                 TimeZoneDatabase::from_env(),
             )
@@ -83,7 +86,6 @@ pub fn build_cost_service(
         known_model_names,
         custom_providers: BTreeSet::new(),
         environment: inputs.environment.clone(),
-        registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
@@ -101,6 +103,7 @@ pub fn build_cost_service(
         &config.sections.cost_adjustments,
         Policies::native(),
         database,
+        Arc::clone(inputs.overrides),
     )?
     .with_model_info(hf, cache, metadata.together))
 }

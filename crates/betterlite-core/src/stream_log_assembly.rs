@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 mod anthropic;
 mod chat;
 pub mod gemini;
-mod responses;
+pub mod responses;
 mod served;
 mod tests;
 
@@ -71,6 +71,7 @@ impl StreamAssembler for LoggedStreamAssembler {
                 let (SuccessResult::Other(response)
                 | SuccessResult::Chat(response)
                 | SuccessResult::Chunk(response)
+                | SuccessResult::Typed(response)
                 | SuccessResult::Embeddings(response)) = &mut result;
                 if let Json::Object(fields) = response
                     && let Some(usage) = state

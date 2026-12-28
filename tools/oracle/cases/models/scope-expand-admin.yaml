@@ -1,0 +1,17 @@
+name: models-scope-expand-admin
+config: |
+  model_list:
+    - {model_name: oracle-chat, litellm_params: {model: openai/oracle-chat}}
+    - {model_name: spare, litellm_params: {model: openai/oracle-spare}}
+env: {}
+request:
+  method: GET
+  path: /v1/models?scope=expand
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

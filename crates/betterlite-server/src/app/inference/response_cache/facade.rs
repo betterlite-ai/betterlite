@@ -13,6 +13,7 @@ use betterlite_cache::disk::DiskCache;
 use betterlite_cache::envelope::backend::StoredBackend;
 use betterlite_cache::envelope::facade::{Clock, ResponseCache};
 use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_redact::secret::Redactor;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_ops::cache_routes::admin::CacheAdminError;
@@ -24,8 +25,8 @@ pub(crate) type StepCache = ResponseCache<ErrorLogger, SilentConsole>;
 const REPLACE_EXISTING: bool = false;
 
 // litellm.cache.cache, whichever backend the slot holds, behind the storage contract the envelope reads
-struct SlotBackend {
-    cache: Arc<Cache>,
+pub(crate) struct SlotBackend {
+    pub(crate) cache: Arc<Cache>,
 }
 
 // the Redis cache answers its decoder's values and its own errors, so the contract reads it through this
@@ -46,7 +47,10 @@ enum Store<'slot> {
 }
 
 // the envelope over the cache the slot holds right now, read through its own backend
-pub(crate) fn slot_facade(cache: &Arc<Cache>) -> Result<StepCache, CacheAdminError> {
+pub(crate) fn slot_facade(
+    cache: &Arc<Cache>,
+    redactor: Arc<Redactor>,
+) -> Result<StepCache, CacheAdminError> {
     let clock: Clock = Arc::new(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -58,7 +62,7 @@ pub(crate) fn slot_facade(cache: &Arc<Cache>) -> Result<StepCache, CacheAdminErr
             cache: Arc::clone(cache),
         }),
     });
-    cache_facade(cache, backend, clock)
+    cache_facade(cache, backend, clock, redactor)
 }
 
 fn adapter<Failure>(operation: &'static str, source: Failure) -> BackendError
@@ -76,10 +80,10 @@ fn stored_value(value: CachedValue) -> CacheValue {
     match value {
         CachedValue::Null => CacheValue::Null,
         CachedValue::Boolean(flag) => CacheValue::Boolean(flag),
-        CachedValue::Number(number) => match number.as_i64() {
-            Some(integer) => CacheValue::Integer(integer),
-            None => number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
-        },
+        CachedValue::Number(number) => number.as_i64().map_or_else(
+            || number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
+            CacheValue::Integer,
+        ),
         CachedValue::Text(text) => CacheValue::Text(text),
         CachedValue::Array(items) => {
             CacheValue::Array(items.into_iter().map(stored_value).collect())

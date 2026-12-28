@@ -29,7 +29,12 @@ const OLLAMA_PREFIX: &str = "ollama/";
 pub(super) struct ProviderEndpointListing {
     client: ProxiedClient,
     credentials: SelfHostedCredentials,
-    ollama_catalog: Vec<String>,
+}
+
+// one listing's endpoint calls, with the ollama names of the map that listing read
+pub(super) struct EndpointCall<'call> {
+    pub(super) endpoint: &'call ProviderEndpointListing,
+    pub(super) ollama_catalog: &'call [String],
 }
 
 impl ProviderEndpointListing {
@@ -37,24 +42,25 @@ impl ProviderEndpointListing {
         Self {
             client: shared.client.clone(),
             credentials: SelfHostedCredentials::from_config(config),
-            ollama_catalog: ollama_catalog(&shared.bundled_catalog),
         }
     }
+}
 
+impl EndpointCall<'_> {
     // OllamaModelInfo.get_models over the shared client; a failed tags call falls back to the catalog's list
     fn ollama_models(&self, credentials: ListingCredentials<'_>) -> Vec<String> {
-        let transport = ServerHttp(&self.client);
+        let transport = ServerHttp(&self.endpoint.client);
         OllamaModels {
-            settings: &self.credentials.ollama,
-            globals: &self.credentials.globals,
-            catalog: &self.ollama_catalog,
+            settings: &self.endpoint.credentials.ollama,
+            globals: &self.endpoint.credentials.globals,
+            catalog: self.ollama_catalog,
             transport: &transport,
         }
         .get_models(credentials.api_base, credentials.api_key)
     }
 }
 
-impl ModelListing for ProviderEndpointListing {
+impl ModelListing for EndpointCall<'_> {
     type Error = LemonadeError;
 
     fn get_models(
@@ -72,8 +78,8 @@ impl ModelListing for ProviderEndpointListing {
                 // LemonadeChatConfig.get_models is async and ModelListing is synchronous, so the call bridges into the runtime
                 block_in_place(|| {
                     Handle::current().block_on(lemonade::get_models(
-                        &self.client,
-                        &self.credentials.lemonade,
+                        &self.endpoint.client,
+                        &self.endpoint.credentials.lemonade,
                         deployment,
                         LEMONADE_TIMEOUT,
                     ))
@@ -88,7 +94,7 @@ impl ModelListing for ProviderEndpointListing {
 }
 
 // litellm.models_by_provider["ollama"] for this server: the catalog's ollama entries, unprefixed so catalog_models() prefixes them back
-fn ollama_catalog(catalog: &ModelCatalog) -> Vec<String> {
+pub(super) fn ollama_catalog(catalog: &ModelCatalog) -> Vec<String> {
     let mut names: Vec<String> = catalog
         .lookup
         .keys()

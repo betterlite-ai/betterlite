@@ -134,6 +134,7 @@ pub(crate) fn chat_stream(body: Json, converted_from_mock: bool) -> CallOutcome 
         model_response: body,
         json_mode: false,
         converted_from_mock,
+        additional_headers: IndexMap::new(),
     })
 }
 
@@ -513,6 +514,7 @@ pub(crate) fn result_label(result: &SuccessResult) -> &'static str {
         SuccessResult::Chat(_) => "chat",
         SuccessResult::Embeddings(_) => "embeddings",
         SuccessResult::Chunk(_) => "chunk",
+        SuccessResult::Typed(_) => "typed",
         SuccessResult::Other(_) => "other",
     }
 }

@@ -1,0 +1,23 @@
+# B7971 through B8702's mount: a named register for a non-OAuth server reaches the registration flow, whose OAuth gate answers 400 server_not_oauth2
+name: mcp-oauth-browser-register-non-oauth-server-400
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oauth-browser-master
+  mcp_servers:
+    plain:
+      url: https://mcp.example.test/mcp
+      transport: http
+      auth_type: none
+env: {}
+request:
+  method: POST
+  path: /plain/register
+  headers: {host: proxy.example.test, content-type: application/json}
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

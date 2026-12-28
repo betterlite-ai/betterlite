@@ -6,6 +6,7 @@ use super::{
     TRANSLATIONS, TranslationCall,
 };
 use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -38,6 +39,7 @@ fn hook() -> GuardrailToApply<Record> {
             r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
         )
         .unwrap(),
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }

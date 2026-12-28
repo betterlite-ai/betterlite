@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_anthropic::native_compaction::protocol::{CompactionProtocol, Mapping};
+use betterlite_anthropic::native_compaction::protocol::CompactionProtocol;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -22,7 +22,7 @@ use serde_json::Number;
 
 use super::{
     ANSWER_JSON, assemble_with_targets, environment, json, json_request, model_of, object_fields,
-    response_body, state_from,
+    proxy_seam, response_body, state_from,
 };
 use crate::state::ServerState;
 
@@ -139,12 +139,15 @@ impl CallTarget for Compacting {
 }
 
 fn assembled(state: &Arc<ServerState>, target: &Arc<Compacting>) -> RouterCompletion {
-    let runtime = state.token_limits.as_ref().unwrap();
+    let seam = proxy_seam(state).unwrap();
     let async_stand_in = Arc::clone(target);
     let sync_stand_in = Arc::clone(target);
     let async_target: Arc<dyn CallTarget> = async_stand_in;
     let sync_target: Arc<dyn CallTarget> = sync_stand_in;
-    assemble_with_targets(state, runtime, async_target, sync_target).unwrap()
+    assemble_with_targets(state, &seam, async_target, sync_target)
+        .unwrap()
+        .assembled
+        .completion
 }
 
 fn router_state(settings: &str) -> Arc<ServerState> {
@@ -226,7 +229,7 @@ async fn compaction_summarizes_a_long_request() {
     let completion = assembled(&state, &target);
     let request = long_request("auto-compact");
     let original = turns(&request);
-    let body = response_body(completion.acompletion(request).await.unwrap());
+    let body = response_body(completion.acompletion(request, None, None).await.unwrap());
     assert_eq!(text_of(object_fields(&body).get("id")), "answer");
     let seen = target.seen();
     assert_eq!(seen.len(), 2);
@@ -263,7 +266,7 @@ async fn compaction_passes_a_short_request() {
     let completion = assembled(&state, &target);
     response_body(
         completion
-            .acompletion(short_request("auto-compact"))
+            .acompletion(short_request("auto-compact"), None, None)
             .await
             .unwrap(),
     );
@@ -282,7 +285,7 @@ async fn compaction_passes_an_unarmed_group() {
     let completion = assembled(&state, &target);
     response_body(
         completion
-            .acompletion(long_request("tier-model"))
+            .acompletion(long_request("tier-model"), None, None)
             .await
             .unwrap(),
     );
@@ -301,7 +304,7 @@ async fn compaction_summarizes_once_per_call() {
     let completion = assembled(&state, &target);
     response_body(
         completion
-            .acompletion(long_request("auto-compact"))
+            .acompletion(long_request("auto-compact"), None, None)
             .await
             .unwrap(),
     );
@@ -319,14 +322,17 @@ async fn compaction_keeps_a_pending_request_eligible() {
     let completion = assembled(&state, &target);
     response_body(
         completion
-            .acompletion(long_request("auto-compact"))
+            .acompletion(long_request("auto-compact"), None, None)
             .await
             .unwrap(),
     );
     assert_eq!(target.children().len(), 1);
     assert_eq!(target.parents().len(), 1);
     assert_compacted(&target.parents()[0]);
-    let Err(error) = completion.acompletion(long_request("tier-model")).await else {
+    let Err(error) = completion
+        .acompletion(long_request("tier-model"), None, None)
+        .await
+    else {
         panic!("a plain group answered a request over its window");
     };
     assert!(matches!(error.class, ErrorClass::ContextWindowExceeded(_)));
@@ -338,7 +344,10 @@ async fn compaction_answers_the_summary_error() {
     let state = router_state("");
     let target = compacting(0, true);
     let completion = assembled(&state, &target);
-    let Err(error) = completion.acompletion(long_request("auto-compact")).await else {
+    let Err(error) = completion
+        .acompletion(long_request("auto-compact"), None, None)
+        .await
+    else {
         panic!("the call answered although the compactor failed");
     };
     assert!(matches!(error.class, ErrorClass::BadRequest(_)));
@@ -353,7 +362,8 @@ async fn the_summary_router_answers_an_error_until_bound_and_after_its_router_is
     let target = compacting(0, false);
     let completion = assembled(&state, &target);
     let summary = RouterSummary::default();
-    let payload = Mapping::new();
+    // a payload ChatCall reads, so the answer comes from the router the summary resolves
+    let payload = json_request(r#"{"model":"tier-model","messages":[]}"#);
     let privacy = PrivacyContext::default();
     let Err(CompactionPortError::Summary(unbound)) = summary
         .dispatch(CompactionProtocol::Chat, &payload, privacy)
@@ -370,11 +380,11 @@ async fn the_summary_router_answers_an_error_until_bound_and_after_its_router_is
         .dispatch(CompactionProtocol::Messages, &payload, privacy)
         .await
     else {
-        panic!("the summary router answered a messages summary");
+        panic!("the summary router answered a messages summary with no RouterGeneric bound");
     };
     assert_eq!(
         messages.to_string(),
-        "RouterCompletion compacts through its chat completion only"
+        "the compaction summary router is not bound"
     );
     drop(completion);
     let Err(CompactionPortError::Summary(gone)) = summary

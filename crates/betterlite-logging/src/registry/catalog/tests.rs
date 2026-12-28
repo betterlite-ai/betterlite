@@ -99,6 +99,20 @@ fn catalog() -> LoggerCatalog {
     LoggerCatalog::new(inputs())
 }
 
+// a FinOps exporter is a logger in name only: one build that its export job finds again by name
+pub(super) fn assert_named_base_logger(name: &str) {
+    let catalog = catalog();
+    let logger = catalog
+        .resolve_logger(name)
+        .expect("the name is available")
+        .expect("the factory builds a logger");
+    assert_eq!(logger.callback_name(), name);
+    let existing = catalog.existing(name).expect("the export job finds it");
+    assert!(Arc::ptr_eq(&logger, &existing));
+    assert!(!logger.reads_call_details());
+    assert!(logger.cold_storage_target().is_none());
+}
+
 fn counting_catalog(builds: &Arc<AtomicUsize>) -> LoggerCatalog {
     let counter = Arc::clone(builds);
     LoggerCatalog {

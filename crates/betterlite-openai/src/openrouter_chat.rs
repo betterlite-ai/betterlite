@@ -40,18 +40,18 @@ pub struct ChatReply {
     pub additional_headers: AdditionalHeaders,
 }
 
-impl<P: ChatPolicy> OpenrouterConfig<P> {
-    #[must_use]
-    pub fn supported_params(&self, model: &str) -> Vec<&'static str> {
-        let mut params = self.policy.supported_params(model);
-        for extra in OPENROUTER_ONLY_PARAMS {
-            if !params.contains(&extra) {
-                params.push(extra);
-            }
+// OpenrouterConfig's list: the parent list, then reasoning_effort and thinking where it lacks them
+#[must_use]
+pub fn openrouter_params(mut params: Vec<&'static str>) -> Vec<&'static str> {
+    for extra in OPENROUTER_ONLY_PARAMS {
+        if !params.contains(&extra) {
+            params.push(extra);
         }
-        params
     }
+    params
+}
 
+impl<P: ChatPolicy> OpenrouterConfig<P> {
     pub fn map_openai_params(&self, model: &str, supplied: &Object, optional_params: &mut Object) {
         let mut requested = supplied.clone();
         if requested.get("reasoning_effort").and_then(Json::as_str) == Some("max") {

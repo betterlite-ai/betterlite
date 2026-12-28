@@ -11,7 +11,9 @@ use betterlite_router::prompt_dispatch::ports::{
 };
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
-use betterlite_sdk::router_completion::types::{AsyncAnswer, PromptCalls, RouterError};
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, AttemptScope, PromptCalls, RouterError,
+};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
@@ -87,7 +89,8 @@ async fn factory_reaches_prompt_calls(
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), text("greeting"));
     request.insert(String::from("original_function"), text("_acompletion"));
-    let calls = PromptCalls(&router);
+    let scope = AttemptScope::default();
+    let calls = PromptCalls(&router, &scope);
     let reply = router.parts.prompts.factory(calls, request).await.unwrap();
     let sent = lock(&target.seen).clone();
     assert_eq!(sent.len(), direct_calls);
@@ -127,7 +130,8 @@ async fn prompt_call_keeps_deployment() {
     );
     let mut request = chat_request("chat");
     request.insert(String::from("prompt_id"), text("greeting"));
-    let calls = PromptCalls(&router);
+    let scope = AttemptScope::default();
+    let calls = PromptCalls(&router, &scope);
     router.parts.prompts.factory(calls, request).await.unwrap();
     let sent = lock(&target.seen).clone();
     let [call] = sent.as_slice() else {
@@ -199,10 +203,11 @@ async fn specific_deployment_is_a_boolean(
     let router = named_like_a_model();
     let adapter = prompts_over(Arc::clone(&router));
     let gateway = unmanaged(Arc::clone(&router));
+    let scope = AttemptScope::default();
     let ports = AdapterPorts {
         adapter: &adapter,
         router,
-        calls: PromptCalls(&gateway),
+        calls: PromptCalls(&gateway, &scope),
     };
     let messages = vec![text("hi")];
     let picked = ports
@@ -238,10 +243,11 @@ async fn aliases_reach_prompt_deployments() {
     assert!(adapter.is_prompt_management_model("prompts"));
     assert!(!adapter.is_prompt_management_model("missing"));
     let gateway = unmanaged(Arc::clone(&router));
+    let scope = AttemptScope::default();
     let ports = AdapterPorts {
         adapter: &adapter,
         router,
-        calls: PromptCalls(&gateway),
+        calls: PromptCalls(&gateway, &scope),
     };
     assert!(ports.has_deployments("pm"));
     assert!(!ports.has_deployments("missing"));
@@ -253,7 +259,8 @@ async fn factory_keeps_the_routing_class() {
     let router = unmanaged(two_deployments());
     let mut request = chat_request("missing");
     request.insert(String::from("prompt_id"), text("greeting"));
-    let calls = PromptCalls(&router);
+    let scope = AttemptScope::default();
+    let calls = PromptCalls(&router, &scope);
     let Err(error) = router.parts.prompts.factory(calls, request).await else {
         panic!("a model without deployments has nothing to compile against");
     };

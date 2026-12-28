@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -9,6 +8,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_provider::identity::spend_proxy::{
     DeploymentIdentity, LITELLM_PROXY_PROVIDER, ProxySelection, use_litellm_proxy_by_default,
 };
@@ -18,10 +18,15 @@ use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 
+use super::store::{ActivityState, ActivityStore, PostgresActivityStore};
+use crate::proxy_router::handle::RouterHandle;
+use crate::state::ServerState;
+
 // get_llm_provider's inputs, owned here because the resolution context borrows them for one call
 #[derive(Clone, Default)]
 pub struct ProviderResolution {
-    pub catalog: Arc<ModelCatalog>,
+    // each resolution reads the map this store holds when the call starts
+    pub model_cost: Arc<CatalogStore>,
     pub known_model_names: BTreeSet<String>,
     pub custom_providers: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
@@ -32,9 +37,12 @@ pub struct ProviderResolution {
 
 impl ProviderResolution {
     #[must_use]
-    pub fn context(&self) -> ResolutionContext<'_> {
+    pub fn context<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,
@@ -46,10 +54,52 @@ impl ProviderResolution {
 }
 
 // the deployment catalog the proxy is serving now, and the switches get_llm_provider reads first
-pub struct LiveDeployments {
-    pub catalog: CatalogHandle,
+pub struct LiveDeployments<Catalog = CatalogHandle> {
+    pub catalog: Catalog,
     pub resolution: ProviderResolution,
     pub selection: ProxySelection,
+}
+
+pub(crate) fn activity_state(state: &ServerState) -> ActivityState {
+    let store = state
+        .shared
+        .db
+        .as_deref()
+        .cloned()
+        .map(|store| -> Arc<dyn ActivityStore> { Arc::new(PostgresActivityStore { store }) });
+    ActivityState {
+        store,
+        deployments: Some(Arc::new(serving_deployments(state))),
+    }
+}
+
+pub(super) fn serving_deployments(state: &ServerState) -> LiveDeployments<Arc<RouterHandle>> {
+    let proxy = &state.config.sections.proxy_provider_options;
+    let providers = &state.shared.legacy_providers.handlers;
+    LiveDeployments {
+        catalog: Arc::clone(&state.shared.router),
+        selection: ProxySelection {
+            environment: proxy.environment_use_litellm_proxy,
+            global: proxy.global_use_litellm_proxy,
+        },
+        resolution: ProviderResolution {
+            model_cost: Arc::clone(&state.shared.model_cost),
+            known_model_names: state
+                .config
+                .model_list
+                .iter()
+                .map(|row| row.model_name.clone())
+                .collect(),
+            custom_providers: providers
+                .iter()
+                .map(|(name, _handler)| name.clone())
+                .collect(),
+            registry: JSONProviderRegistry::load(),
+            environment: state.shared.environment.clone(),
+            globals: GlobalCredentials::from(&state.config),
+            policies: ProviderPolicies::default(),
+        },
+    }
 }
 
 // llm_router.get_deployment then get_llm_provider; a missing deployment and a failed resolution both answer none
@@ -76,7 +126,21 @@ impl DeploymentProviders for LiveDeployments {
     }
 }
 
-impl LiveDeployments {
+impl DeploymentProviders for LiveDeployments<Arc<RouterHandle>> {
+    fn provider_for(&self, model_id: &str) -> Result<Option<String>, LookupError> {
+        let Some(router) = self.catalog.get() else {
+            return Ok(None);
+        };
+        let snapshot = router.catalog_snapshot();
+        let queries = router.catalog_queries(&snapshot);
+        Ok(queries
+            .lookup
+            .get_deployment(model_id)?
+            .and_then(|row| self.provider(&row.litellm_params)))
+    }
+}
+
+impl<Catalog> LiveDeployments<Catalog> {
     // the proxy switch first, then the OAuth providers' declared name, then B174's resolver with the deployment's api_base
     fn provider(&self, params: &JsonObject) -> Option<String> {
         let deployment = DeploymentIdentity::from_litellm_params(params);
@@ -96,7 +160,8 @@ impl LiveDeployments {
             api_base: api_base(params),
             api_key: None,
         };
-        let context = self.resolution.context();
+        let snapshot = self.resolution.model_cost.load();
+        let context = self.resolution.context(&snapshot);
         resolve(&request, &context)
             .ok()
             .map(|resolved| resolved.provider.slug().to_owned())

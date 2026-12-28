@@ -13,11 +13,12 @@ use betterlite_core::api::video_generation_call::handler::TransportGenerationHan
 use betterlite_core::api::video_generation_call::{DEFAULT_MODEL, VideoGenerationRequest};
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_status_call::{VideoStatusCaller, VideoStatusRequest};
+use betterlite_core::api::video_status_transport::error::StatusConverter;
 use betterlite_core::api::video_status_transport::handler::VideoStatusHandler;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
-use super::clients::{NativeSource, StatusConverter, StatusFactories};
+use super::clients::{NativeSource, StatusFactories};
 use super::convert::{Reference, VideoCallWire, drop_params};
 use super::error::{RunError, SessionError};
 use super::providers::OpenAiProviders;

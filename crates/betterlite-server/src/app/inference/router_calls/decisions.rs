@@ -18,8 +18,8 @@ use betterlite_foundry::responses::decisions::AzureAiDecisionsConfig;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_pre_post::env::TracingSink;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::decisions::call::azure::AzureAiConfig;
@@ -32,7 +32,8 @@ use crate::state::ServerState;
 
 // litellm.adecisions and litellm.asystemone on the server: what every call's DecisionsDeps borrow, built once
 pub struct ServerDecisions {
-    catalog: Arc<ModelCatalog>,
+    // the one live cost map, loaded once per call so a swap reaches the next decision
+    model_cost: Arc<CatalogStore>,
     known_model_names: BTreeSet<String>,
     custom_providers: BTreeSet<String>,
     environment: BTreeMap<String, String>,
@@ -49,7 +50,7 @@ pub fn server_decisions(state: &ServerState) -> Result<ServerDecisions, TlsPolic
     let shared = &state.shared;
     let sections = &state.config.sections;
     Ok(ServerDecisions {
-        catalog: Arc::clone(&shared.bundled_catalog),
+        model_cost: Arc::clone(&shared.model_cost),
         // chat_executor resolves the deployments with no configured names or custom providers either
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
@@ -105,9 +106,10 @@ impl ServerDecisions {
     where
         Entry: DecisionEntry,
     {
+        let snapshot = self.model_cost.load();
         let resolution = resolution_context(
             self.credentials.clone(),
-            &self.catalog,
+            &snapshot.catalog,
             &self.environment,
             &self.known_model_names,
             &self.custom_providers,

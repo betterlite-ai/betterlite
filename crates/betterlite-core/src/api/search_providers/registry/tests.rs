@@ -2,16 +2,22 @@
 
 use std::collections::BTreeMap;
 use std::str::FromStr as _;
+use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::search::credentials::live::CallCredential;
 use betterlite_openai::search::provider::{
     HttpMethod, OutboundSearch, ProviderResponse, RequestInput, SearchProvider as _, SearchQuery,
 };
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use rstest::rstest;
 use strum::IntoEnumIterator as _;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::SearchRegistry;
+use super::call_secrets::CallSecrets;
 use super::config::{SearchBody, SearchConfig};
 use super::error::SearchConfigError;
 use super::names::SearchProviderName;
@@ -23,6 +29,24 @@ fn environment(values: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
+}
+
+// what a call with no caller key or base reads for the provider, over the case environment with no manager
+async fn call_secrets<'env>(
+    provider: &str,
+    environment: &'env BTreeMap<String, String>,
+) -> CallSecrets<'env> {
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
+    let call = CallCredential {
+        api_key: None,
+        api_base: None,
+    };
+    CallSecrets::read(provider, &call, &secrets, environment)
+        .await
+        .unwrap()
 }
 
 fn params(json: &str) -> Object {
@@ -243,13 +267,15 @@ struct ProviderCase {
     rich: false,
     endpoint: "https://sdk.nimbleway.com/v2/search",
 })]
-fn every_registered_name_maps_to_its_config(#[case] provider: ProviderCase) {
+#[tokio::test]
+async fn every_registered_name_maps_to_its_config(#[case] provider: ProviderCase) {
     let environment = environment(&[
         ("LINKUP_API_KEY", "key"),
         ("SEARXNG_API_BASE", "https://searx.test"),
     ]);
+    let reads = call_secrets(provider.name, &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let known = SearchProviderName::from_str(provider.name).unwrap();
     assert_eq!(
@@ -282,19 +308,22 @@ fn the_registry_table_names_eighteen_providers() {
 #[case::empty("")]
 #[case::padded(" tinyfish")]
 #[case::separator("search_api")]
-fn registry_returns_none_for_an_unregistered_name(#[case] name: &str) {
+#[tokio::test]
+async fn registry_returns_none_for_an_unregistered_name(#[case] name: &str) {
     let environment = environment(&[]);
+    let reads = call_secrets(name, &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     assert!(registry.search_config(name).is_none());
 }
 
-#[test]
-fn registry_returns_a_fresh_config_for_every_call() {
+#[tokio::test]
+async fn registry_returns_a_fresh_config_for_every_call() {
     let environment = environment(&[("TINYFISH_API_KEY", "key")]);
+    let reads = call_secrets("tinyfish", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let first = registry.search_config("tinyfish").unwrap();
     let second = registry.search_config("tinyfish").unwrap();
@@ -322,11 +351,12 @@ fn registry_returns_a_fresh_config_for_every_call() {
     );
 }
 
-#[test]
-fn registry_forwards_the_tinyfish_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_tinyfish_hooks() {
     let environment = environment(&[("TINYFISH_API_KEY", "key")]);
+    let reads = call_secrets("tinyfish", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("tinyfish").unwrap();
     let mut headers = Headers::new();
@@ -363,11 +393,12 @@ fn registry_forwards_the_tinyfish_hooks() {
     );
 }
 
-#[test]
-fn registry_reports_a_missing_body_before_the_request_is_built() {
+#[tokio::test]
+async fn registry_reports_a_missing_body_before_the_request_is_built() {
     let environment = environment(&[("TINYFISH_API_KEY", "key")]);
+    let reads = call_secrets("tinyfish", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("tinyfish").unwrap();
     let headers = Headers::new();
@@ -391,11 +422,12 @@ fn registry_reports_a_missing_body_before_the_request_is_built() {
     );
 }
 
-#[test]
-fn registry_signs_the_request_after_the_body_is_built() {
+#[tokio::test]
+async fn registry_signs_the_request_after_the_body_is_built() {
     let environment = environment(&[("TINYFISH_API_KEY", "key")]);
+    let reads = call_secrets("tinyfish", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("tinyfish").unwrap();
     let headers = Headers::new();
@@ -418,11 +450,12 @@ fn registry_signs_the_request_after_the_body_is_built() {
     assert!(encoded.is_none());
 }
 
-#[test]
-fn registry_forwards_a_provider_error_class() {
+#[tokio::test]
+async fn registry_forwards_a_provider_error_class() {
     let environment = environment(&[]);
+    let reads = call_secrets("nimble", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("nimble").unwrap();
     let headers = Headers::new();
@@ -432,11 +465,12 @@ fn registry_forwards_a_provider_error_class() {
     assert_eq!(error.status_code, 400);
 }
 
-#[test]
-fn registry_keeps_the_base_error_class_for_a_wrapper_provider() {
+#[tokio::test]
+async fn registry_keeps_the_base_error_class_for_a_wrapper_provider() {
     let environment = environment(&[]);
+    let reads = call_secrets("google_pse", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("google_pse").unwrap();
     let mut headers = Headers::new();
@@ -454,11 +488,12 @@ fn registry_keeps_the_base_error_class_for_a_wrapper_provider() {
     );
 }
 
-#[test]
-fn registry_keeps_headers_when_a_wrapper_cannot_validate() {
+#[tokio::test]
+async fn registry_keeps_headers_when_a_wrapper_cannot_validate() {
     let environment = environment(&[]);
+    let reads = call_secrets("google_pse", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("google_pse").unwrap();
     let mut headers = Headers::new();
@@ -467,11 +502,12 @@ fn registry_keeps_headers_when_a_wrapper_cannot_validate() {
     assert_eq!(validated.get("X-Trace").map(String::as_str), Some("abc"));
 }
 
-#[test]
-fn registry_forwards_the_linkup_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_linkup_hooks() {
     let environment = environment(&[("LINKUP_API_KEY", "key")]);
+    let reads = call_secrets("linkup", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("linkup").unwrap();
     assert_eq!(config.http_method(), HttpMethod::Post);
@@ -494,11 +530,12 @@ fn registry_forwards_the_linkup_hooks() {
         .unwrap();
     assert_eq!(url, "https://api.linkup.so/v1/search");
 }
-#[test]
-fn registry_forwards_the_linkup_reply_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_linkup_reply_hooks() {
     let environment = environment(&[("LINKUP_API_KEY", "key")]);
+    let reads = call_secrets("linkup", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("linkup").unwrap();
     let headers = config.validate_environment(Headers::new(), None, None);
@@ -521,11 +558,12 @@ fn registry_forwards_the_linkup_reply_hooks() {
     assert!(encoded.is_none());
 }
 
-#[test]
-fn registry_forwards_the_searxng_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_searxng_hooks() {
     let environment = environment(&[("SEARXNG_API_BASE", "https://searx.test")]);
+    let reads = call_secrets("searxng", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("searxng").unwrap();
     assert_eq!(config.http_method(), HttpMethod::Get);
@@ -555,14 +593,15 @@ fn registry_forwards_the_searxng_hooks() {
     assert_eq!(reply.results[0].url, "https://example.test/1");
 }
 
-#[test]
-fn registry_forwards_the_google_pse_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_google_pse_hooks() {
     let environment = environment(&[
         ("GOOGLE_PSE_API_KEY", "key"),
         ("GOOGLE_PSE_ENGINE_ID", "engine"),
     ]);
+    let reads = call_secrets("google_pse", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("google_pse").unwrap();
     assert_eq!(config.http_method(), HttpMethod::Get);
@@ -587,14 +626,15 @@ fn registry_forwards_the_google_pse_hooks() {
     assert!(url.starts_with("https://www.googleapis.com/customsearch/v1?"));
     assert!(url.contains("cx=engine"));
 }
-#[test]
-fn registry_forwards_the_google_pse_reply_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_google_pse_reply_hooks() {
     let environment = environment(&[
         ("GOOGLE_PSE_API_KEY", "key"),
         ("GOOGLE_PSE_ENGINE_ID", "engine"),
     ]);
+    let reads = call_secrets("google_pse", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("google_pse").unwrap();
     let headers = config.validate_environment(Headers::new(), None, None);
@@ -621,11 +661,12 @@ fn registry_forwards_the_google_pse_reply_hooks() {
     assert!(encoded.is_none());
 }
 
-#[test]
-fn registry_forwards_the_searchapi_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_searchapi_hooks() {
     let environment = environment(&[("SEARCHAPI_API_KEY", "key")]);
+    let reads = call_secrets("searchapi", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("searchapi").unwrap();
     assert_eq!(config.http_method(), HttpMethod::Get);
@@ -650,11 +691,12 @@ fn registry_forwards_the_searchapi_hooks() {
     assert!(url.starts_with("https://www.searchapi.io/api/v1/search?"));
     assert!(url.contains("engine=google"));
 }
-#[test]
-fn registry_forwards_the_searchapi_reply_hooks() {
+#[tokio::test]
+async fn registry_forwards_the_searchapi_reply_hooks() {
     let environment = environment(&[("SEARCHAPI_API_KEY", "key")]);
+    let reads = call_secrets("searchapi", &environment).await;
     let registry = SearchRegistry {
-        environment: &environment,
+        environment: &reads,
     };
     let config = registry.search_config("searchapi").unwrap();
     let headers = config.validate_environment(Headers::new(), None, None);

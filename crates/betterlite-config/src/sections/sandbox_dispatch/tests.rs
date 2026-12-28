@@ -135,15 +135,10 @@ fn sandbox_tools_that_is_not_a_list_is_a_config_error() {
 
 #[test]
 fn keys_this_section_does_not_read_stay_unsupported() {
-    let error = load(
-        "sandbox_tools: []\nlitellm_settings:\n  code_interpreter_interception_params:\n    enabled_providers: [openai]\n",
-    )
-    .unwrap_err();
+    let error = load("sandbox_tools: []\nlitellm_settings:\n  sandbox_tools_unrelated_key: 1\n")
+        .unwrap_err();
     let ConfigError::Unsupported { paths } = error else {
         panic!("the unread key is unsupported");
     };
-    assert_eq!(
-        paths,
-        ["litellm_settings.code_interpreter_interception_params"]
-    );
+    assert_eq!(paths, ["litellm_settings.sandbox_tools_unrelated_key"]);
 }

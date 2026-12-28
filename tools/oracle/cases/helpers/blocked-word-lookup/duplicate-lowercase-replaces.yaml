@@ -1,0 +1,17 @@
+kind: helper
+name: duplicate-lowercase-replaces
+call:
+  b105:
+    blocked_words:
+      - keyword: Secret
+        action: BLOCK
+        description: first entry
+      - keyword: other
+        action: BLOCK
+      - keyword: SECRET
+        action: MASK
+        description: last entry
+    text: the other secret
+env: {}
+compare:
+  ignore: []

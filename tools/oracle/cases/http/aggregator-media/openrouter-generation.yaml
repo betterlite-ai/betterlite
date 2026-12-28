@@ -1,0 +1,70 @@
+kind: http_scenario
+name: aggregator-media-openrouter-generation
+config: |-
+  model_list:
+    - model_name: openrouter-image
+      litellm_params:
+        model: openrouter/google/gemini-2.5-flash-image
+        api_base: "{{upstream}}/api/v1"
+        api_key: oracle-openrouter-key
+      model_info: {id: openrouter-image-id}
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  # size and quality become image_config; generation sends one plain user message and no modalities
+  - name: v1-generation-reaches-the-chat-endpoint
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: &generation_body {model: openrouter-image, prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
+    upstream: &generation_reply
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          id: gen-openrouter-lighthouse
+          object: chat.completion
+          created: 1700000400
+          model: google/gemini-2.5-flash-image
+          choices:
+            - index: 0
+              finish_reason: stop
+              message:
+                role: assistant
+                content: Here is your lighthouse.
+                images:
+                  - {type: image_url, index: 0, image_url: {url: "data:image/png;base64,iVBORw0KGgo="}}
+                  - {type: image_url, index: 1, image_url: {url: "https://images.example.test/openrouter/lighthouse.png"}}
+          usage:
+            prompt_tokens: 9
+            completion_tokens: 2586
+            total_tokens: 2595
+            completion_tokens_details: {image_tokens: 2580}
+            cost: 0.0774
+    compare: &generation_compare
+      headers: [content-type, x-litellm-response-cost]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: each side stamps the image reply from its own clock}
+  - name: short-alias-generation
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: *generation_body
+    upstream: *generation_reply
+    compare: *generation_compare
+  # the deployment path names the model, so the body carries none
+  - name: deployment-path-generation
+    request:
+      method: POST
+      path: /openai/deployments/openrouter-image/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {prompt: a lighthouse on a cliff at dusk, size: 1792x1024, quality: high}
+    upstream: *generation_reply
+    compare: *generation_compare

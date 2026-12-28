@@ -43,7 +43,7 @@ pub(super) fn replay_chunks(cached: &JsonObject) -> Result<Vec<JsonObject>, Repl
         }
         return Ok(vec![base]);
     }
-    Ok(sliced(&base, &choices, &slices, usage))
+    Ok(sliced(&base, &choices, &slices, usage.as_ref()))
 }
 
 fn streaming_choice(choice: &Json, index: usize) -> Result<Json, ReplayError> {
@@ -153,7 +153,7 @@ fn sliced(
     base: &JsonObject,
     choices: &[Json],
     slices: &[String],
-    usage: Option<JsonObject>,
+    usage: Option<&JsonObject>,
 ) -> Vec<JsonObject> {
     let last = slices.len().saturating_sub(1);
     let mut chunks = Vec::with_capacity(slices.len());
@@ -178,7 +178,7 @@ fn sliced(
         let mut chunk = base.clone();
         chunk.insert("choices".to_owned(), Json::List(vec![Json::Object(choice)]));
         if position == last
-            && let Some(counts) = &usage
+            && let Some(counts) = usage
         {
             chunk.insert("usage".to_owned(), Json::Object(counts.clone()));
         }

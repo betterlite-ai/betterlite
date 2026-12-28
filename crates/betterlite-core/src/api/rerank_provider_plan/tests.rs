@@ -6,7 +6,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use betterlite_config::api::rerank_provider_plan::{Environment, RerankSettings};
+use betterlite_config::api::rerank_provider_plan::RerankSettings;
 use betterlite_error::dispatch::RawException;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::correlation::{
@@ -27,12 +27,15 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use super::call::{RerankCall, ReturnDocuments};
@@ -43,6 +46,7 @@ use super::plan::{CatalogIdentity, RerankException, RerankIdentity, RerankPlan, 
 use super::selection::{SelectedConfig, selected_config};
 
 mod families;
+mod live_reads;
 
 #[derive(Debug, Clone)]
 struct OptionsSeen {
@@ -139,11 +143,11 @@ fn mapped_params(request: &OptionsRequest<'_>) -> Params {
     params
 }
 
-// Case binds the provider operations to the settings and environment one scenario dispatches with.
+// Case binds the provider operations to the settings and the live environment one scenario dispatches with.
 struct Case<'case> {
     ops: &'case FakeOps,
     settings: RerankSettings,
-    environment: BTreeMap<String, String>,
+    secrets: LiveSecrets,
     redactor: Redactor,
     runtime: Runtime,
 }
@@ -157,7 +161,10 @@ impl<'case> Case<'case> {
         Self {
             ops,
             settings,
-            environment,
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(AsyncMutex::new(environment)),
+            },
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                 .expect("the default redactor compiles"),
             runtime: Builder::new_current_thread()
@@ -180,7 +187,7 @@ impl<'case> Case<'case> {
             identity,
             operations: self.ops,
             settings: &self.settings,
-            environment: &self.environment,
+            secrets: &self.secrets,
             redactor: &self.redactor,
         };
         self.runtime.block_on(rerank(&plan, call, logging))
@@ -379,7 +386,6 @@ fn defaults() -> RerankSettings {
         headers: None,
         togetherai_api_key: None,
         drop_params: false,
-        environment: Environment::default(),
     }
 }
 

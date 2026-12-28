@@ -1,4 +1,16 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::State;
+use axum::routing::post;
+use http::StatusCode;
 use secrecy::SecretString;
+use tokio::net::TcpListener;
+use tokio::sync::Barrier;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::gigachat_tokens::authenticator::GigachatAuthenticator;
 use crate::gigachat_tokens::cache::TokenCache;
@@ -18,12 +30,12 @@ fn request(auth_url: &str) -> GigachatTokenRequest {
 }
 
 fn authenticator(auth_url: &str) -> GigachatAuthenticator<support::ScriptedRuntime> {
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", auth_url),
     ]);
     GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[0]),
     )
@@ -115,12 +127,12 @@ async fn token_cache_serves_a_token_until_sixty_seconds_before_its_expiry() {
     let server = support::Server::start().await;
     server.answer(200, "{\"tok\":\"token-1\",\"exp\":60100}");
     server.answer(200, "{\"tok\":\"token-2\",\"exp\":60200}");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
     let auth = GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[0, 0, 99, 100]),
     );
@@ -172,13 +184,13 @@ async fn token_cache_stores_nothing_at_the_exact_expiry_boundary() {
     let server = support::Server::start().await;
     server.answer(200, "{\"tok\":\"token-1\",\"exp\":61000}");
     server.answer(200, "{\"tok\":\"token-2\",\"exp\":61000}");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
     // the clock steps back one millisecond, which exposes an entry stored at the boundary
     let auth = GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[1_000, 1_000, 999, 999]),
     );
@@ -269,12 +281,12 @@ async fn token_cache_reads_the_clock_again_after_the_reply() {
     let server = support::Server::start().await;
     server.answer(200, "{\"tok\":\"token-1\",\"exp\":61000}");
     server.answer(200, "{\"tok\":\"token-2\",\"exp\":61000}");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", server.url.as_str()),
     ]);
     let auth = GigachatAuthenticator::new(
-        settings,
+        secrets,
         support::client(),
         support::ScriptedRuntime::new(&[0, 1_000]),
     );
@@ -360,19 +372,48 @@ async fn token_cache_replaces_an_expired_entry_with_its_new_expiry() {
     assert_eq!(support::text(&replaced), "second");
 }
 
+struct TokenEndpoint {
+    requests: AtomicUsize,
+    arrivals: Barrier,
+}
+
+async fn concurrent_token(
+    State(endpoint): State<Arc<TokenEndpoint>>,
+) -> Result<String, StatusCode> {
+    let index = endpoint.requests.fetch_add(1, Ordering::Relaxed);
+    // Live secret reads can delay either lookup, so neither reply may fill the cache until both miss.
+    timeout(Duration::from_secs(10), endpoint.arrivals.wait())
+        .await
+        .map_err(|_elapsed| StatusCode::REQUEST_TIMEOUT)?;
+    Ok(format!(r#"{{"tok":"token-{index}","exp":4102444800000}}"#))
+}
+
 #[tokio::test]
 async fn token_cache_concurrent_misses_each_fetch_their_own_token() {
-    let server = support::Server::start().await;
-    server.answer(200, "{\"tok\":\"token-1\",\"exp\":4102444800000}");
-    server.answer(200, "{\"tok\":\"token-2\",\"exp\":4102444800000}");
-    let auth = authenticator(&server.url);
-    let supplied = request(&server.url);
+    let endpoint = Arc::new(TokenEndpoint {
+        requests: AtomicUsize::new(0),
+        arrivals: Barrier::new(2),
+    });
+    let app = Router::new()
+        .route("/", post(concurrent_token))
+        .with_state(Arc::clone(&endpoint));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await });
+    let auth = authenticator(&url);
+    let supplied = request(&url);
 
     let (first, second) = tokio::join!(auth.access_token(&supplied), auth.access_token(&supplied));
+    tasks.shutdown().await;
 
-    first.expect("the first concurrent call fetches a token");
-    second.expect("the second concurrent call fetches a token");
-    assert_eq!(server.requests().len(), 2);
+    assert_eq!(endpoint.requests.load(Ordering::Relaxed), 2);
+    let mut tokens = [
+        support::text(&first.unwrap()),
+        support::text(&second.unwrap()),
+    ];
+    tokens.sort_unstable();
+    assert_eq!(tokens, ["token-0", "token-1"]);
 }
 
 #[tokio::test]

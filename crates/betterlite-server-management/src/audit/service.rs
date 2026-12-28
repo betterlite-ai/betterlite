@@ -9,10 +9,13 @@ use betterlite_logging::worker::{
 };
 
 use super::callbacks::AuditCallbackEntry;
-use super::write::{AuditWriteTarget, write_audit_log};
+use super::write::{AuditWriteTarget, deliver_to_callbacks, write_audit_log};
 use crate::python_hooks::slots::LoadedCallback;
+use betterlite_server_base::audit_events::callbacks::AuditCallbackDelivery;
 use betterlite_server_base::audit_events::identity::get_audit_log_changed_by;
+use betterlite_server_base::audit_events::payload::AuditLogPayload;
 use betterlite_server_base::audit_events::record::{AuditLogRecord, AuditRecordError};
+use betterlite_server_base::audit_events::settings::AuditSettings as SinkSettings;
 use betterlite_server_base::audit_events::sink::{AuditClock, AuditLogRepository, ObjectAuditLog};
 
 pub struct AuditServiceDeps {
@@ -133,6 +136,23 @@ impl AuditService {
             "the audit service stopped"
         );
         report
+    }
+}
+
+// a sink over the service hands it every row: the service owns litellm.audit_log_callbacks and their s3 params, so the sink's settings name none
+impl AuditCallbackDelivery for AuditService {
+    fn deliver(&self, _settings: &dyn SinkSettings, payload: &AuditLogPayload) {
+        let entries = self
+            .callbacks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        deliver_to_callbacks(
+            &entries,
+            &self.delivery,
+            self.settings.config.s3_audit_callback_params.as_ref(),
+            payload,
+        );
     }
 }
 

@@ -11,34 +11,17 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::prompt_affinity::cache::{PIN_TTL_SECONDS, PinCache};
 use betterlite_router::prompt_affinity::service::{
-    InjectionDefaults, PromptAffinity, PromptAffinityDependencies, TokenGate,
+    InjectionDefaults, PromptAffinityDependencies, TokenGate,
 };
 use thiserror::Error;
 
 pub mod facts;
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Debug, Error)]
 pub enum PromptAffinityError {
     #[error("MAX_BASE64_LENGTH_FOR_LOGGING is not a usable placeholder length")]
     Base64(#[from] Base64Error),
-}
-
-pub struct PromptAffinitySettings {
-    pub enabled: bool,
-    pub truncator: Base64Truncator,
-}
-
-// Router.add_optional_pre_call_checks builds the check off its config list, and the placeholder limit is already resolved
-pub fn settings(
-    section: &section::Settings,
-) -> Result<PromptAffinitySettings, PromptAffinityError> {
-    Ok(PromptAffinitySettings {
-        enabled: section.prompt_caching,
-        truncator: Base64Truncator::new(
-            usize::try_from(section.maximum_base64_length).unwrap_or(0),
-        )?,
-    })
 }
 
 // The dependencies the router assembles once: its caches, token counter, model facts and config.
@@ -51,19 +34,17 @@ pub struct PromptAffinityInputs<Memory: MemoryCacheOps> {
     pub defaults: InjectionDefaults,
 }
 
-// Router.add_optional_pre_call_checks: the check exists only when the config names prompt_caching
-pub fn build<Memory>(
+// PromptCachingDeploymentCheck(cache=self.cache): what the one check is built from, the placeholder limit resolved
+pub fn dependencies<Memory>(
     section: &section::Settings,
     inputs: PromptAffinityInputs<Memory>,
-) -> Result<Option<PromptAffinity>, PromptAffinityError>
+) -> Result<PromptAffinityDependencies, PromptAffinityError>
 where
     Memory: MemoryCacheOps + 'static,
 {
-    let adapter = settings(section)?;
-    if !adapter.enabled {
-        return Ok(None);
-    }
-    Ok(Some(PromptAffinity::from(PromptAffinityDependencies {
+    // MAX_BASE64_LENGTH_FOR_LOGGING of 0 or below turns truncation off
+    let limit = usize::try_from(section.maximum_base64_length).unwrap_or(0);
+    Ok(PromptAffinityDependencies {
         pins: Arc::new(DualCachePins {
             cache: inputs.cache,
         }),
@@ -71,9 +52,9 @@ where
         facts: inputs.facts,
         catalog: inputs.catalog,
         settings: inputs.settings,
-        truncator: adapter.truncator,
+        truncator: Base64Truncator::new(limit)?,
         defaults: inputs.defaults,
-    })))
+    })
 }
 
 pub struct DualCachePins<Memory: MemoryCacheOps> {

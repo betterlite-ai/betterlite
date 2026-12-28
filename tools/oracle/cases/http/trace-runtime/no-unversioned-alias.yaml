@@ -1,0 +1,17 @@
+name: no-unversioned-alias
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /traces
+  headers: {authorization: Bearer oracle-master}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,78 @@
+# The add form's default include_subpath, a methods select opened and cleared to [], and query rows saved as
+# default_query_params. The edit modal never resends default_query_params and drops an empty methods list, so the reload
+# still shows both stored values; picking methods in a later edit sends them.
+name: ui-passthrough-settings-subpath-default-query-and-empty-methods
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-passthrough-settings-subpath-default-query-and-empty-methods}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        path: /ui-pt-sub
+        target: https://sub.example.invalid/api
+        methods: []
+        include_subpath: true
+        headers: {authorization: Bearer sk-pt-sub-dummy-1234}
+        default_query_params: {api-version: "2024-06-01", region: eu}
+    captures: [{name: sub, source: {body: {pointer: /endpoints/0/id}}}]
+    compare: &row0
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: *row0
+  # the modal resends the loaded zero cost and the timeout the user typed, and nothing for methods or query params
+  - request:
+      method: POST
+      path: "/config/pass_through_endpoint/{{capture:sub:query}}"
+      headers: *admin
+      body:
+        path: /ui-pt-sub
+        target: https://sub.example.invalid/api/v2
+        headers: {authorization: Bearer sk-pt-sub-dummy-1234}
+        include_subpath: true
+        cost_per_request: 0
+        timeout: 120
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+      expected_difference:
+        - pointer: /endpoints/0/default_query_params/region
+          reference: eu
+          rust: eu
+          why: the edit body has no default_query_params, and an unsent field keeps its stored value
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3666-L3676
+        - pointer: /endpoints/0/methods
+          reference: []
+          rust: []
+          why: the edit drops an empty methods list, so the [] the add form saved stays
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/pass_through_info.tsx#L185-L195
+  # choosing methods and switching to an exact path sends methods and include_subpath false
+  - request:
+      method: POST
+      path: "/config/pass_through_endpoint/{{capture:sub:query}}"
+      headers: *admin
+      body:
+        path: /ui-pt-sub
+        target: https://sub.example.invalid/api/v2
+        headers: {authorization: Bearer sk-pt-sub-dummy-1234}
+        include_subpath: false
+        cost_per_request: 0
+        timeout: 120
+        methods: [GET, POST]
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: *row0

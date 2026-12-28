@@ -5,7 +5,6 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json as ModelJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::TryFutureExt as _;
 use futures_util::future::try_join;
@@ -14,43 +13,22 @@ use super::answers::{json_answer, stream_answer};
 use super::direct::DirectCall;
 use super::{GoogleGeneration, RouteKind};
 use crate::api::genai_routes::ports::{GenerateContentCall, GenerationAnswer};
-use crate::api::llm_api_exception::convert::{Raised, RouteCallError};
+use crate::api::llm_api_exception::convert::RouteCallError;
 use crate::api::llm_api_exception::{
-    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception,
+    FailureCall, LlmApiAnswer, LlmApiFailure, handle_llm_api_exception, logged_model_id,
 };
+use crate::app::inference::json_tail::PipelineError;
 use crate::app::inference::router_routing::router_routing;
-use crate::custom_headers::input::CustomHeadersError;
 use crate::failure_hook::ports::RequestStatus;
 use crate::messages_call::outcome::MessagesOutcome;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call::step_port::{PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::route_hooks::{during_call_hook, update_request_status};
-use crate::server::ServerError;
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GENERATION_CONFIG: &str = "generationConfig";
 const CONFIG: &str = "config";
 const CALL_ID: &str = "litellm_call_id";
-
-// What the pipeline itself can fail on, which LiteLLM would raise as a plain exception with no status
-#[derive(Debug, thiserror::Error)]
-pub(super) enum GenerationError {
-    #[error("a JSON value the pipeline carries could not be converted: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    KeyFields(#[from] CustomHeadersError),
-    #[error("the logging wiring could not start: {0}")]
-    Wiring(#[source] Box<ServerError>),
-}
-
-impl From<GenerationError> for LlmApiFailure {
-    fn from(error: GenerationError) -> Self {
-        Self::from(Raised {
-            status: None,
-            message: error.to_string(),
-        })
-    }
-}
 
 // What _handle_llm_api_exception reads off the processor when a step fails: self.data as it stands, the call id and the logging object
 pub(super) struct Held {
@@ -117,7 +95,7 @@ impl GoogleGeneration {
     ) -> Result<PreCallOutput, LlmApiFailure> {
         let body = serde_json::to_value(call.data)
             .and_then(serde_json::from_value::<JsonMap>)
-            .map_err(GenerationError::from)?;
+            .map_err(PipelineError::from)?;
         let input = PreCallInput {
             data: body,
             request: call.request,
@@ -172,7 +150,7 @@ impl GoogleGeneration {
             },
         );
         let routed = steps
-            .call(held.data.clone(), auth_is_proxy_admin(key))
+            .call(held.data.clone(), auth_is_proxy_admin(key), None)
             .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
         let call_type = HookCallType::Known(kind.call_type);
         let during = during_call_hook(&shared.proxy_logging, &mut held.data, key, call_type)
@@ -202,29 +180,8 @@ impl GoogleGeneration {
             redactor: &self.sdk_call.session.redactor,
             notices: &self.state.proxy_diagnostics.notices,
             timing: self.state.config.sections.detailed_timing,
+            logging: None,
         };
         handle_llm_api_exception(failure, call, &self.state.shared.proxy_logging).await
     }
-}
-
-// maybe_get_model_id's logging object read: litellm_params at model_info, then at metadata.model_info
-pub(super) fn logged_model_id(logging: &LoggingState) -> Option<String> {
-    let params = &logging.litellm_params;
-    if let Some(id) = info_id(params.get("model_info")) {
-        return Some(id);
-    }
-    let Some(ModelJson::Object(metadata)) = params.get("metadata") else {
-        return None;
-    };
-    info_id(metadata.get("model_info"))
-}
-
-fn info_id(info: Option<&ModelJson>) -> Option<String> {
-    let Some(ModelJson::Object(fields)) = info else {
-        return None;
-    };
-    let Some(ModelJson::Text(id)) = fields.get("id") else {
-        return None;
-    };
-    (!id.is_empty()).then(|| id.clone())
 }

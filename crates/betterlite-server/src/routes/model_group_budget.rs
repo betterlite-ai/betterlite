@@ -10,7 +10,6 @@ use axum::routing::{MethodFilter, on};
 use axum::{Json, Router};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_db::database_replica::stores::RoutedStores;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use chrono::Utc;
 use jiff::tz::TimeZoneDatabase;
@@ -40,13 +39,13 @@ struct BudgetRouteState {
 }
 
 impl BudgetRouteState {
-    // the routed stores borrowed per request, with the writer the PUT path hands to the budget writes
-    fn parts(&self) -> Option<(Arc<PostgresStore>, PostgresGroupData<'_>)> {
+    // the routed stores borrowed per request, which the PUT path also hands to the budget writes
+    fn parts(&self) -> Option<(&RoutedStores, PostgresGroupData<'_>)> {
         let stores = self.stores.as_ref()?;
         let database = PostgresGroupData {
             client: Some(stores.client()),
         };
-        Some((Arc::clone(&stores.writer), database))
+        Some((stores, database))
     }
 }
 
@@ -112,11 +111,12 @@ async fn set(
         Ok(request) => request,
         Err(error) => return failure(error),
     };
-    let Some((store, database)) = state.parts() else {
+    let Some((stores, database)) = state.parts() else {
         return failure(database_missing());
     };
-    let writes = PostgresSharedBudgets::new(store);
-    let cache = UnwiredModelAccessGroupCache;
+    let writes = PostgresSharedBudgets {
+        stores: stores.clone(),
+    };
     let user_id = extension
         .0
         .principal
@@ -134,7 +134,7 @@ async fn set(
     };
     let deps = BudgetWriteDeps {
         writes: &writes,
-        cache: &cache,
+        cache: &UnwiredModelAccessGroupCache,
         clock,
     };
     let outcome = set_budget(&database, deps, &access_group, &request, &actor).await;

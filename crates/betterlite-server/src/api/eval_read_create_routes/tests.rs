@@ -17,6 +17,7 @@ use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::evals::types::{Eval, ListEvalsResponse};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
@@ -24,11 +25,12 @@ use tower::ServiceExt as _;
 use super::routes;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::eval_call_route::{EvalCallRoute, EvalDeployments};
-use crate::api::responses_routes::processing::Admission;
 use crate::api::vector_file_routes::tests::support::context;
+use crate::app::inference::route_pre_call::tests::standalone::Admission;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
-use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
@@ -80,7 +82,8 @@ impl PreCall<UserAPIKeyAuth> for Probe {
                 failure: failure.clone(),
             });
         }
-        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default());
+        let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+        let step = PreCallStep::<MessagesKey>::standalone(PreCallSettings::default(), redactor);
         let mut output = Admission(Arc::new(step)).pre_call(input).await?;
         // Only a lookup after admission can see this alias.
         output

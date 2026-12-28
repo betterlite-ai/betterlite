@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod budget_stage;
+mod health_filter;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -13,6 +16,7 @@ use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
@@ -233,9 +237,10 @@ fn request(facts: &RequestFacts) -> RouteRequest<'_> {
         authority: Authority::default(),
         environment: None,
         specific_deployment: false,
-        affinity_pinned: false,
+        affinity: None,
         excluded_deployment_ids: &[],
         retry_skipped_deployment_ids: &[],
+        scoped_weights: None,
     }
 }
 
@@ -250,6 +255,7 @@ fn inputs<'route>(
         params,
         policy: RoutePolicy::default(),
         clients: None,
+        catalog: None,
     }
 }
 
@@ -278,13 +284,14 @@ fn prepare_route<'route>(
         params: inputs.params,
         policy: inputs.policy,
         clients: inputs.clients,
+        catalog: None,
     };
     pipeline::prepare(resolver, &context, routing)
 }
 
 async fn selected(config: &Config, model: &str) -> DeploymentSpec {
-    let state = RoutingState::new(config);
-    selected_via(&state, model, None).await
+    let state = RoutingState::new(config, Arc::new(CatalogStore::bundled()));
+    selected_via(&state.services(), model, None).await
 }
 
 // one route through the given services, with the request arguments the caller carries
@@ -441,8 +448,8 @@ async fn selected_from(
 
 fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>, RouterServices) {
     let loaded = config(source);
-    let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     if install {
         assert!(
             handle
@@ -452,7 +459,8 @@ fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>,
     }
     let services = RouterServices::from_config(&loaded, prompt_inputs())
         .unwrap()
-        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle));
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle))
+        .with_health(Arc::clone(&runtime.health), &loaded);
     (runtime, handle, services)
 }
 
@@ -511,8 +519,8 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     let mut loaded = config(COOLDOWN_CONFIG);
     loaded.sections.routing_state_store.redis_host = Some("127.0.0.1".to_owned());
     loaded.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
-    let runtime = Runtime::new(&loaded).unwrap();
     let handle = Arc::new(RouterHandle::new(None));
+    let runtime = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     assert!(
         handle
             .install_from_config(&loaded, false, RouterConstruction::default())
@@ -520,7 +528,7 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     );
     assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(runtime.counters.failures_for_minute("dep-1"), 1);
-    let replica = Runtime::new(&loaded).unwrap();
+    let replica = Runtime::new(&loaded, Arc::clone(&handle)).unwrap();
     let mut batch = RoutingReadBatch::default();
     let mut request = RequestReads::default();
     let cooling = replica

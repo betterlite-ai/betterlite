@@ -1,4 +1,5 @@
 pub mod error;
+pub(super) mod mcp_ports;
 mod tests;
 
 use std::sync::Arc;
@@ -11,13 +12,13 @@ use betterlite_core::api::responses_tool_results::caller_store::ToolCallStore;
 use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
 use betterlite_guardrails::custom_code_execution::python_host::PythonModuleHost;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_guardrails::primitives::call::Primitives;
 use betterlite_guardrails::primitives::http::user_url_transport::UserUrlTransport;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::bedrock_dispatch::runtime::user_urls;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
@@ -29,35 +30,14 @@ use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_management::python_hooks::interpreter::HooksInterpreter;
-use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use self::error::ClassPortsError;
+use self::mcp_ports::{McpSlot, mcp_ports};
 use super::ports::Env;
 use crate::job_scheduler::SystemClock;
-
-struct StartedSecrets {
-    lookup: Arc<SecretLookup>,
-    environment: Arc<AsyncMutex<Env>>,
-}
-
-impl GuardrailSecrets for StartedSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        // Initializers are synchronous and can run on a Tokio worker during a reload.
-        let Ok(environment) = self.environment.try_lock() else {
-            tracing::warn!("guardrail secret lookup could not read the busy environment");
-            return None;
-        };
-        let result = self.lookup.get_secret_str(&environment, name, None);
-        drop(environment);
-        result.unwrap_or_else(|_error| {
-            tracing::warn!("guardrail secret lookup failed");
-            None
-        })
-    }
-}
 
 impl InvocationClock for SystemClock {
     fn now(&self) -> SystemTime {
@@ -77,6 +57,7 @@ pub(super) struct ClassInputs<'boot> {
     pub(super) worker_prompt: bool,
     pub(super) tool_calls: &'boot Arc<ToolCallStore>,
     pub(super) python_hooks: &'boot Arc<PythonHooks>,
+    pub(super) mcp: &'boot McpSlot,
 }
 
 // boot_guardrails attaches the stream services when it creates the class store.
@@ -106,12 +87,13 @@ pub(super) fn build_classes(inputs: ClassInputs<'_>) -> Result<ClassPortInputs, 
         aws: inputs.aws.clone(),
         vertex: VertexCredentials { clock, executor },
         usage_cache: inputs.logging.internal_usage_cache(),
-        catalog: Arc::clone(&chat.bundled_catalog),
+        model_cost: Arc::clone(&chat.model_cost),
         routes: Arc::new(RouteCatalog::parse(CATALOG)?),
         legacy_guardrails: sections.legacy_guardrails.clone(),
         add_function_to_prompt: inputs.worker_prompt
             || sections.legacy_guardrails.add_function_to_prompt,
         custom_code,
+        mcp: mcp_ports(inputs.mcp, inputs.config),
     })
 }
 
@@ -134,7 +116,7 @@ fn custom_code_host(inputs: ClassInputs<'_>) -> Result<CustomCodeHosts, ClassPor
 }
 
 struct SharedServices {
-    secrets: Arc<StartedSecrets>,
+    secrets: LiveSecrets,
     environment: Arc<Env>,
     tool_calls: Arc<dyn CallerToolCalls>,
 }
@@ -145,10 +127,11 @@ fn shared_services(inputs: ClassInputs<'_>) -> SharedServices {
         master_key: inputs.config.general_settings.master_key.is_some(),
     };
     SharedServices {
-        secrets: Arc::new(StartedSecrets {
+        // the same lookup and live map the hand-off wraps into Shared.live_secrets
+        secrets: LiveSecrets {
             lookup: Arc::clone(inputs.secrets),
             environment: Arc::clone(inputs.live_environment),
-        }),
+        },
         environment: Arc::new(inputs.environment.clone()),
         tool_calls: Arc::new(tool_calls),
     }

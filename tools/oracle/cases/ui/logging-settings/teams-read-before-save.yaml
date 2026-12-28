@@ -1,0 +1,121 @@
+# The Microsoft Teams form re-reads GET /get/config/callbacks when the admin saves, then POSTs /config/update with
+# general_settings.alerting set to the latest active_alerting_destinations plus ms_teams, without duplicates, and
+# only the environment fields the admin changed. Unlike the email form it keeps the other destinations, and since
+# it reads at save time it never brings back a destination another form removed after the page loaded.
+name: ui-logging-settings-teams-read-before-save
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-logging-settings-teams-read-before-save}
+upstream: []
+database:
+  seed:
+    users: [{user_id: teams-admin, user_email: admin@example.com}]
+    keys: [{token: sk-teams-admin, user_id: teams-admin, role: proxy_admin}]
+steps:
+  # setup: the email form saved first, so email is the only destination
+  - request:
+      method: POST
+      path: /config/update
+      headers: &admin {authorization: Bearer sk-teams-admin, content-type: application/json}
+      body:
+        general_settings: {alerting: [email]}
+        environment_variables: {SMTP_HOST: smtp.example.test, SMTP_SENDER_EMAIL: alerts@example.test}
+    compare: &saved
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /message
+          reference: Config updated successfully
+          rust: Config updated successfully
+          why: the save merges the sent general_settings keys into the stored row
+          link: &update "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L17954-L18171"
+  # the Teams save starts with the read of the current destinations
+  - request: &callbacks
+      method: GET
+      path: /get/config/callbacks
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /active_alerting_destinations
+          reference: [email]
+          rust: [email]
+          why: the form takes the destination list from this read, not from the page load
+          link: &teams "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/MSTeamsSettings.tsx#L42-L84"
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings: {alerting: [email, ms_teams]}
+        environment_variables: {MS_TEAMS_WEBHOOK_URL: "https://teams.example.test/webhook/first"}
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /active_alerting_destinations
+          reference: [email, ms_teams]
+          rust: [email, ms_teams]
+          why: Teams is added after the destinations it read
+          link: *teams
+  # while the Teams page stays open, the alerting tab's switch writes ["slack"], which drops email and Teams
+  - request:
+      method: POST
+      path: /config/field/update
+      headers: *admin
+      body: {field_name: alerting, field_value: [slack], config_type: general_settings}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # the next Teams save with a new webhook reads first, so email does not come back
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /active_alerting_destinations
+          reference: [slack]
+          rust: [slack]
+          why: the field write replaced the stored list
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18258-L18370"
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings: {alerting: [slack, ms_teams]}
+        environment_variables: {MS_TEAMS_WEBHOOK_URL: "https://teams.example.test/webhook/second"}
+    compare: *saved
+  # a third save with Teams already listed and the webhook untouched: the set keeps one ms_teams and sends no variable
+  - request: *callbacks
+    compare: *json
+  - request:
+      method: POST
+      path: /config/update
+      headers: *admin
+      body:
+        general_settings: {alerting: [slack, ms_teams]}
+        environment_variables: {}
+    compare: *saved
+  - request: *callbacks
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /active_alerting_destinations
+          reference: [slack, ms_teams]
+          rust: [slack, ms_teams]
+          why: the deduplicated list holds each destination once
+          link: *teams

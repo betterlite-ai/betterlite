@@ -1,7 +1,7 @@
 pub mod call;
 pub mod error;
 
-mod logging;
+pub mod logging;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

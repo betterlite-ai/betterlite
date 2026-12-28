@@ -22,6 +22,7 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::model::{ModelDefaults, resolve_inference_model};
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+use betterlite_tokenizer::count::Counter;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
@@ -76,7 +77,7 @@ pub(crate) async fn install_rule(
         registry: Arc::new(setup.state.virtual_key_routes.registry_snapshot()),
         names,
         resolve_model: model_resolver(&setup.state),
-        managed: None,
+        managed: setup.state.auth_admission.managed.clone(),
         checks,
         end_users: Arc::clone(&setup.ports.end_users),
         state: Arc::clone(&setup.state),
@@ -91,6 +92,7 @@ struct RuleSetup {
     ports: Arc<CentralPorts>,
     stage: CommonChecksStageInput,
     release: Option<ReservationSlot<ReservationHandle>>,
+    counter: Option<Arc<Counter>>,
 }
 
 fn rule_setup(
@@ -129,6 +131,7 @@ fn rule_setup(
             .extensions()
             .get::<ReservationSlot<ReservationHandle>>()
             .cloned(),
+        counter: request.extensions().get::<Arc<Counter>>().cloned(),
     }))
 }
 
@@ -142,6 +145,7 @@ fn checks_gate(
         ports: Arc::clone(&setup.ports),
         stage: setup.stage.clone(),
         release: setup.release.clone(),
+        counter: setup.counter.clone(),
     });
     let rule = central_checks_rule(&setup.state, &setup.ports, facts, revision, &policy);
     Arc::new(ProductionGate {

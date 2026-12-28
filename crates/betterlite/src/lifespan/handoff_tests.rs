@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod handoff_cleanup_scheduler_slot;
+mod handoff_roi_slot;
+
 use std::fs;
 
 use crate::lifespan::error::LifespanError;
@@ -7,6 +10,7 @@ use crate::lifespan::tests::handoff_support::{
     Extra, HandoffSetup, PLAIN, address, count, limiter_loggers, run_proxy_entries, start_handoff,
 };
 use crate::lifespan::tests::position;
+use crate::proxy_state::ProxyStateVariable;
 
 const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  TARGET_VALUE: os.environ/SOURCE_VALUE\n";
 
@@ -93,6 +97,19 @@ async fn handoff_router_takes_usage() {
     let router = started.router.get().unwrap();
     let attached = router.redis_cache().unwrap();
     assert_eq!(address(&attached), address(usage));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_spend_logs_row_count() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    started
+        .proxy_state
+        .set_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount, 7);
+    assert_eq!((outputs.spend_logs_row_count)(), 7_i64);
+    drop(outputs);
     handoff.stop().await;
 }
 
@@ -248,25 +265,5 @@ async fn handoff_sync_values_first() {
     handoff.stop().await;
 }
 
-#[tokio::test]
-async fn handoff_proxy_config_from_file() {
-    let folder = tempfile::tempdir().unwrap();
-    let file = folder.path().join("config.yaml");
-    fs::write(
-        &file,
-        "general_settings:\n  master_key: sk-test\nmodel_list: []\n",
-    )
-    .unwrap();
-    let path = file.to_str().unwrap();
-    let environment = [("CONFIG_FILE_PATH", path)];
-    let with_file = HandoffSetup {
-        environment: &environment,
-        ..PLAIN
-    };
-    let handoff = start_handoff(with_file).await;
-    let state = &handoff.started().proxy_config;
-    assert_eq!(state.config_file_path, file);
-    let general = &state.snapshot["general_settings"];
-    assert_eq!(general.get("master_key").unwrap(), "sk-test");
-    handoff.stop().await;
-}
+// the cases past the 300-line limit, mounted here so they keep the handoff_tests path
+include!("tests/handoff_values.rs");

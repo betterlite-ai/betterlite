@@ -355,5 +355,6 @@ pub(crate) fn source(
     CacheSource {
         cache,
         async_support,
+        replaced_read: None,
     }
 }

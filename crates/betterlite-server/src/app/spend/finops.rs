@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_spend::finops::cloudzero_routes::state::CloudZeroRoutesState;
 use betterlite_server_spend::finops::vantage_exports::ExportState;
 use betterlite_server_spend::finops::vantage_routes::VantageRoutesState;
@@ -10,6 +9,7 @@ use betterlite_server_spend::finops::{cloudzero_routes, vantage_exports, vantage
 
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 
 mod tests;
 
@@ -31,24 +31,20 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
     let cipher = &state.config.general_settings.cipher;
     let http = Arc::new(shared.http.clone());
     let environment: Arc<dyn EnvironmentLookup> = Arc::new(shared.environment.clone());
-    let cloud = shared.db.as_ref().map_or_else(
+    let stores = shared_stores(shared);
+    let cloud = stores.clone().map_or_else(
         || CloudZeroRoutesState { backend: None },
         |database| {
             CloudZeroRoutesState::proxied(
-                Arc::clone(database),
-                Availability::default(),
+                database,
                 cipher.clone(),
                 Arc::clone(&http),
                 Arc::clone(&environment),
             )
         },
     );
-    let settings = VantageRoutesState::database(
-        shared.db.clone(),
-        Availability::default(),
-        cipher.clone(),
-        Arc::clone(&shared.vantage_loggers),
-    );
+    let settings =
+        VantageRoutesState::database(stores, cipher.clone(), Arc::clone(&shared.vantage_loggers));
     let endpoints = cloudzero_routes::routes(cloud)
         .merge(vantage_routes::router(settings.clone()))
         .merge(vantage_exports::routes(ExportState {

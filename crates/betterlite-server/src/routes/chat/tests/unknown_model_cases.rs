@@ -8,6 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use serde::Deserialize;
@@ -89,7 +90,7 @@ async fn ask(
         Arc::new(chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor"));
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )
@@ -208,7 +209,8 @@ async fn unknown_model_redacts_a_key_like_model() {
 
 #[tokio::test]
 async fn an_undispatchable_chat_call_answers_internal_server_error() {
-    let errors = ErrorLayer::new().expect("errors");
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
+    let errors = ErrorLayer::new(redactor).expect("errors");
     let call = CallContext {
         id: "call-internal",
         include_in_body: false,

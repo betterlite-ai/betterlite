@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
@@ -16,11 +18,15 @@ use serde_json::Number;
 // Everything the proxy hands Router(...): the model list entries, the router settings, the alias map, the routing groups, the search tools and the cache flag.
 pub struct RouterParts {
     pub entries: Vec<ModelEntry>,
+    // index-aligned with entries: the id a builder already generated for a row without one, never counted as declared
+    pub generated_ids: Vec<Option<String>>,
     pub settings: RouterSettings,
     pub model_group_alias: IndexMap<String, GroupAlias>,
     pub routing_groups: Option<Box<RoutingGroupsSettings>>,
     pub search_tools: Vec<SearchToolEntry>,
     pub cache_responses: bool,
+    // the environment the builder read, so the router's lookup resolves provider bases and keys as get_secret does
+    pub environment: BTreeMap<String, String>,
     pub construction: RouterConstruction,
     pub timezones: TimeZoneDatabase,
 }
@@ -33,13 +39,29 @@ impl RouterParts {
         cache_enabled: bool,
         construction: RouterConstruction,
     ) -> Self {
+        let mut entries: Vec<_> = config.model_list.iter().map(model_entry).collect();
+        let intervals = &config.sections.assistant_keepalive.deployments;
+        for (entry, interval) in entries.iter_mut().zip(intervals) {
+            let value = match interval {
+                Some(PingSetting::Seconds(seconds)) => Number::from_f64(*seconds).map(Json::Number),
+                Some(PingSetting::Text(text)) => Some(Json::Text(text.clone())),
+                None => None,
+            };
+            if let Some(setting) = value {
+                entry
+                    .litellm_params
+                    .insert("keepalive_seconds".to_owned(), setting);
+            }
+        }
         Self {
-            entries: config.model_list.iter().map(model_entry).collect(),
+            entries,
+            generated_ids: Vec::new(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),
             search_tools: Vec::new(),
             cache_responses: cache_enabled,
+            environment: construction.variables.clone(),
             construction,
             timezones: TimeZoneDatabase::from_env(),
         }

@@ -1,0 +1,31 @@
+task: B8747
+deviations:
+  - what: >-
+      init("gitlab") with a global_gitlab_config that lacks the project or the access token logs
+      "[Non-Blocking Error] Error initializing custom logger: ..." and gives None, where LiteLLM
+      builds GitLabPromptManager and raises only when the first prompt builds its client.
+    why: B4054's GitLabPromptManager::new builds the GitLab client at once and has no lazy state to defer to, so the factory reports the missing credentials at init.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/gitlab/gitlab_prompt_manager.py#L294-L311
+  - what: >-
+      A base_url key under litellm_settings.global_bitbucket_config fails the config load as an
+      unsupported key, where LiteLLM documents it and then never reads it, so its requests go to
+      the default api.bitbucket.org.
+    why: The config crate refuses keys that nothing reads, and a silently ignored API base would send prompts to another host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/bitbucket/bitbucket_client.py#L71-L79
+  - what: >-
+      The Langfuse prompt manager's should_run answers PromptCheckError, which the dispatch counts
+      as no, where LiteLLM's should_run_prompt_management fetches the prompt to decide.
+    why: The check is a network fetch the sync trait method can't await; LangfusePromptManagement is no CustomPromptManagement, so selection never asks it, and its completion hook still runs the async check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/langfuse/langfuse_prompt_management.py#L226-L238
+  - what: >-
+      init("langfuse") builds its own LangfusePromptManagement, separate from the one the logger
+      catalog builds for the success and failure callbacks, where LiteLLM keeps one instance in
+      _in_memory_loggers for both.
+    why: The logger catalog hands out a CallbackLogger trait object, so the factory can't reach the catalog's instance as a prompt manager; both build from the same catalog inputs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L5005-L5011
+kept_bugs:
+  - what: >-
+      The BitBucket API base is read from the key "" under litellm_settings.global_bitbucket_config,
+      not from the documented base_url.
+    why: B4056 keeps this in BitBucketClient, and a working setup that sets "" relies on it, so the config section reads the same key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/bitbucket/bitbucket_client.py#L79

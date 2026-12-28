@@ -1,5 +1,7 @@
 pub mod call;
 pub mod error;
+pub mod hidden;
+pub mod http;
 mod provider;
 mod resolution;
 mod timeout;
@@ -13,6 +15,7 @@ use betterlite_config::sections::batch_provider_read::Settings;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::batches::sdk::TimeoutPhases;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -176,6 +179,7 @@ pub struct BatchProviderRead<Dispatch> {
     pub dispatch: Dispatch,
     pub limits: ApiLimits,
     pub settings: Settings,
+    pub secrets: LiveSecrets,
 }
 
 impl<Dispatch> BatchProviderRead<Dispatch>
@@ -206,7 +210,7 @@ where
         };
         let call = match provider::bedrock_arn_call(input, aws.clone()) {
             Some(call) => call,
-            None => provider::call(input, timeout, &self.settings, aws)?,
+            None => provider::call(input, timeout, &self.settings, aws, &self.secrets).await?,
         };
         let batch = self
             .dispatch

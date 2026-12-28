@@ -59,16 +59,12 @@ pub(super) fn prepare(
     operation: &ChatOperation,
 ) -> Result<PreparedRequest, OperationError> {
     let member = prepare.member;
-    let usage = params::StreamUsage {
-        stream: prepare.stream,
-        always_include: prepare.runtime.always_include_stream_usage,
-    };
     let optional = params::chat_options(
         member,
         operation,
         prepare.deployment,
         prepare.catalog,
-        usage,
+        prepare.stream,
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
@@ -85,7 +81,16 @@ pub(super) fn prepare(
         resolved.headers,
         &ordered,
     )?;
-    assemble(prepare, operation, &resolved.optional_params, &url, headers)
+    let mut optional_params = resolved.optional_params;
+    if prepare.stream {
+        params::custom_openai_stream_options(
+            member,
+            prepare.deployment,
+            &url,
+            &mut optional_params,
+        )?;
+    }
+    assemble(prepare, operation, &optional_params, &url, headers)
 }
 
 fn native_request(

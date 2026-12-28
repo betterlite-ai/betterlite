@@ -1,0 +1,50 @@
+# The guardrails table deletes with a bodyless DELETE /guardrails/<id>, ignores the answer and reads the v2
+# list again. The list no longer holds the row, and the detail route and a second delete answer 404.
+name: ui-guardrail-forms-delete-and-refetch
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-guardrail-forms-delete-and-refetch}
+upstream: []
+database:
+  seed:
+    dashboard: {}
+    dashboard_governance: {}
+    users: [{user_id: admin-user, user_email: admin@example.com}]
+    keys: [{token: sk-admin, user_id: admin-user, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /guardrails
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: {guardrail: {guardrail_name: short-lived, litellm_params: {guardrail: tool_permission, mode: pre_call, default_on: false, rules: [{id: deny-delete, tool_name: "^delete_", decision: deny}], default_action: deny, on_disallowed_action: block}, guardrail_info: {}}}
+    captures: [{name: gone, source: {body: {pointer: /guardrail_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /guardrail_id, why: &id each database generates the guardrail id}]
+  - request: {method: GET, path: /v2/guardrails/list, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /guardrails/0/guardrail_id, why: *id}
+        - {pointer: /guardrails/0/created_at, why: &clock each database stamps the row with its own clock}
+        - {pointer: /guardrails/0/updated_at, why: *clock}
+  - request: {method: DELETE, path: &row "/guardrails/{{capture:gone:query}}", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /message, why: the message names the generated id}]
+  - request: {method: GET, path: /v2/guardrails/list, headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/guardrails/{{capture:gone:query}}/info", headers: *admin, body: null}
+    compare: &missing
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /detail, why: "LiteLLM raises HTTPException for the missing row, so its body is only this detail, and it names the generated id"}]
+  - request: {method: DELETE, path: *row, headers: *admin, body: null}
+    compare: *missing

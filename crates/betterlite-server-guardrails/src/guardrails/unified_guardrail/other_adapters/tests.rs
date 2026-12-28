@@ -1,6 +1,9 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::guardrail_translation::BaseTranslation as _;
 
 use crate::guardrails::unified_guardrail::other_adapters::RerankTranslation;
@@ -56,7 +59,8 @@ fn adapters_keep_the_trait_defaults() {
     let genai: GoogleGenAiTranslation = GoogleGenAiTranslation;
     let mcp: McpTranslation = McpTranslation;
     assert!(rerank.extract_request_tool_names(&data).is_empty());
-    assert!(genai.get_structured_messages(&data).is_none());
+    let tool_calls = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    assert!(genai.get_structured_messages(&data, &tool_calls).is_none());
     assert!(mcp.get_streaming_scan_key(&[]).is_none());
     assert!(mcp.build_block_sse_chunks(&blocked(), true, None).is_none());
     assert!(genai.build_stream_error_items(&blocked(), None).is_none());

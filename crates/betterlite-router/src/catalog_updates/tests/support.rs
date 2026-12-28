@@ -227,7 +227,7 @@ const PRICING: PricingInputs = PricingInputs {
 
 // model_name:model_info id:declared id:duplicate ids:organization, one input per segment.
 fn rendered_inputs(entries: &[ModelEntry]) -> String {
-    deployment_inputs(entries)
+    deployment_inputs(entries, &[])
         .iter()
         .map(|input| {
             let organization = match input.litellm_params.get("organization") {
@@ -263,7 +263,7 @@ async fn built(
     run: &mut Construction<'_, NoModelInfo, NoFetch, Allow>,
     text: &str,
 ) -> DeploymentSpec {
-    let inputs = deployment_inputs(&parsed(&[text.to_owned()]));
+    let inputs = deployment_inputs(&parsed(&[text.to_owned()]), &[]);
     let created = create_deployment(run, inputs.first().unwrap())
         .await
         .unwrap();
@@ -388,10 +388,13 @@ type TestUpdater<'run> = CatalogUpdater<'run, NoModelInfo, NoFetch, Allow, Recor
 // Runs one step and says what it answered.
 async fn apply(updater: &mut TestUpdater<'_>, step: Step) -> String {
     match step {
-        Step::Set(texts) => updater.set_model_list(&parsed(&texts)).await.map_or_else(
-            |failure| format!("set:err({failure})"),
-            |()| "set:ok".to_owned(),
-        ),
+        Step::Set(texts) => updater
+            .set_model_list(&parsed(&texts), &[])
+            .await
+            .map_or_else(
+                |failure| format!("set:err({failure})"),
+                |()| "set:ok".to_owned(),
+            ),
         Step::Add(text) => {
             let spec = built(&mut updater.construction, &text).await;
             updater.add_deployment(spec).await.map_or_else(

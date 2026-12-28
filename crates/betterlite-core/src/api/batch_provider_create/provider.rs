@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::batch_provider_create::Settings;
 use betterlite_openai::api::batch_records::CreateBatchRequest;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
 use crate::api::batch_provider_create::error::BatchProviderCreateError;
@@ -9,10 +10,11 @@ use crate::api::batch_provider_create::{
     BatchOptionalParams, BatchProvider, BatchProviderCreateCall, BatchProviderCreateInput,
     ProviderBatchCall, ProviderConfigCall, VertexCredentials,
 };
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 
 // the credentials each provider branch falls back through, resolved in LiteLLM's order
-struct Resolved {
+pub(super) struct Resolved {
     api_base: Option<String>,
     api_key: Option<SecretString>,
     api_version: Option<String>,
@@ -36,15 +38,15 @@ impl Resolved {
     }
 }
 
-fn resolve(
-    provider: BatchProvider,
+pub(super) async fn resolve_credentials(
     input: &BatchProviderCreateInput,
     settings: &Settings,
-) -> Resolved {
+    secrets: &LiveSecrets,
+) -> Result<Resolved, LiveChainError> {
     let resources = resource_settings(settings);
     let options = request_options(&input.optional_params);
     let mut resolved = Resolved::empty();
-    match provider {
+    match input.custom_llm_provider {
         // OPENAI_COMPATIBLE_BATCH_AND_FILES_PROVIDERS shares one branch, whose base always resolves
         BatchProvider::Openai | BatchProvider::HostedVllm | BatchProvider::LitellmProxy => {
             resolved.api_base = Some(resources.openai_base(&options));
@@ -52,20 +54,18 @@ fn resolve(
             resolved.organization = resources.openai_organization(&options).map(str::to_owned);
         }
         BatchProvider::Azure => {
-            resolved.api_base = resources.azure_base(&options).map(str::to_owned);
-            resolved.api_version = resources.azure_version(&options).map(str::to_owned);
-            resolved.api_key = resources.azure_api_key(&options).cloned();
+            let azure = resources.azure_credentials(&options, secrets).await?;
+            resolved.api_base = azure.api_base;
+            resolved.api_version = azure.api_version;
+            resolved.api_key = azure.api_key;
         }
         BatchProvider::VertexAi => {
-            let requested = &input.optional_params.vertex_credentials;
+            let target = resources.vertex_target(&options, secrets).await?;
             resolved.api_base = Some(options.api_base.clone().unwrap_or_default());
-            resolved.vertex_project = resources.vertex_project(&options).map(str::to_owned);
-            resolved.vertex_location = resources.vertex_location(&options).map(str::to_owned);
-            resolved.vertex_credentials = requested.clone().or_else(|| {
-                resources
-                    .vertex_credentials(&options)
-                    .map(|secret| VertexCredentials::Text(secret.clone()))
-            });
+            resolved.vertex_project = target.project;
+            resolved.vertex_location = target.location;
+            resolved.vertex_credentials =
+                vertex_credentials(&input.optional_params, &options, secrets).await?;
         }
         // xai reads only what the caller passes; no litellm_settings key falls back into it
         BatchProvider::Xai => {
@@ -74,10 +74,26 @@ fn resolve(
         }
         BatchProvider::Bedrock | BatchProvider::Mistral => {}
     }
-    resolved
+    Ok(resolved)
 }
 
-// the litellm_settings keys create_batch reads, under the names the config loads them as
+// a path or the fields themselves stop the `or` chain before VERTEXAI_CREDENTIALS
+async fn vertex_credentials(
+    params: &BatchOptionalParams,
+    options: &ResourceSdkRequestOptions,
+    secrets: &LiveSecrets,
+) -> Result<Option<VertexCredentials>, LiveChainError> {
+    match &params.vertex_credentials {
+        Some(requested) => Ok(Some(requested.clone())),
+        None => Ok(
+            ResourceSdkSettings::vertex_credential_text(options, secrets)
+                .await?
+                .map(VertexCredentials::Text),
+        ),
+    }
+}
+
+// the litellm_settings keys create_batch reads, under the names the config loads them as; the Azure and Vertex names are read live
 fn resource_settings(settings: &Settings) -> ResourceSdkSettings {
     ResourceSdkSettings {
         api_base: settings.api_base.clone(),
@@ -85,7 +101,7 @@ fn resource_settings(settings: &Settings) -> ResourceSdkSettings {
         api_key: settings.api_key.clone(),
         openai_key: settings.openai_key.clone(),
         azure_key: settings.azure_key.clone(),
-        azure_ad_token: settings.azure_ad_token.clone(),
+        azure_ad_token: None,
         organization: settings.organization.clone(),
         vertex_project: settings.vertex_project.clone(),
         vertex_location: settings.vertex_location.clone(),
@@ -93,13 +109,13 @@ fn resource_settings(settings: &Settings) -> ResourceSdkSettings {
         openai_api_base: settings.openai_api_base.clone(),
         openai_api_key: settings.openai_api_key.clone(),
         openai_organization: settings.openai_organization.clone(),
-        azure_api_base: settings.azure_api_base.clone(),
-        azure_api_version: settings.azure_api_version.clone(),
-        azure_openai_api_key: settings.azure_openai_api_key.clone(),
-        azure_api_key: settings.azure_api_key.clone(),
-        vertexai_project: settings.vertexai_project.clone(),
-        vertexai_location: settings.vertexai_location.clone(),
-        vertexai_credentials: settings.vertexai_credentials.clone(),
+        azure_api_base: None,
+        azure_api_version: None,
+        azure_openai_api_key: None,
+        azure_api_key: None,
+        vertexai_project: None,
+        vertexai_location: None,
+        vertexai_credentials: None,
     }
 }
 
@@ -119,11 +135,11 @@ fn request_options(params: &BatchOptionalParams) -> ResourceSdkRequestOptions {
 pub(super) fn build_call(
     input: &BatchProviderCreateInput,
     model: Option<&str>,
-    settings: &Settings,
+    resolved: Resolved,
     timeout: f64,
     body: CreateBatchRequest,
 ) -> Result<BatchProviderCreateCall, BatchProviderCreateError> {
-    if let Some(resolved) = model
+    if let Some(resolved_model) = model
         && matches!(
             input.custom_llm_provider,
             BatchProvider::Bedrock | BatchProvider::Mistral
@@ -132,7 +148,7 @@ pub(super) fn build_call(
         return Ok(BatchProviderCreateCall::ProviderConfig(
             ProviderConfigCall {
                 provider: input.custom_llm_provider,
-                model: resolved.to_owned(),
+                model: resolved_model.to_owned(),
                 headers: input
                     .extra_headers
                     .as_ref()
@@ -147,18 +163,14 @@ pub(super) fn build_call(
             },
         ));
     }
-    provider_call(input, settings, timeout, body)
+    let parts = batch_parts(input, resolved, timeout, body);
+    provider_call(input.custom_llm_provider, parts)
 }
 
 fn provider_call(
-    input: &BatchProviderCreateInput,
-    settings: &Settings,
-    timeout: f64,
-    body: CreateBatchRequest,
+    provider: BatchProvider,
+    parts: ProviderBatchCall,
 ) -> Result<BatchProviderCreateCall, BatchProviderCreateError> {
-    let provider = input.custom_llm_provider;
-    let resolved = resolve(provider, input, settings);
-    let parts = batch_parts(input, resolved, timeout, body);
     match provider {
         BatchProvider::Xai => Ok(BatchProviderCreateCall::Xai(parts)),
         BatchProvider::Openai | BatchProvider::HostedVllm | BatchProvider::LitellmProxy => {

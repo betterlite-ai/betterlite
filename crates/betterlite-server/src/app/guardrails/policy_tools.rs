@@ -1,6 +1,8 @@
 mod agent_chat;
 pub(crate) mod completion;
+mod decisions;
 mod embedder;
+mod pipeline_test;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -40,12 +42,20 @@ use crate::state::ServerState;
 
 const ROW_LIMIT: &str = "MAX_POLICY_ESTIMATE_IMPACT_ROWS";
 
+// The impact path already matches /policies/attachments/{attachment_id} in policy_mount::PATHS.
+pub(crate) const PATHS: [&str; 4] = [
+    "/policy/templates",
+    "/policy/templates/suggest",
+    "/policy/templates/test",
+    "/utils/test_policies_and_guardrails",
+];
+
 // estimate_attachment_impact reads the key and team tables, so it needs the proxy's database
 fn attachment_impact(
     state: &ServerState,
     routes: &GuardrailRouteState,
 ) -> Option<AttachmentImpact> {
-    let store = &routes.policies.as_ref()?.client.store;
+    let store = &routes.policies.as_ref()?.client.stores.writer;
     let pool = store.pool.as_ref()?;
     let configured = state.shared.environment.get(ROW_LIMIT).map(String::as_str);
     let row_limit = row_limit_from_env(configured)
@@ -90,7 +100,9 @@ fn compliance_state(state: &Arc<ServerState>) -> ComplianceState {
         policies: Arc::clone(&state.shared.policy_registry),
         guardrails,
         chat: Arc::new(RouterAgentChat {
-            completion: router_completion(state).map_err(Arc::new),
+            completion: router_completion(state)
+                .map(|assembled| assembled.completion)
+                .map_err(Arc::new),
         }),
         host: Arc::clone(&classes.custom_code().module),
         code_clock: || UnixClock.now_unix(),
@@ -134,13 +146,17 @@ pub fn mount(
         .merge(preview)
         .merge(compliance_routes(compliance_state(state)))
         .merge(catalog)
+        .merge(pipeline_test::routes(Arc::clone(
+            &state.shared.proxy_logging,
+        )))
 }
 
-// The guardrail classes read both slots per call; a slot keeps its first value, so a second start only logs
+// The guardrail classes read every slot per call; a slot keeps its first value, so a second start only logs
 pub fn start(state: &Arc<ServerState>) -> Ready<()> {
     let classes = &state.shared.guardrails.classes;
     let bare = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()));
-    match (router_embedder(state), bare) {
+    let inputs = (router_embedder(state), bare);
+    match inputs {
         (Ok(router), Ok(caller)) => {
             let embedder: Arc<dyn GuardEmbedder> = Arc::new(RouterGuardEmbedder { router, caller });
             if classes.embedder().set(embedder).is_err() {
@@ -150,9 +166,12 @@ pub fn start(state: &Arc<ServerState>) -> Ready<()> {
         (Err(error), _) => tracing::error!(%error, "the guardrail embedder could not be built"),
         (Ok(_), Err(error)) => tracing::error!(%error, "the guardrail embedder has no caller"),
     }
-    let completion: Arc<dyn GuardCompletion> = Arc::new(RouterGuardCompletion::from_state(state));
-    if classes.completion().0.set(completion).is_err() {
+    let completion = Arc::new(RouterGuardCompletion::from_state(state));
+    let judge = Arc::clone(&completion.judge);
+    let held: Arc<dyn GuardCompletion> = completion;
+    if classes.completion().0.set(held).is_err() {
         tracing::error!("the guardrail completion was already set");
     }
+    decisions::start(state, judge);
     ready(())
 }

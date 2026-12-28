@@ -1,0 +1,63 @@
+name: guardrails-third-party-a-l-http-lasso-mask
+# LiteLLM's lasso initializer never passes mask, so mask true still calls /classify and the AUTO_MASKING finding leaves the prompt as sent
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: lasso-guard
+      litellm_params:
+        guardrail: lasso
+        mode: pre_call
+        api_key: oracle-lasso-key
+        api_base: "{{upstream}}"
+        lasso_conversation_id: conversation-oracle
+        mask: true
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-call-lasso-mask
+  body:
+    model: gpt-4o
+    guardrails: [lasso-guard]
+    messages:
+      - {role: user, content: My email is jane@example.com}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      violations_detected: true
+      deputies: {pattern-detection: true}
+      findings:
+        pattern-detection:
+          - {name: Email Address, category: PII, action: AUTO_MASKING, severity: LOW}
+      messages:
+        - {role: user, content: "My email is <EMAIL_ADDRESS>"}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-oracle-lasso-mask
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Thanks for sharing your address., refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 7, completion_tokens: 5, total_tokens: 12}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [lasso-api-key, lasso-conversation-id]
+  ignore: []

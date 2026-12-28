@@ -7,6 +7,7 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_models::decisions::Json;
+use betterlite_router::compaction_executor::CompactionExecutor;
 use betterlite_router::compaction_history::contracts::Surface;
 use betterlite_router::compaction_history::prefix::CachedPrefix;
 use betterlite_router::compaction_state::{SharedCompactionState, compaction_pending};
@@ -34,6 +35,8 @@ pub(super) struct CallHandle {
     pub(super) state: Option<SharedCompactionState<Summary<CompactionPortError>>>,
     // the view of the caller the first selection carried, for every later count and prefix
     pub(super) view: OnceCell<Arc<DualLocalCache>>,
+    // the client request's loopback executor, which sends the summary through the proxy's own app; None sends it back through the router
+    pub(super) executor: Option<Arc<dyn CompactionExecutor>>,
 }
 
 impl CallHandle {
@@ -149,7 +152,7 @@ impl CallCompaction for CallHandle {
         let summarizing = self.state.as_ref().map(|state| Summarizing {
             state,
             dispatch: self.adapter.summary.as_ref(),
-            executor: None,
+            executor: self.executor.as_deref(),
             prefix: &prefix,
         });
         let call = CompactionCall {

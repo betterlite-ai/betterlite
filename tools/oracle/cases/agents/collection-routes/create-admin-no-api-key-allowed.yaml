@@ -1,0 +1,31 @@
+# A proxy admin key without an api_key keeps the env fallback, so the create reaches Gemini with GEMINI_API_KEY.
+name: agents-collection-routes-create-admin-no-api-key-allowed
+config: |
+  general_settings:
+    master_key: oracle-master
+  # route_request answers ProxyModelNotFoundError on an agent route when no model_list builds a router
+  model_list:
+    - model_name: studio-flash
+      litellm_params:
+        model: gemini/gemini-2.0-flash
+        api_key: oracle-key
+env:
+  GEMINI_API_BASE: "{{upstream}}"
+  GEMINI_API_KEY: env-gemini-key
+database:
+  seed:
+    users: [{user_id: agents-admin}]
+    keys:
+      - {token: sk-agents-admin, user_id: agents-admin, role: proxy_admin}
+request:
+  method: POST
+  path: /v1beta/agents
+  headers: {content-type: application/json, authorization: Bearer sk-agents-admin, x-litellm-call-id: oracle-call-agents-create-admin}
+  body:
+    name: oracle-agent
+    base_agent: waverunner
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: oracle-agent, base_agent: waverunner}
+compare: {headers: [content-type, x-litellm-call-id], headers_present: [], upstream_headers: [x-goog-api-key, content-type], ignore: []}

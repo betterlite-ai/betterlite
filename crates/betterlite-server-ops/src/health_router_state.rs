@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::Arc;
 
 use betterlite_config::sections::model_visibility::Settings as ListingSettings;
 use betterlite_models::decisions::Json;
@@ -13,7 +11,6 @@ use betterlite_router::cooldown_policy::error::CooldownPolicyError;
 use betterlite_router::cooldown_policy::service::CooldownCall;
 use betterlite_router::cooldown_state::health::{DeploymentHealthCache, HealthSnapshotError};
 use betterlite_router::cooldown_state::settings::Settings as RouterSettings;
-use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::router_observations::counter::{CounterError, CounterSink};
 use betterlite_router::router_observations::keys::{ROUTER_COUNTER_TTL, outcome_keys};
 use betterlite_router::routing_value_store::Clock;
@@ -25,24 +22,14 @@ use betterlite_server_management::health_cycle::state::build_deployment_health_s
 // the status LiteLLM answers when neither the live exception nor the stored row carries one
 const DEFAULT_STATUS: u16 = 500;
 
-// the pieces of the router _write_health_state_to_router_cache reads, injected so a test can record each write
+// the pieces of the router _write_health_state_to_router_cache reads, injected so a test can record each write; the lookup leaves out the non-Sync catalog provider, so a write can hold it across its awaits
 pub struct RouterState<'router> {
     pub settings: &'router RouterSettings,
     pub health_states: &'router DeploymentHealthCache,
     pub counters: &'router dyn CounterSink,
     pub cooldowns: &'router dyn SetCooldown,
-    pub lookup: &'router CatalogLookup<'router>,
+    pub lookup: SendLookup<'router>,
     pub clock: Clock,
-}
-
-// the Send pieces one health write holds across its awaits, detached from RouterState's non-Sync catalog provider
-struct SendRouter<'router> {
-    settings: &'router RouterSettings,
-    health_states: &'router DeploymentHealthCache,
-    counters: &'router dyn CounterSink,
-    cooldowns: &'router dyn SetCooldown,
-    lookup: SendLookup<'router>,
-    clock: Clock,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -85,38 +72,24 @@ fn stored_status(endpoint: &JsonObject) -> u16 {
     u16::try_from(code).unwrap_or(DEFAULT_STATUS)
 }
 
-// _write_health_state_to_router_cache: detach the Send fields first, then warn on failure and carry on
-pub fn write_health_state<'state>(
-    router: Option<&'state RouterState<'state>>,
+// _write_health_state_to_router_cache: warn on failure and carry on
+pub async fn write_health_state(
+    router: Option<&RouterState<'_>>,
     listing: ListingSettings,
-    healthy: &'state [JsonObject],
-    unhealthy: &'state [JsonObject],
-    exceptions: &'state BTreeMap<String, ProbeFailure>,
-) -> impl Future<Output = ()> + Send + 'state {
-    let send_router = router.map(|state| SendRouter {
-        settings: state.settings,
-        health_states: state.health_states,
-        counters: state.counters,
-        cooldowns: state.cooldowns,
-        lookup: SendLookup {
-            catalog: state.lookup.catalog,
-            model_group_alias: state.lookup.model_group_alias,
-            routing_groups: state.lookup.routing_groups,
-        },
-        clock: Arc::clone(&state.clock),
-    });
-    async move {
-        let Some(router_state) = send_router else {
-            return;
-        };
-        if let Err(error) = publish(&router_state, listing, healthy, unhealthy, exceptions).await {
-            tracing::warn!("Failed to write health state to router cache: {error}");
-        }
+    healthy: &[JsonObject],
+    unhealthy: &[JsonObject],
+    exceptions: &BTreeMap<String, ProbeFailure>,
+) {
+    let Some(router_state) = router else {
+        return;
+    };
+    if let Err(error) = publish(router_state, listing, healthy, unhealthy, exceptions).await {
+        tracing::warn!("Failed to write health state to router cache: {error}");
     }
 }
 
 async fn publish(
-    router: &SendRouter<'_>,
+    router: &RouterState<'_>,
     listing: ListingSettings,
     healthy: &[JsonObject],
     unhealthy: &[JsonObject],
@@ -133,7 +106,7 @@ async fn publish(
     );
     if !states.is_empty() {
         // set_deployment_health_states swallows its own failure: the update is dropped and the cycle goes on
-        if let Err(error) = router.health_states.set_states(&states) {
+        if let Err(error) = router.health_states.set_states(&states).await {
             let state_error = HealthStateError::States(error);
             tracing::warn!("Failed to write health state to router cache: {state_error}");
         }
@@ -149,7 +122,7 @@ async fn publish(
 
 // the state a shared-cache row keeps is its exception_status integer, so the transient filter still sees it
 fn effective_unhealthy(
-    router: &SendRouter<'_>,
+    router: &RouterState<'_>,
     unhealthy: &[JsonObject],
     exceptions: &BTreeMap<String, ProbeFailure>,
 ) -> Vec<JsonObject> {
@@ -166,7 +139,7 @@ fn effective_unhealthy(
 
 // health check routing's bookkeeping: one failure for this minute, then the cooldown policy over it
 async fn cool_failures(
-    router: &SendRouter<'_>,
+    router: &RouterState<'_>,
     unhealthy: &[JsonObject],
     exceptions: &BTreeMap<String, ProbeFailure>,
 ) -> Result<(), HealthStateError> {
@@ -188,7 +161,7 @@ async fn cool_failures(
 
 // a probe carries only a status, not the exception class, so the facts name Unclassified
 async fn record_probe_failure(
-    router: &SendRouter<'_>,
+    router: &RouterState<'_>,
     model_id: &str,
     failure: &ProbeFailure,
 ) -> Result<bool, HealthStateError> {

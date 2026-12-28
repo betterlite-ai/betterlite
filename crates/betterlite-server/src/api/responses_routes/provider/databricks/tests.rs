@@ -38,7 +38,7 @@ use secrecy::SecretString;
 use tower::ServiceExt as _;
 
 use super::{DatabricksProvider, databricks_failure, dispatch_failure};
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 

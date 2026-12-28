@@ -12,7 +12,6 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::guardrail_identity::item::CallbackArgs;
 use betterlite_config::sections::{legacy_guardrails, presidio_runtime, xecguard_runtime};
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::{Config, ProxyTrust};
@@ -27,23 +26,19 @@ use betterlite_guardrails::custom_code_execution::execution::error::SandboxError
 use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
-use betterlite_guardrails::guardrail_startup::error::StartupError;
-use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, LegacyPlan};
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_guardrails::openai_moderation::GlobalApiKeys;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
-    ClassPortInputs, CustomCodeHosts, VertexCredentials,
+    ClassPortInputs, CustomCodeHosts, McpPorts, VertexCredentials,
 };
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::custom_code_test::run::{SandboxHost, SandboxModule};
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
-use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::{GuardrailBoot, GuardrailBootInputs, boot_guardrails};
 use crate::lifespan::router_boot::tests::support::environment;
@@ -53,14 +48,6 @@ struct TestClock;
 impl InvocationClock for TestClock {
     fn now(&self) -> SystemTime {
         SystemTime::UNIX_EPOCH
-    }
-}
-
-struct TestSecrets;
-
-impl GuardrailSecrets for TestSecrets {
-    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
-        None
     }
 }
 
@@ -110,7 +97,7 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
         .expect("the proxy policy resolves");
     let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds");
-    let secrets = Arc::new(AwsSecrets::environment_only());
+    let secrets = Arc::new(SecretLookup::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets)
         .expect("the AWS credential chain builds");
     let tls = TlsPolicy {
@@ -124,14 +111,18 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain, TlsPolicy) {
     (client, aws, tls)
 }
 
-fn ports() -> ClassPortInputs {
+// the live map holds the variables, as Started's LiveSecrets holds the environment and the database overlay
+pub(crate) fn class_ports(variables: &BTreeMap<String, String>) -> ClassPortInputs {
     let (client, aws, tls) = outbound();
     let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
     ClassPortInputs {
         client,
         tls,
         token: PreCallToken("test-token".to_owned()),
-        secrets: Arc::new(TestSecrets),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(variables.clone())),
+        },
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
         clock: Arc::new(TestClock),
@@ -147,7 +138,7 @@ fn ports() -> ClassPortInputs {
             clock: vertex_clock,
             executor,
         },
-        catalog: Arc::new(ModelCatalog::default()),
+        model_cost: Arc::default(),
         routes: Arc::new(RouteCatalog {
             source: String::new(),
             call_types: Vec::new(),
@@ -159,6 +150,7 @@ fn ports() -> ClassPortInputs {
             module: Arc::new(NoPython),
             sandbox: Arc::new(NoPython),
         },
+        mcp: McpPorts::default(),
     }
 }
 
@@ -191,11 +183,14 @@ pub(crate) fn boot_guardrail_config(
     config: &Config,
     variables: &BTreeMap<String, String>,
 ) -> GuardrailBoot {
+    boot_with_ports(config, class_ports(variables))
+}
+
+pub(crate) fn boot_with_ports(config: &Config, class_ports: ClassPortInputs) -> GuardrailBoot {
     let inputs = GuardrailBootInputs {
         config,
-        environment: variables,
         tool_policies: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
-        class_ports: ports(),
+        class_ports,
         jwt_signer: Arc::default(),
         router_present: true,
         store_slot: Arc::new(OnceLock::new()),
@@ -204,43 +199,4 @@ pub(crate) fn boot_guardrail_config(
         usage: Arc::new(Mutex::new(None)),
     };
     boot_guardrails(inputs).expect("the guardrails boot")
-}
-
-pub(crate) struct FakeStarter {
-    started: Vec<String>,
-    pub(crate) calls: Vec<LegacyPlan>,
-    pub(crate) fail: bool,
-}
-
-impl FakeStarter {
-    pub(crate) fn with_started(started: &[&str]) -> Self {
-        Self {
-            started: started.iter().map(|name| (*name).to_owned()).collect(),
-            calls: Vec::new(),
-            fail: false,
-        }
-    }
-}
-
-impl LegacyCallbackStarter for FakeStarter {
-    fn is_started(&self, callback: &str) -> bool {
-        self.started.iter().any(|name| name == callback)
-    }
-
-    fn start(
-        &mut self,
-        callbacks: &[String],
-        callback_args: &CallbackArgs,
-    ) -> Result<(), StartupError> {
-        self.calls.push(LegacyPlan {
-            callbacks: callbacks.to_vec(),
-            callback_args: callback_args.clone(),
-        });
-        if self.fail {
-            return Err(StartupError::Legacy {
-                message: "boom".to_owned(),
-            });
-        }
-        Ok(())
-    }
 }

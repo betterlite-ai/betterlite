@@ -1,0 +1,170 @@
+# The dynamic_rate_limiter callback sets its six project and model headers on a call, and its pre-call hook refuses a model group with no token or no request capacity.
+name: legacy-dynamic-limits-dynamic-legacy
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [dynamic_rate_limiter]
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 10
+        tpm: 1000
+    - model_name: zero-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 0
+        tpm: 0
+    - model_name: zero-token-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 10
+        tpm: 0
+    - model_name: zero-request-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 0
+        tpm: 1000
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  # zero usage keeps the model token headers at the configured tpm
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-dynamic-legacy
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner}
+    captures:
+      - {name: project-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  # only the first call compares the headers: later calls would read router usage that a background success event writes
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:project-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-litellm-model_group
+        - x-ratelimit-remaining-litellm-project-tokens
+        - x-ratelimit-remaining-litellm-project-requests
+        - x-ratelimit-remaining-model-tokens
+        - x-ratelimit-remaining-model-requests
+        - x-ratelimit-current-active-projects
+      # the active project count is unset until the pre-call hook's background set write lands, so only the other five must be sent
+      headers_present:
+        - x-litellm-model_group
+        - x-ratelimit-remaining-litellm-project-tokens
+        - x-ratelimit-remaining-litellm-project-requests
+        - x-ratelimit-remaining-model-tokens
+        - x-ratelimit-remaining-model-requests
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # tpm 0 and rpm 0 both leave no capacity and no provider request follows; the two 429s differ only in the message, so this step cannot show which check runs first
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:project-key:raw}}
+      body:
+        model: zero-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there, with the minted key's hash in it
+  # tpm 0 alone reaches the token refusal while requests are still available
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:project-key:raw}}
+      body:
+        model: zero-token-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there, with the minted key's hash in it
+  # rpm 0 alone reaches the request refusal while tokens are still available
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:project-key:raw}}
+      body:
+        model: zero-request-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there, with the minted key's hash in it

@@ -1,0 +1,31 @@
+# a Prompt Security verdict with action modify rewrites the prompt from modified_messages, so the model receives the rewritten text
+name: guardrails-m-z-vendor-http-ps-modify-prompt
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - {model_name: chat, litellm_params: {model: openai/gpt-oracle, api_base: "{{upstream}}", api_key: oracle-key}}
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: ps-modify
+      litellm_params: {guardrail: prompt_security, mode: pre_call, api_base: "{{upstream}}", api_key: oracle-ps-key}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    model: chat
+    guardrails: [ps-modify]
+    messages: [{role: user, content: "My email is jane.doe@example.com, please confirm it."}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {result: {prompt: {action: modify, violations: [pii], modified_messages: [{role: user, content: "My email is [EMAIL], please confirm it."}]}}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-oracle-ps-modify, object: chat.completion, created: 1700000000, model: gpt-oracle-2024, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: "Your email is confirmed.", refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 5, total_tokens: 14}}
+compare:
+  headers: [content-type, x-litellm-applied-guardrails]
+  headers_present: []
+  upstream_headers: [app-id, content-type]
+  ignore: []

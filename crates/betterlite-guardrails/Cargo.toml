@@ -31,6 +31,7 @@ betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 chrono.workspace = true
@@ -75,6 +76,7 @@ uuid = { workspace = true, features = ["v5"] }
 [dev-dependencies]
 axum.workspace = true
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 deadpool-postgres.workspace = true

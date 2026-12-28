@@ -62,7 +62,7 @@ struct ConfigParamTables<'store> {
 impl<'store> ConfigParamTables<'store> {
     fn new(stores: &'store RoutedStores) -> Self {
         Self {
-            routing: stores.routing(&[CONFIG_ATTRIBUTE, USER_ATTRIBUTE]),
+            routing: stores.client().routing(&[CONFIG_ATTRIBUTE, USER_ATTRIBUTE]),
             clock: SystemWriteClock,
             jitter: ZeroJitter,
             pause: TokioPause,
@@ -95,9 +95,9 @@ pub struct DatabaseConfigParamStore {
 impl DatabaseConfigParamStore {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this store over the one database handle
-    pub fn new(database: DatabaseHandle) -> Self {
+    pub fn new(database: &DatabaseHandle) -> Self {
         Self {
-            stores: RoutedStores::from(&database),
+            stores: RoutedStores::from(database),
         }
     }
 }

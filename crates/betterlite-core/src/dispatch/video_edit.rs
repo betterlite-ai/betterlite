@@ -73,7 +73,8 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
             let status = ProxyModelNotFoundError::STATUS.as_u16();
             (status, None, None, status.to_string(), missing.detail.error)
         }
-        VideoRouterError::Mapped { class, message } => {
+        VideoRouterError::Mapped { class, message }
+        | VideoRouterError::MappedWithHeaders { class, message, .. } => {
             let metadata = class.metadata();
             (
                 metadata.status_code,

@@ -1,7 +1,7 @@
 id: B9735
 milestone: M10 admin ui
 title: Cover the shared catalogs consumed by management-page selectors
-status: todo
+status: done
 depends_on: [B9090, B9091, B860, B9942, B007, B052, B842, B060, B123, B8681, B829, B3684, B8667, B4061, B1603, B1604, B348, B3617, B8640, B1660, B1627, B8770]
 file: tasks/B9735-dashboard-resource-requests.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "ui/litellm-dashboard/src/components/{object_permissions_view,object_permission_types}.*"
 parent: B145
 split_from: B145
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4559

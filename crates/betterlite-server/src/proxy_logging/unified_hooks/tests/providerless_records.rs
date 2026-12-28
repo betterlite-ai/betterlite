@@ -153,6 +153,9 @@ async fn run_providerless(
         data: request_data,
         user_api_key_dict: &key_fields,
         principal: &caller,
+        tool_calls: Arc::new(
+            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+        ),
         logging_obj: None,
         logging_call_type: None,
     };

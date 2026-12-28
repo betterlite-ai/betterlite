@@ -26,6 +26,7 @@ async fn openai_provider_unsupported_operation() {
         extra_headers: None,
         timeout: None,
         metadata: None,
+        openai_system_messages_first: false,
     };
     let result = dispatch(
         OperationRequest::AiohttpOpenAi(AiohttpOpenAiRequest),

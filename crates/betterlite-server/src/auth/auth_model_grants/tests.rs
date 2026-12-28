@@ -219,7 +219,13 @@ async fn missing_source_is_initialization_error() {
         .body(Body::empty())
         .expect("the request builds");
     request.extensions_mut().insert(rule("claude"));
-    request.extensions_mut().insert(state_for(&config));
+    // the slot installs B8646's source, so this state drops it to stand for a composition without one
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state)
+        .expect("the state is unique")
+        .auth_model_grants
+        .source = None;
+    request.extensions_mut().insert(state);
     let Ok(staged) = stage_input(&request, Some(&context)) else {
         panic!("the stage input builds");
     };
@@ -260,7 +266,7 @@ fn application(
     rule: Arc<AgentModelGrantsRule>,
     source: Arc<dyn AgentAccessSource>,
 ) -> Router {
-    routes::router(
+    routes::tests::router(
         state_with_source(config, source),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),

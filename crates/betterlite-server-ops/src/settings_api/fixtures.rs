@@ -34,9 +34,9 @@ use betterlite_server_management::{
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
-use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {

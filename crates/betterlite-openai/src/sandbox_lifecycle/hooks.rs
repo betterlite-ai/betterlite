@@ -1,5 +1,6 @@
 use std::future::Future;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::cache_operations::SandboxCache;
@@ -7,7 +8,9 @@ use super::lifecycle::{SandboxConfig, SandboxProvider, SandboxRegistry};
 use super::resolution::SandboxToolRegistry;
 use crate::code_execution_records::responses_dialect;
 
-#[derive(Debug, Clone, Default)]
+// The plan metadata the hooks read back; the plan also carries keys these hooks ignore
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct PlanMetadata {
     pub is_session_scoped: bool,
     pub sandbox_key: Option<String>,

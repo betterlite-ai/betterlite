@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
@@ -20,6 +19,7 @@ use betterlite_provider::api::rerank_operations::choice::{
 };
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
+use betterlite_provider::embedding_rerank_providers::rerank::environment_key::send_key;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_provider::vertex_media_dispatch::rerank::Ranking;
 use betterlite_redact::secret::Redactor;
@@ -30,9 +30,14 @@ use uuid::Uuid;
 
 use crate::state::ServerState;
 
+use self::dashscope::{map_dashscope, send_dashscope};
 use self::hosted::{HostedVllmConfig, map_hosted};
+use self::hosted_family::{map_hosted_family, send_hosted};
 
+mod dashscope;
 pub(super) mod hosted;
+mod hosted_family;
+mod together;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
@@ -57,12 +62,16 @@ impl<'call> ProxyOperations<'call> {
         }
     }
 
-    fn family(&self, kind: RerankConfig) -> FamilyRerankConfig<'_> {
+    const fn family(
+        &self,
+        kind: RerankConfig,
+        key: Option<SecretString>,
+    ) -> FamilyRerankConfig<'_> {
         FamilyRerankConfig {
             config: kind,
             cohere: self.context.cohere,
             host: self.context.host,
-            environment: self.context.environment,
+            environment_key: key,
         }
     }
 
@@ -111,53 +120,17 @@ impl<'call> ProxyOperations<'call> {
         self.vertex_ranking(params).send(request, logging).await
     }
 
-    async fn send_config(
-        &self,
-        request: SendRequest<'_>,
-        logging: &mut LoggingState,
-    ) -> Result<RerankResponse, Box<RawException>> {
-        if request.config == SelectedConfig::VertexAi {
-            return self.send_vertex(request, logging).await;
-        }
-        if request.config == SelectedConfig::Watsonx {
-            return watsonx::send(
-                self.context.environment,
-                &self.client,
-                self.context.redactor,
-                request,
-                logging,
-            )
-            .await;
-        }
-        self.send_family(request, logging).await
-    }
-
     async fn send_family(
         &self,
+        kind: RerankConfig,
         request: SendRequest<'_>,
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
-        match family_choice(request.config, request.provider) {
-            FamilyChoice::Family(kind) => {
-                let config = self.family(kind);
-                self.send_selected(&config, request, logging).await
-            }
-            FamilyChoice::HostedVllm => {
-                let config = self.hosted();
-                self.send_selected(&config, request, logging).await
-            }
-            FamilyChoice::Nvidia => match select_rerank_config(request.model) {
-                NvidiaNimRerankSelection::Retrieval(selected) => {
-                    self.send_selected(&selected, request, logging).await
-                }
-                NvidiaNimRerankSelection::Ranking(selected) => {
-                    self.send_selected(&selected, request, logging).await
-                }
-            },
-            FamilyChoice::Refused(kind) => {
-                Err(Box::new(refusal(request.model, request.provider, kind)))
-            }
-        }
+        let secrets = &self.context.server.shared.live_secrets;
+        // validate_environment reads its own names only when the dispatcher handed it no key
+        let key = send_key(kind, &request, secrets).await?;
+        let config = self.family(kind, key);
+        self.send_selected(&config, request, logging).await
     }
 
     async fn send_selected<Config>(
@@ -188,17 +161,24 @@ impl RerankOperations for ProxyOperations<'_> {
                 .map_options(request);
         }
         let (params, config, model, provider) = optional_params(request);
-        if config == SelectedConfig::Watsonx {
-            return watsonx::map_options(
-                self.context.environment,
-                self.client.clone(),
+        // LiteLLM maps Together's logging options with Cohere's config before calling its dedicated handler.
+        if provider == "together_ai" {
+            return map_with(
+                &self.family(RerankConfig::Cohere, None),
                 params,
                 model,
                 provider,
             );
         }
+        if config == SelectedConfig::Watsonx {
+            return watsonx::map_options(self.client.clone(), params, model, provider);
+        }
         match family_choice(config, provider) {
-            FamilyChoice::Family(kind) => map_with(&self.family(kind), params, model, provider),
+            FamilyChoice::Family(kind) => {
+                map_with(&self.family(kind, None), params, model, provider)
+            }
+            FamilyChoice::Dashscope(brand) => map_dashscope(brand, params, model, provider),
+            FamilyChoice::Hosted(family) => map_hosted_family(family, params, model, provider),
             FamilyChoice::HostedVllm => map_hosted(&self.hosted(), params, model, provider),
             FamilyChoice::Nvidia => match select_rerank_config(model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {
@@ -212,12 +192,45 @@ impl RerankOperations for ProxyOperations<'_> {
         }
     }
 
-    fn send(
+    async fn send(
         &self,
         request: SendRequest<'_>,
         logging: &mut LoggingState,
-    ) -> impl Future<Output = Result<RerankResponse, Box<RawException>>> + Send {
-        self.send_config(request, logging)
+    ) -> Result<RerankResponse, Box<RawException>> {
+        let (provider, model) = (request.provider, request.model);
+        if provider == "together_ai" {
+            return together::send(&self.client, &request)
+                .await
+                .map_err(|error| error.exception(&request));
+        }
+        if request.config == SelectedConfig::VertexAi {
+            return self.send_vertex(request, logging).await;
+        }
+        if request.config == SelectedConfig::Watsonx {
+            return watsonx::send(
+                &self.context.server.shared.live_secrets,
+                &self.client,
+                self.context.redactor,
+                request,
+                logging,
+            )
+            .await;
+        }
+        match family_choice(request.config, provider) {
+            FamilyChoice::Family(kind) => self.send_family(kind, request, logging).await,
+            FamilyChoice::Dashscope(brand) => send_dashscope(self, brand, request, logging).await,
+            FamilyChoice::Hosted(family) => send_hosted(self, family, request, logging).await,
+            FamilyChoice::HostedVllm => self.send_selected(&self.hosted(), request, logging).await,
+            FamilyChoice::Nvidia => match select_rerank_config(model) {
+                NvidiaNimRerankSelection::Retrieval(selected) => {
+                    self.send_selected(&selected, request, logging).await
+                }
+                NvidiaNimRerankSelection::Ranking(selected) => {
+                    self.send_selected(&selected, request, logging).await
+                }
+            },
+            FamilyChoice::Refused(kind) => Err(Box::new(refusal(model, provider, kind))),
+        }
     }
 }
 

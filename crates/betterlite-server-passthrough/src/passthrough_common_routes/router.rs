@@ -14,7 +14,7 @@ use super::gemini::gemini_route;
 use super::ports::{
     CallerHeaderSettings, KeyAuthPort, ProviderTargetUrl, QueryRoutePort, RequestStreaming,
 };
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::passthrough_openai_routes::ports::PassThroughRoutePort;
 
 // the seams a common provider route needs, all supplied by B8606 from the proxy's own parts
@@ -25,7 +25,7 @@ pub struct CommonRoutesDeps {
     pub key_auth: Arc<dyn KeyAuthPort>,
     pub target_url: Arc<dyn ProviderTargetUrl>,
     pub streaming: Arc<dyn RequestStreaming>,
-    pub credentials: Arc<PassthroughEndpointRouter>,
+    pub credentials: Arc<SharedEndpointRouter>,
     pub cursor_credentials: Vec<CredentialItem>,
     pub caller_headers: CallerHeaderSettings,
 }

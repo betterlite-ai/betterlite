@@ -9,7 +9,7 @@ use betterlite_server_spend::daily_activity_entities::query::{
     AgentQueryParams, CustomerQueryParams, EntityQueryParams, OrganizationQueryParams,
     TagQueryParams,
 };
-use betterlite_server_spend::daily_activity_entities::testing::user_lookup;
+use betterlite_server_spend::daily_activity_entities::testing::{DisabledAgents, user_lookup};
 use betterlite_server_spend::daily_activity_entities::{
     EntityScopeContext, EntityScopeError, entity_resolver, parse_entity_query, resolve_entity_scope,
 };
@@ -125,6 +125,7 @@ fn dispatch_value(caller: &Caller, entity: Entity, query: &EntityQuery) -> Helpe
     let auth = caller_key(caller)?;
     let lookup = user_lookup().or_value_error()?;
     let context = EntityScopeContext {
+        agents: &DisabledAgents,
         auth: &auth,
         lookup: &lookup,
         database: None,

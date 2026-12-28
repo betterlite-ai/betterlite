@@ -1,12 +1,16 @@
 #![cfg(test)]
 
+use std::convert::Infallible;
 use std::iter;
+use std::mem::replace;
 
-use rand::SeedableRng as _;
+use betterlite_config::sections::router_weights::Group;
 use rand::rngs::StdRng;
+use rand::{SeedableRng as _, TryRng};
 use rstest::rstest;
 
 use super::error::ShuffleError;
+use super::scoped::select;
 use super::{Candidate, pick};
 
 const SEED: u64 = 42;
@@ -107,4 +111,67 @@ fn no_deployments_is_an_error() {
         pick(&[], &mut random),
         Err(ShuffleError::NoCandidates)
     ));
+}
+
+// The offset draw first, then every later draw, so a case pins where the shared offset and the sample land
+struct Draws(u64, u64);
+
+impl TryRng for Draws {
+    type Error = Infallible;
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(replace(&mut self.0, self.1).max(1))
+    }
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(u32::MAX)
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        dst.fill(0);
+        Ok(())
+    }
+}
+
+const SCOPED_POOL: [(&str, Candidate); 2] = [
+    (
+        "a",
+        Candidate {
+            weight: 1,
+            rpm: 0,
+            tpm: 0,
+        },
+    ),
+    (
+        "b",
+        Candidate {
+            weight: 0,
+            rpm: 1,
+            tpm: 0,
+        },
+    ),
+];
+
+#[rstest]
+#[case::before(1.0_f64, 3.0_f64, 0x3fff_ffff_ffff_ffff, 0, 0)]
+#[case::exact(1.0_f64, 3.0_f64, 0x4000_0000_0000_0000, 0, 1)]
+#[case::tiny(1.0_f64, 1_099_511_627_776.0_f64, 0xfff0_0000_0000_0000, 1, 0)]
+#[case::tiny_rounds_down(1.0_f64, 1_099_511_627_776.0_f64, 0, 0, 1)]
+#[case::overflow(1e308_f64, 1e308_f64, 0x8000_0000_0000_0000, 0, 1)]
+#[case::zero(0.0_f64, 1.0_f64, 0, 0, 1)]
+fn scoped_draw(
+    #[case] first: f64,
+    #[case] second: f64,
+    #[case] offset: u64,
+    #[case] sample: u64,
+    #[case] expected: usize,
+) {
+    let group = Group::from([(String::from("a"), first), (String::from("b"), second)]);
+    let mut draws = Draws(offset, sample);
+    assert_eq!(select(&SCOPED_POOL, &group, &mut draws).unwrap(), expected);
+}
+
+#[test]
+fn scoped_select_without_weights_keeps_the_metric_pick() {
+    assert_eq!(
+        select(&SCOPED_POOL, &Group::new(), &mut Draws(0, 0)).unwrap(),
+        0
+    );
 }

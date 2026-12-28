@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 
 use super::super::collected::Collected;
 use super::super::stream::VendorStream;
-use super::super::vendor_hook::{HookFuture, SharedEnvironment, VendorHook};
+use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::super::{live::LiveGuardrail, ports::ClassPorts};
 use super::{
     POST, PRE, STREAM, STREAM_CAPACITY, hook_identity, hook_post_success, hook_pre_call,
@@ -119,18 +119,22 @@ impl VendorHook for RepelloHook {
         Ok(None)
     });
 }
-pub(crate) fn build(ports: &ClassPorts, args: &LitellmParams, base: &GuardrailBase) -> BuildResult {
+pub(crate) async fn build(
+    ports: &ClassPorts,
+    args: &LitellmParams,
+    base: &GuardrailBase,
+) -> BuildResult {
     let name = base.settings.guardrail_name.as_deref().unwrap_or_default();
     let params = RepelloAIParams::from_litellm(args, name, ports.strict_modes)
         .map_err(DetectVendorError::from)?;
-    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let client_builder = policy_builder(
         base_builder(),
         &ports.client.policy,
         TransportLimits::DEFAULT,
     );
     let mut collected = Collected::<RepelloAILifecycle>(None);
-    initialize_guardrail(&params, &environment, client_builder, &mut collected)
+    initialize_guardrail(&params, &ports.secrets, client_builder, &mut collected)
+        .await
         .map_err(DetectVendorError::from)?;
     let Some(guard) = collected.0 else {
         return Err(ClassBuildError::from(DetectVendorError::Unsupported {

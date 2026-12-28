@@ -35,7 +35,7 @@ use super::{
     ClaudePluginAccessState, MARKETPLACE_PATH, database_store, decode_claude_plugin_access, mount,
     wire,
 };
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 

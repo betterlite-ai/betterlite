@@ -1,5 +1,8 @@
 mod eden;
 pub mod error;
+mod json;
+pub mod live;
+mod native;
 mod steps;
 mod tests;
 
@@ -14,19 +17,30 @@ use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::SecretString;
 
+use self::live::HostEnvironment;
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_native_call::MessagesConfigSelector;
 use crate::edenai_messages::descriptor;
 use crate::json_messages_policy::JsonMessagesPolicy;
 
-// the four /v1/messages arms ProviderConfigManager names directly, each holding the policy its own task built
+// the native /v1/messages configs: the four arms ProviderConfigManager names directly, its JSON registry tail and a deployment's pass-through
 #[derive(Clone, Debug)]
 pub enum MessagesHostConfig {
+    Native(NativeHost),
+    EdenAi(Box<JsonMessagesPolicy>),
+    // JSONProviderAnthropicMessagesConfig: a registered provider whose supported_endpoints list /v1/messages
+    Json(Box<JsonMessagesPolicy>),
+    // OpenAILikeAnthropicMessagesConfig: a deployment whose model_info.supported_endpoints list /v1/messages
+    OpenAiLike { cache_control_ttl: bool },
+}
+
+// DeepSeekAnthropicMessagesConfig, TencentAnthropicMessagesConfig and MinimaxMessagesConfig, each over its own environment block
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeHost {
     DeepSeek,
     Tencent,
     MiniMax,
-    EdenAi(Box<JsonMessagesPolicy>),
 }
 
 // get_provider_anthropic_messages_config: the minimax, deepseek, tencent and edenai arms, none of which reads the model
@@ -36,13 +50,13 @@ pub fn select_messages_host(provider: &str) -> Option<MessagesHostConfig> {
     if messages_api_policy(identity, &JSONProviderRegistry::default())
         == Some(MessagesApiPolicy::Deepseek)
     {
-        return Some(MessagesHostConfig::DeepSeek);
+        return Some(MessagesHostConfig::Native(NativeHost::DeepSeek));
     }
     if identity == ProviderId::Tencent {
-        return Some(MessagesHostConfig::Tencent);
+        return Some(MessagesHostConfig::Native(NativeHost::Tencent));
     }
     if identity == ProviderId::Minimax {
-        return Some(MessagesHostConfig::MiniMax);
+        return Some(MessagesHostConfig::Native(NativeHost::MiniMax));
     }
     if identity == ProviderId::Edenai {
         return Some(MessagesHostConfig::EdenAi(Box::new(JsonMessagesPolicy {
@@ -61,9 +75,10 @@ impl MessagesConfigSelector<MessagesHostConfig> for MessagesHostSelector {
     }
 }
 
-// the four settings and the environment lookup a config reads its key, base and beta headers from
+// Borrow the values for this call so all of its synchronous steps see the same answers.
 pub struct MessagesHostSources<'call> {
     pub hosts: &'call HostSettings,
+    pub host: &'call HostEnvironment,
     pub anthropic: &'call AnthropicSettings,
     pub eden: &'call EdenAiEnv,
     pub lookup: &'call dyn EnvironmentLookup,
@@ -83,6 +98,12 @@ pub struct MessagesHostCall<'call> {
 pub struct MessagesHostPrepared {
     pub headers: Headers,
     pub api_base: Option<String>,
+}
+
+pub struct PreparedHostRequest {
+    pub environment: MessagesHostPrepared,
+    pub url: String,
+    pub body: Object,
 }
 
 pub struct MessagesHostReply<'call> {

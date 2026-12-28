@@ -1,6 +1,6 @@
 use crate::bedrock_dispatch::{
     Frames,
-    gateway::{self, stream_error},
+    gateway::stream_failure::{self, stream_error},
 };
 use betterlite_anthropic::stream_decode::error::DecodeError;
 use betterlite_anthropic::stream_events::error::StreamEventError;
@@ -89,7 +89,7 @@ pub(super) fn relay(
     }).boxed()
 }
 
-fn read_failure(error: HttpError, name: &str, requested: &str) -> gateway::StreamFailure {
+fn read_failure(error: HttpError, name: &str, requested: &str) -> stream_failure::StreamFailure {
     let transport = match error {
         HttpError::Request(source) => TransportError::reading(ReadError::Failed(source)),
         other @ (HttpError::TooLarge { .. }
@@ -128,10 +128,10 @@ fn read_failure(error: HttpError, name: &str, requested: &str) -> gateway::Strea
         code: WireField::Text(status.to_string()),
     };
     let body = ErrorResponse { error: object };
-    gateway::StreamFailure { status, body }
+    stream_failure::StreamFailure { status, body }
 }
 
-fn classify(error: &Failure, model: &str, provider: &str) -> gateway::StreamFailure {
+fn classify(error: &Failure, model: &str, provider: &str) -> stream_failure::StreamFailure {
     match error {
         Failure::Chunk(StreamError::Provider { status, message })
         | Failure::Event(StreamFailure::Decode(InvokeStreamError::OpenAi(
@@ -162,7 +162,7 @@ fn classify(error: &Failure, model: &str, provider: &str) -> gateway::StreamFail
     }
 }
 
-fn internal(error: &Failure) -> gateway::StreamFailure {
+fn internal(error: &Failure) -> stream_failure::StreamFailure {
     let message = if matches!(error, Failure::Decode(_)) {
         "invalid stream JSON"
     } else {
@@ -176,5 +176,5 @@ fn internal(error: &Failure) -> gateway::StreamFailure {
             code: WireField::Text("500".to_owned()),
         },
     };
-    gateway::StreamFailure { status: 500, body }
+    stream_failure::StreamFailure { status: 500, body }
 }

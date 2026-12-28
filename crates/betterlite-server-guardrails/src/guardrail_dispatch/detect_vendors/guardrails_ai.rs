@@ -100,6 +100,10 @@ impl VendorHook for GuardrailsAiHook {
         }
         Ok(())
     });
+
+    fn own_logging_hook(&self) -> bool {
+        true
+    }
 }
 pub(crate) fn build(ports: &ClassPorts, args: &Args, base: &GuardrailBase) -> BuildResult {
     let environment = SharedEnvironment(Arc::clone(&ports.environment));

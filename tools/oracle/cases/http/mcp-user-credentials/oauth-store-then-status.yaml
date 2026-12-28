@@ -1,0 +1,42 @@
+# B4723 through B8700's mount: an internal user stores an OAuth2 token, the answer reads expires_at back with is_expired false and no connected_at, then the status route adds connected_at
+name: mcp-user-credentials-oauth-store-then-status
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-user-cred-master
+  mcp_servers:
+    oracle_plain:
+      server_id: oracle-plain
+      url: https://mcp.example.test/plain/mcp
+      transport: http
+      allow_all_keys: true
+env: {}
+database:
+  seed:
+    users: [{user_id: cred-user}]
+    keys: [{token: sk-cred-user, user_id: cred-user, role: internal_user}]
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/mcp/server/oracle-plain/oauth-user-credential
+      headers: {authorization: Bearer sk-cred-user, content-type: application/json}
+      body: {access_token: oracle-access-token, refresh_token: oracle-refresh-token, expires_in: 3600, scopes: [mcp.read]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /expires_at, why: each proxy adds expires_in to its own clock}
+  - request:
+      method: GET
+      path: /v1/mcp/server/oracle-plain/oauth-user-credential/status
+      headers: {authorization: Bearer sk-cred-user}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /expires_at, why: each proxy adds expires_in to its own clock}
+        - {pointer: /connected_at, why: each proxy stamps the store with its own clock}

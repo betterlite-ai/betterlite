@@ -31,7 +31,7 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         invitations: invitations::database(state),
         queue: invitations::queue(state),
     });
-    router.merge(protected)
+    workflows::mount(memory_sso::mount(router.merge(protected), state), state)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
@@ -41,10 +41,11 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         hide_default_credentials_hint: inputs.hide_default_credentials_hint,
     };
     let discovery = Arc::new(UiDiscovery::new(inputs));
-    router
+    let public = router
         .merge(ui_discovery::routes(discovery))
         .merge(invitation_routes::public_routes(login))
-        .merge(onboarding::routes(state))
+        .merge(onboarding::routes(state));
+    memory_sso::mount_public(public, state)
 }
 
 #[cfg_attr(test, mutants::skip)]

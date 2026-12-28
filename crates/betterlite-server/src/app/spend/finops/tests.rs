@@ -31,8 +31,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app;
-use crate::routes::router;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{router, state_for};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
@@ -214,15 +213,15 @@ async fn boot(fixture: &PostgresFixture, base: &str, charge: &str, trust: &str) 
     .load(&text)
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(11)).unwrap();
-    let mut startup = StartupOutputs::in_memory().unwrap();
-    *startup.environment.lock().await = environment;
+    let mut startup = StartupOutputs::in_memory(&executor.model_cost).unwrap();
+    *startup.live_secrets.environment.lock().await = environment;
     let pool = Pool::builder(Manager::new(database.parse().unwrap(), NoTls))
         .max_size(4)
         .build()
         .unwrap();
     startup.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
     let tasks = TaskTracker::new();
-    let shared = shared_from_startup(&executor, startup, &tasks, false)
+    let shared = shared_from_startup(&config, &executor, startup, &tasks, false)
         .await
         .unwrap();
     let (routes, state) = application(&config, executor, shared, &tasks)

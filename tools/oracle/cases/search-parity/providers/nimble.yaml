@@ -1,0 +1,18 @@
+name: nimble
+# Nimble keeps X-Client-Source litellm, splits included and excluded domains and passes additional_data through intact.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-nimble, litellm_params: {search_provider: nimble, api_key: sk-nimble-fixture, api_base: "{{upstream}}/v2"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-nimble
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: nimble web data, max_results: 2, country: us, search_domain_filter: [nimble.example.test, "-spam.example.test"]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {results: [{title: Nimble fixture result, url: "https://nimble.example.test/page", content: Nimble content., description: Unused description., additional_data: {publish_date: "2025-01-09", source: fixture-feed}}]}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, x-client-source, content-type], ignore: []}

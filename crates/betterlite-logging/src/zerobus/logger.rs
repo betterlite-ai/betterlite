@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_http::proxy::ProxiedClient;
-use tokio::runtime::Handle;
-use tokio::task::JoinHandle;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::{JoinHandle, block_in_place};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -26,9 +27,9 @@ use crate::zerobus::client::Clock;
 use crate::zerobus::client::init_params::ZerobusInitParams;
 use crate::zerobus::row::{TraceRow, trace_row};
 
-use connection::{ConnectionError, SecretSource, connection_for};
+use connection::{ConnectionError, connection_for};
 use delivery::{ClientDelivery, ClientFactory, RowIngest, same_connection};
-use error::EnqueueError;
+use error::{EnqueueError, InitError};
 use payload::{PayloadPolicy, RedactionSettings, event_details, payload_for};
 use queue::{FlushFlag, Inflight};
 
@@ -37,7 +38,7 @@ pub const CALLBACK_NAME: &str = "zerobus";
 pub struct ZerobusDeps {
     pub params: ZerobusInitParams,
     pub client: Option<Arc<dyn RowIngest>>,
-    pub secrets: Arc<dyn SecretSource>,
+    pub secrets: LiveSecrets,
     pub http: ProxiedClient,
     pub clock: Clock,
     pub redaction: RedactionSettings,
@@ -60,7 +61,7 @@ pub(super) struct Inner {
     given_client: Option<Arc<dyn RowIngest>>,
     cached_client: Mutex<Option<Arc<dyn RowIngest>>>,
     factory: ClientFactory,
-    secrets: Arc<dyn SecretSource>,
+    secrets: LiveSecrets,
     redaction: RedactionSettings,
     queue: BatchQueue<TraceRow>,
     flushing: AtomicBool,
@@ -68,9 +69,9 @@ pub(super) struct Inner {
 }
 
 impl ZerobusLogger {
-    pub fn new(deps: ZerobusDeps) -> Result<Self, ConnectionError> {
+    pub fn new(deps: ZerobusDeps) -> Result<Self, InitError> {
         if deps.client.is_none() {
-            connection_for(&deps.params, deps.secrets.as_ref())?;
+            init_read(&deps.params, &deps.secrets)?;
         }
         let settings = batch_settings(&deps.params, deps.max_queue_size);
         let inner = Arc::new(Inner {
@@ -171,6 +172,16 @@ fn batch_settings(params: &ZerobusInitParams, max_queue_size: Option<usize>) -> 
     }
 }
 
+// LiteLLM's __init__ reads the connection once; the catalog builds synchronously and block_in_place panics on a current-thread runtime
+fn init_read(params: &ZerobusInitParams, secrets: &LiveSecrets) -> Result<(), InitError> {
+    let handle = Handle::try_current()
+        .ok()
+        .filter(|current| current.runtime_flavor() == RuntimeFlavor::MultiThread)
+        .ok_or(InitError::Runtime)?;
+    block_in_place(|| handle.block_on(connection_for(params, secrets)))?;
+    Ok(())
+}
+
 impl Inner {
     fn depth(&self) -> usize {
         self.queue
@@ -190,11 +201,12 @@ impl Inner {
         held >= self.queue.settings.max_queue_size
     }
 
-    pub(super) fn client(&self) -> Result<Arc<dyn RowIngest>, ConnectionError> {
+    // the connection is awaited before the cache lock is taken, so no guard crosses an await
+    pub(super) async fn client(&self) -> Result<Arc<dyn RowIngest>, ConnectionError> {
         if let Some(given) = &self.given_client {
             return Ok(Arc::clone(given));
         }
-        let connection = connection_for(&self.params, self.secrets.as_ref())?;
+        let connection = connection_for(&self.params, &self.secrets).await?;
         let mut cached = self
             .cached_client
             .lock()

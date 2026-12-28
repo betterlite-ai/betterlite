@@ -16,6 +16,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -112,15 +113,10 @@ pub(super) fn settings() -> HandlerSettings {
 }
 
 pub(super) fn settings_with_ping(seconds: f64) -> HandlerSettings {
-    HandlerSettings {
-        keepalive: assistant_keepalive::Settings {
-            sse_keepalive_ping_interval_seconds: Some(assistant_keepalive::PingSetting::Seconds(
-                seconds,
-            )),
-        },
-        error_body_call_id: error_body_call_id::Settings::default(),
-        logging_privacy: logging_privacy::Settings::default(),
-    }
+    let mut configured = settings();
+    configured.keepalive.sse_keepalive_ping_interval_seconds =
+        Some(assistant_keepalive::PingSetting::Seconds(seconds));
+    configured
 }
 
 pub(super) fn settings_with_error_call_id() -> HandlerSettings {
@@ -202,6 +198,7 @@ impl Harness {
                 client_pool: Arc::<RecordingPool>::clone(&self.pool),
                 config: RequestSettings::default(),
                 logs: Arc::<RecordingFactory>::clone(&self.factory),
+                redactor: Arc::new(Redactor::new(16).unwrap()),
             }),
             sender: UpstreamSender { client: client() },
             hooks: Arc::<RecordingHooks>::clone(&self.hooks),

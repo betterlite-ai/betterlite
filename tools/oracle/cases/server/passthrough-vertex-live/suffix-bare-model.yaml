@@ -1,0 +1,8 @@
+kind: helper
+name: suffix-bare-model
+call:
+  b3629:
+    function: publisher_model_suffix
+    model: gemini-live-2.5-flash
+env: {}
+compare: {ignore: []}

@@ -30,7 +30,7 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use crate::app::inference::skill_calls::error::SkillCallError;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 

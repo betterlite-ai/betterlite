@@ -39,9 +39,8 @@ pub(super) async fn load(
     startup: StartupConfig<'_>,
     cache: &CacheBoot,
 ) -> Result<Guardrails, LifespanError> {
-    let config = &inputs.config;
     let class_ports = build_classes(ClassInputs {
-        config,
+        config: &inputs.config,
         environment: &inputs.environment,
         chat: &startup.resolved.chat,
         aws: &startup.resolved.aws,
@@ -51,11 +50,11 @@ pub(super) async fn load(
         worker_prompt: startup.worker_prompt,
         tool_calls: &shared.tool_calls,
         python_hooks: &inputs.python_hooks,
+        mcp: &first.mcp_reads,
     })?;
     let tool_policies = Arc::default();
     let boot = boot_guardrails(GuardrailBootInputs {
-        config,
-        environment: &inputs.environment,
+        config: &inputs.config,
         class_ports,
         jwt_signer: Arc::clone(&shared.jwt_signer),
         router_present: shared.router.get().is_some(),
@@ -65,12 +64,12 @@ pub(super) async fn load(
         availability: Arc::clone(&first.availability),
         usage: Arc::clone(&cache.runtime.usage),
     })?;
-    let router_list = start_configured(&boot, &config.sections.guardrail_params).await?;
+    let router_list = start_configured(&boot, &inputs.config.sections.guardrail_params).await?;
     let runtime = boot.runtime;
     let classes = Arc::new(GuardrailClasses::new(Arc::clone(&runtime), boot.store));
     add_guardrail_callbacks(&shared.proxy_logging, classes.callbacks());
     // load_config runs before the database opens. Later database loads update these same registries.
-    let policies = init_policies(config, Arc::clone(&runtime), None).await?;
+    let policies = init_policies(&inputs.config, Arc::clone(&runtime), None).await?;
     Ok(Guardrails {
         runtime,
         router_list,

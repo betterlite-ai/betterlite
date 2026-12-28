@@ -62,6 +62,8 @@ impl GenericDispatch for FakeDispatch {
         let call = GenericRequest {
             call_type: call_type.to_owned(),
             args: request,
+            logging: None,
+            caller: None,
         };
         GenericCallExecutor::call(executor.as_ref(), call).await
     }
@@ -166,6 +168,8 @@ async fn execute(
     let call = GenericRequest {
         call_type: kind.name().to_owned(),
         args,
+        logging: None,
+        caller: None,
     };
     GenericCallExecutor::call(executor.as_ref(), call).await
 }

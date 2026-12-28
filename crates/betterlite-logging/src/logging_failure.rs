@@ -1,5 +1,6 @@
 pub mod blocking_executor;
 pub mod callbacks;
+pub mod deployment;
 pub mod events;
 pub mod handlers;
 pub mod helper_fn;
@@ -23,6 +24,7 @@ use crate::callback_logger::error::LoggerError;
 use crate::exporter_options::failure_counter::CallbackFailureCounter;
 use crate::exporter_options::redaction::ResponseStamp;
 use crate::fields::payload::StandardLoggingPayload;
+use crate::logging_failure::deployment::DeploymentFailureListener;
 use crate::logging_metadata::exception::ExceptionFacts;
 use crate::logging_state::LoggingState;
 use crate::logging_state::correlation::CorrelationContext;
@@ -141,6 +143,7 @@ pub struct FailureDeps<'deps> {
     pub baseline: Option<&'deps dyn BaselineInvalidator>,
     pub flush: Option<&'deps dyn PostCallFlush>,
     pub special_listeners: &'deps [Arc<dyn RateLimitFailureListener>],
+    pub deployment_listeners: &'deps [Arc<dyn DeploymentFailureListener>],
     pub counters: Vec<&'deps (dyn CallbackFailureCounter + Send + Sync)>,
     pub excluded_fields: &'deps [String],
     pub stamp: ResponseStamp,

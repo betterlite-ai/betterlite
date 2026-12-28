@@ -1,0 +1,31 @@
+kind: http_scenario
+name: response-cache-native-messages-miss-then-hit
+config: |-
+  litellm_settings:
+    cache: true
+    cache_params:
+      type: local
+  model_list:
+    - model_name: cache-messages-hit
+      litellm_params: {model: anthropic/claude-sonnet-4-20250514, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+steps:
+  - name: first-call-reaches-the-provider
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master, anthropic-version: "2023-06-01"}
+      body: {model: cache-messages-hit, max_tokens: 16, messages: [{role: user, content: Say hello.}]}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: msg_oracle_cache, type: message, role: assistant, model: claude-sonnet-4-20250514, content: [{type: text, text: Cached hello.}], stop_reason: end_turn, stop_sequence: null, usage: {input_tokens: 3, output_tokens: 2}}
+    compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [content-type], ignore: []}
+  - name: same-call-sends-the-stored-message
+    request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer oracle-master, anthropic-version: "2023-06-01"}
+      body: {model: cache-messages-hit, max_tokens: 16, messages: [{role: user, content: Say hello.}]}
+    upstream: []
+    compare: {body: whole, headers: [content-type, x-litellm-cache-key], headers_present: [], upstream_headers: [], ignore: []}

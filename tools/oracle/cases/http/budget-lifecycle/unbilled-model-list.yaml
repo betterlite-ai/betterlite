@@ -1,0 +1,45 @@
+# GET /v1/models is an unbilled route, so the same strict key whose estimate never fits still lists the models and reserves nothing.
+name: budget-lifecycle-unbilled-model-list
+config: |
+  general_settings:
+    master_key: oracle-master
+    fail_closed_budget_enforcement: true
+  model_list:
+    - model_name: budget-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: budget-owner}]
+upstream: []
+steps:
+  # 0.0001 is above zero, so read-time admission passes, and below the 0.0006 that max_tokens 1000 costs at gpt-4o-mini's output price
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: budget-owner, max_budget: 0.0001}
+    captures:
+      - {name: budget-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: GET
+      path: /v1/models
+      headers:
+        authorization: Bearer {{capture:budget-key:raw}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

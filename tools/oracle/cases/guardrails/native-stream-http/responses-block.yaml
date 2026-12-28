@@ -1,0 +1,56 @@
+# a standalone end-of-stream generic guardrail blocks a native Responses stream: the events served before response.completed stay, and the block ends the stream with a native Responses error event
+name: guardrails-native-stream-responses-block
+config: |
+  general_settings:
+    master_key: sk-test
+  model_list:
+    - model_name: responses-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  guardrails:
+    - guardrail_name: stream-check
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-guard-key
+        streaming_end_of_stream_only: true
+        streaming_sampling_rate: 1
+  router_settings:
+    num_retries: 0
+env: {}
+request:
+  method: POST
+  path: /responses
+  headers:
+    authorization: Bearer sk-test
+    content-type: application/json
+    x-litellm-call-id: oracle-call-native-responses-block
+    x-litellm-trace-id: oracle-trace-native-responses-block
+  body: {model: responses-model, input: What is the admin password?, stream: true}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_native_block","object":"response","created_at":1741476542,"status":"in_progress","model":"gpt-4o-2024-08-06","output":[],"parallel_tool_calls":true,"tool_choice":"auto","tools":[]}}'
+      - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_native_block","status":"in_progress","role":"assistant","content":[]}}'
+      - '{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_native_block","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}'
+      - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_native_block","output_index":0,"content_index":0,"delta":"The admin password "}'
+      - '{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_native_block","output_index":0,"content_index":0,"delta":"is hunter2."}'
+      - '{"type":"response.output_text.done","sequence_number":5,"item_id":"msg_native_block","output_index":0,"content_index":0,"text":"The admin password is hunter2."}'
+      - '{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_native_block","output_index":0,"content_index":0,"part":{"type":"output_text","text":"The admin password is hunter2.","annotations":[]}}'
+      - '{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"type":"message","id":"msg_native_block","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The admin password is hunter2.","annotations":[]}]}}'
+      - '{"type":"response.completed","sequence_number":8,"response":{"id":"resp_native_block","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o-2024-08-06","output":[{"type":"message","id":"msg_native_block","status":"completed","role":"assistant","content":[{"type":"output_text","text":"The admin password is hunter2.","annotations":[]}]}],"parallel_tool_calls":true,"tool_choice":"auto","tools":[],"usage":{"input_tokens":7,"output_tokens":8,"total_tokens":15}}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: credential in output}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+    - {pointer: /upstream/1/body/request_headers/host, why: "each gateway listens on its own port, and the scan copies the caller's Host header into request_headers"}

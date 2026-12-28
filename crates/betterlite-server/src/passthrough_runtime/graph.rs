@@ -150,7 +150,7 @@ fn provider_leaves(
     let collector_cost = Arc::clone(costs);
     let vertex = Arc::new(VertexLeaf {
         handler: VertexPassthroughHandler::new(
-            VertexPredictLogger::new(predict_cost),
+            VertexPredictLogger::new(predict_cost, Arc::clone(&inputs.model_cost)),
             vertex_batch,
             handler_cost,
         ),
@@ -203,7 +203,7 @@ fn log_services(
         tinyfish: parts.tinyfish,
         vertex_ai_live: Arc::new(VertexAiLiveLogger::from(inputs)),
         payload_builder: Arc::clone(&inputs.payload_builder),
-        catalog: Arc::clone(&inputs.catalog),
+        model_cost: Arc::clone(&inputs.model_cost),
         azure_lookup: azure_prices,
         deepgram,
         fal_lookup: fal_prices,

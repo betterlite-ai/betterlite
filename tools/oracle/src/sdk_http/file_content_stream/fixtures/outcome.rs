@@ -130,9 +130,9 @@ impl StepOutcome {
                 let (failure, placeholder) = rejected(error)?;
                 (failure, Some(placeholder))
             }
-            FileContentError::Timeout(_) | FileContentError::UnknownProvider { .. } => {
-                (value_failure(error), None)
-            }
+            FileContentError::Timeout(_)
+            | FileContentError::UnknownProvider { .. }
+            | FileContentError::Secret(_) => (value_failure(error), None),
             FileContentError::Dispatch(wire) => (dispatch_failure(wire)?, None),
             FileContentError::Reply => {
                 return Err(SdkHttpError::Invalid(error.to_string()));

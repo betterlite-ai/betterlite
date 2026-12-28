@@ -1,6 +1,7 @@
 use betterlite_config::sections::passthrough_websocket::Settings;
 
-use super::testing::user_key;
+use super::testing::{UnreadableAllowlists, user_key};
+use crate::passthrough_openai_routes::socket::AllowlistError;
 use crate::passthrough_openai_routes::testing::StaticAllowlists;
 use crate::passthrough_openai_routes::{
     DISABLED_WS_CLOSE_REASON, DISABLED_WS_MESSAGE, RESTRICTED_WS_CLOSE_REASON,
@@ -28,7 +29,8 @@ async fn ws_refusal_disabled_by_default_and_allowlists_unread() {
         &user_key().expect("the test key builds"),
         &allowlists,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(
         refusal.map(|entry| (entry.close_reason, entry.message)),
         Some((DISABLED_WS_CLOSE_REASON, DISABLED_WS_MESSAGE))
@@ -45,7 +47,8 @@ async fn ws_refusal_allows_all_access_names() {
         &user_key().expect("the test key builds"),
         &allowlists,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(refusal, None);
     assert_eq!(allowlists.calls(), 1);
 }
@@ -58,7 +61,8 @@ async fn ws_refusal_restricts_any_other_model() {
         &user_key().expect("the test key builds"),
         &allowlists,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(
         refusal.map(|entry| (entry.close_reason, entry.message)),
         Some((RESTRICTED_WS_CLOSE_REASON, RESTRICTED_WS_MESSAGE))
@@ -73,6 +77,18 @@ async fn ws_refusal_empty_allowlists_allow_the_socket() {
         &user_key().expect("the test key builds"),
         &allowlists,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(refusal, None);
+}
+
+#[tokio::test]
+async fn ws_refusal_failed_allowlist_read_is_an_error() {
+    let refusal = openai_ws_refusal(
+        &settings(true),
+        &user_key().expect("the test key builds"),
+        &UnreadableAllowlists,
+    )
+    .await;
+    assert!(matches!(refusal, Err(AllowlistError::SourcesUnavailable)));
 }

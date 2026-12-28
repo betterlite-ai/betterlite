@@ -8,10 +8,11 @@ use betterlite_core::cost::completion::args::{
 use betterlite_core::cost::completion::lookup::CatalogLookup;
 use betterlite_core::cost::completion::usage::pricing::pricing_usage;
 use betterlite_core::cost::completion::{completion_cost, reading};
-use betterlite_core::cost::prepare::{BillingTokenCounter, ResponseView, TypedResponse};
+use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::usage::{
     BillingResponse, BillingUsage, BillingUsageError, ResponseKind, get_usage_object,
 };
+use betterlite_logging::cost_breakdown::CostBreakdownTarget;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_models::cost_usage::transcription::TranscriptionUsage;
 use betterlite_models::decisions::Json;
@@ -26,8 +27,7 @@ use betterlite_tokenizer::count::error::CountError;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use crate::cost::billing::{CallRequest, CompletionRequest, RerankUnits};
-use crate::cost::breakdown::Capture;
+use crate::cost::billing::{CallRequest, RerankUnits};
 use crate::cost::convert::UsageRequest;
 use crate::cost::error::EngineError;
 use crate::cost::settings::Settings;
@@ -81,32 +81,21 @@ impl Engine {
         Ok((priced.prompt_cost, priced.completion_cost))
     }
 
-    // completion_cost over a response, or over no response at all when there is nothing to count.
-    pub(crate) async fn charge<Clock>(
+    // completion_cost with no tokenizer, over a request Python sent or the arguments the recorder built.
+    pub(crate) async fn charge<Clock, Target>(
         &self,
-        request: &CompletionRequest,
+        args: &CompletionArgs<'_>,
         clock: &mut Clock,
-        target: Option<&mut Capture>,
+        target: Option<&mut Target>,
     ) -> Result<Decimal, EngineError>
     where
         Clock: FnMut() -> SystemTime + Send,
+        Target: CostBreakdownTarget + Send,
     {
-        let response = request.response.as_ref().map(|wire| {
-            ResponseView::Typed(TypedResponse {
-                kind: wire.kind(),
-                model: wire.model.as_deref(),
-                usage: wire.billing_usage(),
-                service_tier: wire.service_tier.as_deref(),
-                hidden_params: wire.hidden_params.as_ref(),
-            })
-        });
-        let billing = request.billing(response.as_ref());
-        let charge = request.charge();
-        let args = CompletionArgs { billing, charge };
-        let bound = self.bound(request.model.as_deref(), clock)?;
+        let bound = self.bound(args.billing.model, clock)?;
         let counter = NoCounting;
         let calculator = self.calculator(&bound, &counter);
-        Ok(completion_cost(&calculator, &args, clock, target).await?)
+        Ok(completion_cost(&calculator, args, clock, target).await?)
     }
 
     fn calculator<'call>(

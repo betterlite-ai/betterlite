@@ -197,6 +197,11 @@ async fn admit(
     bytes: &Bytes,
     master: Option<&SecretString>,
 ) -> Result<(), StageFailure> {
+    // install_rule reads the server from the request as well, and admits nothing without it
+    let cli_model = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .and_then(|state| state.shared.cli.user_model.clone());
     install_rule(
         request,
         AdmissionFacts {
@@ -207,7 +212,7 @@ async fn admit(
             force_virtual_key_checks: false,
             stage_loop: false,
             api_key: raw_authorization(request),
-            cli_model: None,
+            cli_model,
         },
     )
     .await?;
@@ -232,6 +237,10 @@ pub(super) async fn install_admission(
     else {
         return Ok(());
     };
+    let cli_model = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .and_then(|state| state.shared.cli.user_model.clone());
     let facts = AdmissionFacts {
         token,
         context: &context,
@@ -240,7 +249,7 @@ pub(super) async fn install_admission(
         force_virtual_key_checks: false,
         stage_loop: true,
         api_key: raw_authorization(request),
-        cli_model: None,
+        cli_model,
     };
     if let Err(failure) = install_rule(request, facts).await {
         let owned = mem::replace(request, Request::new(Body::empty()));

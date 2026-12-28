@@ -35,7 +35,7 @@ impl AgentChat for RouterAgentChat {
         let arguments: RequestMap = serde_json::to_value(request)
             .and_then(serde_json::from_value)
             .map_err(ComplianceFailure::Messages)?;
-        let answer = Box::pin(service.acompletion(arguments))
+        let answer = Box::pin(service.acompletion(arguments, None, None))
             .await
             .map_err(|error| {
                 let status = error.class.metadata().status_code;

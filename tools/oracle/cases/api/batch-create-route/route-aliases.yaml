@@ -1,0 +1,40 @@
+name: batch-create-route-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: batch-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-create
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_one, object: batch, endpoint: /v1/chat/completions, input_file_id: file-abc, completion_window: 24h, status: validating, created_at: 1700000000}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_two, object: batch, endpoint: /v1/chat/completions, input_file_id: file-abc, completion_window: 24h, status: validating, created_at: 1700000001}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: batch_three, object: batch, endpoint: /v1/chat/completions, input_file_id: file-abc, completion_window: 24h, status: validating, created_at: 1700000002}
+steps:
+  - request:
+      method: POST
+      path: /openai/v1/batches
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {input_file_id: file-abc, endpoint: /v1/chat/completions, completion_window: 24h, model: batch-model}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /v1/batches
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {input_file_id: file-abc, endpoint: /v1/chat/completions, completion_window: 24h, model: batch-model}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+  - request:
+      method: POST
+      path: /batches
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {input_file_id: file-abc, endpoint: /v1/chat/completions, completion_window: 24h, model: batch-model}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

@@ -394,8 +394,10 @@ async fn validate_answers_422_for_an_extra_field() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let issues = detail_issues(&text);
-    assert_eq!(issues[0].kind, "value_error");
-    assert!(issues[0].msg.contains("unknown field `extra`"));
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, "extra_forbidden");
+    assert_eq!(issues[0].loc, body_loc("extra"));
+    assert_eq!(issues[0].msg, "Extra inputs are not permitted");
 }
 
 #[rstest]
@@ -558,8 +560,10 @@ async fn answers_422_for_an_unknown_context_field() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let issues = detail_issues(&text);
-    assert_eq!(issues[0].kind, "value_error");
-    assert!(issues[0].msg.contains("unknown field `extra`"));
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, "extra_forbidden");
+    assert_eq!(issues[0].loc, body_loc("extra"));
+    assert_eq!(issues[0].msg, "Extra inputs are not permitted");
 }
 
 #[tokio::test]
@@ -568,25 +572,53 @@ async fn answers_422_for_a_wrong_typed_tags_list() {
     let (status, text) = send(&application, post("/policy/test", r#"{"tags":[1,2]}"#)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let issues = detail_issues(&text);
-    assert_eq!(issues[0].kind, "value_error");
-    assert!(issues[0].msg.contains("invalid type"));
+    assert_eq!(issues[0].kind, "string_type");
+    assert_eq!(
+        issues[0].loc,
+        [
+            LocValue::Field("body".to_owned()),
+            LocValue::Field("tags".to_owned()),
+            LocValue::Index(0),
+        ]
+    );
+    assert_eq!(issues[0].msg, "Input should be a valid string");
 }
 
+#[rstest]
+#[case::number_alias(
+    r#"{"team_alias":5}"#,
+    "team_alias",
+    "string_type",
+    "Input should be a valid string"
+)]
+#[case::string_tags(
+    r#"{"tags":"healthcare"}"#,
+    "tags",
+    "list_type",
+    "Input should be a valid list"
+)]
 #[tokio::test]
-async fn resolve_answers_422_for_a_bad_body_before_database_not_connected() {
+async fn resolve_answers_422_for_a_bad_body_before_database_not_connected(
+    #[case] body: &str,
+    #[case] field: &str,
+    #[case] kind: &str,
+    #[case] msg: &str,
+    #[values(Some(FakeDatabase), None)] database: Option<FakeDatabase>,
+) {
     let shared = build_state(
         registry(Vec::new()),
         AttachmentRegistry::default(),
-        Some(FakeDatabase),
+        database,
         None,
     );
     let application = routes(shared);
-    let (status, _text) = send(
-        &application,
-        post("/policies/resolve", r#"{"team_alias":5}"#),
-    )
-    .await;
+    let (status, text) = send(&application, post("/policies/resolve", body)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issues = detail_issues(&text);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, kind);
+    assert_eq!(issues[0].loc, body_loc(field));
+    assert_eq!(issues[0].msg, msg);
 }
 
 #[tokio::test]
@@ -833,7 +865,7 @@ fn decode_validate_request_requires_the_policies_object() {
 #[test]
 fn decode_validate_request_rejects_extra_and_malformed_bodies() {
     let extra = decode_validate_request(br#"{"policies":{},"extra":1}"#).unwrap_err();
-    assert!(extra.to_string().contains("unknown field `extra`"));
+    assert_eq!(extra.to_string(), "Extra inputs are not permitted");
     let malformed = decode_validate_request(b"{").unwrap_err();
     assert_eq!(malformed.to_string(), "JSON decode error");
     let trailing = decode_validate_request(br#"{"policies":{}} {}"#).unwrap_err();
@@ -847,15 +879,15 @@ fn decode_resolve_request_ignores_unknown_fields_and_keeps_nulls() {
     assert_eq!(request.model.as_deref(), Some("gpt-4"));
     assert_eq!(request.team_alias, None);
     let wrong = decode_resolve_request(br#"{"tags":[1]}"#).unwrap_err();
-    assert!(wrong.to_string().contains("invalid type"));
+    assert_eq!(wrong.to_string(), "Input should be a valid string");
 }
 
 #[test]
 fn decode_match_context_rejects_unknown_fields_and_wrong_types() {
     let unknown = decode_match_context(br#"{"extra":1}"#).unwrap_err();
-    assert!(unknown.to_string().contains("unknown field `extra`"));
+    assert_eq!(unknown.to_string(), "Extra inputs are not permitted");
     let tags = decode_match_context(br#"{"tags":"healthcare"}"#).unwrap_err();
-    assert!(tags.to_string().contains("invalid type"));
+    assert_eq!(tags.to_string(), "Input should be a valid list");
     let context = decode_match_context(br#"{"team_alias":"team-a","tags":["a","b"]}"#).unwrap();
     assert_eq!(context.team_alias.as_deref(), Some("team-a"));
     assert_eq!(context.tags, Some(texts(&["a", "b"])));

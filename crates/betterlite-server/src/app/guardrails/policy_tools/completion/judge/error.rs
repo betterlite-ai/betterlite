@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_sdk::call_wrapper::error::CallError;
 use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_server_inference::judge_targets::error::JudgeDispatchError;
+use betterlite_server_inference::keyword_arguments::RepeatedKeyword;
 use thiserror::Error;
 
 use crate::app::inference::completion_target::SetupError;
@@ -21,6 +22,8 @@ pub(super) enum JudgeFault {
     Sdk(Box<CallError>),
     #[error("the judge model answered with a stream")]
     Streamed,
+    #[error(transparent)]
+    Arguments(RepeatedKeyword),
 }
 
 impl From<JudgeFault> for JudgeDispatchError {

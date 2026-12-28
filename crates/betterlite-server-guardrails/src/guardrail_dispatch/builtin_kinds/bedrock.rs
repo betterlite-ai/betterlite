@@ -5,7 +5,7 @@ use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::bedrock_convert::{chunk_item, hook_to_guardrail, item_chunk};
 use super::bedrock_runtime::ProductionHookRuntime;
 use super::bedrock_scan::apply_batch_guardrail;
-use super::bedrock_stream::{RouteView, request_route_of};
+use super::bedrock_stream::{RouteView, request_route_of, streaming_attributes};
 use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
@@ -41,7 +41,6 @@ use betterlite_guardrails::guardrail_registry::classes::{
     ClassBuildError, builtin_error::BuiltinBuildError,
 };
 use futures_util::future::BoxFuture;
-use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -143,6 +142,9 @@ impl VendorHook for BedrockVendor {
             },
         }
     }
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        streaming_attributes(&self.runtime.guardrail)
+    }
     fn pre_call<'call>(
         &'call self,
         key: &'call UserAPIKeyAuth,
@@ -241,19 +243,13 @@ pub(in crate::guardrail_dispatch) fn build(
         base: base.clone(),
         client: ports.client.clone(),
         aws: ports.aws.clone(),
-        catalog: Arc::clone(&ports.catalog),
+        model_cost: Arc::clone(&ports.model_cost),
         tool_calls: Arc::clone(&ports.tool_calls),
         tool_cache: ports.tool_calls.for_key(None),
         usage_cache: Arc::clone(&ports.usage_cache),
         routes: Arc::clone(&ports.routes),
         clock: Arc::clone(&ports.clock),
-        runtime_endpoint: ports.environment.lookup("AWS_BEDROCK_RUNTIME_ENDPOINT"),
-        region_name: ports.environment.lookup("AWS_REGION_NAME"),
-        region: ports.environment.lookup("AWS_REGION"),
-        bearer_token: ports
-            .environment
-            .lookup("AWS_BEARER_TOKEN_BEDROCK")
-            .map(SecretString::from),
+        secrets: ports.secrets.clone(),
         now: SystemTime::now,
     };
     Ok(LiveGuardrail::Vendor(Box::new(BedrockVendor { runtime })))

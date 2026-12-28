@@ -9,9 +9,10 @@ use crate::io_token_reservations::clock::{IoClock, minute_label};
 use crate::io_token_reservations::error::IoPreCallError;
 use crate::io_token_reservations::limits::IoDeployment;
 use crate::io_token_reservations::reservation::IoReservation;
+use crate::io_token_reservations::usage::ReconcileUsage;
 
 use super::cache::{RateLimitCache, RemoteRead};
-use super::deployment::{ModelLimits, io_limits, model, model_id, model_limits};
+use super::deployment::{ModelLimits, exceeded, io_limits, model, model_id, model_limits};
 use super::error::{
     ModelRateLimitError, RATE_LIMIT_TTL_SECONDS, RateLimitChannel, RateLimitExceeded,
 };
@@ -25,6 +26,11 @@ pub trait IoTokenReservationHook: Send + Sync {
         deployment: &IoDeployment<'_>,
         request: &mut RequestBody,
     ) -> Result<Option<IoReservation>, IoPreCallError>;
+
+    // io_token_reconcile_success and its async twin move the reservation from its estimate to the usage the response reported
+    fn reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage);
+
+    async fn async_reconcile(&self, request: &mut RequestBody, usage: ReconcileUsage);
 
     // io_token_refund_failure
     fn refund(&self, request: &mut RequestBody);
@@ -226,6 +232,20 @@ impl ModelRateLimits {
         }
     }
 
+    // async_log_success_event first settles an io reservation the request metadata holds, then counts the tpm usage
+    pub async fn async_reconcile_success(&self, request: &mut RequestBody, usage: ReconcileUsage) {
+        if let Some(hook) = &self.io {
+            hook.async_reconcile(request, usage).await;
+        }
+    }
+
+    // log_success_event's reconcile: the blocking twin
+    pub fn reconcile_success(&self, request: &mut RequestBody, usage: ReconcileUsage) {
+        if let Some(hook) = &self.io {
+            hook.reconcile(request, usage);
+        }
+    }
+
     // ModelRateLimitingCheck.async_log_success_event and its blocking twin: a response that reported a model name and tokens counts its tpm usage
     pub async fn async_log_success_event(&self, usage: &SuccessUsage<'_>) {
         if let Some(key) = self.success_key(usage) {
@@ -269,24 +289,5 @@ impl ModelRateLimits {
             "{model_id}:{model}:tpm:{}",
             minute_label((self.clock)())
         ))
-    }
-}
-
-// _raise_rate_limit_error builds the same body the async and blocking checks reject with
-fn exceeded(
-    deployment: &DeploymentSpec,
-    channel: RateLimitChannel,
-    limit: i64,
-    current: i64,
-    num_retries: Option<u32>,
-) -> RateLimitExceeded {
-    RateLimitExceeded {
-        channel,
-        limit,
-        current,
-        model_id: model_id(deployment).unwrap_or("None").to_owned(),
-        model: model(deployment).unwrap_or("None").to_owned(),
-        model_group: deployment.model_name.clone(),
-        num_retries,
     }
 }

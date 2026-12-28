@@ -1,3 +1,138 @@
+mod admission;
 pub mod containers;
+pub mod error;
+mod keys;
 pub mod passthrough;
+mod tests;
 pub mod video;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::types::Config;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
+use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use rand::SeedableRng as _;
+use rand::rngs::{StdRng, SysRng};
+use tokio::task::JoinSet;
+
+use self::admission::{load_config, router_parts};
+use self::error::UserRouterError;
+use crate::app::inference::router_calls::{RouterCalls, calls_over};
+use crate::app::inference::router_completion::{RouterSeam, assemble_completion};
+use crate::proxy_router::handle::RouterHandle;
+use crate::routes::chat::streaming::ChatCalls;
+use crate::routing::io_token_limits::Runtime as RoutingRuntime;
+use crate::routing::routing_value_store::wall_clock;
+use crate::server::chat_setup::chat_executor_over;
+use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::shared_state::CACHE_MAX_SIZE_PER_ITEM_KIB;
+use crate::state::ServerState;
+
+// the proxy whose process-wide parts a user router shares; nothing a build makes is stored back into it
+pub struct UserRouterSource {
+    pub state: Arc<ServerState>,
+}
+
+// the per-request Router and its calls, which drop with the caller's last handle as user_router.discard() ends them
+pub struct UserRouter {
+    pub router: Arc<RouterHandle>,
+    pub calls: Arc<RouterCalls>,
+}
+
+// the user's Config with the deployments resolved by the same startup step as the proxy's
+struct LoadedConfig {
+    config: Config,
+    router_config: Option<Config>,
+    cache_responses: bool,
+    executor: ChatExecutor,
+    cache: Arc<DualCache<LocalMemoryOps>>,
+    construction: RouterConstruction,
+}
+
+impl UserRouterSource {
+    // _route_user_config_request's litellm.Router(**filtered_config)
+    pub async fn build(&self, user_config: Json) -> Result<UserRouter, UserConfigRefusal> {
+        let environment = self.state.shared.environment.clone();
+        let construction = RouterConstruction::read(&self.state.shared.secrets, &environment);
+        let model_cost = Arc::clone(&self.state.shared.model_cost);
+        let mut blocking = JoinSet::new();
+        // ConfigLoader joins its own load thread and chat_executor_over reads certificate files
+        blocking
+            .spawn_blocking(move || prepare(&environment, user_config, construction, model_cost));
+        let answer = blocking
+            .join_next()
+            .await
+            .ok_or(UserRouterError::Unanswered)?;
+        let loaded = answer.map_err(|source| UserRouterError::Join(Box::new(source)))??;
+        assemble(&self.state, loaded).map_err(UserConfigRefusal::from)
+    }
+}
+
+// the router, ChatCalls and routing Runtime of the user's own Config, so no counter, cooldown or client is the proxy's
+fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter, UserRouterError> {
+    let shared = &state.shared;
+    // cache_responses only switches on a response cache the proxy already holds, never installs one
+    let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
+    let declared = loaded.router_config.as_ref().unwrap_or(&loaded.config);
+    let parts = router_parts(declared, cache_enabled, loaded.construction);
+    let built =
+        ProxyRouter::build(parts).map_err(|source| UserRouterError::Router(Box::new(source)))?;
+    let router = Arc::new(RouterHandle::new(Some(built)));
+    let mut chat_calls = ChatCalls::new(&loaded.config, Arc::new(loaded.executor), state)
+        .map_err(|source| UserRouterError::ChatCalls(Box::new(source)))?;
+    // the proxy's legacy flags are keyed by config.yaml's model ids, which a user row may carry as its own
+    chat_calls.legacy = Arc::new(LegacyProviders::default());
+    // load refused every Redis argument, so its stores are local, and nothing calls its start
+    let runtime = RoutingRuntime::new(&loaded.config, Arc::clone(&router))
+        .map_err(|source| UserRouterError::Runtime(Box::new(source)))?;
+    let seam = RouterSeam {
+        router: Arc::clone(&router),
+        config: &loaded.config,
+        runtime: Some(&runtime),
+        calls: Arc::new(chat_calls),
+        cache: loaded.cache,
+        budgets: false,
+    };
+    // its checks stay off litellm.callbacks: LiteLLM keeps the first logger of each check class there, so a later router's never logs
+    let completion = assemble_completion(state, &seam)
+        .map_err(|source| UserRouterError::Completion(Box::new(source)))?
+        .assembled;
+    let calls = calls_over(state, &seam, completion)
+        .map_err(|source| UserRouterError::Calls(Box::new(source)))?;
+    Ok(UserRouter {
+        router,
+        calls: Arc::new(calls),
+    })
+}
+
+fn prepare(
+    environment: &BTreeMap<String, String>,
+    user_config: Json,
+    construction: RouterConstruction,
+    model_cost: Arc<CatalogStore>,
+) -> Result<LoadedConfig, UserRouterError> {
+    let (config, router_config, cache_responses, carried_construction) =
+        load_config(environment, user_config, construction, &model_cost)?;
+    let random = StdRng::try_from_rng(&mut SysRng)?;
+    let executor = chat_executor_over(&config, environment, random, model_cost)
+        .map_err(|source| UserRouterError::Executor(Box::new(source)))?;
+    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock())
+        .map_err(|source| UserRouterError::Cache(Box::new(source)))?;
+    // Router.__init__'s own DualCache over a fresh InMemoryCache, with no Redis since load refused every Redis argument
+    let settings = DualCacheSettings::from_environment(environment);
+    Ok(LoadedConfig {
+        config,
+        router_config,
+        cache_responses,
+        executor,
+        cache: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+        construction: carried_construction,
+    })
+}

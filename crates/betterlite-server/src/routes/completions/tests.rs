@@ -28,7 +28,7 @@ use super::bridge::{ChatChunks, ChunkUsage};
 use super::routes;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::completions::streaming::pump::FrameSource as _;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -37,8 +37,12 @@ use crate::state::ServerState;
 mod anthropic;
 mod call_hooks;
 mod hosted;
+mod model_cost;
+mod reasoned;
 mod regional;
 mod self_hosted;
+mod success_log;
+mod xai_failure_logging;
 
 const ANSWER: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":" hello","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 
@@ -808,7 +812,7 @@ fn state_with_read_through(read_through: Option<Arc<dyn ModelReadThrough>>) -> A
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let shared = Arc::new(
         shared(
-            Arc::clone(&executor.bundled_catalog),
+            Arc::clone(&executor.model_cost),
             executor.client.clone(),
             BTreeMap::new(),
         )

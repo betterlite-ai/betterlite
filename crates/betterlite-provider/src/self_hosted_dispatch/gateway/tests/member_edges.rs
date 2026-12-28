@@ -6,6 +6,7 @@ use rstest::rstest;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::provider::Provider;
 use crate::self_hosted_dispatch::SelfHosted;
+use crate::vllm::completion::ENGINE_ERROR;
 
 use super::{
     NO_SETTINGS, body_of, catalog, chat, deployment, embedding, http_of, provider_error,
@@ -116,4 +117,26 @@ fn members_without_an_embedding_arm_are_refused(#[case] member: SelfHosted) {
     };
     assert_eq!(provider, member.slug());
     assert_eq!(operation, "embedding");
+}
+
+// VLLMConfig takes hosted_vllm's list, so reasoning_effort passes the parameter check and the call stops at the missing engine
+#[test]
+fn vllm_checks_its_params_against_the_hosted_vllm_list() {
+    let request = ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#,
+    )
+    .expect("the chat request");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up-model"),
+        request,
+        control: ControlOptions::default(),
+    }));
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:8000", Some("sk-key"), Some(&runtime));
+    let error = Provider::SelfHosted(SelfHosted::Vllm)
+        .prepare(&operation, &built, &catalog())
+        .expect_err("the engine cannot run");
+    let (status, message) = provider_error(&error);
+    assert_eq!(status, ENGINE_ERROR.status().unwrap_or_default());
+    assert_eq!(message, ENGINE_ERROR.to_string());
 }

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::sections::gigachat_auth::Settings;
 use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::header::AUTHORIZATION;
 use reqwest::Response;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -15,55 +15,76 @@ use crate::gigachat_tokens::request::GigachatTokenRequest;
 use crate::gigachat_tokens::runtime::GigachatRuntime;
 use crate::gigachat_tokens::tokens::GigachatTokens;
 
+pub const ACCESS_TOKEN_VARIABLE: &str = "GIGACHAT_ACCESS_TOKEN";
+pub const CREDENTIALS_VARIABLE: &str = "GIGACHAT_CREDENTIALS";
+pub const API_KEY_VARIABLE: &str = "GIGACHAT_API_KEY";
+pub const SCOPE_VARIABLE: &str = "GIGACHAT_SCOPE";
+pub const AUTH_URL_VARIABLE: &str = "GIGACHAT_AUTH_URL";
+const DEFAULT_AUTH_URL: &str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth";
+const DEFAULT_SCOPE: &str = "GIGACHAT_API_PERS";
+
 const OAUTH_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REJECTED_BYTES: usize = 1024;
 
 pub struct GigachatAuthenticator<R: GigachatRuntime> {
-    settings: Settings,
+    secrets: LiveSecrets,
     client: reqwest::Client,
     runtime: R,
     cache: TokenCache,
 }
 
 impl<R: GigachatRuntime> GigachatAuthenticator<R> {
-    pub fn new(settings: Settings, client: reqwest::Client, runtime: R) -> Self {
+    pub fn new(secrets: LiveSecrets, client: reqwest::Client, runtime: R) -> Self {
         Self {
-            settings,
+            secrets,
             client,
             runtime,
             cache: TokenCache::default(),
         }
     }
 
-    fn direct_token(&self, request: &GigachatTokenRequest) -> Option<SecretString> {
-        request
-            .access_token
-            .as_ref()
-            .filter(|token| !token.expose_secret().is_empty())
-            .or_else(|| {
-                self.settings
-                    .access_token
-                    .as_ref()
-                    .filter(|token| !token.expose_secret().is_empty())
-            })
-            .cloned()
+    // get_secret_str on every call, so a manager-held or rotated value reaches the next token request
+    async fn read(&self, variable: &str) -> Result<Option<SecretString>, GigachatAuthError> {
+        self.secrets
+            .secret_str(variable)
+            .await
+            .map_err(|source| GigachatAuthError::Secret { source })
     }
 
-    fn credentials<'request>(
-        &'request self,
-        request: &'request GigachatTokenRequest,
-    ) -> Result<&'request SecretString, GigachatAuthError> {
-        request
+    // _get_credentials: the request's, then GIGACHAT_CREDENTIALS, then GIGACHAT_API_KEY, each read only when the one before is unset
+    async fn credentials(
+        &self,
+        request: &GigachatTokenRequest,
+    ) -> Result<SecretString, GigachatAuthError> {
+        if let Some(passed) = request
             .credentials
             .as_ref()
             .filter(|credentials| !credentials.expose_secret().is_empty())
-            .or_else(|| {
-                self.settings
-                    .credentials
-                    .as_ref()
-                    .filter(|credentials| !credentials.expose_secret().is_empty())
-            })
+        {
+            return Ok(passed.clone());
+        }
+        if let Some(read) = self.read(CREDENTIALS_VARIABLE).await? {
+            return Ok(read);
+        }
+        self.read(API_KEY_VARIABLE)
+            .await?
             .ok_or(GigachatAuthError::MissingCredentials)
+    }
+
+    // `passed or get_secret_str(variable) or default`, as _get_scope and _get_auth_url read it
+    async fn setting(
+        &self,
+        passed: Option<&str>,
+        variable: &str,
+        default: &str,
+    ) -> Result<String, GigachatAuthError> {
+        if let Some(value) = passed.filter(|value| !value.is_empty()) {
+            return Ok(value.to_owned());
+        }
+        Ok(self.read(variable).await?.map_or_else(
+            || default.to_owned(),
+            |value| value.expose_secret().to_owned(),
+        ))
     }
 
     async fn request_token(
@@ -133,20 +154,28 @@ impl<R: GigachatRuntime> GigachatTokens for GigachatAuthenticator<R> {
         &self,
         request: &GigachatTokenRequest,
     ) -> Result<SecretString, GigachatAuthError> {
-        if let Some(token) = self.direct_token(request) {
+        if let Some(token) = request
+            .access_token
+            .as_ref()
+            .filter(|token| !token.expose_secret().is_empty())
+        {
+            return Ok(token.clone());
+        }
+        if let Some(token) = self.read(ACCESS_TOKEN_VARIABLE).await? {
             return Ok(token);
         }
-        let credentials = self.credentials(request)?;
-        let scope = request
-            .scope
-            .as_deref()
-            .filter(|scope| !scope.is_empty())
-            .unwrap_or(&self.settings.scope);
-        let auth_url = request
-            .auth_url
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .unwrap_or(&self.settings.auth_url);
+        let credentials = self.credentials(request).await?;
+        // LiteLLM reads the scope and the auth URL before the cache, so a cache hit still asks for both
+        let scope = self
+            .setting(request.scope.as_deref(), SCOPE_VARIABLE, DEFAULT_SCOPE)
+            .await?;
+        let auth_url = self
+            .setting(
+                request.auth_url.as_deref(),
+                AUTH_URL_VARIABLE,
+                DEFAULT_AUTH_URL,
+            )
+            .await?;
         let prefix: String = credentials.expose_secret().chars().take(16).collect();
         let cache_key = format!("gigachat_token:{prefix}");
         let now_millis = self.runtime.now_millis();
@@ -154,7 +183,7 @@ impl<R: GigachatRuntime> GigachatTokens for GigachatAuthenticator<R> {
             tracing::debug!("Using cached GigaChat access token");
             return Ok(token);
         }
-        let reply = self.request_token(credentials, scope, auth_url).await?;
+        let reply = self.request_token(&credentials, &scope, &auth_url).await?;
         self.remember(&cache_key, &reply).await;
         Ok(reply.token)
     }

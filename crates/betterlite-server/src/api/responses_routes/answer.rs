@@ -1,11 +1,13 @@
 use super::blocked::hook_answer;
 use super::chat::BridgedReply;
+use super::stream::cache::StreamWrite;
 use super::{handler::CreateState, stream};
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::responses_read_routes::{
     error::{denial_response, failure_response, internal},
     processor::ProviderFailure,
 };
+use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
 use crate::auth::auth_identity::AuthContext;
 use crate::first_byte_sse::ProducedResponse;
@@ -20,6 +22,8 @@ use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteEr
 use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json as LogValue;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_tokenizer::count::Counter;
@@ -34,19 +38,22 @@ pub(super) struct AnswerRequest<'request> {
     pub(super) counter: Option<&'request Arc<Counter>>,
 }
 
-// the request's logging state after the call, B10346's exit that logs on it, and what a bridged call answered
+// the request's logging state after the call, B10346's and B10353's exits that log on it, what a bridged call answered, and the cache write a stream miss ends with
 #[derive(Clone)]
 pub(super) struct RequestLog {
     pub(super) state: Arc<Mutex<LoggingState>>,
     pub(super) exit: SuccessExit,
+    pub(super) failure: Arc<FailureExit>,
     pub(super) bridged: BridgedReply,
+    pub(super) cache: Option<Arc<StreamWrite>>,
 }
 
-// a served call: its success log, B8803's hooks over the request data, and the headers the hooks add to the answer
+// a served call: its success log, B8803's hooks over the request data, the headers the hooks add to the answer, and a cache hit's key
 pub(super) struct CalledRequest {
     pub(super) log: RequestLog,
     pub(super) hooked: Hooked,
     pub(super) headers: HeaderMap,
+    pub(super) cache_key: Option<String>,
 }
 
 pub(super) async fn answer(
@@ -97,13 +104,20 @@ impl RequestLog {
     fn full_reply(
         &self,
         response: &ResponsesApiResponse,
+        hidden: &Object,
         answered_at: DateTime<FixedOffset>,
     ) -> Result<FullReply, ResponseRewriteError> {
         if let Some(chat) = self.take_bridged() {
             return Ok(chat);
         }
+        let mut logged: JsonObject = transcode(response)?;
+        // SuccessExit reads cache_hit from the logged copy only. The client body stays unchanged.
+        if let Some(JsonValue::Bool(hit)) = hidden.get("cache_hit") {
+            let verdict = JsonObject::from([("cache_hit".to_owned(), LogValue::Bool(*hit))]);
+            logged.insert("_hidden_params".to_owned(), LogValue::Object(verdict));
+        }
         Ok(FullReply {
-            result: SuccessResult::Other(transcode(response)?),
+            result: SuccessResult::Other(LogValue::Object(logged)),
             answered_at,
         })
     }
@@ -128,9 +142,10 @@ async fn hooked_reply(
         log,
         hooked,
         headers,
+        ..
     } = called;
     let reply = log
-        .full_reply(response, hooked.answered_at)
+        .full_reply(response, hidden, hooked.answered_at)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let post_call = async {
         let body = plain_body(state, response, request, hidden, &hooked.data)?;

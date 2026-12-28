@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::{ControlOptions, InvalidControlOption};
 use betterlite_openai::chat::ChatRequest as ClientChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -21,6 +22,8 @@ pub struct ChatRequest {
     // the typed message cannot tell an absent content key from a null one, so the caller reads it from the body
     pub first_message_has_content: bool,
     pub calls: Arc<dyn ChatCall>,
+    // the route's pre-call LoggingState, shared so a provider failure posts on it; None where no route state exists
+    pub logging: Option<Arc<Mutex<LoggingState>>>,
 }
 
 // the existing chat implementation sits behind this seam, so the pipeline stays in betterlite-core
@@ -61,6 +64,7 @@ fn no_text_endpoint() -> ChatFailure {
 pub struct ChatCallInput<'call> {
     pub deployment: ChatDeployment,
     pub request: &'call ClientChatRequest,
+    pub logging: Option<&'call Mutex<LoggingState>>,
 }
 
 // the completion body as the provider framework writes it, so core never names a provider crate type
