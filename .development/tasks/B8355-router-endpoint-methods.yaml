@@ -13,6 +13,7 @@ description: >-
   Tests: `cargo nextest` covers the JSON conversion in `router_call/endpoints/tests.rs` (names start with `endpoint_`), and `tests/test_router_endpoints.py` checks against a local mock server that `aembedding`, `image_generation`, `aretrieve_batch`, `amoderation` and `avector_store_search` reach the server through the router, and that the set of public method names on a betterlite `Router` mixin equals the set of factory-built attribute names on a LiteLLM `Router(model_list=[])` instance.
 scope:
   paths:
+  - "crates/betterlite-openai/src/text_completion_execution/http.rs"
   - "crates/betterlite-python/src/embeddings/request.rs"
   - "crates/betterlite-python/src/embeddings/response.rs"
   - "crates/betterlite-python/python/betterlite/_completion/errors.py"
