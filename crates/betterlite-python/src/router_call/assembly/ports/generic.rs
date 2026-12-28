@@ -16,7 +16,9 @@ use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
 use super::super::BuildError;
 use super::Wiring;
 use super::config::{deployments_config, messages_config};
+use crate::router_call::endpoints::{Services, destination};
 use crate::router_call::executors::generic_executors;
+use betterlite_sdk::router_call_types::ports::Executor;
 
 #[cfg_attr(test, mutants::skip)]
 fn fallbacks_port(wiring: &Wiring) -> Arc<GenericFallbacksAdapter> {
@@ -108,11 +110,26 @@ fn parts_of(
 pub(crate) fn build(
     wiring: &Wiring,
     completion: &RouterCompletion,
-) -> Result<Arc<RouterGeneric>, BuildError> {
-    let executors = generic_executors(&wiring.client)
+    mut entries: Vec<(String, Executor)>,
+) -> Result<(Arc<RouterGeneric>, Services), BuildError> {
+    let mut executors = generic_executors(&wiring.client)
         .map_err(|source| BuildError::Messages(Box::new(source)))?;
     let parts = parts_of(wiring, completion, executors.messages);
-    let generic = RouterGeneric::new(parts, executors.additional)
+    let catalog = wiring.router.catalog_snapshot();
+    let deployments = catalog.models.iter().map(|model| &model.litellm_params);
+    destination::guard(
+        &mut entries,
+        deployments.chain([&wiring.settings.default_litellm_params]),
+        &wiring.plans,
+    );
+    executors.additional.extend(entries);
+    let generic = RouterGeneric::new(parts.clone(), executors.additional.clone())
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
-    Ok(Arc::new(generic))
+    let services = Services {
+        source: Arc::clone(&wiring.source),
+        fallbacks: Arc::clone(&wiring.backing.fallbacks),
+        entries: executors.additional,
+        parts,
+    };
+    Ok((Arc::new(generic), services))
 }

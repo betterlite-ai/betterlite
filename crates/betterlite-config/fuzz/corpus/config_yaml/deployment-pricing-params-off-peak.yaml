@@ -1,0 +1,20 @@
+model_list:
+  - model_name: ordinary
+  - model_name: scheduled
+    model_info:
+      off_peak_pricing:
+        hours_utc: "00:00-00:00"
+        input_cost_per_token: 0.0000001
+        output_cost_per_token: 0.0000002
+        cache_read_input_token_cost: 0
+        cache_creation_input_token_cost: 0.0000001234567890123456789
+        output_cost_per_reasoning_token: 0.000001
+        weekday_timezone: Asia/Tokyo
+        windows:
+          - hours_utc: ["22:00-00:00", "01:00-03:00"]
+            weekdays: [6, Sunday]
+    litellm_params:
+      model: openai/gpt-4o-mini
+      output_cost_per_token: 0.0000006
+  - model_name: no-schedule
+    model_info: {off_peak_pricing: null}

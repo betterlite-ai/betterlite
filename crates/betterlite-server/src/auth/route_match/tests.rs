@@ -245,6 +245,12 @@ async fn listen(servers: &mut JoinSet<()>, router: Router) -> SocketAddr {
     address
 }
 
+#[test]
+fn agent_discovery_admission() {
+    admit("/v1/a2a/discover", "POST").unwrap();
+    admit("/v1/a2a/discover/extra", "POST").unwrap_err();
+}
+
 #[rstest]
 #[case::upper_hex("/v1/a2a/a%2Fb/message/send")]
 #[case::lower_hex("/v1/a2a/a%2fb/message/send")]
@@ -418,6 +424,12 @@ async fn entity_daily_activity_passes_the_route_match_stage(#[case] path: &str) 
         .await
         .unwrap();
     assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn capture_rate_admits_only_the_registered_path() {
+    admit("/spend/capture_rate", "GET").unwrap();
+    admit("/spend/capture_rate/detail", "GET").unwrap_err();
 }
 
 #[test]

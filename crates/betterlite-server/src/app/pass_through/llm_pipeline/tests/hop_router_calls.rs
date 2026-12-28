@@ -28,7 +28,10 @@ fn hop(state: &Arc<ServerState>) -> RouterHop {
 fn call(model: &str, stream: bool) -> RouterPassthroughCall {
     let mut body = object(r#"{"messages": []}"#);
     body.insert("model".to_owned(), JsonValue::String(model.to_owned()));
-    body.insert("stream".to_owned(), JsonValue::Bool(stream));
+    // vLLM treats even an explicit false as streaming when the key is present.
+    if stream {
+        body.insert("stream".to_owned(), JsonValue::Bool(true));
+    }
     RouterPassthroughCall {
         model: model.to_owned(),
         method: "POST".to_owned(),

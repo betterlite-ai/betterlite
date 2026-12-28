@@ -5,6 +5,8 @@ mod speech;
 mod studio;
 mod support;
 mod transcription;
+#[path = "production/upstream/tests.rs"]
+pub(crate) mod upstream;
 mod vertex;
 
 use self::cached::Lookup;
@@ -44,6 +46,7 @@ const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
+    "groq",
     "hosted_vllm",
     "nvidia_riva",
     "soniox",

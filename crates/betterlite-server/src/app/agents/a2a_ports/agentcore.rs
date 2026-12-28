@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
+use async_stream::stream;
 use betterlite_a2a::agentcore_transform::SignedRequest;
 use betterlite_a2a::agentcore_transform::runtime::{
     AgentCoreRuntime, HttpRequest, HttpResponse, SigningRequest, StreamedResponse,
@@ -17,6 +18,7 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
+use betterlite_openai::aleph_alpha::error::AlephAlphaError;
 use betterlite_openai::aleph_alpha::lines::decode_lines;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -146,9 +148,24 @@ impl AgentCoreRuntime for A2aAgentCore {
         let status = response.response.status().as_u16();
         let content_type = response_content_type(&response);
         // httpx's aiter_lines over the body, each line bounded like a buffered answer
-        let lines = decode_lines(response, self.client.limits.body_bytes)
-            .map(|line| line.map_err(|error| A2aPortError::Lines(Box::new(error))))
-            .boxed();
+        let limit = self.client.limits.body_bytes;
+        let mut decoded = decode_lines(response, limit);
+        let lines = stream! {
+            while let Some(line) = decoded.next().await {
+                // The decoder bounds the unfinished tail, but a chunk can also contain a complete oversized line.
+                let error = match line {
+                    Ok(text) if text.len() <= limit => {
+                        yield Ok(text);
+                        continue;
+                    }
+                    Ok(_) => AlephAlphaError::LineTooLong { limit },
+                    Err(error) => error,
+                };
+                yield Err(A2aPortError::Lines(Box::new(error)));
+                break;
+            }
+        }
+        .boxed();
         Ok(StreamedResponse {
             status,
             content_type,

@@ -6,7 +6,6 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::rerank_call::AsyncRerankArgs;
 use betterlite_core::api::rerank_provider_plan::plan::RerankException;
-use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_logging::analytics::python::repr;
@@ -20,7 +19,7 @@ use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use serde::Serialize;
 use serde_json::Number;
 
-use super::{ARERANK, HIDDEN_PARAMS};
+use super::{ARERANK, HIDDEN_PARAMS, blocked_model};
 use crate::api::rerank_routes::RerankRouter as _;
 use crate::api::rerank_routes::RerankRouting;
 use crate::api::rerank_routes::direct::DirectRerank;
@@ -34,7 +33,7 @@ use crate::messages_call::plan::{
     MessagesRoute, MessagesRouteInput, plan_messages_route, route_input,
 };
 use crate::messages_call::steps::mock_params_disallowed;
-use crate::messages_call::{MessagesCallError, merge_overrides, team_model};
+use crate::messages_call::{merge_overrides, team_model};
 use crate::route_read_through::ModelReadThrough;
 use crate::state::ServerState;
 
@@ -125,7 +124,7 @@ impl RouterRerank {
                 .arerank(args.clone())
                 .await
                 .map_err(RerankFailure::from_exception),
-            MessagesRoute::Blocked => Err(blocked(&args.model)),
+            MessagesRoute::Blocked => Err(class_failure(blocked_model(Some(&args.model)))),
             // data["model"] raises KeyError('model'), which prints as the quoted key; a rerank body without a model never decodes this far
             MessagesRoute::MissingModel => Err(RerankFailure::internal("'model'")),
             // _route_user_config_request builds a Router per request, which only the container, pass-through and video routes have
@@ -207,13 +206,6 @@ fn router_failure(error: &GenericError) -> RerankFailure {
         }),
         GenericError::UnknownCallType(_) => RerankFailure::internal(error),
     }
-}
-
-// _raise_if_model_fully_blocked raises PermissionDeniedError with an empty provider for the model
-fn blocked(model: &str) -> RerankFailure {
-    let message = MessagesCallError::Blocked.to_string();
-    let details = ResponseDetails::for_provider(message, Some(model.to_owned()), "");
-    class_failure(ErrorClass::PermissionDenied(Box::new(details)))
 }
 
 // ProxyModelNotFoundError, the 400 HTTPException route_request raises when no branch takes the model

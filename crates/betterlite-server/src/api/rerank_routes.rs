@@ -24,6 +24,7 @@ use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use tokio::sync::OnceCell;
 
 use crate::api::request_setup::{RoutePreparation, ServerPreparation};
+use crate::app::inference::handler_hooks::HandlerHooks;
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -32,7 +33,7 @@ use crate::state::ServerState;
 use self::direct::DirectRerank;
 use self::failure::RerankFailure;
 
-// The hook surface LiteLLM's rerank route awaits; B8399 swaps its ProxyLogging in later
+// The hook surface LiteLLM's rerank route awaits
 #[async_trait]
 pub(crate) trait RerankHooks: Send + Sync {
     async fn pre_call_hook(
@@ -97,7 +98,7 @@ pub(crate) fn routes(
     let sdk: Arc<dyn RerankRouter> = Arc::new(DirectRerank::from_server(state));
     let route_state = RerankRouteState {
         preparation,
-        hooks: Arc::new(PassThroughHooks),
+        hooks: HandlerHooks::from_server(state),
         sdk,
         router: optional_router,
         detailed_timing: state.config.sections.detailed_timing,
@@ -112,30 +113,4 @@ pub(crate) fn routes(
         .route("/v1/rerank", post(handler::rerank))
         .route("/rerank", post(handler::rerank));
     app.with_state(route_state)
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct PassThroughHooks;
-
-#[async_trait]
-impl RerankHooks for PassThroughHooks {
-    async fn pre_call_hook(
-        &self,
-        _key: &UserAPIKeyAuth,
-        data: RequestData,
-        _call_type: CallType,
-    ) -> Result<RequestData, ProxyHookError> {
-        Ok(data)
-    }
-
-    async fn post_call_failure_hook(
-        &self,
-        _key: &UserAPIKeyAuth,
-        _data: &RequestData,
-        _failure: &RerankFailure,
-    ) -> Option<HttpException> {
-        None
-    }
-
-    async fn update_request_status(&self, _call_id: &str, _status: RequestStatus) {}
 }

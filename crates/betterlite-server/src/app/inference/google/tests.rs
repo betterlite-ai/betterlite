@@ -18,6 +18,7 @@ use tower::ServiceExt as _;
 use super::mount;
 use crate::api::agents::collection_routes::AGENTS_PATH;
 use crate::app::inference::router_calls::router_calls;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
@@ -148,6 +149,7 @@ async fn the_agent_list_with_the_master_key_reaches_the_handler() {
         ),
         ("GEMINI_API_KEY".to_owned(), "studio-key".to_owned()),
     ]));
+    assert!(install_router(&state, false));
     let request = Request::get(AGENTS_PATH)
         .header(AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())

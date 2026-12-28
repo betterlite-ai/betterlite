@@ -38,6 +38,7 @@ use super::cost::cost_injection;
 use super::release::ProxyReservationRelease;
 use super::shared_stream_generator;
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, disconnect_cleanup};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::routes::tests::{router, state_for};
 use crate::shared_stream::ports::ReservationRelease as _;
@@ -249,7 +250,9 @@ async fn messages_stream_gets_ping_event() {
     let yaml = format!(
         "general_settings:\n  master_key: {MASTER_KEY}\nlitellm_settings:\n  anthropic_sse_ping_interval_seconds: 1\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-haiku-4-5-20251001\n      api_base: {upstream}\n      api_key: oracle-key\n"
     );
-    let application = router(state_for(&config(&yaml)), Router::new(), Router::new());
+    let state = state_for(&config(&yaml));
+    assert!(install_router(&state, false));
+    let application = router(state, Router::new(), Router::new());
     let request = Request::post("/v1/messages")
         .header(header::CONTENT_TYPE, "application/json")
         .header("anthropic-version", "2023-06-01")

@@ -342,15 +342,15 @@ impl RequestCounters for ScriptedReservation {
     }
 }
 
-// the counter engine's stand-in: every request opens the scripted counters
+// A skipped request has no scripted admission and must never open the counter backend.
 struct ScriptedBackend {
-    verdict: Verdict,
+    verdict: Option<Verdict>,
 }
 
 impl ReservationBackend for ScriptedBackend {
     fn open(&self) -> Box<dyn RequestCounters> {
         Box::new(ScriptedReservation {
-            verdict: self.verdict,
+            verdict: self.verdict.expect("only billable requests open counters"),
         })
     }
 }
@@ -361,7 +361,7 @@ impl ReservationLeases for ScriptedBackend {
 }
 
 // no router is installed, so the estimate prices the bundled model from the cost service's public lookup
-fn reservation_parts(verdict: Verdict) -> ReservationParts {
+fn reservation_parts(verdict: Option<Verdict>) -> ReservationParts {
     ReservationParts {
         backend: Arc::new(ScriptedBackend { verdict }),
         router_views: Arc::new(RouterViews {
@@ -373,10 +373,6 @@ fn reservation_parts(verdict: Verdict) -> ReservationParts {
         budget_exceeded_status: 429,
         throttle_percentage: None,
     }
-}
-
-fn denied_parts() -> ReservationParts {
-    reservation_parts(Verdict::Deny)
 }
 
 #[rstest]
@@ -412,7 +408,7 @@ async fn failure_stops_downstream(
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(reservation_parts(verdict))),
+        reservation: Some(Arc::new(reservation_parts(Some(verdict)))),
     };
     let rule = rule(Some(token(r#"{"token":"sk-plain"}"#)));
     let (status, body, reached) = run_request(
@@ -506,11 +502,32 @@ fn free_catalog() -> FreeCatalog {
 }
 
 #[tokio::test]
+async fn missing_counter_source_skips_the_reservation() {
+    let slot = Slot {
+        settings: Settings::default(),
+        default_budget: None,
+        reservation: Some(Arc::new(reservation_parts(None))),
+    };
+    let mut checks = rule(Some(token(r#"{"token":"sk-plain","max_budget":1}"#)));
+    Arc::get_mut(&mut checks).unwrap().reservation_counters = None;
+    let (status, body, reached) = run_request(
+        server_state(slot),
+        checks,
+        r#"{"model":"gpt-4"}"#,
+        "application/json",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(reached);
+}
+
+#[tokio::test]
 async fn free_model_skips_the_reservation() {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(denied_parts())),
+        reservation: Some(Arc::new(reservation_parts(None))),
     };
     let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
     let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
@@ -532,7 +549,7 @@ async fn form_body_decides_the_skip() {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(denied_parts())),
+        reservation: Some(Arc::new(reservation_parts(None))),
     };
     let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
     let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
@@ -557,7 +574,7 @@ async fn parsed_body_extension_decides_the_skip() {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(denied_parts())),
+        reservation: Some(Arc::new(reservation_parts(None))),
     };
     let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
     let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
@@ -582,7 +599,7 @@ async fn parsed_body_extension_decides_the_reservation() {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(denied_parts())),
+        reservation: Some(Arc::new(reservation_parts(Some(Verdict::Deny)))),
     };
     let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
     let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
@@ -634,7 +651,7 @@ async fn reservation_reaches_the_release_slot() {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(reservation_parts(Verdict::Admit))),
+        reservation: Some(Arc::new(reservation_parts(Some(Verdict::Admit)))),
     };
     let rule = rule(Some(token(r#"{"token":"sk-plain"}"#)));
     let releaser = Arc::new(Releasing {

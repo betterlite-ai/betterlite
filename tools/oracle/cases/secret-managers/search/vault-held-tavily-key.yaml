@@ -1,0 +1,46 @@
+name: vault-held-tavily-key
+native_feature_eligibility: true
+# Load the Vault configuration at lifespan, after the eligibility hook runs.
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    general_settings:
+      master_key: oracle-master
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys: [TAVILY_API_KEY]
+    search_tools:
+      - search_tool_name: vault-tavily
+        litellm_params:
+          search_provider: tavily
+    router_settings:
+      num_retries: 0
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  TAVILY_API_BASE: "{{upstream}}"
+upstream:
+  # Vault KV v2 serves /v1/secret/data/TAVILY_API_KEY before Tavily receives /search.
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: {data: {key: vault-tavily-key}}}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      results:
+        - {title: Betterlite, url: "https://example.org/betterlite", content: Search result}
+request:
+  method: POST
+  path: /v1/search/vault-tavily
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body: {query: betterlite}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore: []
