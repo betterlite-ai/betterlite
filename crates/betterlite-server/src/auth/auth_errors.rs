@@ -28,6 +28,7 @@ use crate::error_body::AuthenticationFailure;
 use crate::error_body::denial_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::BrowserKey;
 
 mod tests;
 
@@ -102,8 +103,10 @@ impl FailureContext {
             state: request.extensions().get::<Arc<ServerState>>().cloned(),
             headers: facts.headers,
             route: facts.route,
-            api_key: extract_key(request.headers())
-                .unwrap_or_else(|| SecretString::from(String::new())),
+            api_key: match request.extensions().get::<BrowserKey>() {
+                Some(key) => key.0.clone(),
+                None => extract_key(request.headers()).unwrap_or_default(),
+            },
             request_data: facts.body,
         }
     }

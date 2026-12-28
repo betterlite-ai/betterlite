@@ -1,9 +1,12 @@
 use super::{Access, Arc, AuthFailure, errors::missing};
+use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::{auth_identity::AuthContext, failures::stage_failure_response};
-use crate::virtual_key_auth::{PopulatedRequest, authorize, request_route};
+use crate::virtual_key_auth::{BrowserKey, PopulatedRequest, authorize, request_route};
 use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use betterlite_auth::auth_errors::request_state::DeferredBody;
+use betterlite_auth::auth_headers::credential::custom_key_header;
+use betterlite_auth::bearer_credentials::get_bearer_token;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
@@ -72,26 +75,26 @@ impl RouteAuth for Access {
         let (mut parts, body) = raw.into_parts();
         let route = request_route(&parts);
         parts.extensions.insert(Arc::clone(&state));
-        if parts.extensions.get::<UserAPIKeyAuth>().is_none() {
+        let browser = matches!(route.rsplit('/').next(), Some("authorize" | "token"));
+        if browser || parts.extensions.get::<UserAPIKeyAuth>().is_none() {
             parts.extensions.remove::<AuthContext>();
         }
-        let mut input = Request::from_parts(parts, body);
-        let browser = matches!(route.rsplit('/').next(), Some("authorize" | "token"));
+        if browser {
+            let settings = &state.auth_headers.settings;
+            let selected = match settings.custom_key_header_name.as_deref() {
+                Some(name) => custom_key_header(&lowercased_headers(&parts.headers), name),
+                None => get_bearer_token(api_key).unwrap_or_default(),
+            };
+            parts.extensions.insert(BrowserKey(selected));
+        }
         if browser || !request_data.is_empty() {
             let parsed = DeferredBody {
                 body: request_data.clone(),
                 parse_failure: None,
             };
-            let populated = PopulatedRequest { route, parsed };
-            if browser {
-                let check = populated.browser_token(&state, input, api_key);
-                return match Box::pin(check).await {
-                    Ok(token) => Ok(token),
-                    Err(refused) => Err(rejection(*refused.response).await),
-                };
-            }
-            input.extensions_mut().insert(populated);
+            parts.extensions.insert(PopulatedRequest { route, parsed });
         }
+        let input = Request::from_parts(parts, body);
         let master = state.config.general_settings.master_key.clone();
         let check = authorize(state, master, input, stage_failure_response);
         let checked = match Box::pin(check).await {

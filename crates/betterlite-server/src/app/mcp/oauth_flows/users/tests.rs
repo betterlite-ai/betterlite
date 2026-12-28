@@ -1,12 +1,21 @@
 #![cfg(test)]
 
 use super::{Bridge, JsonValue, Keys, Users};
+use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
+use crate::app::mcp::tokens::McpTokens;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
+use crate::state::ServerState;
+use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
+use async_trait::async_trait;
 use aws_lc_rs::hmac;
+use axum::{Router, body::Body};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::resolved_key::credential::safe_hash_api_key;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::{
     bridge_mint::finish::BridgeMintReady,
@@ -21,13 +30,20 @@ use betterlite_server_mcp::mcp::{
         UserTokenStore as _,
     },
     dcr_flows::{ClientStore as _, DiscoveryJoin as _},
-    oauth_routes::ports::{OauthFlows as _, RequestParts},
+    oauth_routes::{
+        OauthRoutes,
+        ports::{OauthFlows as _, RequestParts},
+    },
 };
 use chrono::Utc;
-use http::{HeaderMap, HeaderValue, StatusCode, header};
-use secrecy::SecretString;
+use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use subtle::ConstantTimeEq as _;
+use tower::ServiceExt as _;
 
 const DOCS: &str = r#"{"server_id":"docs","name":"Docs","transport":"http"}"#;
 
@@ -38,6 +54,78 @@ fn signed_cookie(claims: &str) -> HeaderValue {
     let key = hmac::Key::new(hmac::HMAC_SHA256, b"master");
     let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&key, input.as_bytes()).as_ref());
     HeaderValue::from_str(&format!("token={input}.{signature}")).unwrap()
+}
+
+fn browser_router(state: &Arc<ServerState>) -> Router {
+    let area = McpState::shared(state);
+    let tokens = McpTokens::build(&area.core, &area.identity, &state.shared);
+    OauthRoutes {
+        flows: area.oauth.flows.clone(),
+        route_auth: area.oauth.route_auth.clone(),
+        sessions: Arc::into_inner(tokens.sessions).unwrap(),
+        registry: Arc::clone(&area.core.registry.servers),
+        master_key: state.config.general_settings.master_key.clone(),
+        clock: Arc::clone(&area.oauth.flows.0.auth.clock),
+    }
+    .router()
+}
+
+#[rstest]
+#[case::cookie_only(None)]
+#[case::conflict(Some("Bearer sk-other"))]
+#[tokio::test]
+async fn browser_failure_hook_matches_the_cookie_key_hash(#[case] alternate: Option<&str>) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("master"));
+    let state = state_for(&config);
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when: |call| {
+            let expected = safe_hash_api_key("sk-session");
+            account_limits(call.identity)
+                .hashed_api_key
+                .is_some_and(|hash| bool::from(hash.as_bytes().ct_eq(expected.as_bytes())))
+        },
+        param: "session",
+    }));
+    let cookie = signed_cookie(r#"{"login_method":"sso","key":"sk-session"}"#);
+    let mut request =
+        Request::get("/v1/mcp/server/oauth/docs/authorize").header(header::COOKIE, cookie);
+    if let Some(value) = alternate {
+        request = request.header("x-litellm-api-key", value);
+    }
+    let response = browser_router(&state)
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+struct EmptyCredential;
+
+#[async_trait]
+impl CustomAuth for EmptyCredential {
+    async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        assert!(
+            request
+                .api_key
+                .is_some_and(|key| key.expose_secret().is_empty())
+        );
+        Ok(JsonData::Object(BTreeMap::new()))
+    }
+}
+
+#[tokio::test]
+async fn empty_authorization_reaches_custom_auth_before_oauth_validation() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("master"));
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(EmptyCredential));
+    let request = Request::get("/v1/mcp/server/oauth/docs/authorize")
+        .header(header::AUTHORIZATION, "")
+        .body(Body::empty())
+        .unwrap();
+    let response = browser_router(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

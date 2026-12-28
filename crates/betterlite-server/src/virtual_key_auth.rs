@@ -20,6 +20,7 @@ use crate::auth::body_buffering::{max_body_bytes, read_body};
 use crate::auth::failures::unreadable_body_response;
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
 use crate::auth::route_match::{PUBLIC_HEALTH_PATHS, decoded_route_path};
+use crate::auth::stage_request::oauth_fields;
 use crate::state::ServerState;
 use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
@@ -50,6 +51,8 @@ pub(crate) struct PopulatedRequest {
     pub route: String,
     pub parsed: DeferredBody,
 }
+#[derive(Clone)]
+pub(crate) struct BrowserKey(pub SecretString);
 pub(crate) struct Denied {
     pub(crate) response: Box<Response>,
     pub(crate) failure: Option<Box<StageFailure>>,
@@ -79,8 +82,7 @@ pub(crate) async fn authorize(
     if request.extensions().get::<AuthContext>().is_some() {
         return Ok(request);
     }
-    let (parts, bytes, received, mut parsed) = receive_request(&state, request).await?;
-    let route = request_route(&parts);
+    let (mut parts, bytes, received, mut parsed, route) = receive_request(&state, request).await?;
     let scope = state.virtual_key_auth.scopes.enter();
     let builder = Builder {
         state: &state,
@@ -95,6 +97,11 @@ pub(crate) async fn authorize(
         Ok(resolved) => resolved,
         Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
     };
+    // Browser OAuth needs the resolved credential before HTTP admission.
+    if parts.extensions.remove::<BrowserKey>().is_some() {
+        parts.extensions.insert(resolved.token);
+        return Ok(Request::from_parts(parts, Body::from(bytes)));
+    }
     Box::pin(finish(
         Finish {
             state: Arc::clone(&state),
@@ -116,18 +123,24 @@ pub(crate) async fn authorize(
 async fn receive_request(
     state: &Arc<ServerState>,
     request: Request<Body>,
-) -> Result<(Parts, Bytes, Received, DeferredBody), Denied> {
+) -> Result<(Parts, Bytes, Received, DeferredBody, String), Denied> {
     let limit = max_body_bytes(&request);
     let (parts, stream) = request.into_parts();
     let received = mark_received(&parts, state);
     let bytes = read_body(stream, limit)
         .await
         .map_err(|error| buffer_denied(&error, limit))?;
-    let parsed = match parts.extensions.get::<PopulatedRequest>() {
+    let mut parsed = match parts.extensions.get::<PopulatedRequest>() {
         Some(populated) => populated.parsed.clone(),
         None => parsed_body(state, &parts, &bytes).await?,
     };
-    Ok((parts, bytes, received, parsed))
+    let route = request_route(&parts);
+    if parsed.parse_failure.is_none()
+        && let Some(fields) = oauth_fields(&route, parts.uri.query(), &parsed.body)
+    {
+        parsed.body = fields;
+    }
+    Ok((parts, bytes, received, parsed, route))
 }
 fn mark_received(parts: &Parts, state: &ServerState) -> Received {
     let mut received = parts
@@ -154,7 +167,7 @@ fn mark_received(parts: &Parts, state: &ServerState) -> Received {
     );
     received
 }
-pub(crate) async fn parsed_body(
+async fn parsed_body(
     state: &ServerState,
     parts: &Parts,
     bytes: &Bytes,

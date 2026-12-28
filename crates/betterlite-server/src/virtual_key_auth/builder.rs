@@ -1,13 +1,11 @@
+use super::BrowserKey;
 use super::intake::{Headers, Received};
 use super::ports::CustomRequest;
-use super::{Denied, PopulatedRequest, deny, receive_request, request_route};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::{auth_backend_dispatch, jwt_keys, jwt_verification, prefetch_stage};
-use crate::auth::{failures::stage_failure_response, stage_request::oauth_fields};
 use crate::state::ServerState;
 use axum::http::request::Parts;
-use axum::{body::Body, http::Request};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::credential::{
     CheckedCredential, CredentialInput, HeaderContainer, check_pass_through, custom_key_header,
@@ -20,7 +18,6 @@ use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::auth_key_validation::{ValidationFailure, constructed_identity};
 use betterlite_auth::auth_route_patterns::public_routes::is_public_route;
 use betterlite_auth::auxiliary_routes::public_routes;
-use betterlite_auth::bearer_credentials::get_bearer_token;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::route_match::classifier::is_llm_api_route;
 use betterlite_auth::route_match::templates::RouteValue;
@@ -32,36 +29,6 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 mod master;
-#[derive(Clone)]
-struct BrowserKey(Option<SecretString>);
-impl PopulatedRequest {
-    // The browser dependency ends after credential resolution, before HTTP admission.
-    pub(crate) async fn browser_token(
-        self,
-        state: &Arc<ServerState>,
-        mut request: Request<Body>,
-        key: &str,
-    ) -> Result<UserAPIKeyAuth, Denied> {
-        request.extensions_mut().insert(self);
-        let selected = (!key.is_empty()).then(|| get_bearer_token(key).unwrap_or_default());
-        request.extensions_mut().insert(BrowserKey(selected));
-        let (parts, bytes, received, mut parsed) = receive_request(state, request).await?;
-        let _scope = state.virtual_key_auth.scopes.enter();
-        let builder = Builder {
-            state,
-            route: &request_route(&parts),
-            parts: &parts,
-            bytes: &bytes,
-            body: &mut parsed.body,
-            received: &received,
-            master: state.config.general_settings.master_key.as_ref(),
-        };
-        match builder.run().await {
-            Ok(resolved) => Ok(resolved.token),
-            Err(failure) => Err(deny(parts, &bytes, parsed, failure, stage_failure_response).await),
-        }
-    }
-}
 #[derive(Debug)]
 pub(super) struct Resolved {
     pub(super) token: UserAPIKeyAuth,
@@ -97,9 +64,6 @@ impl Builder<'_> {
     }
 
     pub(super) async fn run(mut self) -> Result<Resolved, StageFailure> {
-        if let Some(fields) = oauth_fields(self.route, self.parts.uri.query(), self.body) {
-            *self.body = fields;
-        }
         super::preflight(super::Preflight {
             state: self.state.as_ref(),
             route: self.route,
@@ -111,10 +75,11 @@ impl Builder<'_> {
         let query = self.parts.uri.query().map(str::to_owned);
         let input = self.credential_input(&values, query.as_deref());
         let browser = self.parts.extensions.get::<BrowserKey>();
-        let mut selected = input.custom_key_header_name.map_or_else(
-            || browser.map_or_else(|| get_api_key(&input).api_key, |key| key.0.clone()),
-            |name| Some(custom_key_header(input.headers, name)),
-        );
+        let mut selected = match (browser, input.custom_key_header_name) {
+            (Some(key), _) => Some(key.0.clone()),
+            (None, Some(name)) => Some(custom_key_header(input.headers, name)),
+            (None, None) => get_api_key(&input).api_key,
+        };
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }

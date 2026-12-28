@@ -28,12 +28,14 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::auth_team_lookup::ports::{StoreAnswer, TeamStore, TeamStoreError};
+use betterlite_auth::source_auth::source_identity;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::{DbLookupDeadlineExceeded, DbLookupError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
 use betterlite_http_fixture::{
     reply::reply,
@@ -792,24 +794,51 @@ async fn policy_hook_sees_form_metadata_after_client_enrichment(
     assert_eq!(response.status(), expected);
 }
 
+struct BodyFailure {
+    calls: AtomicUsize,
+    expected: ProxyErrorTypes,
+}
+
+#[async_trait]
+impl AuthFailureHook for BodyFailure {
+    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(call.error_type, self.expected);
+        if self.expected == ProxyErrorTypes::BadRequestError {
+            assert_eq!(source_identity(call.identity).user_id, Some("custom-user"));
+            assert!(call.request_data.is_empty());
+        }
+        Ok(None)
+    }
+}
+
 #[rstest]
-#[case::query_only(None)]
-#[case::excluded(Some("/token"))]
+#[case::query_only(None, 1, ProxyErrorTypes::BadRequestError)]
+#[case::excluded(Some("/token"), 0, ProxyErrorTypes::AuthError)]
 #[tokio::test]
 async fn introspection_defers_invalid_json_before_merging_query_policy_fields(
     #[case] allowed: Option<&str>,
+    #[case] calls: usize,
+    #[case] expected: ProxyErrorTypes,
 ) {
     let mut config = empty_config();
     config.sections.auth_request_policy.allowed_routes =
         allowed.map(|route| vec![route.to_owned()]);
     config.general_settings.master_key = Some(SecretString::from(MASTER));
-    let state = state_for(&config);
+    let (state, resolved) = counting_state(&config);
+    let failures = Arc::new(BodyFailure {
+        calls: AtomicUsize::new(0),
+        expected,
+    });
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::<BodyFailure>::clone(&failures));
     let request = Request::post("/introspect?model_list=foo")
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from("invalid-json"))
         .unwrap();
     let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(resolved.0.load(Ordering::SeqCst), calls);
+    assert_eq!(failures.calls.load(Ordering::SeqCst), 1);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     let body: Denial = serde_json::from_slice(&bytes).unwrap();
@@ -819,6 +848,14 @@ async fn introspection_defers_invalid_json_before_merging_query_policy_fields(
 }
 
 struct Counting(AtomicUsize);
+
+fn counting_state(config: &Config) -> (Arc<ServerState>, Arc<Counting>) {
+    let mut state = state_for(config);
+    let counter = Arc::new(Counting(AtomicUsize::new(0)));
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom =
+        Some(Arc::<Counting>::clone(&counter));
+    (state, counter)
+}
 
 #[async_trait]
 impl CustomAuth for Counting {
@@ -858,10 +895,7 @@ async fn introspection_reuses_the_middleware_caller(
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
-    let mut state = state_for(&config);
-    let counter = Arc::new(Counting(AtomicUsize::new(0)));
-    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom =
-        Some(Arc::<Counting>::clone(&counter));
+    let (state, counter) = counting_state(&config);
     let router = app(&state).layer(from_fn_with_state(Arc::clone(&state), standard_auth));
     let request = Request::post(path)
         .extension(Arc::clone(&state))
