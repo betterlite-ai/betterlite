@@ -215,11 +215,12 @@ async fn all_video_entries(
     } else {
         ""
     };
-    let (app, _state) = boot(&config(&base, "cinema", defaults)).await;
+    let (app, state) = boot(&config(&base, "cinema", defaults)).await;
     let response = app.oneshot(request(kind)).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    check_counts(&state, 1);
     let sent = captured(server).await.unwrap();
     assert_eq!(sent.line, format!("{destination} HTTP/1.1"));
     assert!(
@@ -235,6 +236,33 @@ async fn all_video_entries(
     if kind == VideoCallKind::Content {
         assert_eq!(bytes.as_ref(), b"frames");
     }
+}
+
+fn check_counts(state: &Arc<ServerState>, successes: u64) {
+    let calls = router_calls(state).unwrap();
+    let counters = calls.completion.counters.lock().unwrap();
+    let count = counters.get("openai/sora-2").unwrap();
+    assert_eq!((count.total, count.success), (1, successes));
+}
+
+#[tokio::test]
+async fn remix_rejection() {
+    let body = r#"{"error":{"type":"invalid_request_error","message":"invalid prompt"}}"#;
+    let answer = reply(
+        "400 Bad Request",
+        &[("content-type", "application/json")],
+        body,
+    );
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let base = format!("http://{}", server.address);
+    let (app, state) = boot(&config(&base, "cinema", "")).await;
+    let response = app.oneshot(request(VideoCallKind::Remix)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    check_counts(&state, 0);
+    let sent = captured(server).await.unwrap();
+    assert_eq!(sent.line, "POST /videos/video_a/remix HTTP/1.1");
 }
 
 const STUDIO: &str = "veo-3.1-generate-preview";
@@ -324,4 +352,28 @@ async fn studio_poll() {
             .to_ascii_lowercase()
             .contains("x-goog-api-key: studio-key")
     );
+}
+
+#[tokio::test]
+async fn studio_pending() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"name":"operations/scene1","done":false}"#,
+    );
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let base = format!("http://{}", server.address);
+    let (app, _state) = boot(&studio_config(&base)).await;
+    let id = encode_video_id_with_provider("operations/scene1", "gemini", Some(STUDIO));
+    let input = Request::get(format!("/videos/{id}/content"))
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(input).await.unwrap();
+    assert!(!response.status().is_success());
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert!(result.pointer("/error/type").is_some());
+    let sent = captured(server).await.unwrap();
+    assert_eq!(sent.line, "GET /v1beta/operations/scene1 HTTP/1.1");
 }
