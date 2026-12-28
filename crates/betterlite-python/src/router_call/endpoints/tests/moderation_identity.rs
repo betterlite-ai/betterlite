@@ -120,6 +120,7 @@ fn identity_settings(
 
 #[rstest]
 #[case::identity(None, None, Some("Bearer exchanged"), 1)]
+#[case::whitespace_key(Some("   "), None, Some("Bearer exchanged"), 1)]
 #[case::static_key(Some("sk-test"), None, Some("Bearer sk-test"), 0)]
 #[case::untrusted(None, Some("https://openai.example/v1"), None, 0)]
 #[case::insecure(None, Some("http://api.openai.com/v1"), None, 0)]

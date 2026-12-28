@@ -146,7 +146,7 @@ fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Che
     let secret = target.api_key.as_ref().map(ExposeSecret::expose_secret);
     let credential = secret.map(|value| SecretString::from(format!("Bearer {value}")));
     let auth = credential.as_ref().map(ExposeSecret::expose_secret);
-    let bearer = auth.or(workload.then_some(PLACEHOLDER));
+    let bearer = workload.then_some(PLACEHOLDER).or(auth);
     if bearer.is_none() && env.get(ADMIN).is_none_or(String::is_empty) {
         let missing = ModerationError::MissingApiKey;
         return Err(moderation_failure(missing, &target.litellm_model, state));
