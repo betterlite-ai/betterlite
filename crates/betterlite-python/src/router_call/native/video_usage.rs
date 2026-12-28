@@ -1,6 +1,6 @@
 use super::{GenericOutcome, ProxyRouter, RouterCaches, WrapperClock};
 use async_trait::async_trait;
-use betterlite_logging::datadog_llm_obs::values::as_text;
+use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
 use betterlite_models::{
     decisions::Json, model_catalog_keys::ModelCostKeys, resolution::ResolutionError,
 };
@@ -20,41 +20,37 @@ use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_sdk::call_setup::RequestMap as Args;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericRequest};
+use betterlite_sdk::router_call_contract::{
+    GenericCallExecutor, GenericRequest, error::GenericError,
+};
 use betterlite_sdk::router_call_types::ports::{Answer, Executor};
-use betterlite_sdk::router_completion::types::{FallbackRun, RouterError as Error};
 use betterlite_sdk::router_generic::RouterGenericParts;
-use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use futures_util::FutureExt as _;
 use serde_json::Number;
 use std::{convert::Infallible, sync::Arc, time::SystemTime};
-const LIST: &str = "avideo_list";
-struct Observed<T>(T, Arc<Usage>);
-struct Fresh(Executor);
 struct Usage {
+    inner: Executor,
     router: Arc<ProxyRouter>,
     caches: RouterCaches,
     clock: Arc<dyn WrapperClock>,
 }
 pub(super) fn install(
-    parts: &mut RouterGenericParts,
+    parts: &RouterGenericParts,
     entries: &mut [(String, Executor)],
     router: &Arc<ProxyRouter>,
     caches: &RouterCaches,
 ) {
-    for (_, executor) in entries.iter_mut().filter(|(name, _)| name == LIST) {
-        *executor = Arc::new(Fresh(Arc::clone(executor)));
+    for (_, inner) in entries.iter_mut().filter(|(name, _)| name == "avideo_list") {
+        *inner = Arc::new(Usage {
+            inner: Arc::clone(inner),
+            router: Arc::clone(router),
+            caches: caches.clone(),
+            clock: Arc::clone(&parts.completion.parts.clock),
+        });
     }
-    let usage = Usage {
-        router: Arc::clone(router),
-        caches: caches.clone(),
-        clock: Arc::clone(&parts.completion.parts.clock),
-    };
-    parts.fallbacks = Arc::new(Observed(Arc::clone(&parts.fallbacks), Arc::new(usage)));
 }
 #[async_trait]
-impl GenericCallExecutor for Fresh {
+impl GenericCallExecutor for Usage {
     async fn call(&self, mut request: GenericRequest) -> Answer {
         // Deployment defaults can restore stale credits right up to the usage callback.
         for key in ROUTER_METADATA_BUCKETS {
@@ -62,52 +58,39 @@ impl GenericCallExecutor for Fresh {
                 fields.shift_remove(COUNTED_TOKENS_KEY);
             }
         }
-        self.0.call(request).await
-    }
-}
-#[async_trait]
-impl GenericFallbacks for Observed<Arc<dyn GenericFallbacks>> {
-    fn update(&self, model: &str, request: &mut Args, metadata_key: &str) -> Result<(), Error> {
-        self.0.update(model, request, metadata_key)
-    }
-    async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
-        let function = run.request.get("original_generic_function");
-        if function.and_then(as_text) != Some(LIST) {
-            return self.0.run(run, attempt).await;
-        }
-        let list = Observed(attempt, Arc::clone(&self.1));
-        self.0.run(run, Arc::new(list)).await
-    }
-}
-#[async_trait]
-impl GenericAttempt for Observed<Arc<dyn GenericAttempt>> {
-    async fn call(&self, request: Args) -> Answer {
-        // Deployment defaults can replace model_group, and every fallback chooses a new model.
-        let model_group = request.get("model").and_then(as_text);
-        let result = self.0.call(request.clone()).await?;
+        let args = request.args.clone();
+        let result = self.inner.call(request).await?;
         let GenericOutcome::Json(Json::Object(page)) = result else {
             return Ok(result);
         };
-        let usage = self.1.as_ref();
-        let router = &usage.router;
-        let snapshot = router.catalog_snapshot();
-        let rows = router
+        self.stamp(&args, page).await
+    }
+}
+impl Usage {
+    async fn stamp(&self, args: &Args, page: Args) -> Answer {
+        // The selected deployment survives a fallback even if metadata defaults override model_group.
+        let group = mapping_field(args, "litellm_metadata")
+            .and_then(|metadata| metadata.get("deployment_model_name"))
+            .and_then(as_text);
+        let snapshot = self.router.catalog_snapshot();
+        let rows = self
+            .router
             .catalog_queries(&snapshot)
             .lookup
-            .get_model_list(model_group, None)
+            .get_model_list(group, None)
             .map_err(|error| plain_error(&error.to_string()))?;
         let headers = usage_headers::ResponseHeadersRequest {
             response: Response::Object(page),
-            model_group,
-            request_kwargs: Some(&request),
+            model_group: group,
+            request_kwargs: Some(args),
             model_list: Some(&rows),
-            metadata: usage,
-            cache: usage,
-            now: SystemTime::from(usage.clock.now()),
+            metadata: self,
+            cache: self,
+            now: SystemTime::from(self.clock.now()),
         };
         let stamped = usage_headers::set_response_headers(headers).await;
-        let page_response = stamped.map_err(|error| plain_error(&error.to_string()))?;
-        let Response::Object(body) = page_response else {
+        let Response::Object(body) = stamped.map_err(|error| plain_error(&error.to_string()))?
+        else {
             return Err(GenericError::from(plain_error("expected a video page")));
         };
         Ok(GenericOutcome::Json(Json::Object(body)))

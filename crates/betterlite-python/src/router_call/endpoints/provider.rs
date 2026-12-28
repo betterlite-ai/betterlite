@@ -12,11 +12,11 @@ pub(in crate::router_call) mod text_stream;
 mod vector;
 mod video;
 use self::error::{EndpointError, internal};
-use self::media::client::Client;
 use self::resources::Resources;
 use crate::responses::session::SessionState;
 use async_trait::async_trait;
 use betterlite_config::proxy::bypass::resolve_httpx;
+use betterlite_config::sections::openai_credentials;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -26,6 +26,13 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::workload_identity::{
+    auth::WorkloadIdentityAuth,
+    cache::WorkloadIdentityCredentials,
+    config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
+    error::WorkloadIdentityError,
+    transport::WorkloadIdentityTransport,
+};
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
@@ -36,15 +43,34 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::sync::Mutex;
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 struct Provider {
     calls: Arc<Calls>,
-    moderation: Client<ProxiedClient>,
     resources: Resources,
     api_base: Arc<RuntimeApiBase>,
 }
-struct Calls(Arc<SessionState>, Arc<dyn WrapperClock>);
+pub(super) struct Calls<T = ProxiedClient>(
+    pub(super) Arc<SessionState>,
+    pub(super) Arc<dyn WrapperClock>,
+    pub(super) WorkloadIdentityCredentials<T>,
+);
+impl<T: WorkloadIdentityTransport> Calls<T> {
+    pub(super) fn identity(
+        &self,
+        deployment: &ChatDeployment,
+    ) -> Result<Option<Arc<WorkloadIdentityAuth<T>>>, WorkloadIdentityError> {
+        let environment = WorkloadIdentityEnvironment {
+            env_api_key: self.0.defaults.api_keys.first(),
+            litellm_api_base: None,
+            credentials: &openai_credentials::Settings::default(),
+            identity: &self.0.openai_identity,
+        };
+        let base = Some(deployment.api_base.as_str());
+        resolve_config(deployment.api_key.as_ref(), base, environment)?
+            .map(|config| self.2.workload_identity_auth(&config))
+            .transpose()
+    }
+}
 pub(in crate::router_call) struct Registry {
     pub(in crate::router_call) entries: Vec<(String, Executor)>,
     pub(in crate::router_call) state: Arc<SessionState>,
@@ -69,21 +95,17 @@ pub(in crate::router_call) fn entries(
     session.client = client.clone();
     session.executor.client = client.clone();
     let state = Arc::new(session);
-    let calls = Calls(Arc::clone(&state), Arc::clone(&clock));
     let resources = Resources::build(&settings, &state)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
-    let exchange_policy = Arc::new(resolve_httpx(&env));
-    let exchange = ProxiedClient::outbound(&exchange_policy).map_err(internal)?;
+    let exchange = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).map_err(internal)?;
+    let timer = Arc::clone(&clock);
+    let credentials = WorkloadIdentityCredentials::new(
+        Arc::new(exchange),
+        Arc::new(move || timer.monotonic()),
+        SdkCapability::AVAILABLE,
+    );
     let executor: Executor = Arc::new(Provider {
-        calls: Arc::new(calls),
-        moderation: Client {
-            state: Arc::clone(&state),
-            clock: Arc::clone(&clock),
-            transport: Arc::new(client.clone()),
-            exchange: Arc::new(exchange),
-            exchange_policy,
-            cached: Mutex::default(),
-        },
+        calls: Arc::new(Calls(Arc::clone(&state), Arc::clone(&clock), credentials)),
         resources,
         api_base: Arc::clone(&api_base),
     });
@@ -161,7 +183,7 @@ impl GenericCallExecutor for Provider {
                     .embedding(&request.call_type, args, &self.calls.0)
                     .await?
             }
-            "moderation" => media::moderate(&self.moderation, convert(&args)?, args).await?,
+            "moderation" => media::moderate(&self.calls, convert(&args)?, args).await?,
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);

@@ -1,5 +1,5 @@
 pub(in crate::router_call::endpoints) mod client;
-use self::client::{Client, moderation_delay};
+use self::client::{PLACEHOLDER, Reply, moderation_delay};
 use super::error::{EndpointError, transport};
 use super::fields::argument;
 use super::{
@@ -12,6 +12,7 @@ use crate::embeddings::error::CallFailure;
 use crate::embeddings::session::header_map;
 use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
+use betterlite_config::proxy::{ProxyRoute, bypass::resolve_httpx};
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
@@ -32,16 +33,22 @@ use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::moderation_response::ModerationResponse;
-use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
+use betterlite_openai::workload_identity::{
+    auth::WorkloadIdentityAuth, error::WorkloadIdentityError as IdentityError,
+    exchange::TOKEN_EXCHANGE_URL, transport::WorkloadIdentityTransport,
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
+use http::{HeaderValue, Method, header::AUTHORIZATION};
 use jiff::Timestamp;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
-use std::{sync::Arc, time::SystemTime};
+use std::time::SystemTime;
+use url::Url;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -60,8 +67,8 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     }
     body
 }
-pub(super) async fn moderate(client: &Client, target: Target, mut args: RequestMap) -> Answer {
-    let state = &client.state;
+pub(super) async fn moderate(calls: &Calls, target: Target, mut args: RequestMap) -> Answer {
+    let state = &calls.0;
     let deployment = target.resolve(state)?;
     let call_id = opt_text(&mut args, "litellm_call_id")?
         .unwrap_or_else(|| (state.executor.next_id)().to_string());
@@ -75,7 +82,10 @@ pub(super) async fn moderate(client: &Client, target: Target, mut args: RequestM
     reject_remaining(&args)?;
     let request = convert(&fields)?;
     let response = if model == Json::Null {
-        model_free(client, &deployment, &request, &TokioSleeper).await?
+        let auth = calls
+            .identity(&deployment)
+            .map_err(EndpointError::Invalid)?;
+        model_free(calls, &deployment, &request, &TokioSleeper, auth.as_deref()).await?
     } else {
         moderation_execution::send(&state.executor, &deployment, &request)
             .await
@@ -207,45 +217,77 @@ impl ImageTransport<'_> {
 }
 
 // The shared moderation executor would add a model the caller omitted.
-pub(in crate::router_call::endpoints) async fn model_free<T>(
-    client: &Client<T>,
+pub(in crate::router_call::endpoints) async fn model_free<T: WorkloadIdentityTransport>(
+    calls: &Calls<T>,
     deployment: &ChatDeployment,
     request: &ModerationRequest,
     sleeper: &dyn Sleeper,
-) -> client::Parsed
-where
-    T: client::Transport + WorkloadIdentityTransport,
-{
-    let retries = u64::try_from(client.state.default_max_retries)
-        .map_err(|_negative| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
-    let random = &client.state.executor.random;
-    let model = &deployment.litellm_model;
+    identity: Option<&WorkloadIdentityAuth<T>>,
+) -> client::Parsed {
+    let state = &calls.0;
+    let retries = state.default_max_retries;
     let url = deployment
         .endpoint_for("moderations")
-        .map_err(|source| ModerationError::Endpoint { source })
-        .map_err(|error| moderation_failure(error, model, &client.state))?;
-    let body = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
-    let (mut attempt, mut backoff, mut refreshed) = (0_u64, Duration::from_millis(500), false);
-    loop {
-        let send = client.send(deployment, url.clone(), body.clone(), attempt);
-        let (result, rejected) = send.await?;
-        if let Some(stale) = rejected.filter(|_| !refreshed) {
-            let mut cache = client.cached.lock().unwrap_or_else(PoisonError::into_inner);
-            cache.take_if(|auth| Arc::ptr_eq(auth, &stale));
-            refreshed = true;
-            continue;
-        }
-        let now = Timestamp::try_from(SystemTime::from(client.clock.now()))
-            .map_err(EndpointError::Invalid)?;
+        .map_err(EndpointError::Invalid)?;
+    let fields = client::headers(state, deployment, identity.is_some())?;
+    let auth = identity.filter(|_| fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]));
+    let mut backoff = Duration::from_millis(500);
+    for attempt in 0..=retries {
+        let mut headers = fields.clone();
+        headers.insert("x-stainless-retry-count", HeaderValue::from(attempt));
+        let outbound = OutboundRequest {
+            method: Method::POST,
+            url: url.clone(),
+            query: Vec::new(),
+            body: client::body(request, &headers, state)?,
+            headers,
+            deadline: deployment.timeout,
+        };
+        let result = authorized(outbound, deployment, auth, state).await?;
+        let now =
+            Timestamp::try_from(SystemTime::from(calls.1.now())).map_err(EndpointError::Invalid)?;
         if attempt < retries
-            && let Some(delay) = moderation_delay(&result, backoff, now, random)
+            && let Some(delay) = moderation_delay(&result, backoff, now, &state.executor.random)
         {
             sleeper.sleep(delay).await;
-            attempt = attempt.saturating_add(1);
             backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
-            refreshed = false;
             continue;
         }
-        return client::finish(result, model, &client.state, url);
+        return client::finish(result, &deployment.litellm_model, state, url);
     }
+    Err(argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))
+}
+async fn authorized<T: WorkloadIdentityTransport>(
+    mut request: OutboundRequest,
+    deployment: &ChatDeployment,
+    auth: Option<&WorkloadIdentityAuth<T>>,
+    state: &SessionState,
+) -> Result<Reply, GenericError> {
+    let bearer = if let Some(identity) = auth {
+        let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
+        let policy = resolve_httpx(&state.environment);
+        if !matches!(policy.route(&exchange), None | Some(ProxyRoute::Forward(_))) {
+            return Err(argument("proxy", "a supported HTTP proxy URL"));
+        }
+        let token = match identity.get_token().await {
+            Ok(token) => token,
+            Err(error) => return Ok(Err(error)),
+        };
+        let value = token.expose_secret();
+        Some(SecretString::from(format!("Bearer {value}")))
+    } else {
+        None
+    };
+    if let Some(value) = deployment.authorization.as_ref().or(bearer.as_ref()) {
+        let mut field =
+            HeaderValue::from_str(value.expose_secret()).map_err(EndpointError::Invalid)?;
+        field.set_sensitive(true);
+        request.headers.insert(AUTHORIZATION, field);
+    }
+    let http = &state.executor.client;
+    let response = match http.send_following(request).await {
+        Ok(stream) => stream.buffered(0x0200_0000).await,
+        Err(error) => Err(error),
+    };
+    Ok(response.map_err(IdentityError::Transport))
 }

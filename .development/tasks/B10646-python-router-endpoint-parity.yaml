@@ -48,6 +48,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The router endpoint methods themselves and their destination guard: B8355."
+  - "Workload identity exchange errors, HTTPS proxy routing and concurrent token refresh in the shared OpenAI client belong to B10668."
 pitfalls:
   - The blocking and async video list paths differ in LiteLLM; keep the routing metadata on avideo_list while dropping it from the blocking call.
 review_level: standard

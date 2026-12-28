@@ -185,7 +185,7 @@ fn video_usage_router(address: SocketAddr) -> NativeRouter {
 }
 
 #[test]
-fn endpoint_video_fallback_setup() {
+fn endpoint_video_initial_trace() {
     Python::initialize();
     let port = RefusedPort::bind().unwrap();
     let router = video_usage_router(port.address);
@@ -220,6 +220,9 @@ fn endpoint_video_list_fallback() {
         primary.address, backup.address
     );
     let (built, caches) = assemble_endpoints(&settings);
+    let keys = usage_keys("west", "openai/sora-2-pro", EndpointClock.now().to_utc());
+    caches.counters.write(&keys.rpm, 2, None);
+    caches.counters.write(&keys.tpm, 17, None);
     let router = from_assembled(built, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let args = arguments(r#"{"model":"public"}"#);
@@ -238,8 +241,8 @@ fn endpoint_video_list_fallback() {
     let number = |count: i64| Json::Number(Number::from(count));
     assert_eq!(value("x-litellm-model-group"), &text("backup"));
     assert_eq!(value("x-ratelimit-limit-requests"), &number(12));
-    assert_eq!(value("x-ratelimit-remaining-requests"), &number(11));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(9));
     assert_eq!(value("x-ratelimit-limit-tokens"), &number(200));
-    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(200));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(183));
     assert_eq!(value("x-litellm-attempted-fallbacks"), &number(1));
 }

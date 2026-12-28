@@ -1,6 +1,6 @@
-use super::provider::media::{
-    client::{Client, moderation_delay},
-    model_free,
+use super::provider::{
+    Calls,
+    media::{client::moderation_delay, model_free},
 };
 use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
 use crate::responses::session::SessionState;
@@ -565,16 +565,9 @@ fn endpoint_moderation_schedule() {
     let seed = 41_u64;
     *state.executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let mut random = StdRng::seed_from_u64(seed);
-    let transport = Arc::new(state.client.clone());
-    let client = Client {
-        exchange_policy: Arc::clone(&transport.policy),
-        exchange: Arc::clone(&transport),
-        state: Arc::new(state),
-        clock: Arc::new(EndpointClock),
-        transport,
-        cached: Mutex::default(),
-    };
-    let pending = model_free(&client, &deployment, &request, &waits);
+    let exchange = Arc::new(state.client.clone());
+    let calls = test_calls(state, exchange);
+    let pending = model_free(&calls, &deployment, &request, &waits, None);
     get_runtime().block_on(pending).unwrap();
     assert_eq!(server.finish().unwrap().len(), 9);
     let mut expected = [500_u64, 1000, 2000, 4000, 8000, 8000]
@@ -635,6 +628,29 @@ fn endpoint_moderation_headers() {
             && !sent.head.contains("x-trace: first")
             && !sent.head.contains("x-stainless-retry-count: 100")
     }));
+}
+
+#[test]
+fn endpoint_moderation_multipart() {
+    let server = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
+    let custom = "Content-Type: multipart/form-data";
+    send_moderation(server.address, &[("OPENAI_CUSTOM_HEADERS", custom)]).unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/moderations "));
+    let prefix = "content-type: multipart/form-data; boundary=";
+    let boundary = sent
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .unwrap();
+    assert!(!boundary.is_empty());
+    assert_eq!(sent.head.matches("content-type:").count(), 1);
+    assert_eq!(
+        sent.body,
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\nhi\r\n--{boundary}--\r\n"
+        )
+    );
 }
 
 #[test]
