@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
@@ -57,4 +58,22 @@ async fn endpoint_generic_callbacks() {
     let answer = router.generic_call(request).await.unwrap();
     assert!(matches!(answer, GenericOutcome::Json(Json::Text(name)) if name == "probe"));
     assert_eq!(caches.counters.successes_for_minute("first"), 1);
+}
+
+#[test]
+fn endpoint_metadata_limit() {
+    let limit = TransportLimits::DEFAULT.body_bytes;
+    let mut body = r#"{"model":"g","litellm_metadata":{"nested":{"extra":""#.to_owned();
+    let end = r#""}}}"#;
+    let fill = limit
+        .checked_sub(body.len())
+        .unwrap()
+        .checked_sub(end.len())
+        .unwrap();
+    body.push_str(&"x".repeat(fill));
+    body.push_str(end);
+    Request::parse("aresponses", &body).unwrap();
+    body.push(' ');
+    let error = Request::parse("aresponses", &body).unwrap_err();
+    assert!(error.to_string().contains("16 MiB"));
 }

@@ -31,7 +31,7 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
-use super::endpoints::Services;
+use super::endpoints::{Services, request::check_size};
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
@@ -43,7 +43,6 @@ const UNSUPPORTED_PASSTHROUGH: &str =
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
-    // Compaction keeps weak links to the original generic router and its completion parts.
     _summary: Arc<RouterGeneric>,
     pub(super) caches: RouterCaches,
     completion: Arc<RouterCompletion>,
@@ -125,6 +124,7 @@ impl NativeRouter {
         py: Python<'py>,
         request: &str,
     ) -> PyResult<Bound<'py, PyAny>> {
+        check_size(request)?;
         let arguments = object_text(request, REQUEST, OBJECT)?;
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
@@ -138,6 +138,7 @@ impl NativeRouter {
 
     #[cfg_attr(test, mutants::skip)]
     fn generic_call<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
+        check_size(request)?;
         let call = generic_request(request)?;
         let direct_sdk = matches!(
             call.call_type.as_str(),
