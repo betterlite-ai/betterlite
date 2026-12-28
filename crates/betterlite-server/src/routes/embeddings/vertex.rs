@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
@@ -10,7 +10,7 @@ use betterlite_core::operation::embedding::{
 use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
 use betterlite_provider::azure_dispatch::Azure;
 use betterlite_provider::azure_dispatch::call::{
     Composition, Credentials, EmbeddingCall as AzureCall, Request,
@@ -22,6 +22,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use http::HeaderMap;
 
 use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
@@ -59,25 +60,7 @@ impl EmbeddingCalls {
         azure: Option<&Credentials>,
     ) -> Result<EmbeddingResult, EmbeddingFailure> {
         let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)?;
-        if !mocked {
-            if let Some(credentials) = azure {
-                return azure_embedding(&self.executor, &self.azure, call, credentials)
-                    .await
-                    .map_err(embedding_port_failure);
-            }
-            if let Some(installed) = self.vertex_call(&call) {
-                return installed.embed(call).await;
-            }
-        }
-        self.provider_answer(call, mocked).await
-    }
-
-    async fn provider_answer(
-        &self,
-        call: EmbeddingCallInput<'_>,
-        mocked: bool,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let answered = if mocked {
+        let answer = if mocked {
             provider_embed(
                 &self.executor,
                 &call.deployment,
@@ -87,6 +70,14 @@ impl EmbeddingCalls {
             )
             .await
         } else {
+            if let Some(credentials) = azure {
+                return azure_embedding(&self.executor, &self.azure, call, credentials)
+                    .await
+                    .map_err(embedding_port_failure);
+            }
+            if let Some(installed) = self.vertex_call(&call) {
+                return installed.embed(call).await;
+            }
             provider_embedding_with(
                 &self.executor,
                 &call.deployment,
@@ -104,14 +95,9 @@ impl EmbeddingCalls {
             )
             .await
         };
-        let (response, upstream_headers, upstream_time) =
-            answered.map_err(embedding_port_failure)?;
-        Ok(EmbeddingResult {
-            response,
-            upstream_headers,
-            upstream_time,
-        })
+        answer.map(embedding_result).map_err(embedding_port_failure)
     }
+
     pub(crate) fn bind(self: &Arc<Self>, azure: Option<Credentials>) -> Arc<dyn EmbeddingCall> {
         match azure {
             Some(credentials) => Arc::new(AzureAttempt {
@@ -216,11 +202,21 @@ async fn azure_embedding(
     else {
         return Err(CallError::Mismatched);
     };
-    Ok(EmbeddingResult {
-        response: *response,
+    Ok(embedding_result((
+        *response,
         upstream_headers,
         upstream_time,
-    })
+    )))
+}
+
+fn embedding_result(
+    (response, upstream_headers, upstream_time): (EmbeddingResponse, HeaderMap, Duration),
+) -> EmbeddingResult {
+    EmbeddingResult {
+        response,
+        upstream_headers,
+        upstream_time,
+    }
 }
 
 async fn azure_plan(
