@@ -86,6 +86,9 @@ pub(crate) struct StreamCaller {
     pub(crate) failure: Option<Arc<FailureExit>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DeploymentSlot(pub(crate) usize);
+
 pub(crate) struct ChatStreamInput<'input> {
     pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(crate) upstream_headers: &'input HeaderMap,
@@ -231,22 +234,14 @@ fn stream_source(
             failure: input.caller.failure,
         },
     };
-    // A cloned pick can be identified by id only when that id is unique.
-    let rows = &source.executor.deployments;
-    let mut matching = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.model_id == input.deployment.model_id);
-    let slot = matching
-        .next()
-        .map(|(index, _)| index)
-        .filter(|_| matching.next().is_none());
+    let parts = input.caller.parts;
+    let slot = parts.extensions.get::<DeploymentSlot>().map(|row| row.0);
     let generated = StreamSource {
         items: priced_items(source, input.deployment, input.caller.server, request, slot),
         hidden,
         snapshot: Some(snapshot),
     };
-    (generated, input.caller.parts)
+    (generated, parts)
 }
 
 // get_custom_headers' get_logging_caching_headers(request_data): the guardrail and policy headers the request data carries

@@ -4,12 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use betterlite_core::api::chat_response_stream_tools::fields::list;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::cost::prepare::TypedResponse;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::stream::chunk::{Choice, Chunk as ClientFrame, Delta};
+use betterlite_openai::stream::chunk::Chunk as ClientFrame;
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -29,30 +29,6 @@ use super::end_of_stream::StreamEnd;
 use crate::cost_service::deployment::{Bill, calculate};
 use crate::state::ServerState;
 use crate::stream_cleanup::ports::CleanupError;
-
-// litellm.stream_chunk_builder(chunks, messages) over the chunks the relay handed the generator
-pub(super) async fn assembled_chunks(
-    chunks: &[JsonObject],
-    messages: Option<&[Json]>,
-    now: SystemTime,
-) -> Result<Option<JsonObject>, CleanupError> {
-    let records = chunks
-        .iter()
-        .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
-        .collect::<Result<Vec<Chunk>, serde_json::Error>>()
-        .map_err(|error| CleanupError::Port(error.to_string()))?;
-    let Some(response) = assemble(&records, messages, now).await? else {
-        return Ok(None);
-    };
-    let mut body = serde_json::to_value(&response)
-        .and_then(serde_json::from_value::<JsonObject>)
-        .map_err(|error| CleanupError::Port(error.to_string()))?;
-    // the builder's hidden params leave the dump as LiteLLM's private _hidden_params
-    if let Some(hidden) = body.shift_remove("hidden_params") {
-        body.insert("_hidden_params".to_owned(), hidden);
-    }
-    Ok(Some(body))
-}
 
 async fn assemble(
     records: &[Chunk],
@@ -78,6 +54,30 @@ async fn assemble(
     stream_chunk_builder(&request, &hooks)
         .await
         .map_err(|error| CleanupError::Port(error.to_string()))
+}
+
+// litellm.stream_chunk_builder(chunks, messages) over the chunks the relay handed the generator
+pub(super) async fn assembled_chunks(
+    chunks: &[JsonObject],
+    messages: Option<&[Json]>,
+    now: SystemTime,
+) -> Result<Option<JsonObject>, CleanupError> {
+    let records = chunks
+        .iter()
+        .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
+        .collect::<Result<Vec<Chunk>, serde_json::Error>>()
+        .map_err(|error| CleanupError::Port(error.to_string()))?;
+    let Some(response) = assemble(&records, messages, now).await? else {
+        return Ok(None);
+    };
+    let mut body = serde_json::to_value(&response)
+        .and_then(serde_json::from_value::<JsonObject>)
+        .map_err(|error| CleanupError::Port(error.to_string()))?;
+    // the builder's hidden params leave the dump as LiteLLM's private _hidden_params
+    if let Some(hidden) = body.shift_remove("hidden_params") {
+        body.insert("_hidden_params".to_owned(), hidden);
+    }
+    Ok(Some(body))
 }
 
 // a message the tokenizer cannot read is left out, as LiteLLM's counter skips what it cannot count
@@ -123,7 +123,7 @@ pub(crate) struct StreamBilling {
 
 impl StreamBilling {
     pub(crate) async fn finish(
-        self,
+        mut self,
         end: &StreamEnd,
         hidden: &JsonObject,
         model: &str,
@@ -145,21 +145,15 @@ impl StreamBilling {
         if let Some(amount) = cost {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
-        let frame = ClientFrame {
-            id: reply.id,
-            object: "chat.completion.chunk".to_owned(),
-            created: u64::try_from(reply.created).ok()?,
-            model: model.to_owned(),
-            choices: vec![Choice {
-                index: 0,
-                delta: Delta::default(),
-                finish_reason: None,
-                logprobs: None,
-            }],
-            usage: None,
-            system_fingerprint: reply.system_fingerprint,
-            service_tier: reply.service_tier,
-        };
+        // Reuse the provider envelope and the same empty choice projection as an upstream usage event.
+        let mut last = self.records.pop()?;
+        last.choices.clear();
+        last.usage = None;
+        last.hidden_params = None;
+        last.service_tier = reply.service_tier;
+        let envelope = without_nulls(serde_json::to_value(last).ok()?);
+        let frame =
+            ClientFrame::parse(&serde_json::to_vec(&envelope).ok()?, model, true).ok()??;
         let mut body: JsonObject = transcode(&frame).ok()?;
         body.insert("usage".to_owned(), Json::Object(usage));
         Some(body)
@@ -180,13 +174,13 @@ impl StreamBilling {
             call_type: CallType::Acompletion,
             provider: Some(provider),
             replay: false,
-            view: TypedResponse {
+            view: ResponseView::Typed(TypedResponse {
                 kind: ResponseKind::Chat,
                 model: Some(&reply.model),
                 usage: BillingUsage::Mapping(usage),
                 service_tier: reply.service_tier.as_deref(),
                 hidden_params: Some(hidden),
-            },
+            }),
         };
         let amount = Box::pin(calculate(&self.server, slot, bill)).await?;
         let charge = Charge(provider, amount);

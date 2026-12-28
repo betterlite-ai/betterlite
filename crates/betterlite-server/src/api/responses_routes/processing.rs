@@ -18,7 +18,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_input_content::is_truthy;
-use betterlite_core::cost::prepare::TypedResponse;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::operation::responses::ResponsesResult;
@@ -137,7 +137,7 @@ pub(crate) async fn priced(
 struct CostInputs<'reply> {
     params: JsonObject,
     body: Json,
-    view: TypedResponse<'reply>,
+    view: ResponseView<'reply>,
 }
 
 impl<'reply> CostInputs<'reply> {
@@ -146,17 +146,18 @@ impl<'reply> CostInputs<'reply> {
         response: &'reply ResponsesApiResponse,
         hidden: &'reply JsonObject,
     ) -> Result<Self, ResponseRewriteError> {
+        let params = transcode(data)?;
         let usage = response.usage.as_ref();
         Ok(Self {
-            params: transcode(data)?,
+            params,
             body: transcode(response)?,
-            view: TypedResponse {
+            view: ResponseView::Typed(TypedResponse {
                 kind: ResponseKind::Responses,
                 model: response.model.as_deref(),
                 usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
                 service_tier: text(response.extra.get("service_tier")),
                 hidden_params: Some(hidden),
-            },
+            }),
         })
     }
 }

@@ -5,7 +5,8 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
-use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::prepare::ResponseView;
+use betterlite_core::cost::recording::identity::metadata::base_model;
 use betterlite_core::cost::recording::identity::{resolve_mantle_region, resolve_vertex_location};
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest, PortFailure};
 use betterlite_core::cost::special::request::LoggingView;
@@ -13,8 +14,7 @@ use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
-use betterlite_models::ptu_pricing::PtuModelInfo;
-use betterlite_models::ptu_pricing::spillover::is_spilled_over_ptu_request;
+use betterlite_models::ptu_pricing::{PtuModelInfo, spillover::is_spilled_over_ptu_request};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
 use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
@@ -34,24 +34,20 @@ use crate::state::ServerState;
 pub(crate) struct Bill<'reply> {
     pub(crate) params: &'reply JsonObject,
     pub(crate) body: &'reply Json,
-    pub(crate) view: TypedResponse<'reply>,
+    pub(crate) view: ResponseView<'reply>,
     pub(crate) call_type: CallType,
     pub(crate) provider: Option<&'reply str>,
     pub(crate) replay: bool,
 }
 
-pub(crate) async fn calculate(
-    server: &ServerState,
-    slot: usize,
-    bill: Bill<'_>,
-) -> Option<Decimal> {
-    let service = server.cost_service.service.as_ref().ok()?;
-    let deployment = server.executor.deployments.get(slot)?;
-    let rates = pricing_for(server, deployment, slot)
-        .filter(|prices| !spillover(server, prices, bill.view.hidden_params));
+pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) -> Option<Decimal> {
+    let service = state.cost_service.service.as_ref().ok()?;
+    let deployment = state.executor.deployments.get(slot)?;
+    let rates =
+        pricing_for(state, deployment, slot).filter(|prices| !spillover(state, prices, &bill.view));
     let scoped = rates
         .as_ref()
-        .map(|row| deployment_service(server, service, &deployment.model_id, row))
+        .map(|row| deployment_service(state, service, &deployment.model_id, row))
         .transpose()
         .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
         .ok()?;
@@ -59,14 +55,14 @@ pub(crate) async fn calculate(
         service: scoped.as_ref().unwrap_or(service),
         counter: &NeverCounts,
     };
-    let context = model_context(server, slot, &bill, &service.lookup)?;
+    let context = model_context(state, slot, &bill, &service.lookup)?;
     let empty = JsonObject::new();
     let model = deployment.litellm_model.as_str();
     let request = CostRequest {
         model,
         cache_hit: Some(false),
         custom_llm_provider: bill.provider,
-        base_model: context.base,
+        base_model: context.base.as_deref(),
         call_type: <&str>::from(bill.call_type),
         optional_params: if bill.replay { &empty } else { bill.params },
         custom_pricing: rates.is_some(),
@@ -82,40 +78,38 @@ pub(crate) async fn calculate(
             params: Some(bill.params),
             timing: None,
         },
-        response: &ResponseView::Typed(bill.view),
+        response: &bill.view,
     };
     Some(ports.calculate(&request).await.ok()?.amount)
 }
 
-struct ModelContext<'config> {
-    base: Option<&'config str>,
+struct ModelContext {
+    base: Option<String>,
     residency: Option<&'static str>,
     vertex: Option<String>,
     mantle: Option<String>,
 }
 
-fn model_context<'config>(
-    server: &'config ServerState,
+fn model_context(
+    state: &ServerState,
     slot: usize,
     bill: &Bill<'_>,
     lookup: &CatalogLookup,
-) -> Option<ModelContext<'config>> {
-    let sections = &server.config.sections;
-    let deployment = server.executor.deployments.get(slot)?;
+) -> Option<ModelContext> {
+    let sections = &state.config.sections;
+    let deployment = state.executor.deployments.get(slot)?;
     let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
     let info = sections.model_info_v1.deployments.get(slot);
     let catalog = CatalogRegions {
         catalog: lookup.resolution().catalog,
     };
-    let globals = attempt_mantle(server);
+    let globals = attempt_mantle(state);
     let regions = MantleRegions { globals: &globals };
     let residency = infer_openai_data_residency(bill.provider, Some(&deployment.api_base));
     Some(ModelContext {
-        base: if let Some(Json::Text(model)) = params.get("base_model") {
-            Some(model)
-        } else {
-            info.and_then(|row| row.base_model.as_deref())
-        },
+        base: base_model(params)
+            .ok()?
+            .or_else(|| info?.base_model.clone()),
         residency: residency.map(|value| match value {
             DataResidency::Eu => "eu",
             DataResidency::Us => "us",
@@ -131,22 +125,22 @@ fn model_context<'config>(
     })
 }
 
-fn spillover(server: &ServerState, prices: &JsonObject, hidden: Option<&JsonObject>) -> bool {
-    let Some(headers) = hidden.and_then(|fields| fields.get("additional_headers")) else {
-        return false;
-    };
-    let Ok(additional) = transcode(headers) else {
-        return false;
-    };
-    let Ok(record) = transcode::<_, PriceRecord>(prices) else {
-        return false;
-    };
-    is_spilled_over_ptu_request(
-        &PtuModelInfo::from(&record),
-        None,
-        Some(&additional),
-        load_ptu_cost_flag(&server.shared.secrets, &server.shared.environment),
-    )
+fn spillover(server: &ServerState, prices: &JsonObject, view: &ResponseView<'_>) -> bool {
+    if let ResponseView::Typed(reply) = view
+        && let Some(headers) = reply
+            .hidden_params
+            .and_then(|fields| fields.get("additional_headers"))
+        && let Ok(additional) = transcode(headers)
+        && let Ok(record) = transcode::<_, PriceRecord>(prices)
+    {
+        return is_spilled_over_ptu_request(
+            &PtuModelInfo::from(&record),
+            None,
+            Some(&additional),
+            load_ptu_cost_flag(&server.shared.secrets, &server.shared.environment),
+        );
+    }
+    false
 }
 
 pub(super) fn tool_settings(params: &JsonObject) -> JsonObject {
@@ -166,25 +160,24 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
     let builtin = server.shared.model_cost.load();
     let key = |name: &str| registration_key(&service.lookup, &builtin.cost_map, name);
     let router = server.shared.router_views.handle.get();
-    let snapshot = router.as_ref().map(|active| active.catalog_snapshot());
-    if let (Some(active), Some(catalog)) = (router, snapshot)
+    if let Some(active) = router
         && let Some(listed) = server.config.model_list.get(index)
-        && let Some(live) = listed
-            .model_info
-            .id
-            .as_ref()
-            .map_or(Some(&index), |id| catalog.id_index.get(id))
-        && let Some(spec) = catalog.models.get(*live)
-        && let Some(id) = spec.id()
-        && catalog.id_index.get(id) == Some(live)
-        && spec.model_name == picked.model_group
-        && litellm_model(spec) == picked.litellm_model
-        && (takes_custom_pricing(&spec.litellm_params)
-            || takes_custom_pricing(&spec.model_info)
-            || spec.model_info.contains_key("off_peak_pricing"))
-        && let Some(raw) = active.cost_map_snapshot().entries.get(&key(id))
     {
-        return serde_json::from_str(raw.get()).ok();
+        let catalog = active.catalog_snapshot();
+        let explicit = listed.model_info.id.as_ref();
+        if let Some(live) = explicit.map_or(Some(&index), |id| catalog.id_index.get(id))
+            && let Some(spec) = catalog.models.get(*live)
+            && let Some(id) = spec.id()
+            && catalog.id_index.get(id) == Some(live)
+            && spec.model_name == picked.model_group
+            && litellm_model(spec) == picked.litellm_model
+            && (takes_custom_pricing(&spec.litellm_params)
+                || takes_custom_pricing(&spec.model_info)
+                || spec.model_info.contains_key("off_peak_pricing"))
+            && let Some(raw) = active.cost_map_snapshot().entries.get(&key(id))
+        {
+            return serde_json::from_str(raw.get()).ok();
+        }
     }
     let sections = &server.config.sections;
     let prices = &sections.deployment_pricing_params;
@@ -204,7 +197,7 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
 }
 
 // A provider-prefixed alias can resolve to a different registration key.
-fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &str) -> String {
+pub(super) fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &str) -> String {
     if !map.entries.contains_key(id)
         && let Some(mut info) = lookup.effective_model_info(id, None)
         && let Some(Scalar::Text(key)) = info.remove("key")
