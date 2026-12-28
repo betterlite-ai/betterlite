@@ -61,13 +61,15 @@ def _dump(value: _Setting) -> JsonValue:
 
 
 def _selection(
-    model: str, messages: Messages | None, inputs: str | list[JsonValue] | None, *,
-    specific: bool | None, request: dict[str, JsonValue] | None,
+    model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
+    request: dict[str, JsonValue], *, specific: bool | None,
 ) -> str:
-    return json.dumps({
-        "model": model, "messages": None if messages is None else messages_value(list(messages)),
-        "input": inputs, "specific_deployment": specific, "request_kwargs": request,
-    })
+    payload: dict[str, JsonValue] = {
+        "model": model, "input": inputs, "specific_deployment": specific, "request_kwargs": request,
+    }
+    if messages is not None:
+        payload["messages"] = messages_value(list(messages))
+    return json.dumps(payload)
 
 
 class RouterCatalog:
@@ -198,9 +200,9 @@ class RouterCatalog:
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14158
         request_kwargs: dict[str, JsonValue] | None = None,
     ) -> CatalogRow:
-        text = _selection(
-            model, messages, input, specific=specific_deployment, request=request_kwargs
-        )
+        if request_kwargs is None:
+            request_kwargs = {}
+        text = _selection(model, messages, input, request_kwargs, specific=specific_deployment)
         with native_errors():
             return _ROW.validate_json(self._catalog.available_deployment(text))
 
@@ -209,11 +211,11 @@ class RouterCatalog:
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
     ) -> CatalogRow:
-        text = _selection(
-            model, messages, input, specific=specific_deployment, request=request_kwargs
-        )
         with native_errors():
-            return _ROW.validate_json(await self._catalog.aavailable_deployment(text))
+            result = await self._catalog.aavailable_deployment(
+                _selection(model, messages, input, request_kwargs, specific=specific_deployment)
+            )
+        return _ROW.validate_json(result)
 
     def set_custom_routing_strategy(
         self, CustomRoutingStrategy: CustomRoutingStrategyBase,  # noqa: N803  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719

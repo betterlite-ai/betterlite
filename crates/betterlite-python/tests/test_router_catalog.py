@@ -76,7 +76,7 @@ REFERENCE: Final[Reference] = importlib.import_module("litellm")
 MODELS: Final[Models] = importlib.import_module("litellm.types.router")
 
 
-@pytest.fixture
+@pytest.fixture(autouse=False)
 def routers() -> Iterator[tuple[Router, Peer]]:
     entries: list[dict[str, JsonValue]] = [
         {
@@ -198,7 +198,8 @@ def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionSer
     removed = router.delete_deployment(id="live")
     assert removed is not None
     assert removed.model_dump(exclude_none=True) == reference.delete_deployment("live")
-    assert router.delete_deployment("live") is reference.delete_deployment("live") is None
+    assert router.delete_deployment("live") is None
+    assert reference.delete_deployment("live") is None
     compare_catalog(router, reference)
 
 
@@ -216,14 +217,20 @@ def test_write_replace(routers: tuple[Router, Peer]) -> None:
     compare_catalog(router, reference)
 
 
+def compare_settings(router: Router, reference: Peer) -> None:
+    actual: dict[str, JsonValue] = jsonable_encoder(router.get_settings())
+    expected: dict[str, JsonValue] = jsonable_encoder(reference.get_settings())
+    assert actual == expected
+
+
 def test_settings(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
-    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    compare_settings(router, reference)
     router.update_settings(num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2})
     reference.update_settings(
         num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2}
     )
-    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    compare_settings(router, reference)
     assert router.get_settings()["retry_policy"] == RetryPolicy(RateLimitErrorRetries=2)
     assert router.retry_policy == router.get_settings()["retry_policy"]
     assert router.num_retries == router.get_settings()["num_retries"]
@@ -246,7 +253,7 @@ def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     reference.update_settings(
         retry_after="2", cooldown_time=12.8, allowed_fails="4", unrelated=True,
     )
-    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    compare_settings(router, reference)
     assert (router.retry_after, router.cooldown_time, router.allowed_fails) == (2, 12, 4)
     assert "unrelated" not in router.get_settings()
 
@@ -276,7 +283,7 @@ def test_settings_groups(routers: tuple[Router, Peer]) -> None:
     router.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED)
     reference.update_settings(routing_strategy="latency-based-routing")
     assert router.routing_strategy == "latency-based-routing"
-    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    compare_settings(router, reference)
 
 
 def test_select(routers: tuple[Router, Peer]) -> None:
