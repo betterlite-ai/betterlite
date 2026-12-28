@@ -1,6 +1,9 @@
 #![cfg(test)]
 
+use crate::app::tests::master_key_config;
 use crate::routes::tests::{router, state_for};
+use crate::state::ServerState;
+use axum::response::Response;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -8,17 +11,22 @@ use axum::{
 };
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use tower::ServiceExt as _;
 
-fn app() -> Router {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings: {master_key: sk-mcp-master}")
-    .unwrap();
-    router(state_for(&config), Router::new(), Router::new())
+async fn send(request: Request<Body>) -> Response {
+    let state = state_for(&master_key_config());
+    router(state, Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap()
+}
+
+async fn json_body(response: Response) -> JsonValue {
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 #[rstest]
@@ -34,28 +42,22 @@ async fn requires_key(#[case] method: &str, #[case] path: &str) {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app().oneshot(request).await.unwrap().status(),
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(send(request).await.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn unknown_server_is_rejected() {
     let request = Request::post("/mcp-rest/tools/call")
-        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             r#"{"server_id":"missing","name":"missing-tool","arguments":{}}"#,
         ))
         .unwrap();
-    let response = app().oneshot(request).await.unwrap();
-    let body = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert!(
-        std::str::from_utf8(&body)
-            .unwrap()
-            .contains("server_not_found")
-    );
+    let response = send(request).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = json_body(response).await;
+    assert_eq!(body["detail"]["error"], "server_not_found");
 }
 
 use super::{McpState, Ports};
@@ -65,48 +67,44 @@ use crate::api::mcp_rest_tools::{
 };
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 
+#[rstest]
+#[case::empty("/mcp-rest/tools/list", StatusCode::OK, "unexpected_error")]
+#[case::named(
+    "/mcp-rest/tools/list?server_id=missing",
+    StatusCode::FORBIDDEN,
+    "access_denied"
+)]
 #[tokio::test]
-async fn empty_list_wraps_access_denial() {
-    let request = Request::get("/mcp-rest/tools/list")
-        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
+async fn list_access_denial(#[case] path: &str, #[case] status: StatusCode, #[case] message: &str) {
+    let request = Request::get(path)
+        .header(header::AUTHORIZATION, "Bearer sk-master")
         .body(Body::empty())
         .unwrap();
-    let response = app().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 8192).await.unwrap();
-    let result: JsonValue = serde_json::from_slice(&body).unwrap();
-    assert_eq!(result.get("tools"), Some(&serde_json::json!([])));
-    assert_eq!(
-        result.get("error"),
-        Some(&serde_json::json!("unexpected_error"))
-    );
+    let response = send(request).await;
+    assert_eq!(response.status(), status);
+    let result = json_body(response).await;
+    if status == StatusCode::OK {
+        assert_eq!(result["tools"], serde_json::json!([]));
+        assert_eq!(result["error"], message);
+    } else {
+        assert_eq!(result["detail"]["error"], message);
+    }
 }
 
-#[tokio::test]
-async fn named_list_keeps_access_denial_status() {
-    let request = Request::get("/mcp-rest/tools/list?server_id=missing")
-        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
-        .body(Body::empty())
-        .unwrap();
-    let response = app().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = to_bytes(response.into_body(), 8192).await.unwrap();
-    let result: JsonValue = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        result.pointer("/detail/error").and_then(JsonValue::as_str),
-        Some("access_denied")
-    );
+pub(super) fn configured(text: &str) -> Arc<ServerState> {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    state_for(&loader.load(text).unwrap())
+}
+
+pub(super) fn ports_for(state: &Arc<ServerState>) -> Ports {
+    let mcp = McpState::shared(state);
+    Ports::build(&mcp, state, mcp.upstream.as_ref().unwrap()).unwrap()
 }
 
 pub(super) fn ports() -> Ports {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings: {master_key: sk-mcp-master}")
-    .unwrap();
-    let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap()
+    ports_for(&state_for(&master_key_config()))
 }
 
 #[rstest]
@@ -121,15 +119,11 @@ async fn upstream_auth_fault(#[case] status: u16, #[case] tag: FaultTag) {
         www_authenticate: None,
     });
     let fault = ports.classify_list_failure(&error);
-    assert_eq!(
-        fault,
-        ListFault {
-            tag,
-            status_code: Some(status)
-        }
-    );
+    assert_eq!(fault.tag, tag);
+    assert_eq!(fault.status_code, Some(status));
     let outcome = ports.outcome_wire_value(&ServerOutcome::Fault(fault));
     assert_eq!(outcome.status, tag.as_str());
+    assert_eq!(outcome.tool_count, None);
     assert_eq!(outcome.http_status, Some(status));
 }
 
@@ -160,12 +154,16 @@ async fn virtual_catalog() {
     let definitions = ports.virtual_tool_definitions();
     assert_eq!(definitions.len(), 4);
     assert!(definitions.iter().all(|tool| !tool.input_schema.is_empty()));
+
     let outcome = ports.outcome_wire_value(&ServerOutcome::Ok { tool_count: 4 });
-    assert_eq!(outcome.tool_count, Some(4));
-    assert_eq!(outcome.status, "ok");
+    assert_eq!(
+        (outcome.status, outcome.tool_count, outcome.http_status),
+        ("ok", Some(4), None)
+    );
 }
 
 use super::{execution::Local, tool_reply};
+use betterlite_http::proxy::limits::TransportLimits;
 
 #[rstest]
 #[case::absent(
@@ -176,13 +174,51 @@ use super::{execution::Local, tool_reply};
     r#"{"content":[{"type":"text","text":"ok","_meta":{"id":"text"},"annotations":{"audience":["user"],"priority":null,"lastModified":null}}],"isError":false,"_meta":{"id":"upstream"},"structuredContent":{"ok":true}}"#,
     r#"{"content":[{"type":"text","text":"ok","_meta":{"id":"text"},"annotations":{"audience":["user"],"priority":null,"lastModified":null}}],"isError":false,"_meta":{"id":"upstream"},"structuredContent":{"ok":true},"resultType":"complete"}"#
 )]
+#[case::typed_defaults(
+    r#"{"content":[{"type":"audio","data":"YQ==","mimeType":"audio/wav"}],"structuredContent":{"content":[{"type":"text"}]}}"#,
+    r#"{"content":[{"type":"audio","data":"YQ==","mimeType":"audio/wav","annotations":null,"_meta":null}],"structuredContent":{"content":[{"type":"text"}]},"_meta":null,"isError":false,"resultType":"complete"}"#
+)]
+#[case::nested_defaults(
+    r#"{"content":[
+        {"type":"text","text":"ok","annotations":{"audience":["user"]}},
+        {"type":"image","data":"YQ==","mimeType":"image/png","annotations":{"priority":0},"custom":true},
+        {"type":"resource_link","name":"a","uri":"file:///a"},
+        {"type":"resource_link","name":"doc","uri":"file:///doc","icons":[{"src":"file:///icon"}]},
+        {"type":"resource","resource":{"uri":"file:///doc","text":"body"}},
+        {"type":"resource","resource":{"uri":"file:///img","blob":"YQ=="}}
+    ],"isError":false}"#,
+    r#"{"content":[
+        {"type":"text","text":"ok","annotations":{"audience":["user"],"priority":null,"lastModified":null},"_meta":null},
+        {"type":"image","data":"YQ==","mimeType":"image/png","annotations":{"audience":null,"priority":0,"lastModified":null},"_meta":null,"custom":true},
+        {"type":"resource_link","name":"a","uri":"file:///a","title":null,"description":null,"mimeType":null,"size":null,"icons":null,"annotations":null,"_meta":null},
+        {"type":"resource_link","name":"doc","uri":"file:///doc","title":null,"description":null,"mimeType":null,"size":null,
+         "icons":[{"src":"file:///icon","mimeType":null,"sizes":null,"theme":null}],"annotations":null,"_meta":null},
+        {"type":"resource","resource":{"uri":"file:///doc","text":"body","mimeType":null,"_meta":null},"annotations":null,"_meta":null},
+        {"type":"resource","resource":{"uri":"file:///img","blob":"YQ==","mimeType":null,"_meta":null},"annotations":null,"_meta":null}
+    ],"isError":false,"structuredContent":null,"_meta":null,"resultType":"complete"}"#
+)]
 #[tokio::test]
 async fn tool_reply_serializes_metadata(#[case] input: &'static str, #[case] expected: &str) {
-    let response = tool_reply(axum::response::Response::new(Body::from(input))).await;
+    let response = tool_reply(Response::new(Body::from(input))).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    let body = json_body(response).await;
     assert_eq!(body, serde_json::from_str::<JsonValue>(expected).unwrap());
+}
+
+#[tokio::test]
+async fn oversized_local_tool_reply() {
+    use crate::api::mcp_rest_tools::reply::ToolListReply;
+    use betterlite_mcp::wire_compat::{
+        result_conversion::complete_call_tool_result, tool_outcome::TextResult,
+    };
+    let text = "x".repeat(TransportLimits::DEFAULT.body_bytes);
+    let local = ToolOutcome::Text(TextResult { text });
+    let result = complete_call_tool_result(local, WireCompat::Legacy);
+    let response = ToolListReply::json(200, &result).into_response();
+    assert_eq!(
+        tool_reply(response).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 }
 use betterlite_mcp::{
     openapi_tools::{output::OpenApiToolOutput, request_headers::OpenApiCallContext},
@@ -216,6 +252,14 @@ impl ToolHandler for Echo {
         })
     }
 }
+fn echo<'a>(ports: &'a Ports, name: &str, expected: OpenApiCallContext) -> Local<'a> {
+    let tools = &ports.mcp.core.registry.tools;
+    tools.register_tool(name, name, Object::new(), Arc::new(Echo(expected)));
+    Local {
+        ports,
+        failure: OnceLock::new(),
+    }
+}
 fn context() -> CallContext<'static> {
     CallContext {
         auth: None,
@@ -235,16 +279,7 @@ async fn registered_local_tool() {
         extra_headers: BTreeMap::new(),
         resolved_auth_headers: BTreeMap::new(),
     };
-    ports.mcp.core.registry.tools.register_tool(
-        "serialize",
-        "serialize",
-        Object::new(),
-        Arc::new(Echo(expected)),
-    );
-    let executor = Local {
-        ports: &ports,
-        failure: OnceLock::new(),
-    };
+    let executor = echo(&ports, "serialize", expected);
     assert!(executor.exposes("serialize"));
     assert!(!executor.exposes("absent"));
     use secrecy::SecretString;
@@ -297,33 +332,44 @@ use betterlite_mcp::{
 use chrono::Utc;
 use std::slice;
 
-#[tokio::test]
-async fn local_call_needs_authorized_server() {
-    let ports = ports();
-    let registry = &ports.mcp.core.registry;
-    startup::install(registry, &ports.upstream.listing);
-    registry.tools.register_tool(
-        "serialize",
-        "serialize",
-        Object::new(),
-        Arc::new(Echo(OpenApiCallContext::default())),
-    );
-    let server: MCPServer =
-        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-            .unwrap();
+pub(super) fn tool_server() -> MCPServer {
+    serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+        .expect("valid MCP test server")
+}
+
+pub(super) fn registry_with(server: MCPServer, rows: Vec<MCPServer>) -> ServerRegistry {
     let settings = RegistrySettings {
         public_mcp_servers: Vec::new(),
         public_hub_strict: false,
         internal_ip_ranges: None,
     };
-    *registry.servers.write().await =
-        ServerRegistry::new(settings, vec![server.clone()], Vec::new());
-    {
-        let mut owners = registry.owners.write().unwrap();
-        owners
-            .mapping
-            .insert("serialize".to_owned(), "toolsrv".to_owned());
-    }
+    ServerRegistry::new(settings, vec![server], rows)
+}
+
+async fn register_local(registry: &McpRegistry, server: MCPServer, name: &str, registered: &str) {
+    let owner = server.fields.name.clone();
+    *registry.servers.write().await = registry_with(server, Vec::new());
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert(name.to_owned(), owner);
+    registry.tools.register_tool(
+        registered,
+        name,
+        Object::new(),
+        Arc::new(Echo(OpenApiCallContext::default())),
+    );
+}
+
+#[tokio::test]
+async fn local_call_needs_authorized_server() {
+    let ports = ports();
+    let registry = &ports.mcp.core.registry;
+    startup::install(registry, &ports.upstream.listing);
+    let server = tool_server();
+    register_local(registry, server.clone(), "serialize", "serialize").await;
     let args = serde_json::from_str(r#"{"obj":{"answer":42}}"#).unwrap();
     let result = run_direct(&ports, slice::from_ref(&server), &args)
         .await
@@ -405,24 +451,6 @@ async fn empty_scope_and_denial() {
 }
 
 #[tokio::test]
-async fn outcome_status_and_count() {
-    let list = ports();
-    let ok = list.outcome_wire_value(&ServerOutcome::Ok { tool_count: 4 });
-    assert_eq!(
-        (ok.status, ok.tool_count, ok.http_status),
-        ("ok", Some(4), None)
-    );
-    let fault = list.outcome_wire_value(&ServerOutcome::Fault(ListFault {
-        tag: FaultTag::Forbidden,
-        status_code: Some(403),
-    }));
-    assert_eq!(
-        (fault.status, fault.tool_count, fault.http_status),
-        ("forbidden", None, Some(403))
-    );
-}
-
-#[tokio::test]
 async fn oauth_resolution() {
     use betterlite_db::{
         mcp_user_credentials::types::{CredentialType, OAuthCredentialPayload},
@@ -475,16 +503,7 @@ use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
 pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
     OperationContext {
         user_api_key_auth: Some(caller),
-        client_ip: None,
-        mcp_servers: None,
-        mcp_auth_header: None,
-        mcp_server_auth_headers: None,
-        oauth2_headers: None,
-        raw_headers: Vec::new(),
-        mcp_proxy_mode: false,
-        wire_compat: WireCompat::Legacy,
-        protocol_version: None,
-        diagnostics: None,
+        ..OperationContext::default()
     }
 }
 
@@ -569,28 +588,19 @@ async fn local_openapi_uses_server_credentials() {
             "Bearer selected".to_owned(),
         )]),
     };
-    ports.mcp.core.registry.tools.register_tool(
-        name,
-        "Check stock",
-        Object::new(),
-        Arc::new(Echo(expected)),
-    );
-    let credentials = BTreeMap::from([(
-        "shop".to_owned(),
-        BTreeMap::from([
-            (
-                "Authorization".to_owned(),
-                SecretString::from("Bearer selected"),
-            ),
-            ("X-Account".to_owned(), SecretString::from("owner")),
-        ]),
-    )]);
+    let executor = echo(&ports, name, expected);
+    let bearer = SecretString::from("Bearer selected");
+    let account = SecretString::from("owner");
+    let headers = BTreeMap::from([
+        ("Authorization".to_owned(), bearer),
+        ("X-Account".to_owned(), account),
+    ]);
+    let credentials = BTreeMap::from([("shop".to_owned(), headers)]);
+    let caller = SecretString::from("Bearer caller");
+    let trace = SecretString::from("trace");
     let raw = [
-        (
-            "authorization".to_owned(),
-            SecretString::from("Bearer caller"),
-        ),
-        ("x-trace".to_owned(), SecretString::from("trace")),
+        ("authorization".to_owned(), caller),
+        ("x-trace".to_owned(), trace),
     ];
     let request = LocalCall {
         context: CallContext {
@@ -603,47 +613,18 @@ async fn local_openapi_uses_server_credentials() {
         arguments: serde_json::from_str(r#"{"obj":"authorized"}"#).unwrap(),
         server: Some(&server),
     };
-    let executor = Local {
-        ports: &ports,
-        failure: OnceLock::new(),
-    };
     let outcome = LocalTools::call(&executor, request).await.unwrap();
     assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "\"authorized\""));
 }
 
-async fn call_local_oauth(
-    server: MCPServer,
-    hooks: Arc<RecordingProxyHooks>,
-) -> axum::response::Response {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings: {master_key: sk-mcp-master}")
-    .unwrap();
-    let state = state_for(&config);
+async fn call_local_oauth(server: MCPServer, hooks: Arc<RecordingProxyHooks>) -> Response {
+    let state = state_for(&master_key_config());
     install_hooks_service(&state.shared.proxy_logging, hooks);
     let application = router(Arc::clone(&state), Router::new(), Router::new());
     let registry = &state.shared.mcp_registry;
-    let settings = RegistrySettings {
-        public_mcp_servers: Vec::new(),
-        public_hub_strict: false,
-        internal_ip_ranges: None,
-    };
-    *registry.servers.write().await = ServerRegistry::new(settings, vec![server], Vec::new());
-    registry
-        .owners
-        .write()
-        .unwrap()
-        .mapping
-        .insert("get_stock".to_owned(), "shop".to_owned());
-    registry.tools.register_tool(
-        "shop-get_stock",
-        "Check stock",
-        Object::new(),
-        Arc::new(Echo(OpenApiCallContext::default())),
-    );
+    register_local(registry, server, "get_stock", "shop-get_stock").await;
     let request = Request::post("/mcp-rest/tools/call")
-        .header(header::AUTHORIZATION, "Bearer sk-mcp-master")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
             r#"{"server_id":"inventory","name":"shop-get_stock","arguments":{"obj":"stock"}}"#,
@@ -664,9 +645,8 @@ async fn local_openapi_relays_oauth_challenge() {
         response.headers()[header::WWW_AUTHENTICATE],
         "Bearer resource_metadata=\"/.well-known/oauth-protected-resource/mcp/shop\""
     );
-    let body = to_bytes(response.into_body(), 8192).await.unwrap();
     assert_eq!(
-        serde_json::from_slice::<JsonValue>(&body).unwrap(),
+        json_body(response).await,
         serde_json::json!({"detail":"Unauthorized"})
     );
     assert_eq!(hooks.calls().failures, 1);
@@ -694,8 +674,7 @@ async fn local_oauth_outage_runs_failure_hook() {
     let response = call_local_oauth(server, Arc::clone(&hooks)).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
-    let body = to_bytes(response.into_body(), 8192).await.unwrap();
-    let data: JsonValue = serde_json::from_slice(&body).unwrap();
+    let data = json_body(response).await;
     let detail =
         "upstream unavailable: OAuth2 token endpoint failed: token endpoint returned HTTP 503";
     assert_eq!(data["detail"], detail);

@@ -10,7 +10,6 @@ use axum::{
     middleware::{Next, from_fn},
     response::Response,
 };
-use betterlite_mcp::server_record::MCPServer as Server;
 use rmcp::model::{
     ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
     ServerCapabilities, ServerConfig, Tool,
@@ -41,14 +40,16 @@ use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::{Ports, startup, tests::operation};
+use super::super::{
+    Ports, startup,
+    tests::{operation, registry_with, tool_server},
+};
 use super::ServerListing;
 use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
 use crate::api::mcp_rest_tools::{
     error::ToolFetchError,
     ports::{FaultTag, ServerToolsRequest},
 };
-use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_server_mcp::mcp::{
     ops_gateway::backend::{GatewayBackend as _, ListingCall, context_headers},
     ops_listing::backend::DiscoveryKind,
@@ -77,9 +78,7 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
         JsonData::String("mcp-owner".to_owned()),
     )])))
     .unwrap();
-    let server =
-        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-            .unwrap();
+    let server = tool_server();
     let raw = BTreeMap::from([("test-header".to_owned(), "kept".to_owned())]);
     let listing = ServerListing::from(ServerToolsRequest {
         server: &server,
@@ -125,9 +124,7 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
 #[test]
 fn per_server_headers_stay_named() {
     let raw = BTreeMap::new();
-    let server =
-        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-            .unwrap();
+    let server = tool_server();
     let listing = ServerListing::from(ServerToolsRequest {
         server: &server,
         server_auth_header: Some(ServerAuthHeader::PerServer(BTreeMap::from([(
@@ -269,9 +266,7 @@ async fn rest_keeps_unprefixed_names() {
     tasks.spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    let mut server: Server =
-        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-            .unwrap();
+    let mut server = tool_server();
     server.fields.url = Some(format!("http://{address}/mcp"));
     let raw = BTreeMap::new();
     let input = ServerListing::from(ServerToolsRequest {
@@ -288,13 +283,7 @@ async fn rest_keeps_unprefixed_names() {
         .await
         .unwrap();
     let registry = &mcp.core.registry;
-    let settings = RegistrySettings {
-        public_mcp_servers: Vec::new(),
-        public_hub_strict: false,
-        internal_ip_ranges: None,
-    };
-    *registry.servers.write().await =
-        ServerRegistry::new(settings, vec![server.clone()], Vec::new());
+    *registry.servers.write().await = registry_with(server.clone(), Vec::new());
     startup::install(registry, listing);
     assert!(registry.lister.lister.initialized());
     let names = timeout(Duration::from_secs(10), startup_owners(registry))

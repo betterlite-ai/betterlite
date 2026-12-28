@@ -9,6 +9,7 @@ mod list;
 pub mod listing;
 mod logs;
 mod pre_call;
+mod reply;
 pub mod search;
 mod startup;
 mod subjects;
@@ -23,14 +24,15 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{identity::access::LiveAccessibleSources, upstream::McpUpstream};
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use crate::state::ServerState;
-use axum::body::{Body, HttpBody as _, to_bytes};
+use axum::body::to_bytes;
 use axum::http::{StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse as _, Response};
 use axum::{Json, Router};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
@@ -157,32 +159,16 @@ pub(super) fn router(services: Ports) -> Router {
 }
 
 async fn tool_reply(response: Response) -> Response {
-    let exact_size = response
-        .body()
-        .size_hint()
-        .exact()
-        .and_then(|length| usize::try_from(length).ok());
-    let (StatusCode::OK, Some(size)) = (response.status(), exact_size) else {
+    if response.status() != StatusCode::OK {
         return response;
-    };
+    }
     let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = to_bytes(body, size).await else {
+    let Ok(bytes) = to_bytes(body, TransportLimits::DEFAULT.body_bytes).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Ok(Json(JsonValue::Object(mut object))) = Json::from_bytes(&bytes) else {
-        return Response::from_parts(parts, Body::from(bytes));
+    let Ok(Json(result)) = Json::<CallToolResult>::from_bytes(&bytes) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    object.entry("_meta").or_insert(JsonValue::Null);
-    object.entry("structuredContent").or_insert(JsonValue::Null);
-    object
-        .entry("resultType")
-        .or_insert_with(|| JsonValue::from("complete"));
-    if let Some(JsonValue::Array(content)) = object.get_mut("content") {
-        for block in content.iter_mut().filter_map(JsonValue::as_object_mut) {
-            block.entry("_meta").or_insert(JsonValue::Null);
-            block.entry("annotations").or_insert(JsonValue::Null);
-        }
-    }
     parts.headers.remove(header::CONTENT_LENGTH);
-    (parts, Json(object)).into_response()
+    (parts, Json(reply::Rest(result))).into_response()
 }

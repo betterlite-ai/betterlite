@@ -2,7 +2,7 @@
 
 use super::super::{
     search::RequestSearch,
-    tests::{operation, ports},
+    tests::{configured, operation, ports, ports_for, registry_with, tool_server},
 };
 use super::{AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual};
 use async_trait::async_trait;
@@ -135,10 +135,7 @@ impl GatewayBackend for Checks {
     async fn request_scope(&self, call: ScopedCall<'_>) -> Result<Vec<MCPServer>, GatewayError> {
         assert_eq!(call.client_ip, Some("127.0.0.1"));
         assert!(call.auth.is_some());
-        Ok(vec![
-            serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-                .unwrap(),
-        ])
+        Ok(vec![tool_server()])
     }
     async fn denial(&self, call: ScopedCall<'_>) -> GatewayError {
         assert_eq!(call.names.unwrap(), ["private"]);
@@ -253,20 +250,14 @@ fn local_scope(server: Option<&str>) -> McpRequestScope {
     McpRequestScope {
         client_ip: Some("127.0.0.1".to_owned()),
         mcp_servers: server.map(|name| vec![name.to_owned()]),
-        mcp_auth_header: None,
-        mcp_server_auth_headers: BTreeMap::new(),
-        oauth2_headers: BTreeMap::new(),
-        raw_headers: Default::default(),
+        ..McpRequestScope::default()
     }
 }
 
 fn user_scope() -> CallerScope {
     CallerScope {
         user_id: Some("user".to_owned()),
-        team_id: None,
-        end_user_id: None,
-        api_key_hash: None,
-        role: None,
+        ..CallerScope::default()
     }
 }
 
@@ -521,24 +512,15 @@ async fn live_search(#[case] tool_name: &str, #[case] expected: &str, #[case] is
 async fn catalog_grants() {
     use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
     use betterlite_auth::auth_key_lookup::key_identity;
-    use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
     use betterlite_mcp::rest_access::{
         acting::ActingPorts as _, allowed::AccessContexts as _, user_tokens::UserTokenReads as _,
     };
     use betterlite_server_mcp::mcp::ops_gateway::backend::context_headers;
     let ports = ports();
     let user = auth();
-    let mut server: MCPServer =
-        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-            .unwrap();
+    let mut server = tool_server();
     server.fields.disallowed_tools = Some(vec!["other".to_owned()]);
-    let settings = RegistrySettings {
-        public_mcp_servers: Vec::new(),
-        public_hub_strict: false,
-        internal_ip_ranges: None,
-    };
-    *ports.mcp.core.registry.servers.write().await =
-        ServerRegistry::new(settings, vec![server.clone()], Vec::new());
+    *ports.mcp.core.registry.servers.write().await = registry_with(server.clone(), Vec::new());
     let tools: Vec<MCPTool> = serde_json::from_str(
         r#"[{"name":"serialize","inputSchema":{}},{"name":"other","inputSchema":{}}]"#,
     )
@@ -608,18 +590,9 @@ async fn key_permissions_and_client_checks() {
     let valid = RawHeaders::from_pairs(&[(b"trace", b"abc")]).unwrap();
     ToolCallPorts::reject_client(&ports, &valid, &key).unwrap();
     assert!(ports.apply_toolset_scope(&key, "missing").await.is_err());
-    assert!(
-        ports
-            .is_tool_allowed_for_server("serialize", "toolsrv", &key)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !ports
-            .is_tool_allowed_for_server("other", "toolsrv", &key)
-            .await
-            .unwrap()
-    );
+    let allowed = |name| ports.is_tool_allowed_for_server(name, "toolsrv", &key);
+    assert!(allowed("serialize").await.unwrap());
+    assert!(!allowed("other").await.unwrap());
 }
 
 #[tokio::test]
@@ -652,9 +625,7 @@ async fn gateway_errors() {
         start_time: Utc::now().fixed_offset(),
     };
     assert!(ports.execute_tool(execute, None).await.is_err());
-    let server =
-        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
-            .unwrap();
+    let server = tool_server();
     let detail = || DetailCall {
         server: &server,
         headers: PreparedHeaders {
@@ -688,19 +659,11 @@ async fn gateway_errors() {
 
 #[tokio::test]
 async fn subject_grants() {
-    use super::super::{McpState, Ports, subjects::Subjects};
-    use crate::routes::tests::state_for;
-    use betterlite_config::loader::ConfigLoader;
+    use super::super::subjects::Subjects;
     use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
     use tokio::sync::OnceCell;
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings: {disable_agents_for_internal_users: true}")
-    .unwrap();
-    let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let state = configured("general_settings: {disable_agents_for_internal_users: true}");
+    let ports = ports_for(&state);
     let key = auth();
     let service = Subjects {
         auth: project(&key, None, false),

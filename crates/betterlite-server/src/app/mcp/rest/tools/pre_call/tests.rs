@@ -1,20 +1,17 @@
 #![cfg(test)]
 
+use super::super::tests::{configured, ports_for, registry_with};
 use super::{PreCall as _, PreCallInput, RestPreCall};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::mcp::rest::tools::{McpState, Ports};
 use crate::pre_call::route_type::RouteType;
-use crate::routes::tests::state_for;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use http::{
     Request,
     header::{AUTHORIZATION, HOST},
 };
 use rstest::rstest;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[rstest]
 #[case::unauthorized_opt_out(
@@ -42,26 +39,14 @@ async fn pre_call_filters_live_credentials(
     #[case] auth: &str,
     #[case] opt_out: Option<&str>,
 ) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(config_text)
-    .unwrap();
-    let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let state = configured(config_text);
+    let ports = ports_for(&state);
     let step = RestPreCall {
         ports: Arc::new(ports),
         step: pre_call_step(&state),
     };
     let server = serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","extra_headers":["X-Vendor-Token","X-User"]}"#).unwrap();
-    let settings = RegistrySettings {
-        public_mcp_servers: Vec::new(),
-        public_hub_strict: false,
-        internal_ip_ranges: None,
-    };
-    *mcp.core.registry.servers.write().await =
-        ServerRegistry::new(settings, vec![server], Vec::new());
+    *step.ports.mcp.core.registry.servers.write().await = registry_with(server, Vec::new());
     let redaction_header = "litellm-disable-message-redaction";
     let (parts, ()) = Request::post("/mcp-rest/tools/call")
         .header(AUTHORIZATION, "Bearer gateway-key")

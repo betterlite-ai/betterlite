@@ -4,12 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::search_handlers::ports::SearchSettings as _;
@@ -17,7 +15,10 @@ use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettings;
 use futures_util::future::BoxFuture;
 use tokio::sync::Mutex;
 
-use super::super::{McpState, Ports, subjects::Subjects};
+use super::super::{
+    subjects::Subjects,
+    tests::{configured, ports_for},
+};
 use super::RequestSearch;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -75,17 +76,9 @@ impl ProxyHooks for EmbeddingHooks {
 }
 
 fn caller() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::from([
-        (
-            "user_id".to_owned(),
-            JsonData::String("mcp-owner".to_owned()),
-        ),
-        (
-            "api_key".to_owned(),
-            JsonData::String("hashed-mcp-key".to_owned()),
-        ),
-    ])))
-    .unwrap()
+    let data =
+        serde_json::from_str(r#"{"user_id":"mcp-owner","api_key":"hashed-mcp-key"}"#).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
 }
 
 #[tokio::test]
@@ -105,10 +98,7 @@ async fn no_model_list_has_no_embedder() {
 
 #[tokio::test]
 async fn caller_reaches_embedding_hook() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
+    let state = configured(
         "model_list:
   - model_name: embed
     litellm_params:
@@ -119,9 +109,7 @@ litellm_settings:
   mcp_tool_search: {embedding_model: embed, top_k: 7}
   agent_search_embedding_model: agent
   skill_search_embedding_model: skill",
-    )
-    .unwrap();
-    let state = state_for(&config);
+    );
     assert!(
         state
             .shared
@@ -144,8 +132,7 @@ litellm_settings:
         .unwrap()
         .embedder(settings.embedding_model.as_deref().unwrap());
     let error = embedder.embed(&["find tool".to_owned()]).await.unwrap_err();
-    let mcp = McpState::shared(&state);
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let ports = ports_for(&state);
     let key = caller();
     let subjects = Subjects {
         auth: project(&key, None, false),
@@ -165,38 +152,22 @@ litellm_settings:
     assert_eq!(calls.len(), 1);
     let data = calls.first().unwrap().as_ref().unwrap();
     assert_eq!(data.get("model").and_then(JsonValue::as_str), Some("embed"));
-    let metadata = data.get("metadata").and_then(JsonValue::as_object).unwrap();
-    assert_eq!(
-        metadata
-            .get("user_api_key_user_id")
-            .and_then(JsonValue::as_str),
-        Some("mcp-owner")
-    );
-    assert_eq!(
-        metadata
-            .get("user_api_key_hash")
-            .and_then(JsonValue::as_str),
-        Some("hashed-mcp-key")
-    );
+    let metadata = data.get("metadata").unwrap();
+    assert_eq!(metadata["user_api_key_user_id"], "mcp-owner");
+    assert_eq!(metadata["user_api_key_hash"], "hashed-mcp-key");
 }
 
 #[tokio::test]
 async fn configured_search_settings() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
+    let state = configured(
         "general_settings:
   litellm_key_header_name: x-gateway-key
   mcp_client_side_auth_header_name: x-client-token
 litellm_settings:
   agent_search_embedding_model: agent-embed
   skill_search_embedding_model: skill-embed",
-    )
-    .unwrap();
-    let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    );
+    let ports = ports_for(&state);
     assert_eq!(
         ports.scan.custom_key_header_name.as_deref(),
         Some("x-gateway-key")
@@ -215,12 +186,9 @@ litellm_settings:
 #[tokio::test]
 async fn invalid_tool_settings_do_not_break_agent_search() {
     use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("litellm_settings: {mcp_tool_search: {top_k: 101}, agent_search_embedding_model: agents}")
-    .unwrap();
-    let state = state_for(&config);
+    let state = configured(
+        "litellm_settings: {mcp_tool_search: {top_k: 101}, agent_search_embedding_model: agents}",
+    );
     let index = Mutex::new(SemanticTextIndex::default());
     let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
     assert_eq!(settings.agent_embedding_model(), Some("agents"));
@@ -235,12 +203,7 @@ use crate::auth::master_database_auth::project;
 #[tokio::test]
 async fn invalid_threshold_is_a_search_error() {
     use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettingsError;
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("litellm_settings: {mcp_tool_search: {similarity_threshold: 1.1}}")
-    .unwrap();
-    let state = state_for(&config);
+    let state = configured("litellm_settings: {mcp_tool_search: {similarity_threshold: 1.1}}");
     let index = Mutex::new(SemanticTextIndex::default());
     let settings = RequestSearch::for_caller(&state, &caller(), &index).unwrap();
     assert!(matches!(

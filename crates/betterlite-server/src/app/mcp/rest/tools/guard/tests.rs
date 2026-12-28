@@ -1,7 +1,8 @@
 #![cfg(test)]
 
-use super::{Guard, GuardrailCallContext, GuardrailHook as _, JsonValue, Ports, kwargs};
-use crate::app::{callbacks::start, mcp::state::McpState, tests::started_state};
+use super::super::tests::{configured, ports_for, registry_with};
+use super::{Guard, GuardrailCallContext, GuardrailHook as _, JsonValue, kwargs};
+use crate::app::{callbacks::start, tests::started_state};
 use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -17,8 +18,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[tokio::test]
 async fn catalog_payload() {
     let state = state_for(&empty_config());
-    let mcp = McpState::shared(&state);
-    let services = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let services = ports_for(&state);
     let record = serde_json::from_str(r#"{"api_key":"hashed","user_id":"owner","team_id":"team","end_user_id":"end","metadata":{"guardrails":["account"]},"team_metadata":{"guardrails":["team-policy"]}}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
     let hook = Guard(Arc::clone(&services.hooks), Some(&key));
@@ -72,8 +72,7 @@ async fn catalog_payload() {
 #[tokio::test]
 async fn unguarded_result_is_unchanged() {
     let state = state_for(&empty_config());
-    let mcp = McpState::shared(&state);
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let ports = ports_for(&state);
     let result: CallToolResult = serde_json::from_str(
         r#"{
         "content":[{"type":"text","text":"ok"}],
@@ -111,8 +110,7 @@ async fn post_call_uses_live_filter() {
     .await
     .unwrap();
     start(&state).await.unwrap();
-    let mcp = McpState::shared(&state);
-    let services = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let services = ports_for(&state);
     let request: RequestData =
         serde_json::from_str(r#"{"model":"mcp-tool-call","guardrails":["filter"]}"#).unwrap();
     let allowed: CallToolResult =
@@ -135,28 +133,19 @@ async fn post_call_uses_live_filter() {
     assert!(failure.to_string().contains("forbidden"), "{failure}");
 }
 
-use betterlite_mcp::{
-    registry::servers::{RegistrySettings, ServerRegistry},
-    server_record::MCPServer,
-};
+use betterlite_mcp::server_record::MCPServer;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::{HeaderSanitizeContext, logging_safe_mcp_headers},
     tool_precheck::kwargs::{PreCallHookInputs, pre_call_kwargs},
 };
 #[tokio::test]
 async fn registry_updates_protect_catalog_and_execution() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
+    let state = configured(
         "general_settings:
   user_header_name: X-User
   user_header_mappings: [{header_name: X-End, litellm_user_role: customer}]",
-    )
-    .unwrap();
-    let state = state_for(&config);
-    let mcp = McpState::shared(&state);
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    );
+    let ports = ports_for(&state);
     let raw = BTreeMap::from([
         ("x-vendor-token".to_owned(), "private".to_owned()),
         ("x-end".to_owned(), "end".to_owned()),
@@ -171,13 +160,7 @@ async fn registry_updates_protect_catalog_and_execution() {
         serde_json::from_str(r#"{"server_id":"target","name":"target","transport":"http"}"#)
             .unwrap();
     let other: MCPServer = serde_json::from_str(r#"{"server_id":"other","name":"other","transport":"http","extra_headers":["X-Vendor-Token","X-End","X-User"]}"#).unwrap();
-    let settings = RegistrySettings {
-        public_mcp_servers: Vec::new(),
-        public_hub_strict: false,
-        internal_ip_ranges: None,
-    };
-    *mcp.core.registry.servers.write().await =
-        ServerRegistry::new(settings, vec![target.clone()], vec![other]);
+    *ports.mcp.core.registry.servers.write().await = registry_with(target.clone(), vec![other]);
     let scan = ports.scan().await;
     let guard = Guard(Arc::clone(&ports.hooks), None);
     let logging = ports.catalog_log(&guard, &raw, &scan);
