@@ -89,22 +89,16 @@ pub(crate) const PATHS: [&str; 47] = [
 struct Projection(ConfigMap);
 
 impl Projection {
-    fn set<T>(&mut self, name: &str, value: T)
+    fn set<T>(&mut self, name: &str, value: Option<T>)
     where
         T: Serialize,
     {
-        match serde_json::to_value(value) {
+        let Some(present) = value else {
+            return;
+        };
+        match serde_json::to_value(present) {
             Ok(field) => self.0.extend([(name.to_owned(), field)]),
             Err(error) => tracing::warn!(%error, name, "could not encode a setting"),
-        }
-    }
-
-    fn optional<T>(&mut self, name: &str, value: Option<T>)
-    where
-        T: Serialize,
-    {
-        if let Some(field) = value {
-            self.set(name, field);
         }
     }
 }

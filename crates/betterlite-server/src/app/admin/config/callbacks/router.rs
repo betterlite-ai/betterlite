@@ -96,18 +96,18 @@ fn group_view(input: Option<&JsonValue>) -> Vec<JsonValue> {
 }
 
 fn overlay(values: &mut Projection, current: &AppliedSettings) {
-    values.optional("allowed_fails", current.allowed_fails);
-    values.optional("cooldown_time", current.cooldown_time);
-    values.optional("num_retries", current.num_retries);
-    values.optional("timeout", current.timeout.map(|time| time.0));
-    values.optional("retry_after", current.retry_after);
-    values.optional("fallbacks", current.fallbacks.as_ref());
-    values.optional(
+    values.set("allowed_fails", current.allowed_fails);
+    values.set("cooldown_time", current.cooldown_time);
+    values.set("num_retries", current.num_retries);
+    values.set("timeout", current.timeout.map(|time| time.0));
+    values.set("retry_after", current.retry_after);
+    values.set("fallbacks", current.fallbacks.as_ref());
+    values.set(
         "context_window_fallbacks",
         current.context_window_fallbacks.as_ref(),
     );
-    values.optional("retry_policy", current.retry_policy.as_ref());
-    values.optional(
+    values.set("retry_policy", current.retry_policy.as_ref());
+    values.set(
         "model_group_retry_policy",
         current.model_group_retry_policy.as_ref(),
     );
@@ -121,16 +121,16 @@ fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
         .iter()
         .map(|(name, policy)| (name, RetryPolicy::from(policy)))
         .collect::<BTreeMap<_, _>>();
-    values.set("model_group_retry_policy", per_group);
+    values.set("model_group_retry_policy", Some(per_group));
     values.set(
         "enable_weighted_failover",
-        sections.weighted_failover.enabled,
+        Some(sections.weighted_failover.enabled),
     );
     let tags = &sections.tag_routing;
     let enabled = tags.enable_tag_filtering.unwrap_or(false);
     let prefix = tags.tag_routing_prefix.as_deref().unwrap_or_default();
-    values.set("enable_tag_filtering", enabled);
-    values.set("tag_routing_prefix", prefix);
+    values.set("enable_tag_filtering", Some(enabled));
+    values.set("tag_routing_prefix", Some(prefix));
     values.0
 }
 
@@ -138,9 +138,9 @@ fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
 fn latency_arguments(config: &Config) -> BTreeMap<String, JsonValue> {
     let args = latency_settings(&config.sections.latency_observations);
     let mut values = Projection::default();
-    values.set("ttl", args.ttl_seconds);
-    values.set("lowest_latency_buffer", args.lowest_latency_buffer);
-    values.set("max_latency_list_size", args.max_latency_list_size);
-    values.set("ttft_percentile", args.ttft_percentile);
+    values.set("ttl", Some(args.ttl_seconds));
+    values.set("lowest_latency_buffer", Some(args.lowest_latency_buffer));
+    values.set("max_latency_list_size", Some(args.max_latency_list_size));
+    values.set("ttft_percentile", Some(args.ttft_percentile));
     values.0
 }

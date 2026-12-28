@@ -71,15 +71,16 @@ impl SettingsSlot {
 fn initial_policy(config: &Config) -> BTreeMap<String, JsonValue> {
     let policy = &config.sections.auth_request_policy;
     let mut fields = Projection::default();
-    fields.optional("allowed_ips", policy.allowed_ips.as_ref());
-    if policy.use_x_forwarded_for {
-        fields.set("use_x_forwarded_for", true);
-    }
-    fields.optional("allowed_routes", policy.allowed_routes.as_ref());
-    fields.optional("max_request_size_mb", policy.max_request_size_mb);
-    fields.optional("max_response_size_mb", policy.max_response_size_mb);
+    fields.set("allowed_ips", policy.allowed_ips.as_ref());
+    fields.set(
+        "use_x_forwarded_for",
+        policy.use_x_forwarded_for.then_some(true),
+    );
+    fields.set("allowed_routes", policy.allowed_routes.as_ref());
+    fields.set("max_request_size_mb", policy.max_request_size_mb);
+    fields.set("max_response_size_mb", policy.max_response_size_mb);
     let custom_header = &config.sections.auth_headers.custom_key_header_name;
-    fields.optional("litellm_key_header_name", custom_header.as_ref());
+    fields.set("litellm_key_header_name", custom_header.as_ref());
     fields.0
 }
 
